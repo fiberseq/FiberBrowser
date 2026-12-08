@@ -28,11 +28,13 @@ export function FiberhmmUpdates({ selection }: { selection?: FiberhmmSelection }
       {!selection && fh?.notices.map(notice => <p key={notice} role="status">{notice}</p>)}
       {check?.status === 'update_available' && <>
         <p>FiberHMM {check.latest} is available (in use: {check.current ?? '?'}).</p>
+        {check.reverted && <p>You went back to the bundled FiberHMM from {check.latest}.</p>}
         {check.packaged ? (
           overridden ? <p>FIBERHMM_SOURCE_DIR or Custom path takes precedence. Select bundled FiberHMM to use updates.</p> :
           <button type="button" className="fb-btn-primary px-2 py-1" disabled={busy || job.state === 'ready'} onClick={() => void install()}>Update FiberHMM to {check.latest}</button>
         ) : <code className="block select-all">{check.pip_command}</code>}
       </>}
+      {check?.needs_app_update && <p data-testid="fiberhmm-needs-app">FiberHMM {check.needs_app_update.version} needs a newer FiberBrowser app.</p>}
       {!fh?.packaged && pipCommand && check?.status !== 'update_available' && <code className="block select-all">{pipCommand}</code>}
       {(active || pending) && !overridden && <button type="button" className="fb-btn-secondary px-2 py-1" disabled={busy} onClick={() => void revert()}>Use bundled FiberHMM</button>}
       {job.state === 'installing' && <p role="status">Installing FiberHMM… Downloading and checking compatibility.</p>}

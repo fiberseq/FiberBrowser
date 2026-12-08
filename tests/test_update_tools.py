@@ -217,3 +217,16 @@ def test_packaged_build_records_its_supported_fiberhmm_minimum(tmp_path):
     (tmp_path / 'pyproject.toml').write_text('[project]\ndependencies = ["fiberhmm[consensus]>=3.7.2,<4"]\n')
     info = tool.build_info('public', '3.0.2', 'windows-x64', source={}, environ={}, source_root=tmp_path)
     assert info['fiberhmm_min_version'] == '3.7.2'
+
+
+def test_packaged_build_records_its_tested_fiberhmm_upper_bound(tmp_path):
+    tool = load("packaging/write_build_info.py")
+    services = tmp_path / 'browser' / 'services'
+    services.mkdir(parents=True)
+    (services / 'fiberhmm_runtime.py').write_text('FIBERHMM_REQUIREMENT = "x"\nFIBERHMM_TESTED_BELOW = "3.9"\n')
+    info = tool.build_info('public', '3.1.2', 'macos-arm64', source={}, environ={}, source_root=tmp_path)
+    assert info['fiberhmm_tested_below'] == '3.9'
+    # This source's own value is what a build of it freezes.
+    from services import fiberhmm_runtime
+    real = tool.build_info('public', '3.1.2', 'macos-arm64', source={}, environ={})
+    assert real['fiberhmm_tested_below'] == fiberhmm_runtime.FIBERHMM_TESTED_BELOW

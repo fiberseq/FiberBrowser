@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.1.2 — 2026-12-07
+
+- **FiberHMM updates after an app update.** Installing a FiberHMM update
+  failed with "Unsupported FiberHMM overlay version." when an earlier app had
+  left settings for a FiberHMM this app no longer loads, and the update was
+  then offered again at every check. Installing and **Use bundled FiberHMM**
+  both work now, and the old FiberHMM folders are removed. A FiberHMM update
+  that could not load at start-up is offered again, so reinstalling it
+  repairs it.
+- **FiberHMM 3.3.** FiberBrowser 3.1.2 is tested with FiberHMM 3.2.2 to 3.3.x,
+  and the in-app updater offers a release only inside that range and only
+  when the app's bundled environment meets its dependencies. Pip installs
+  still allow `fiberhmm[consensus]>=3.2.2,<4`. Find classes on DddA data takes
+  the CpG mask that FiberHMM 3.3 records in the BAM. The apps bundle
+  FiberHMM 3.2.2, and an app build stops if its FiberHMM is at or above the
+  tested range.
+- **Quantify window is an analysis panel.** It opens from its rail tile or
+  from a metaprofile's right-click menu, has the usual header and close, keeps
+  its size while you pick measures, and reopens with its last inputs.
+- **A clean main view.** The metaprofile row carries no controls. The x-axis,
+  Select window and the window's bounds are in the Quantify window panel, and
+  the window band shows only while that panel is open.
+- **Relative axis in its own band.** The relative axis is drawn as a normal
+  x-axis under the metaprofile, so it never covers the curves. Headless
+  figures draw it too.
+- **Panels with their own view.** A panel at its own locus or on another
+  assembly anchors its relative axis, its window and Quantify on its own
+  genes. Headless figures draw each panel in its own orientation.
+
 ## 3.1.1 — 2026-11-22
 
 FiberBrowser 3.1.1 requires **FiberHMM 3.2.2 or later**

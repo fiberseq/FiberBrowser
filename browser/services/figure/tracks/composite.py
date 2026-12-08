@@ -356,7 +356,25 @@ def measure(ctx, track) -> float:
         return 0.0
     heights = ctx.heights()
     default = heights["annotation"] if _annotation_target(ctx, composite) else heights["ortho"]
-    return float(track.height or default)
+    return float(track.height or default) + _axis_band_height(ctx, composite)
+
+
+def _is_metaprofile(composite: dict) -> bool:
+    return composite.get("id") == "__default_metaprofile__" or any(
+        (s.get("ref") or {}).get("kind") == "metaprofile" for s in composite.get("sources") or [])
+
+
+def _axis_band(ctx, composite: dict):
+    """The relative axis band under a metaprofile (tracks/relative_axis.py): (anchor, height) or None."""
+    if _annotation_target(ctx, composite) or not _is_metaprofile(composite):
+        return None
+    from services.figure.tracks import relative_axis
+    return relative_axis.band(ctx)
+
+
+def _axis_band_height(ctx, composite: dict) -> float:
+    b = _axis_band(ctx, composite)
+    return float(b[1]) if b else 0.0
 
 
 def draw(surface, ctx, track, height: float) -> None:
@@ -373,7 +391,19 @@ def draw(surface, ctx, track, height: float) -> None:
                         composite["sources"][0].get("color"), track_type, composite.get("annotationStyle"))
         surface.restore()
         return
-    draw_signal(surface, ctx, composite, resolve_sources(ctx, composite), ctx.width, height, sidebar)
+    # A relative axis band under a metaprofile: the plot keeps its own height above it (the row grew by the band).
+    b = _axis_band(ctx, composite)
+    plot_h = height - b[1] if b else height
+    if not b:
+        draw_signal(surface, ctx, composite, resolve_sources(ctx, composite), ctx.width, height, sidebar)
+        return
+    surface.save()
+    surface.clip_rect(0, 0, ctx.width, plot_h)
+    draw_signal(surface, ctx, composite, resolve_sources(ctx, composite), ctx.width, plot_h, sidebar)
+    surface.restore()
+    if b:
+        from services.figure.tracks import relative_axis
+        relative_axis.draw_band(surface, ctx, b[0], plot_h, b[1], sidebar)
 
 
 def _path(values: list, y_for, sidebar: float, track_width: float) -> list[tuple[float, float]]:

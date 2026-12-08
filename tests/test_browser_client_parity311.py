@@ -349,6 +349,9 @@ def test_panel_types_include_the_31_panels_and_aliases():
         assert panel in ANALYSIS_PANEL_TYPES
     assert BrowserClient.normalize_panel_type("find-sequence") == "sequence-search"
     assert BrowserClient.normalize_panel_type("nuc") == "nucleosomes"
+    # 3.1.2: Quantify window is an analysis panel.
+    assert "quantify-window" in ANALYSIS_PANEL_TYPES
+    assert BrowserClient.normalize_panel_type("quantify") == "quantify-window"
 
 
 def test_new_settings_go_through_set_browser_settings():

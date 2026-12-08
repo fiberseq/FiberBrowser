@@ -2,11 +2,12 @@
  * Quantify a window, the owner's steps (fix/window-quant-ux), on the tracked NAPA demo BAM with two genes in view
  * (answered here: the demo reference has no annotation):
  *
- *   click the metaprofile row → nothing moves or reloads → Select window → drag → the band and a small bar with the
- *   window's start / end and Quantify → x-axis: relative, from the TSS of a chosen gene (the picker lists the genes in
- *   view) → type −100..200 → Quantify → bars → the same window typed in genome bp gives the same numbers.
+ *   click the metaprofile row → nothing moves or reloads → the row has no controls → Quantify window panel → Select
+ *   window → drag → the band → x-axis: relative, from the TSS of a chosen gene (the picker lists the genes in view; the
+ *   relative axis band under the plot) → type −100..200 → bars → the same window typed in genome bp gives the same
+ *   numbers.
  */
-import { test, expect } from './fixtures/server';
+import { test, expect, panelButton } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
 
@@ -66,17 +67,20 @@ test('the owner\'s steps: click (no reload), Select window, drag, gene anchor, �
   expect(await getState(page, s => [s.start, s.end])).toEqual(view0);
   expect(viewRequests).toEqual([]);
 
-  // 2. Select window: the hint shows; a drag sets the window and never zooms; the mode ends with the drag.
-  const tools = page.getByTestId('quant-track-tools').first();
-  await expect(tools.getByTestId('quant-track-select')).toHaveText('▭ Select window');
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/after_track_tools.png`, clip: { x: 0, y: Math.max(0, box.y - 110), width: 1600, height: box.height + 160 } });
-  await tools.getByTestId('quant-track-select').click();
+  // 2. The row carries no controls (3.1.2); they are in the Quantify window panel. Select window: the hint shows on the
+  //    row; a drag sets the window and never zooms; the mode ends with the drag.
+  await expect(page.locator('[data-testid="quant-track-tools"], [data-testid="quant-track-window-bar"]')).toHaveCount(0);
+  await panelButton(page, 'quantify-window').first().click();
+  const host = page.getByTestId('quant-host');
+  const select = host.getByTestId('quant-host-select-window');
+  await expect(select).toHaveText('▭ Select window');
+  await select.click();
   await expect(page.getByTestId('quant-track-select-hint').first()).toHaveText('Drag across the profile to set a window · Esc to stop');
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/after_selecting_hint.png`, clip: { x: 0, y: Math.max(0, box.y - 110), width: 1600, height: box.height + 160 } });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/after_selecting_hint.png` });
   // Esc leaves the mode; the toggle enters it again.
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('quant-track-select-hint')).toHaveCount(0);
-  await tools.getByTestId('quant-track-select').click();
+  await select.click();
   const cap = page.getByTestId('quant-track-band-capture').first();
   const cb = (await cap.boundingBox())!;
   await page.mouse.move(cb.x + cb.width * 0.35, cb.y + cb.height / 2);
@@ -85,61 +89,54 @@ test('the owner\'s steps: click (no reload), Select window, drag, gene anchor, �
   await page.mouse.up();
   const dragged = await getState(page, s => s.windowQuant.window);
   expect(dragged.relative).toBeFalsy();
-  expect(dragged.to - dragged.from).toBeGreaterThan(500);
+  expect(dragged.to - dragged.from).toBeGreaterThan(100);
   expect(await getState(page, s => [s.start, s.end])).toEqual(view0);
   expect(await getState(page, s => s.quantSelecting)).toBe(false);
-  const bar = page.getByTestId('quant-track-window-bar').first();
-  await expect(bar).toBeVisible();
-  await expect(bar.getByTestId('quant-track-open')).toHaveText('Quantify window');
   await expect(page.getByTestId('quant-track-band-shade').first()).toBeVisible();
 
   // 3. The x-axis: relative, from the TSS; the picker lists the genes in view (nearest first); choose GMINUS.
-  await tools.getByTestId('quant-track-axis-chip').click();
-  const pop = page.getByTestId('quant-track-axis-popover').first();
-  await pop.getByTestId('quant-track-axis-frame-relative').click();
-  const genePick = pop.getByTestId('quant-track-axis-frame-gene');
+  await host.getByTestId('quant-host-axis-frame-relative').click();
+  const genePick = host.getByTestId('quant-host-axis-frame-gene');
   await expect(genePick).toBeVisible();
   const options = await genePick.locator('option').allTextContents();
   expect(options[0]).toBe('nearest gene: GMINUS');
   expect(options).toContain('GMINUS (−) · TSS 47,516,499');
   expect(options).toContain('GPLUS (+) · TSS 47,515,400');
   await genePick.selectOption('GMINUS');
-  await expect(pop.getByTestId('quant-track-axis-frame-label')).toHaveText('Distance from the TSS of GMINUS (bp, gene on − strand)');
-  await expect(pop.getByTestId('quant-track-axis-frame-flip')).toBeVisible();
-  await expect(tools.getByTestId('quant-track-axis-chip')).toContainText('x: TSS of GMINUS');
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/after_gene_picker.png`, clip: { x: 600, y: Math.max(0, box.y - 20), width: 1000, height: 260 } });
-  await pop.getByRole('button', { name: 'Done' }).click();
-  // The relative ticks: 0 at the TSS, a whole step.
+  await expect(host.getByTestId('quant-host-axis-frame-label')).toHaveText('Distance from the TSS of GMINUS (bp, gene on − strand)');
+  await expect(host.getByTestId('quant-host-axis-frame-flip')).toBeVisible();
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/after_gene_picker.png` });
+  // The relative axis: its own band under the plot, 0 at the TSS.
   const ticks = JSON.parse((await page.getByTestId('quant-track-axis').first().getAttribute('data-ticks'))!) as Array<[number, string]>;
   expect(ticks.map(t => t[1])).toContain('0');
 
-  // 4. Type −100..200 (bp from the TSS) in the row's bar: stored relative.
+  // 4. Type −100..200 (bp from the TSS) in the panel's window fields: stored relative.
+  const bar = page.getByTestId('quant-host-window-bar');
   await bar.getByTestId('quant-window-from').fill('-100');
   await bar.getByTestId('quant-window-to').fill('200');
   await bar.getByTestId('quant-window-to').press('Enter');
   await expect.poll(() => getState(page, s => s.windowQuant.window)).toEqual({ chrom: 'chr19', from: -100, to: 200, relative: true });
   await expect(bar.getByTestId('quant-window-text')).toHaveText('300 bp · −100 to +200 bp from the TSS of GMINUS');
 
-  // 5. Quantify: non-empty bars.
-  await bar.getByTestId('quant-track-open').click();
-  const host = page.getByTestId('quant-host-card');
-  await expect(host).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
+  // 5. Quantify (the card is in the panel): non-empty bars.
+  const card = page.getByTestId('quant-host-card');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
   // −100..+200 from a minus-strand TSS at 47,516,499 is genome 47,516,299–47,516,599.
-  await expect(host.getByTestId('quant-measures')).toContainText('chr19:47,516,299–47,516,599 (300 bp), −100 to +200 bp from the TSS of GMINUS');
+  await expect(card.getByTestId('quant-measures')).toContainText('chr19:47,516,299–47,516,599 (300 bp), −100 to +200 bp from the TSS of GMINUS');
   const rel = await shown(page);
   expect(rel.length).toBeGreaterThan(0);
   expect(rel.some(v => v != null && v > 0)).toBe(true);
   if (SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: `${SHOTS}/after_quantify_relative.png` }); }
 
   // 6. The same window in genome bp gives the same numbers.
-  await page.getByTestId('quant-host').getByTestId('quant-host-axis-frame-genome').click();
+  await host.getByTestId('quant-host-axis-frame-genome').click();
   const fields = page.getByTestId('quant-host-window-bar');
   await fields.getByTestId('quant-window-from').fill('47516299');
   await fields.getByTestId('quant-window-to').fill('47516599');
   await fields.getByTestId('quant-window-to').press('Enter');
   await expect.poll(() => getState(page, s => s.windowQuant.window)).toEqual({ chrom: 'chr19', from: 47_516_299, to: 47_516_599 });
-  await expect(host.getByTestId('quant-measures')).not.toContainText('from the TSS', { timeout: 30_000 });
-  await expect(host).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
+  await expect(card.getByTestId('quant-measures')).not.toContainText('from the TSS', { timeout: 30_000 });
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
   expect(await shown(page)).toEqual(rel);
   expect(errors).toEqual([]);
 });

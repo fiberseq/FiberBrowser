@@ -52,14 +52,50 @@ def minimum_version() -> str:
     return str((app_build.build_info() or {}).get("fiberhmm_min_version") or (floor.group(1) if floor else "3.2.2"))
 
 
+def tested_below() -> str:
+    """The first FiberHMM version this build was not tested with: a packaged build's frozen value
+    (packaging/write_build_info.py), else this source's ``fiberhmm_runtime.FIBERHMM_TESTED_BELOW``."""
+    value = str((app_build.build_info() or {}).get("fiberhmm_tested_below") or runtime.FIBERHMM_TESTED_BELOW)
+    try:
+        Version(value)
+    except InvalidVersion:
+        value = runtime.FIBERHMM_TESTED_BELOW
+    return value
+
+
 def pip_command() -> str:
-    return f'pip install -U "fiberhmm[consensus]>={minimum_version()},<4"'
+    # The tested range (the package's install pin, FIBERHMM_REQUIREMENT, stays <4 for pip users).
+    return f'pip install -U "fiberhmm[consensus]>={minimum_version()},<{tested_below()}"'
 
 
 def supported(version: str) -> bool:
+    """A FiberHMM release this app offers and loads as an overlay: stable, at least the app's minimum and below the
+    version it was tested up to."""
     try:
         v = Version(version)
-        return not v.is_prerelease and not v.is_devrelease and Version(minimum_version()) <= v < Version("4")
+        return (not v.is_prerelease and not v.is_devrelease and
+                Version(minimum_version()) <= v < Version(tested_below()))
+    except InvalidVersion:
+        return False
+
+
+def unsupported_reason(version: str) -> str:
+    """Why a stored overlay version does not load in this app (one phrase)."""
+    try:
+        v = Version(version)
+    except InvalidVersion:
+        return "invalid overlay setting"
+    if v >= Version(tested_below()):
+        return f"this app is tested with FiberHMM below {tested_below()}"
+    if v < Version(minimum_version()):
+        return f"this app needs FiberHMM {minimum_version()} or newer"
+    return "invalid overlay setting"
+
+
+def overlay_name(name: str) -> bool:
+    """Whether a folder name is an overlay version folder (of this or any other app version)."""
+    try:
+        return str(Version(name)) == name and bool(re.fullmatch(r"[A-Za-z0-9.+!-]+", name))
     except InvalidVersion:
         return False
 
@@ -110,13 +146,27 @@ def _read_url(url: str, limit: int) -> bytes:
     return data
 
 
-def select_release(data: dict) -> dict | None:
+def _python_ok(requires_python) -> bool:
+    if not requires_python:
+        return True
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    try:
+        return SpecifierSet(str(requires_python)).contains(".".join(map(str, sys.version_info[:3])))
+    except InvalidSpecifier:
+        return False
+
+
+def select_releases(data: dict) -> list[dict]:
+    """Every offerable wheel in a PyPI project JSON, newest first: stable, in this app's tested range, not yanked,
+    a pure py3-none-any wheel with a sha256 over HTTPS, and a file-level Requires-Python this Python meets."""
     candidates = []
     for version, files in data.get("releases", {}).items():
         if not supported(version):
             continue
         for entry in files:
             if entry.get("yanked") or entry.get("packagetype") != "bdist_wheel":
+                continue
+            if not _python_ok(entry.get("requires_python")):
                 continue
             try:
                 name, wheel_version, _, tags = parse_wheel_filename(entry.get("filename", ""))
@@ -129,7 +179,28 @@ def select_release(data: dict) -> dict | None:
                 continue
             candidates.append({"version": str(wheel_version), "url": entry["url"], "sha256": digest.lower(),
                                "filename": entry["filename"]})
-    return max(candidates, key=lambda e: Version(e["version"])) if candidates else None
+            break
+    return sorted(candidates, key=lambda e: Version(e["version"]), reverse=True)
+
+
+def select_release(data: dict) -> dict | None:
+    candidates = select_releases(data)
+    return candidates[0] if candidates else None
+
+
+def release_json_url(version: str) -> str:
+    """PyPI's per-release JSON (its ``info`` has the release's requires_dist and requires_python)."""
+    base = PYPI_JSON_URL[:-len("/json")] if PYPI_JSON_URL.endswith("/json") else PYPI_JSON_URL.rstrip("/")
+    return f"{base}/{version}/json"
+
+
+def release_unmet(version: str) -> list[str]:
+    """What the bundled environment lacks for one release, from its PyPI metadata (before anything is offered or
+    downloaded). Raises when the metadata can't be read (the check then answers 'unavailable')."""
+    info = json.loads(_read_url(release_json_url(version), 8 << 20)).get("info") or {}
+    if str(info.get("version") or version) != version:
+        raise UpdateError(f"PyPI metadata for FiberHMM {version} names another version.")
+    return requirements_unmet(info.get("requires_dist") or [], info.get("requires_python"))
 
 
 def check(*, startup=False, force=False) -> dict:
@@ -146,13 +217,41 @@ def check(*, startup=False, force=False) -> dict:
         if not force and _last and now - _last_at < ttl:
             return {**_last, **base}
         try:
-            candidate = select_release(json.loads(_read_url(PYPI_JSON_URL, 8 << 20)))
             current = Version(base["current"] or "0")
-            available = candidate is not None and Version(candidate["version"]) > current
+            # An overlay installed and selected but not yet running (before the restart) is not offered again. Only
+            # a choice saved since this process started counts: an overlay this process was started with and could
+            # not load (damaged; the bundled FiberHMM runs instead) stays on offer, so installing it again repairs it.
+            stored = app_settings.load()["fiberhmm"]
+            restart_needed = bool((selection.get("app_choice") or {}).get("restart_needed"))
+            pending = stored.get("overlay_version") if stored.get("source") == "updated" and restart_needed else ""
+            if pending and supported(pending) and Version(pending) > current:
+                current = Version(pending)
+                base = {**base, "pending_restart": pending}
+            candidate, held_back = None, None
+            for entry in select_releases(json.loads(_read_url(PYPI_JSON_URL, 8 << 20))):
+                if Version(entry["version"]) <= current:
+                    break
+                # A packaged app installs FiberHMM alone over its bundled environment: offer only a release whose
+                # declared dependencies and Python that environment already meets (pip users' pip resolves them).
+                unmet = release_unmet(entry["version"]) if base["packaged"] else []
+                if unmet:
+                    held_back = held_back or {"version": entry["version"], "unmet": unmet}
+                    continue
+                candidate = entry
+                break
+            available = candidate is not None
             _offer = candidate if available else None
-            result = {**base, "status": "update_available" if available else "up_to_date"}
+            result = {**base, "status": "update_available" if available else "up_to_date",
+                      "tested_below": tested_below()}
             if available:
                 result["latest"] = candidate["version"]
+                choice = stored
+                # The person went back to the bundled FiberHMM from this very release: still offered in Settings and
+                # the update dialog, but not announced again at every start.
+                result["reverted"] = (choice.get("source") == "bundled" and
+                                      choice.get("previous_overlay_version") == candidate["version"])
+            if held_back:
+                result["needs_app_update"] = held_back
         except Exception as error:
             log.warning("FiberHMM update check failed: %s", error)
             result = {**base, "status": "unavailable"}
@@ -180,22 +279,29 @@ def bundled_versions() -> dict[str, str]:
     return installed
 
 
-def unmet_requirements(info) -> list[str]:
+def requirements_unmet(requires_dist, requires_python=None) -> list[str]:
+    """The Requires-Dist entries (base and the ``consensus`` extra) and Requires-Python the bundled environment
+    does not meet."""
     installed = bundled_versions()
     missing = []
-    for text in info.get_all("Requires-Dist", []):
-        req = Requirement(text)
+    for text in requires_dist or []:
+        try:
+            req = Requirement(str(text))
+        except Exception:
+            missing.append(str(text))
+            continue
         if req.marker and not any(req.marker.evaluate({"extra": extra}) for extra in ("", "consensus")):
             continue
         version = installed.get(canonicalize_name(req.name))
         if req.url or version is None or not req.specifier.contains(version, prereleases=True):
-            missing.append(text)
-    requires_python = info.get("Requires-Python")
-    if requires_python:
-        from packaging.specifiers import SpecifierSet
-        if not SpecifierSet(requires_python).contains(".".join(map(str, sys.version_info[:3]))):
-            missing.append("Python " + requires_python)
+            missing.append(str(text))
+    if requires_python and not _python_ok(requires_python):
+        missing.append("Python " + str(requires_python))
     return missing
+
+
+def unmet_requirements(info) -> list[str]:
+    return requirements_unmet(info.get_all("Requires-Dist", []), info.get("Requires-Python"))
 
 
 def _unpack(data: bytes, site: Path, version: str):
@@ -283,13 +389,17 @@ def _install(offer: dict) -> None:
             else:
                 os.replace(stage, target)
                 stage = None
-            previous = app_settings.load()["fiberhmm"].get("overlay_version", "")
+            stored = app_settings.load()["fiberhmm"]
+            previous = stored.get("overlay_version", "")
             running = runtime._APP_CHOICE
             if running and running[0] == "updated" and running[2] != version:
                 previous = running[2]
+            if previous == version:
+                previous = stored.get("previous_overlay_version", "")
+            # An overlay this app can't load (one an earlier app installed below today's minimum) is not one to go
+            # back to: no previous, and the next start prunes it.
             app_settings.update("fiberhmm", {"source": "updated", "overlay_version": version,
-                                             "previous_overlay_version": previous if previous != version else
-                                             app_settings.load()["fiberhmm"].get("previous_overlay_version", "")})
+                                             "previous_overlay_version": previous if supported(previous) else ""})
             prune()
             outcome = dict(state="ready", version=version, message="FiberHMM update saved. Restart FiberBrowser to use it.")
     except Exception as error:
@@ -315,7 +425,8 @@ def prune() -> None:
         log.warning("Could not list FiberHMM overlays: %s", error)
         return
     for folder in folders:
-        if folder.name not in keep and supported(folder.name) and folder.is_dir() and not folder.is_symlink():
+        # Any version folder: also overlays an earlier app installed that this one can no longer load.
+        if folder.name not in keep and overlay_name(folder.name) and folder.is_dir() and not folder.is_symlink():
             try:
                 shutil.rmtree(folder)
             except OSError as error:
@@ -328,9 +439,9 @@ def revert() -> dict:
         if _job["state"] == "installing":
             raise UpdateError("Wait for the FiberHMM installation to finish.")
         choice = app_settings.load()["fiberhmm"]
+        previous = choice.get("overlay_version") or choice.get("previous_overlay_version", "")
         app_settings.update("fiberhmm", {"source": "bundled", "overlay_version": "",
-                                         "previous_overlay_version": choice.get("overlay_version") or
-                                         choice.get("previous_overlay_version", "")})
+                                         "previous_overlay_version": previous if supported(previous) else ""})
         prune()
         _job.clear()
         _job.update(state="ready", message="Bundled FiberHMM selected. Restart FiberBrowser to use it.")

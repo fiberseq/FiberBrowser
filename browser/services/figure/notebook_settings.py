@@ -79,7 +79,8 @@ NOT_FIGURE_FIELDS: dict[str, str] = {
     "close_panel": "analysis panels",
     "hidden_strip_panels": "the analysis strip",
     "user_layer_colors": "saved to the preferences file, which figures read directly (layer_colours.saved_defaults)",
-    "window_quant": "the Quantify card and its window band, left out of figure exports in the browser too",
+    "window_quant": "the Quantify card and its window band, left out of figure exports in the browser too (its axis, "
+                    "the metaprofiles' relative axis band, is drawn: apply() maps it)",
     "plot": "Plots (figures do not draw the Plots workspace)",
     "plots_region_sets": "Plots' BED region sets",
     "metaprofile_follow_first": "ordering hint in the tab's merged summary (figures replay the calls in order)",
@@ -114,6 +115,13 @@ def record(store: dict, updates: dict) -> dict:
             out[key] = {**(out.get(key) or {}), **value}
         elif key == "layer_color_overrides":
             out[key] = _merge_colors(out.get(key), value, replace=bool(updates.get("replace_layer_color_overrides")))
+        elif key == "window_quant" and isinstance(value, dict):
+            # As the tab merges set_window_quant calls: the window, spec and place replace; the axis merges key by key.
+            prev = out.get(key) if isinstance(out.get(key), dict) else {}
+            merged = {**prev, **copy.deepcopy(value)}
+            if isinstance(value.get("axis"), dict) and isinstance(prev.get("axis"), dict):
+                merged["axis"] = {**prev["axis"], **value["axis"]}
+            out[key] = merged
         elif key == "replace_layer_color_overrides":
             if value and "layer_color_overrides" not in updates:
                 out["layer_color_overrides"] = {}
@@ -231,6 +239,11 @@ def apply(fe: dict, state, jupyter_state=None) -> dict:
             fe["selectedPeaks"] = list(value)
         else:
             fe[field] = copy.deepcopy(value)
+    # The metaprofiles' x-axis (set_metaprofile_axis): a relative axis band under each metaprofile.
+    wq = settings.get("window_quant")
+    if isinstance(wq, dict) and isinstance(wq.get("axis"), dict):
+        from services.figure.tracks.relative_axis import apply_option
+        apply_option(fe, wq["axis"])
     # Read filter and read order set from the notebook (set_read_filter / set_read_order), per dataset.
     read_filter = getattr(js, "read_filter", None) or {}
     if read_filter:

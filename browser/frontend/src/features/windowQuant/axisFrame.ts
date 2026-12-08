@@ -23,6 +23,11 @@ export interface AxisFrame {
   gene: string | null;
   /** position: the anchor position (genomic bp). */
   position: number | null;
+  /** Relative mode: draw the relative axis band under each metaprofile in the main view (default on; off keeps the
+   *  relative numbers in the Quantify panel and Plots without the row). */
+  ruler?: boolean;   // absent: on
+  /** The relative axis band's height under a metaprofile, px (the metaprofile's slot grows by it). */
+  rulerHeight?: number;   // absent: 20 px (14–48)
 }
 
 export const DEFAULT_AXIS_FRAME: AxisFrame = Object.freeze({ mode: 'genome', anchor: 'tss', gene: null, position: null }) as AxisFrame;
@@ -35,6 +40,10 @@ export function normalizeAxisFrame(raw: unknown): AxisFrame {
     anchor: anchors.includes(r.anchor as AnchorKind) ? r.anchor as AnchorKind : 'tss',
     gene: typeof r.gene === 'string' && r.gene ? r.gene : null,
     position: typeof r.position === 'number' && Number.isFinite(r.position) ? Math.round(r.position) : null,
+    // Kept only when not the default (on, 20 px), so frames saved before 3.1.2 and PlotSpecs keep their shape.
+    ...(r.ruler === false ? { ruler: false } : {}),
+    ...(typeof r.rulerHeight === 'number' && Number.isFinite(r.rulerHeight) && Math.round(Math.max(14, Math.min(48, r.rulerHeight))) !== 20
+      ? { rulerHeight: Math.round(Math.max(14, Math.min(48, r.rulerHeight))) } : {}),
   };
 }
 

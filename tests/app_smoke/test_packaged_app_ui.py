@@ -258,9 +258,9 @@ def _wheel(version: str, digest: str, yanked: bool = False) -> dict:
             "url": f"https://files.pythonhosted.org/packages/smoke/{name}"}
 
 
-def _expected_offer(index: dict, minimum: str, current: str) -> str | None:
+def _expected_offer(index: dict, minimum: str, current: str, tested_below: str = "4") -> str | None:
     """What services/fiberhmm_update.select_release should offer from ``index``: the highest non-yanked
-    py3-none-any wheel with a sha256 in [minimum, 4), if it is newer than ``current``."""
+    py3-none-any wheel with a sha256 in [minimum, tested_below), if it is newer than ``current``."""
     from packaging.version import InvalidVersion, Version
     best = None
     for version, files in index.get("releases", {}).items():
@@ -268,7 +268,7 @@ def _expected_offer(index: dict, minimum: str, current: str) -> str | None:
             v = Version(version)
         except InvalidVersion:
             continue
-        if v.is_prerelease or v.is_devrelease or not (Version(minimum) <= v < Version("4")):
+        if v.is_prerelease or v.is_devrelease or not (Version(minimum) <= v < Version(tested_below)):
             continue
         if any(not f.get("yanked") and f.get("packagetype") == "bdist_wheel" and f.get("filename", "").endswith("-py3-none-any.whl")
                and re.fullmatch(r"[0-9a-fA-F]{64}", f.get("digests", {}).get("sha256", "")) and f.get("url", "").startswith("https://")
@@ -282,6 +282,7 @@ def test_fiberhmm_update_offer_from_pypi_installs_nothing(packaged_app, ui_drive
     from app_smoke.pypi_mock import PypiMockProxy
     build = json.loads((Path(APP) / "Contents" / "Resources" / "fiberbrowser-build.json").read_text())
     minimum, bundled = build.get("fiberhmm_min_version") or "3.2.2", build.get("fiberhmm_version")
+    tested_below = build.get("fiberhmm_tested_below") or "4"   # builds before 3.1.2 record none (they offered <4)
     assert bundled, build
     if os.environ.get("FIBERBROWSER_APP_SMOKE_NETWORK") == "1":
         try:
@@ -303,7 +304,7 @@ def test_fiberhmm_update_offer_from_pypi_installs_nothing(packaged_app, ui_drive
             "4.0.0": [_wheel("4.0.0", "f" * 64)],                  # next major: never offered
         }}
         source = "synthetic index"
-    want = _expected_offer(index, minimum, bundled)
+    want = _expected_offer(index, minimum, bundled, tested_below)
     port = int(os.environ.get("FIBERBROWSER_APP_SMOKE_PROXY_PORT", "0"))
     with PypiMockProxy(index, smoke_root / "pypi_proxy", port) as proxy:
         app = packaged_app("fiberhmm_update", env={"HTTPS_PROXY": proxy.url, "HTTP_PROXY": proxy.url,
@@ -327,7 +328,8 @@ def test_fiberhmm_update_offer_from_pypi_installs_nothing(packaged_app, ui_drive
         assert (job.get("job") or job).get("state") == "idle", job
         requests = list(proxy.requests)
     # Nothing was downloaded or installed: only the index was answered, no overlay was written.
-    assert all(r["target"] == "https://pypi.org/pypi/fiberhmm/json" for r in requests if r.get("answered")), requests
+    assert all(re.fullmatch(r"https://pypi\.org/pypi/fiberhmm(/[^/]+)?/json", r["target"])
+               for r in requests if r.get("answered")), requests
     assert not any("files.pythonhosted.org" in r["target"] for r in requests), requests
     overlays = app.home / ".fiberhmm" / "fiberhmm"
     assert not overlays.exists() or not any(overlays.iterdir()), sorted(p.name for p in overlays.iterdir())

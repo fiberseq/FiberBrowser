@@ -7,7 +7,7 @@
  *
  * The gene is added to the loaded annotation through the store (neutral name), so the spec needs no GTF.
  */
-import { test, expect } from './fixtures/server';
+import { test, expect, panelButton } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
 
@@ -53,7 +53,7 @@ test('relative axis to a minus-strand gene: Flip to gene direction turns Reverse
   }, { chrom: view.chrom, centre });
   expect(await getState(page, s => s.isReversed)).toBe(false);
 
-  await page.getByTestId('quant-track-open').first().click();
+  await panelButton(page, 'quantify-window').first().click();
   const host = page.getByTestId('quant-host-card');
   await expect(host).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('quant-host-axis-frame-relative').click();

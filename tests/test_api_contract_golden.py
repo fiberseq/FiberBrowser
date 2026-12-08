@@ -10,6 +10,9 @@ Stale golden files fail here. To regenerate after an intended change:
 
     FIBERBROWSER_UPDATE_API_CONTRACT=1 pytest tests/test_api_contract_golden.py
 
+Golden files of routes that serve FiberHMM's own schema are kept per FiberHMM line (``consensus_schema_golden``):
+regenerate those once under each supported FiberHMM.
+
 Values are scrubbed before writing (read names, local paths, timings, ids), and lists are cut to a few items: the
 files are public test data. Only the shape is compared, so run-to-run variation in values never fails the check.
 """
@@ -221,9 +224,23 @@ def test_scan_peaks_and_cluster(demo):
     _check('cluster_all', clusters, scrub)
 
 
+def _fiberhmm_line():
+    import fiberhmm
+    return tuple(int(part) for part in re.findall(r'\d+', fiberhmm.__version__)[:2])
+
+
+def consensus_schema_golden():
+    """The consensus parameter schema is FiberHMM's (``fiberhmm.inference.consensus.parameters``), so its golden file
+    follows the installed FiberHMM line: ``consensus_schema.json`` for FiberHMM >= 3.3 (the one the frontend contract
+    test loads), ``consensus_schema_fh32.json`` for FiberHMM 3.2, whose input group has none of 3.3's new options
+    (``daf_snp_mask``, ``ddda_cpg_mask_policy``, ``molecule_max_end_diff_bp``) and so a different first few options.
+    Regenerate each under its own FiberHMM."""
+    return 'consensus_schema' if _fiberhmm_line() >= (3, 3) else 'consensus_schema_fh32'
+
+
 def test_consensus_schema_and_nuc_metrics(demo):
     c, scrub = demo
-    _check('consensus_schema', _ok(c.get('/api/footprint/consensus/schema')), scrub)
+    _check(consensus_schema_golden(), _ok(c.get('/api/footprint/consensus/schema')), scrub)
     _check('nuc_metrics', _ok(c.get('/api/nuc/metrics')), scrub)
 
 

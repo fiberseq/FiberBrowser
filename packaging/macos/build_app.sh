@@ -30,7 +30,8 @@
 #                       checksum-checked)
 #   FB_FIBERBROWSER     what to install as FiberBrowser (default: this checkout)
 #   FB_FIBERHMM         FiberHMM to bundle: a pip requirement or a source folder
-#                       (default: fiberhmm[consensus]>=3.2.2,<4 from PyPI)
+#                       (default: fiberhmm[consensus]==3.2.2 from PyPI). A FiberHMM at or above the
+#                       tested bound (FIBERHMM_TESTED_BELOW) stops the build.
 #   FB_MINIMAP2         an existing arm64 minimap2 to bundle (default: build v$MINIMAP2_VERSION
 #                       from source; MIT licence, copied into the app)
 #   FB_BLAST_TARBALL    a local copy of NCBI's ncbi-blast-<version>+-aarch64-macosx.tar.gz (offline
@@ -180,13 +181,17 @@ python_ok "$VENV/bin/python" || die "the build venv $VENV was made with a Python
 pip_install() { env PATH="$VENV/bin:$CLEAN_PATH" "$VENV/bin/python" -m pip install --disable-pip-version-check "$@"; }
 say "Installing FiberBrowser, FiberHMM, pywebview and PyInstaller into $VENV"
 pip_install -q --upgrade pip
-FIBERHMM_SPEC="${FB_FIBERHMM:-fiberhmm[consensus]>=3.2.2,<4}"
+FIBERHMM_SPEC="${FB_FIBERHMM:-fiberhmm[consensus]==3.2.2}"
 if [ -d "$FIBERHMM_SPEC" ]; then
   # A source folder: always reinstall it (its version may not have changed).
   pip_install -q --force-reinstall --no-deps "$FIBERHMM_SPEC"
   FIBERHMM_SPEC="$FIBERHMM_SPEC[consensus]"
 fi
 pip_install -q "$FIBERHMM_SPEC"
+# Never bundle a FiberHMM this source was not tested with (packaging/write_build_info.py --check-fiberhmm).
+"$VENV/bin/python" "$ROOT/packaging/write_build_info.py" --source-root "$ROOT" \
+  --check-fiberhmm "$("$VENV/bin/python" -c 'from importlib.metadata import version; print(version("fiberhmm"))')" \
+  || die "FB_FIBERHMM=$FIBERHMM_SPEC installed a FiberHMM at or above the tested bound"
 # The app ships the committed frontend build: it must be current (a release never ships an old UI).
 if [ -z "${FB_FIBERBROWSER:-}" ] && [ "${FB_ALLOW_STALE_DIST:-0}" != 1 ]; then
   "$VENV/bin/python" "$ROOT/packaging/check_frontend_dist.py" --repo "$ROOT" \

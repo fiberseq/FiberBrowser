@@ -7,7 +7,8 @@ session without the block renders exactly as before. A request's own value wins 
         "spanning_only": true, "sample_seed": "fig-2", "max_reads": 200,     # or {"<dataset id>": 200, ...}
         "hide_tracks": ["sv"], "page_size": "180x120mm", "page_fit": "contain",
         "min_font_pt": 6, "raster_dpi": 600, "pdf_fonts": "truetype",
-        "annotations": {...}                                                  # services/figure/annotations.py
+        "annotations": {...},                                                 # services/figure/annotations.py
+        "metaprofile_axis": {"mode": "relative", "anchor": "centre"}          # services/figure/tracks/relative_axis.py
     }
 
 The browser keeps this block in the session file it was loaded from but does not read it; saving the
@@ -22,7 +23,7 @@ SESSION_KEY = "headless_figure"
 
 # Request fields (models/requests.py RenderRequest) that the session block may also set.
 OPTION_FIELDS = ("spanning_only", "sample_seed", "max_reads", "max_reads_by_dataset", "hide_tracks",
-                 "annotations", "page_size", "page_fit", "min_font_pt", "raster_dpi", "pdf_fonts")
+                 "annotations", "page_size", "page_fit", "min_font_pt", "raster_dpi", "pdf_fonts", "metaprofile_axis")
 
 # Rows a figure can leave out (hide_tracks). Browser sub-track names, plus the older /api/render names.
 TRACK_ALIASES = {"peaks": "fire", "genes": "gene", "meta": "composite", "metaprofile": "composite",
@@ -136,6 +137,9 @@ def resolve(request, session: Optional[dict]) -> dict:
         opts["raster_dpi"] = float(opts["raster_dpi"])
         if not 36 <= opts["raster_dpi"] <= 2400:
             raise ValueError("raster_dpi must be between 36 and 2400")
+    if "metaprofile_axis" in opts:
+        from services.figure.tracks.relative_axis import validate_option
+        opts["metaprofile_axis"] = validate_option(opts["metaprofile_axis"])
     if "sample_seed" in opts:
         opts["sample_seed"] = str(opts["sample_seed"])
     return opts

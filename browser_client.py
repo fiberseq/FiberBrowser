@@ -200,9 +200,13 @@ ANALYSIS_PANEL_TYPES: Tuple[str, ...] = (
     "insertion-lens",
     "graph-view",
     "feature-hub",
+    "quantify-window",
 )
 
 ANALYSIS_PANEL_ALIASES = {
+    "quantify": "quantify-window",
+    "quantify-window": "quantify-window",
+    "window-quant": "quantify-window",
     "cluster": "cluster-detail",
     "clusters": "cluster-detail",
     "cluster-detail": "cluster-detail",
@@ -9185,7 +9189,8 @@ class BrowserClient:
                min_font_pt: Optional[float] = None, raster_dpi: Optional[float] = None,
                pdf_fonts: Optional[str] = None,
                return_manifest: bool = False, manifest_read_ids: bool = False,
-               meta_locus: Optional[Union[dict, str]] = None) -> bytes:
+               meta_locus: Optional[Union[dict, str]] = None,
+               metaprofile_axis: Optional[dict] = None) -> bytes:
         """Render a figure of the browser's view (Export button equivalent).
 
         By default this is the open browser's current view: same panels,
@@ -9251,6 +9256,12 @@ class BrowserClient:
                 manifest's ``meta_locus`` block records the BED sha256, anchor, flank,
                 datasets, pool size, seed, count and spec hash. See docs/jupyter-api.md,
                 "Pooled loci (meta-locus) from Python and the command line".
+            metaprofile_axis: The metaprofiles' x-axis for this figure, over the view's own
+                (:meth:`set_metaprofile_axis`): ``{"mode": "relative", "anchor": "tss" | "gene-end" |
+                "centre" | "position", "gene": id, "position": bp, "ruler": True, "ruler_height": 20}``.
+                A relative axis draws a normal x-axis under each metaprofile in its own band
+                (``ruler_height`` px, 14-48): the row grows by the band and the plot keeps its height,
+                as in the browser. ``"ruler": False`` leaves the band out.
 
         Returns:
             The file bytes (``(bytes, manifest)`` with ``return_manifest``).
@@ -9280,7 +9291,8 @@ class BrowserClient:
                         'min_font_pt': min_font_pt, 'raster_dpi': raster_dpi, 'pdf_fonts': pdf_fonts,
                         'manifest': True if return_manifest else None,
                         'manifest_read_ids': True if (return_manifest and manifest_read_ids) else None,
-                        'meta_locus': self._meta_locus_param(meta_locus)}
+                        'meta_locus': self._meta_locus_param(meta_locus),
+                        'metaprofile_axis': dict(metaprofile_axis) if metaprofile_axis is not None else None}
             body.update({k: v for k, v in optional.items() if v is not None})
             if session is not None:
                 body['source'] = 'session'
@@ -9308,7 +9320,7 @@ class BrowserClient:
         headless_only = {'meta_locus': meta_locus, 'spanning_only': spanning_only, 'sample_seed': sample_seed, 'hide_tracks': hide_tracks,
                          'annotations': annotations, 'page_size': page_size, 'page_fit': page_fit,
                          'min_font_pt': min_font_pt, 'raster_dpi': raster_dpi, 'pdf_fonts': pdf_fonts,
-                         'return_manifest': return_manifest or None}
+                         'return_manifest': return_manifest or None, 'metaprofile_axis': metaprofile_axis}
         named = sorted(k for k, v in headless_only.items() if v is not None)
         if named:
             raise ValueError(f"{', '.join(named)}: headless-engine options; use engine='headless'")
@@ -9738,8 +9750,8 @@ class BrowserClient:
                 snake_case or the browser's camelCase.
             axis: ``mode`` (genome | relative), ``anchor`` (tss | gene-end | centre | position | site), ``gene``
                 (an id; None: the gene nearest the view centre), ``position`` (bp).
-            open_in: Show the results card on the metaprofile ``"track"`` or in the cluster profiles
-                ``"cluster"``; None closes it. Left out: unchanged.
+            open_in: Open the Quantify window panel (``"track"``) or show the card in the cluster profiles
+                (``"cluster"``); None closes it. Left out: unchanged.
 
         Quantify charts are drawn in the browser; figures leave the window band out, as browser exports do.
         """
@@ -9778,17 +9790,29 @@ class BrowserClient:
         return self.set_window_quant(spec=spec)
 
     def set_metaprofile_axis(self, mode: str = "relative", anchor: str = "tss", gene: str = None,
-                             position: int = None) -> dict:
+                             position: int = None, ruler: Optional[bool] = None,
+                             ruler_height: Optional[int] = None) -> dict:
         """The metaprofiles' x-axis: genome coordinates (``mode="genome"``) or relative to an anchor (a gene's
         TSS or end, the view centre, a position, or the meta-locus site). Relative numbers are signed by the
-        anchor's direction; :meth:`set_reverse_view` flips reads and plots together."""
+        anchor's direction; :meth:`set_reverse_view` flips reads and plots together.
+
+        ``ruler``: on a relative axis, draw the relative x-axis under each metaprofile in the main view (and in
+        figures) in its own band of ``ruler_height`` px (14-48, default 20); the row grows by the band.
+        Left out: unchanged (on by default). The Quantify window panel has the same switches."""
         if mode not in ("genome", "relative"):
             raise ValueError("mode must be 'genome' or 'relative'")
         axis = {"mode": mode, "anchor": anchor, "gene": gene, "position": int(position) if position is not None else None}
+        if ruler is not None:
+            axis["ruler"] = bool(ruler)
+        if ruler_height is not None:
+            h = int(ruler_height)
+            if not 14 <= h <= 48:
+                raise ValueError("ruler_height must be between 14 and 48 px")
+            axis["rulerHeight"] = h
         return self.set_window_quant(axis=axis)
 
     def open_quantify(self, where: Optional[str] = "track") -> dict:
-        """Show the Quantify card on the metaprofile track (``"track"``) or in the cluster profiles
+        """Open the Quantify window panel (``"track"``) or show the Quantify card in the cluster profiles
         (``"cluster"``); None closes it."""
         return self.set_window_quant(open_in=where)
 

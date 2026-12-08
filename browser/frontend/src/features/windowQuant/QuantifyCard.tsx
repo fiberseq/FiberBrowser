@@ -24,7 +24,7 @@ const btn = 'rounded border border-gray-200 px-1.5 py-0.5 text-[11px] hover:bg-g
 
 /** The window's start and end, typed in the axis's frame (bp from the anchor on a relative axis, genome bp
  *  otherwise), its length and Clear: the cluster profiles' window bar and the metaprofile row's own small bar. */
-export function WindowFields({ view, compact = false, testId = 'quant-window-fields' }: { view: { chrom: string; start: number; end: number }; compact?: boolean; testId?: string }) {
+export function WindowFields({ view, compact = false, testId = 'quant-window-fields' }: { view: { chrom: string; start: number; end: number; genome?: string | null }; compact?: boolean; testId?: string }) {
   const win = useBrowserStore(s => s.windowQuant?.window ?? null);
   const setWindow = useBrowserStore(s => s.setQuantWindow);
   const { frame, anchor, reason } = useAxisAnchor(view);
@@ -70,7 +70,7 @@ export function WindowFields({ view, compact = false, testId = 'quant-window-fie
 }
 
 /** The window bar: the x-axis frame, Select window, the window's coordinates (typed or dragged) and Quantify. */
-export function QuantWindowBar({ view, origin, testId = 'quant-window-bar' }: { view: { chrom: string; start: number; end: number }; origin: 'cluster' | 'track'; testId?: string }) {
+export function QuantWindowBar({ view, origin, testId = 'quant-window-bar' }: { view: { chrom: string; start: number; end: number; genome?: string | null }; origin: 'cluster' | 'track'; testId?: string }) {
   const win = useBrowserStore(s => s.windowQuant?.window ?? null);
   const openIn = useBrowserStore(s => s.windowQuant?.openIn ?? null);
   const setOpen = useBrowserStore(s => s.setQuantOpen);
@@ -144,8 +144,10 @@ function MeasurePicker({ catalog, picked, onChange }: { catalog: Array<{ source:
   );
 }
 
-export function QuantifyCard({ origin, width, extras, activeLayers, testId = 'quant-card' }: {
+export function QuantifyCard({ origin, width, extras, activeLayers, testId = 'quant-card', closable = true }: {
   origin: 'cluster' | 'track'; width: number; extras?: Record<string, unknown>; testId?: string;
+  /** Its own Close (false in the Quantify window panel, whose header closes it). */
+  closable?: boolean;
   /** The layers the plots above show ("Active layers" then means these). */
   activeLayers?: string[];
 }) {
@@ -240,7 +242,7 @@ export function QuantifyCard({ origin, width, extras, activeLayers, testId = 'qu
             {groupsForRef.map(g => <option key={g.id} value={g.id}>{g.title}</option>)}
           </select>
         </label>
-        <button type="button" className="ml-auto text-[11px] text-ink-muted hover:underline" data-testid="quant-close" onClick={() => setOpen(null)}>Close</button>
+        {closable && <button type="button" className="ml-auto text-[11px] text-ink-muted hover:underline" data-testid="quant-close" onClick={() => setOpen(null)}>Close</button>}
       </div>
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="quant-scale">
         <select className={sel} value={spec.value} aria-label="Value" data-testid="quant-value" disabled={!enrichable} title={enrichable ? undefined : 'No measure here has a meaningful ratio to a baseline'}

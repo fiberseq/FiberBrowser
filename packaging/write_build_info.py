@@ -69,6 +69,43 @@ def fiberhmm_minimum(root: Path) -> str:
     return ""  # unknown: the app then uses services/fiberhmm_runtime.FIBERHMM_REQUIREMENT's floor
 
 
+def fiberhmm_tested_below(root: Path) -> str:
+    """Freeze the first FiberHMM version this source was not tested with (fiberhmm_runtime.FIBERHMM_TESTED_BELOW):
+    the app's FiberHMM updater offers and loads only releases below it."""
+    try:
+        text = (root / "browser" / "services" / "fiberhmm_runtime.py").read_text()
+        match = re.search(r'^FIBERHMM_TESTED_BELOW\s*=\s*["\']([0-9][0-9.]*)["\']', text, re.M)
+        if match:
+            return match.group(1)
+    except OSError:
+        pass
+    return ""  # unknown: the app then uses services/fiberhmm_runtime.FIBERHMM_TESTED_BELOW
+
+
+def _release(version: str) -> tuple[int, ...] | None:
+    """A version's release numbers (3.2.2 -> (3, 2, 2); a pre-release counts as its release); None if unreadable."""
+    match = re.match(r"\s*v?(\d+(?:\.\d+)*)", version or "")
+    return tuple(int(x) for x in match.group(1).split(".")) if match else None
+
+
+def _at_least(a: tuple[int, ...], b: tuple[int, ...]) -> bool:
+    width = max(len(a), len(b))
+    return a + (0,) * (width - len(a)) >= b + (0,) * (width - len(b))
+
+
+def fiberhmm_range_problem(version: str, root: Path) -> str:
+    """Why a build must not bundle this FiberHMM ('' when it may): a release at or above this source's
+    FIBERHMM_TESTED_BELOW was never tested with it, whatever the build's pip requirement resolves to."""
+    got = _release(version)
+    if got is None:
+        return f"cannot read the bundled FiberHMM version {version!r}"
+    below = fiberhmm_tested_below(root)
+    if below and _at_least(got, _release(below) or ()):
+        return (f"the bundled FiberHMM {version} is at or above the tested bound {below} "
+                f"(FIBERHMM_TESTED_BELOW): bundle a tested release (FB_FIBERHMM)")
+    return ""
+
+
 def build_info(flavor: str, version: str, platform: str, fiberhmm_version: str = "", commit: str = "",
                environ=None, source: dict | None = None, source_root: Path | None = None) -> dict:
     """`source_root`: the tree being packaged (default: the one holding this script); its packaging/source.json and
@@ -93,6 +130,7 @@ def build_info(flavor: str, version: str, platform: str, fiberhmm_version: str =
         "platform": platform,
         "fiberhmm_version": fiberhmm_version or None,
         "fiberhmm_min_version": fiberhmm_minimum(root) or None,
+        "fiberhmm_tested_below": fiberhmm_tested_below(root) or None,
         "update_manifest_url": (env.get("FB_UPDATE_URL") or "").strip(),
         "update_repo": (env.get("FB_UPDATE_REPO") or "").strip(),
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -101,14 +139,30 @@ def build_info(flavor: str, version: str, platform: str, fiberhmm_version: str =
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--flavor", required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--platform", required=True, help="macos-arm64, windows-x64, ...")
+    parser.add_argument("--out")
+    parser.add_argument("--flavor")
+    parser.add_argument("--version")
+    parser.add_argument("--platform", help="macos-arm64, windows-x64, ...")
     parser.add_argument("--fiberhmm-version", default="")
     parser.add_argument("--commit", default="")
     parser.add_argument("--source-root", default="", help="the FiberBrowser tree being packaged (default: this one)")
+    parser.add_argument("--check-fiberhmm", metavar="VERSION", default=None,
+                        help="only check that a FiberHMM version is below the tested bound (exit 1 if not)")
     args = parser.parse_args(argv)
+    root = Path(args.source_root) if args.source_root else HERE.parent
+    if args.check_fiberhmm is not None:
+        problem = fiberhmm_range_problem(args.check_fiberhmm, root)
+        print(f"  error: {problem}" if problem else
+              f"  FiberHMM {args.check_fiberhmm}: below the tested bound {fiberhmm_tested_below(root) or '?'}")
+        return 1 if problem else 0
+    missing = [f"--{n}" for n in ("out", "flavor", "version", "platform") if not getattr(args, n)]
+    if missing:
+        parser.error(f"the following arguments are required: {', '.join(missing)}")
+    if args.fiberhmm_version:
+        problem = fiberhmm_range_problem(args.fiberhmm_version, root)
+        if problem:
+            print(f"  error: {problem}")
+            return 1
     info = build_info(args.flavor, args.version, args.platform, args.fiberhmm_version, args.commit,
                       source_root=Path(args.source_root) if args.source_root else None)
     out = Path(args.out)

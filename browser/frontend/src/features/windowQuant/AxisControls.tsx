@@ -6,28 +6,40 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useMetaLocusStore } from '../metaLocus/metaLocusStore';
+import { useAnchorGenes } from './anchorGenes';
 import { anchorWord, isMetaChrom } from '../metaLocus/metaChrom';
+import type { Gene } from '../../types';
 import { axisTicks, DEFAULT_AXIS_FRAME, geneAnchorPos, genesInView, isResolved, resolveAnchor, type AxisFrame, type ResolvedAnchor } from './axisFrame';
 
-export function useAxisAnchor(view: { chrom: string; start: number; end: number } | null): { frame: AxisFrame; anchor: ResolvedAnchor | null; reason: string | null } {
+/**
+ * The anchor of the metaprofiles' axis frame in a view. A view other than the main one (another locus, or `genome`: a
+ * panel's own assembly) resolves gene anchors from its own genes, as the relative axis band does (anchorGenes.ts), so
+ * the band, the window boxes and fields and the quantified bounds agree.
+ */
+export function useAxisAnchor(view: { chrom: string; start: number; end: number; genome?: string | null } | null): { frame: AxisFrame; anchor: ResolvedAnchor | null; reason: string | null } {
   const frame = useBrowserStore(s => s.windowQuant?.axis ?? DEFAULT_AXIS_FRAME);
-  const genes = useBrowserStore(s => s.genes);
+  const wanted = frame.mode === 'relative' && (frame.anchor === 'tss' || frame.anchor === 'gene-end');
+  const genes = useAnchorGenes(view, wanted);
   const status = useMetaLocusStore(s => s.status);
   return useMemo(() => {
     if (!view) return { frame, anchor: null, reason: 'No view.' };
+    if (!genes) return { frame, anchor: null, reason: 'Loading the genes of this view…' };
     const flank = Number(status?.flank_bp ?? status?.spec?.flank_bp ?? 0);
     const meta = isMetaChrom(view.chrom) && flank > 0 ? { site: flank, word: anchorWord(status?.spec?.anchor) } : null;
     const r = resolveAnchor(frame, { chrom: view.chrom, start: view.start, end: view.end, genes, meta });
     return isResolved(r) ? { frame, anchor: r, reason: null } : { frame, anchor: null, reason: r.reason };
-  }, [frame, genes, status, view?.chrom, view?.start, view?.end]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [frame, genes, status, view?.chrom, view?.start, view?.end, view?.genome]);   // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 const sel = 'input-tool min-h-0 py-0.5 text-[11px]';
+const NO_GENES: readonly Gene[] = [];
 
-export function AxisFrameControl({ view, testId = 'quant-axis-frame' }: { view: { chrom: string; start: number; end: number }; testId?: string }) {
+export function AxisFrameControl({ view, testId = 'quant-axis-frame' }: { view: { chrom: string; start: number; end: number; genome?: string | null }; testId?: string }) {
   const { frame, anchor, reason } = useAxisAnchor(view);
   const setAxis = useBrowserStore(s => s.setQuantAxis);
-  const genes = useBrowserStore(s => s.genes);
+  // The gene picker lists the genes of this view, from the same source as the anchor (a panel at its own locus or on
+  // its own assembly: its own genes; none yet while they load).
+  const genes = useAnchorGenes(view, frame.mode === 'relative' && (frame.anchor === 'tss' || frame.anchor === 'gene-end')) ?? NO_GENES;
   const isReversed = useBrowserStore(s => s.isReversed);
   const toggleReversed = useBrowserStore(s => s.toggleReversed);
   const inView = useMemo(() => genesInView({ ...view, genes }), [view, genes]);

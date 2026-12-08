@@ -69,7 +69,12 @@ def test_find_classes_then_nfrs_join_by_molecule_with_consistent_denominators(st
         assert ajob["class_job_id"] == cjob["job_id"] and ajob["payload_source"].startswith("reused from Find classes run")
         join = ajob["result"]["class_join"]
         assert join["classes"] == len(families)
-        assert join["molecules"] == join["class_molecules"] == join["joined_molecules"] == units
+        # The NFR run's molecules are the class run's units; every molecule a class labels joins by unit_id. How many
+        # a class labels is the engine's (FiberHMM 3.3's production CpG mask finds fewer classes on this BAM, so
+        # fewer molecules are labelled); the rest count as open but not labelled (below).
+        assert join["molecules"] == units
+        assert 0 < join["class_molecules"] <= join["molecules"]
+        assert join["joined_molecules"] == join["class_molecules"]
 
         full = nfr_session(state)[0][ajob["job_id"]]["result"]
         molecules = full["molecules"]

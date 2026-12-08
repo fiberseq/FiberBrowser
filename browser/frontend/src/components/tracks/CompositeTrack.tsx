@@ -23,6 +23,8 @@ interface Props {
   ownView?: boolean;        // the panel shows its own region (a copy at another locus)
   /** A panel with its own view (a copy at another locus): draw and zoom it, not the main view. */
   viewport?: { chrom: string; start: number; end: number };
+  /** The panel's own assembly (panel.genome; none: the main one): the window band's gene anchors use its genes. */
+  genome?: string | null;
   onViewportChange?: (start: number, end: number) => void;
   sidebarWidth?: number;    // align with reads track sidebar
 }
@@ -60,7 +62,7 @@ interface ResolvedSource {
 
 function CompositeTrackInner({
   composite, resolvedSources, width, height,
-  sidebarWidth = 0, viewport, onViewportChange,
+  sidebarWidth = 0, viewport, onViewportChange, genome,
 }: {
   composite: CompositeTrackT;
   resolvedSources: ResolvedSource[];
@@ -362,7 +364,7 @@ function CompositeTrackInner({
       <HoverLabel>{composite.label}</HoverLabel>
       {emptyHint && <HoverHint>{emptyHint}</HoverHint>}
       {composite.sources.some(src => src.ref.kind === 'metaprofile') && (
-        <TrackWindowOverlay width={width} height={height} sidebarWidth={sidebarWidth} view={{ chrom, start, end }} reversed={isReversed} />
+        <TrackWindowOverlay width={width} height={height} sidebarWidth={sidebarWidth} view={{ chrom, start, end, genome }} reversed={isReversed} />
       )}
     </div>
   );

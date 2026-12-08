@@ -42,6 +42,19 @@ class PanelSpec:
     # Rows the panel has but does not show (minimized or removed): the SV and coverage rows,
     # drawn inside the reads here, stay out (fb-n11-tracks). A row it lacks shows (older saves).
     rows_off: set = field(default_factory=set)
+    # The panel's own orientation (hooks/usePanelDisplayStore.tsx panelReversed): a live-lift source panel flips the
+    # main view's on a '-' correspondence; with "Each panel navigates" a panel keeps its own. None: the view's.
+    reversed: Optional[bool] = None
+
+
+def panel_reversed(fe: dict, p: dict) -> Optional[bool]:
+    """panelReversed for a saved panel: its orientation when it has its own, else None (the view's isReversed)."""
+    lift = p.get("liftLink")
+    if isinstance(lift, dict):
+        return bool(fe.get("isReversed")) != bool(lift.get("flip"))
+    if fe.get("navigationMode") == "perPanel" and isinstance(p.get("reversed"), bool):
+        return p["reversed"]
+    return None
 
 
 @dataclass
@@ -208,6 +221,7 @@ def build_panels(state, fe: dict, dataset_ids: Optional[list[str]] = None,
             strand=p.get("strand") if p.get("strand") in ("CT", "GA") else None,
             region=_panel_region(p.get("viewportOverride")),
             rows_off=rows_off,
+            reversed=panel_reversed(fe, p),
         ))
     return panels
 
@@ -260,6 +274,9 @@ def resolve_spec(state, *, chrom: Optional[str] = None, start: Optional[int] = N
     from services.figure.layer_colours import apply as apply_layer_colours
     apply_layer_colours(fe)
     options = dict(options or {})
+    if options.get("metaprofile_axis"):
+        from services.figure.tracks.relative_axis import apply_option
+        apply_option(fe, options["metaprofile_axis"])
     if "sv_marks" in (options.get("hide_tracks") or ()):
         fe["svDisplayEnabled"] = False  # the browser's SV display switch: strip and per-read marks
     panels = build_panels(state, fe, dataset_ids, tracks, default_ids=session_ids,

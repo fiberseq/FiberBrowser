@@ -204,6 +204,17 @@
   ],
   "input": [
    {
+    "choices": null,
+    "default": "",
+    "help": "Optional reference-coordinate BED of sites excluded from DAF evidence and native replay. Reuse the BED from fiberhmm-call or fiberhmm-daf-snps. Applies to BAM preparation only; saved evidence already fixes its observations.",
+    "label": "DAF SNP mask BED",
+    "maximum": null,
+    "minimum": null,
+    "name": "daf_snp_mask",
+    "step": null,
+    "type": "str"
+   },
+   {
     "choices": [
      "disabled",
      "seq",
@@ -226,17 +237,6 @@
     "maximum": null,
     "minimum": null,
     "name": "correct_native",
-    "step": null,
-    "type": "bool"
-   },
-   {
-    "choices": null,
-    "default": true,
-    "help": "Use the production DddA mCG rate correction at tagged CpGs, in native replay and every downstream lattice score. Untagged observations are unchanged.",
-    "label": "Honor DddA mCG substrate annotations",
-    "maximum": null,
-    "minimum": null,
-    "name": "ddda_m5c_correction",
     "step": null,
     "type": "bool"
    }
@@ -437,7 +437,7 @@
   ]
  },
  "runtime": {
-  "source_root": "/data/fh-covplan",
+  "source_root": "/data/fiberhmm",
   "workflow_path": "/data/workflow.py"
  },
  "schema": "fiberhmm.consensus.v1"

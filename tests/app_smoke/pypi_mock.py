@@ -4,7 +4,8 @@ The packaged app's FiberHMM update check reads a fixed URL (services/fiberhmm_up
 code in the built app without letting the app reach the network, the app is opened with HTTPS_PROXY pointing here and
 SSL_CERT_FILE naming a throwaway CA made for this run: a CONNECT to pypi.org:443 is answered with a certificate for
 pypi.org signed by that CA, and GET /pypi/fiberhmm/json returns the index given to the proxy. Every other host and
-path is refused, so the app downloads nothing (every request is recorded in ``requests``).
+path is refused, so the app downloads nothing (every request is recorded in ``requests``). The per-release JSON
+(``/pypi/fiberhmm/<version>/json``) of each release in the index is answered too.
 """
 from __future__ import annotations
 
@@ -59,8 +60,10 @@ def make_ca_and_leaf(folder: Path, host: str = PYPI_HOST) -> tuple[Path, Path, P
 class PypiMockProxy:
     """``with PypiMockProxy(index, folder, port) as proxy:`` -> proxy.url, proxy.ca_file, proxy.requests."""
 
-    def __init__(self, index: dict, folder: Path, port: int = 0):
+    def __init__(self, index: dict, folder: Path, port: int = 0, releases_info: dict | None = None):
         self.index = json.dumps(index).encode()
+        self.releases = set(index.get("releases", {}))
+        self.releases_info = releases_info or {}
         self.ca_file, leaf, key = make_ca_and_leaf(folder)
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.tls.load_cert_chain(leaf, key)
@@ -73,6 +76,19 @@ class PypiMockProxy:
         self.requests: list[dict] = []
         self._lock = threading.Lock()
         self._stop = False
+
+    def _release_json(self, path: str):
+        """``/pypi/fiberhmm/<version>/json`` (the per-release metadata the app reads before it offers a release):
+        ``releases_info[version]`` when given, else no requirements beyond Python 3.10."""
+        prefix = INDEX_PATH[:-len("/json")] + "/"
+        if not (path.startswith(prefix) and path.endswith("/json")):
+            return None
+        version = path[len(prefix):-len("/json")]
+        if "/" in version or version not in self.releases:
+            return None
+        info = {"name": "fiberhmm", "version": version, "requires_python": ">=3.10", "requires_dist": None,
+                **self.releases_info.get(version, {})}
+        return json.dumps({"info": info}).encode()
 
     def _log(self, **entry):
         with self._lock:
@@ -129,11 +145,14 @@ class PypiMockProxy:
             with tls:
                 request = self._read_head(tls).split(b"\r\n", 1)[0].decode(errors="replace").split()
                 path = request[1] if len(request) > 1 else ""
-                ok = len(request) > 1 and request[0] == "GET" and path.split("?")[0] == INDEX_PATH
+                body = None
+                if len(request) > 1 and request[0] == "GET":
+                    body = self.index if path.split("?")[0] == INDEX_PATH else self._release_json(path.split("?")[0])
+                ok = body is not None
                 self._log(method="GET", target=f"https://{PYPI_HOST}{path}", answered=ok)
                 if ok:
                     tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                                + str(len(self.index)).encode() + b"\r\nConnection: close\r\n\r\n" + self.index)
+                                + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
                 else:
                     tls.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         except (OSError, ssl.SSLError):

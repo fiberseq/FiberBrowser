@@ -6,7 +6,7 @@
  * - the headless Quantify (POST /api/meta_locus/quantify, the card's Python twin) gives the card's TSV rows for the
  *   same window and measures.
  */
-import { test, expect } from './fixtures/server';
+import { test, expect, panelButton } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -93,7 +93,8 @@ test('a headless meta-locus figure and Quantify equal the browser for the same p
     st.setQuantWindow({ chrom: c, from: -200, to: 50, relative: true });
     st.updateQuantSpec({ measures: ['layer:nuc', 'layer:tf'] });
   }, chrom);
-  await page.getByTestId('quant-track-open').first().click();
+  // The Quantify window panel (3.1.2: an analysis panel, not a card over the reads).
+  await panelButton(page, 'quantify-window').first().click();
   const host = page.getByTestId('quant-host-card');
   await expect(host).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
   const download = page.waitForEvent('download');

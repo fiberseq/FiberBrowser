@@ -50,7 +50,9 @@ class TrackContext:
 
     @property
     def reversed(self) -> bool:
-        return bool(self.fe.get("isReversed"))
+        """This panel's orientation (its own with "Each panel navigates" or a live-lift flip; else the view's)."""
+        own = getattr(self.panel, "reversed", None)
+        return bool(self.fe.get("isReversed")) if own is None else bool(own)
 
     def x_of(self, pos: float) -> float:
         """Genomic position -> x in the track (honours reversed view)."""

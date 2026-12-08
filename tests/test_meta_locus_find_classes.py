@@ -11,7 +11,10 @@ from realpath_helpers import DEMO_BAM, state_client
 
 pytestmark = pytest.mark.skipif(not DEMO_BAM.exists(), reason="tracked demo BAM browser/data/demo/napa_ddda.bam missing")
 FLANK = 150
-SITES = [("+", 47515150), ("-", 47516150)]
+# Two oriented sites whose footprints line up in the pooled frame (as tests/test_matched_window_find_real.py's
+# windows): pooled classes need support from both, which under FiberHMM 3.3's production CpG mask only such a shared
+# site keeps on this BAM.
+SITES = [("+", 47515150), ("-", 47516193)]
 
 
 def _subset(path, n=300):

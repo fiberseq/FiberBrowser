@@ -26,7 +26,7 @@ export function bpToPx(bp: number, g: Pick<BandGeometry, 'left' | 'width'>, view
 type Drag = { mode: 'new' | 'move' | 'left' | 'right'; x0: number; from: number; to: number };
 
 export function WindowBand({ geom, view, reversed, armed, testId = 'quant-window-band' }: {
-  geom: BandGeometry; view: { chrom: string; start: number; end: number }; reversed: boolean; armed: boolean; testId?: string;
+  geom: BandGeometry; view: { chrom: string; start: number; end: number; genome?: string | null }; reversed: boolean; armed: boolean; testId?: string;
 }) {
   const win = useBrowserStore(s => s.windowQuant?.window ?? null);
   const setWindow = useBrowserStore(s => s.setQuantWindow);

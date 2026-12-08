@@ -19,7 +19,11 @@ from realpath_helpers import DEMO_BAM, state_client
 
 pytestmark = pytest.mark.skipif(not DEMO_BAM.exists(), reason="tracked demo BAM browser/data/demo/napa_ddda.bam missing")
 W = 300
-WINDOWS = {"a": ("+", 47515000), "b": ("-", 47516000)}
+# Matched windows put a shared site at the same oriented position (the point of matching): a's footprint near frame
+# position ~215 and b's, read on the minus strand, at end - ~215. Classes are found jointly, so each must have support
+# in both windows; under FiberHMM 3.3's production CpG mask (every CpG excluded without ddda_ucg islands) only such
+# shared sites keep a class on this BAM, so the windows are chosen for one, not for a class count.
+WINDOWS = {"a": ("+", 47515000), "b": ("-", 47516043)}
 
 
 def _subset(path, n=300):

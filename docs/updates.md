@@ -86,8 +86,12 @@ applies to every FiberBrowser on this computer; remove that key to go back to th
 ### FiberHMM updates
 
 The same update check also queries `https://pypi.org/pypi/fiberhmm/json` for the newest stable,
-non-yanked `fiberhmm` wheel in this build's supported range (FiberHMM 3, at or above the build's minimum: 3.2.2 for FiberBrowser 3.1.1).
-It compares that release with the FiberHMM in use. Network failures are logged silently and do not
+non-yanked `fiberhmm` wheel in the range this build was tested with: at or above the build's minimum and
+below its tested upper bound (FiberHMM 3.2.2 up to, not including, 3.4 for FiberBrowser 3.1.2; the build info
+records both as `fiberhmm_min_version` and `fiberhmm_tested_below`). It compares that release with the FiberHMM in
+use. In the apps it also reads the release's PyPI metadata (`/pypi/fiberhmm/<version>/json`) and offers it only
+when the bundled environment meets its `Requires-Dist` (with the consensus extra) and `Requires-Python`; otherwise
+it offers the newest release that does, and names the one that needs a newer app. Network failures are logged silently and do not
 block startup; the startup switch and check cadence apply to both packages.
 
 In the Mac and Windows apps, **Update FiberHMM to X.Y.Z** verifies the wheel's SHA-256 from PyPI,
@@ -99,14 +103,17 @@ Only a passing update is activated. Files are staged and atomically renamed into
 is saved in `app_settings.json`. **Restart FiberBrowser** saves and restores the session using
 the app updater's restart flow. The running process, and jobs it started, keep their FiberHMM until restart.
 
-Settings shows **bundled X** or **updated Y** and offers **Use bundled FiberHMM**. Old overlays
-are pruned, retaining the active and previous versions. A broken overlay automatically falls back
+Settings shows **bundled X** or **updated Y** and offers **Use bundled FiberHMM**. After going back, the release
+you left stays offered in Settings and the update dialog but is not announced in the banner again. Old overlays
+are pruned, retaining the active and previous versions; overlays an earlier app installed that this one can't
+load are removed and never block an install. A broken overlay automatically falls back
 to bundled FiberHMM at startup, with a notice in Settings and the log. `FIBERHMM_SOURCE_DIR` and
 **Custom path** always take precedence; install, revert and restart actions for overlays are
 unavailable while either override is selected. Public and lab visitors cannot use these routes.
 
-Source and pip runs show the `pip install -U "fiberhmm[consensus]>=3.2.2,<4"` command for FiberBrowser's Python,
-without modifying that environment themselves.
+Source and pip runs show the `pip install -U "fiberhmm[consensus]>=3.2.2,<3.4"` command (the tested range) for
+FiberBrowser's Python, without modifying that environment themselves. The package itself still allows
+`fiberhmm[consensus]>=3.2.2,<4`, so pip can take a later FiberHMM 3.x; such a FiberHMM gets a note at startup.
 
 ### Privacy
 

@@ -57,6 +57,7 @@ import { CoverageTrack } from './CoverageTrack';
 import { DifferenceLanes } from '../../features/differences/DifferenceLanes';
 import { useLiveLiftStore } from '../../features/liveLift/store';
 import { liveLiftViewKey } from '../../features/liveLift/persistence';
+import { useMetaprofileAxisBand } from '../../features/windowQuant/useMetaprofileAxisBand';
 
 
 /** How a panel's tracks are laid out where it sits (see TrackContainer). */
@@ -100,6 +101,8 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
   const coaccTrackMode = useCoaccStore(s => s.coaccTrackMode);
   // Rows of plugin packs (trackRenderers.ts): each one's height rule, a hook called in registration order.
   const pluginRenderers = trackRenderers();
+  // The metaprofiles' relative axis: a band under each metaprofile row, added to the row's height.
+  const { bandFor: metaAxisBandFor, withBand: withMetaAxisBand } = useMetaprofileAxisBand();
   const pluginHeightRules = pluginRenderers.map(renderer => renderer.useHeight());
   const pluginRow = useCallback((panel: PanelConfig, track: SubTrackConfig) => {
     const at = pluginRenderers.findIndex(r => r.type === track.type);
@@ -308,6 +311,7 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
 
     let content: React.ReactNode = null;
     let trackHeight = 0;
+    let slotExtra = 0;   // the metaprofile's relative axis band (under the plot)
 
     switch (track.type) {
       case 'consensus': {
@@ -336,6 +340,7 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
             datasetTitle={getDatasetHoverLabel(dataset)}
             datasetColor={dataset.color}
             sidebarWidth={clusterSidebarWidth}
+            genome={panel.genome}
           />
         );
         break;
@@ -505,6 +510,7 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
               ownView={!showsMainRegion(panel)}
               {...(vpo ? { viewport: vpo, onViewportChange } : {})}
               sidebarWidth={clusterSidebarWidth}
+              genome={panel.genome}
             />
           );
           break;
@@ -557,8 +563,13 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
         }
     }
 
+    // A metaprofile row with the relative axis on: the axis in its own band under the plot (the row grows by it).
+    if (content && (track.type === 'meta' || metaprofileRow(track.type))) {
+      const band = metaAxisBandFor({ chrom: vpo?.chrom ?? storeChrom, start: vpo?.start ?? storeStart, end: vpo?.end ?? storeEnd }, panel.id, panel.genome);
+      if (band) { content = withMetaAxisBand(content, band, trackHeight, trackWidth, clusterSidebarWidth); slotExtra = band.height; }
+    }
     const isReadsTrack = track.type === 'reads';
-    const intrinsicHeight = isReadsTrack ? readHeight : trackHeight;
+    const intrinsicHeight = isReadsTrack ? readHeight : trackHeight + slotExtra;
     // content-visibility: auto contains paint to the row: the live-lift Differences row's table (and its other
     // drop-downs) open below the row and would be clipped to it. That row is small, so it never skips rendering.
     const skipsRendering = !exportInProgress && useContentVisibility
@@ -596,8 +607,8 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
         tabIndex={isReadsTrack || track.type === 'axis' ? undefined : 0}
         aria-label={isReadsTrack || track.type === 'axis' ? undefined : `${getTrackLabel(track.type)} track`}
         style={{
-          height: isReadsTrack ? (exportFullReadTracks ? undefined : readHeight) : trackHeight,
-          minHeight: isReadsTrack && !exportFullReadTracks ? 0 : isReadsTrack ? readHeight : trackHeight,
+          height: isReadsTrack ? (exportFullReadTracks ? undefined : readHeight) : trackHeight + slotExtra,
+          minHeight: isReadsTrack && !exportFullReadTracks ? 0 : isReadsTrack ? readHeight : trackHeight + slotExtra,
           flex: isReadsTrack && !exportFullReadTracks ? 1 : undefined,
           flexShrink: isReadsTrack && !exportFullReadTracks ? 1 : 0,
           overflow: isReadsTrack ? (exportFullReadTracks ? 'visible' : 'hidden') : undefined,
@@ -638,11 +649,14 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
     );
   }, [peakRowHeight, datasets, showConsensusTrack, orthogonalByIndex, orthogonalByPath, catalogById, compositeById, annotationTrackFor, ownViewAnnotation, clusterSidebarWidth, onScanPeaks, scanning, spanningOnly,
       showPrimerTrack, showCaptureTrack, sequenceShown, microcPanelIds, coaccTrackMode, storeChrom, exportFullReadTracks, exportInProgress, startSubTrackResize, panelHasNoReads,
-      toggleSubTrack, showsMainRegion, svDisplayEnabled, showCoverageHistogram, feedRowShown, pluginRow, useContentVisibility, liftEnabled, liveLiftExpansions, storeStart, storeEnd, panels, metaprofileRow]);
+      toggleSubTrack, showsMainRegion, svDisplayEnabled, showCoverageHistogram, feedRowShown, pluginRow, useContentVisibility, liftEnabled, liveLiftExpansions, storeStart, storeEnd, panels, metaprofileRow,
+      metaAxisBandFor, withMetaAxisBand]);
 
   const calcFixedHeight = useCallback((panel: PanelConfig, layout?: PanelTrackLayout) => {
     let h = PANEL_HEADER_HEIGHT;
     const metaView = isMetaChrom(panel.viewportOverride?.chrom ?? storeChrom);
+    const pv = panel.viewportOverride;
+    const axisBand = metaAxisBandFor({ chrom: pv?.chrom ?? storeChrom, start: pv?.start ?? storeStart, end: pv?.end ?? storeEnd }, panel.id, panel.genome)?.height ?? 0;
     for (const t of panel.subTracks) {
       if (!t.visible || t.removed) continue;
       if (t.type === 'axis' && layout?.hideAxis) continue;
@@ -650,7 +664,7 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
       switch (t.type) {
         case 'consensus': if (showConsensusTrack && consensusJobId(datasets.find(d=>d.id===panel.datasetId))) h += rowHeight(t); break;
         case 'axis': h += rowHeight(t, AXIS_HEIGHT); break;
-        case 'meta': if (!panelHasNoReads(panel)) h += rowHeight(t, META_HEIGHT); break;
+        case 'meta': if (!panelHasNoReads(panel)) h += rowHeight(t, META_HEIGHT) + axisBand; break;
         case 'fire': h += Math.max(rowHeight(t, FIRE_HEIGHT), peakRowHeight); break;
         case 'microc': if (microcPanelIds.has(panel.id)) h += rowHeight(t, MICROC_HEIGHT); break;
         case 'coacc': if (coaccTrackMode) h += rowHeight(t, COACC_HEIGHT); break;
@@ -682,7 +696,7 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
             if (composite && composite.visible && (showsMainRegion(panel) || hasMetaprofileSource(composite) || ownViewAnnotation(panel, own?.ortho, own?.entry?.kind))) {
               // As rendered: an annotation composite whose track isn't loaded draws as a signal row.
               const defaultH = annotationTrackFor(composite)?.ortho ? ANNOTATION_HEIGHT : ORTHO_HEIGHT;
-              h += rowHeight(t, defaultH);
+              h += rowHeight(t, defaultH) + (metaprofileRow(t.type) ? axisBand : 0);
             }
           } else if (t.type.startsWith('ortho-')) {
             const idx = parseInt(t.type.replace('ortho-', ''), 10);
@@ -692,7 +706,8 @@ export function useSubTrackDispatch({ onScanPeaks, scanning }: UseSubTrackDispat
       }
     }
     return h;
-  }, [peakRowHeight, orthogonalByIndex, compositeById, annotationTrackFor, ownViewAnnotation, microcPanelIds, coaccTrackMode, storeChrom, showCaptureTrack, showPrimerTrack, sequenceShown, datasets, showConsensusTrack, showsMainRegion, panelHasNoReads, svDisplayEnabled, showCoverageHistogram, feedRowShown, pluginRow, metaprofileRow]);
+  }, [peakRowHeight, orthogonalByIndex, compositeById, annotationTrackFor, ownViewAnnotation, microcPanelIds, coaccTrackMode, storeChrom, showCaptureTrack, showPrimerTrack, sequenceShown, datasets, showConsensusTrack, showsMainRegion, panelHasNoReads, svDisplayEnabled, showCoverageHistogram, feedRowShown, pluginRow, metaprofileRow,
+      metaAxisBandFor, storeStart, storeEnd]);
 
   return { renderSubTrack, calcFixedHeight };
 }

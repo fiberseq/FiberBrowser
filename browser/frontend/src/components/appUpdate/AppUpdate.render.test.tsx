@@ -353,6 +353,20 @@ describe('independent FiberHMM updates', () => {
     expect(button('Restart FiberBrowser')).toBeUndefined();
   });
 
+  it('does not announce a FiberHMM release the person reverted from, and names one that needs a newer app', async () => {
+    offer();
+    check.fiberhmm = { ...check.fiberhmm!, reverted: true, needs_app_update: { version: '3.9.0', unmet: ['numpy>=9'] } };
+    await act(async () => { root.render(<AppUpdateHost />); });
+    await act(async () => { await useAppUpdateStore.getState().runCheck(); });
+    expect(host.querySelector('[data-testid="app-update-banner"]')).toBeNull();
+    await act(async () => { useAppUpdateStore.getState().openDialog(false); });
+    await flush();
+    expect(text()).toContain('FiberHMM 3.1.0 is available');
+    expect(text()).toContain('You went back to the bundled FiberHMM from 3.1.0.');
+    expect(text()).toContain('FiberHMM 3.9.0 needs a newer FiberBrowser app.');
+    expect(button('Update FiberHMM to 3.1.0')).toBeTruthy();
+  });
+
   it('shows active overlay and revert in Settings, then saves the session before restart and quit', async () => {
     offer();
     info.fiberhmm = { ...info.fiberhmm, source: 'updated', version: '3.1.0',

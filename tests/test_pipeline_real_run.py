@@ -16,8 +16,26 @@ import synthetic_runs as synth
 
 pysam = pytest.importorskip("pysam")
 
-# What fiberhmm-call 3.x writes on a called read (docs/workflows/calling.md "Calls").
+# What fiberhmm-call 3.x writes on a called read (docs/workflows/calling.md "Calls"): MA/AQ always; the legacy
+# ns/nl/as/al/nq arrays by default up to FiberHMM 3.2 and only with --legacy-tags from 3.3 (MA only by default).
 FIBERHMM_TAGS = ("ns", "nl", "as", "al", "nq", "MA", "AQ")
+CALL_TAGS = ("MA", "AQ")
+LEGACY_TAGS = ("ns", "nl", "as", "al", "nq")
+
+
+def _fiberhmm_writes_ma_only() -> bool:
+    """FiberHMM 3.3+ writes MA/AQ only unless --legacy-tags; the pipeline here is the installed FiberHMM's."""
+    import re
+    import fiberhmm
+    return tuple(int(v) for v in re.findall(r"\d+", fiberhmm.__version__)[:2]) >= (3, 3)
+
+
+def _call_tags(record) -> tuple:
+    """The FiberHMM call tags a record carries, with their values (for comparing two runs' calls)."""
+    return tuple((t, tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else v)
+                 for t in FIBERHMM_TAGS if record.has_tag(t) for v in [record.get_tag(t)])
+
+
 # The wizard's defaults (frontend utils/dafRun.ts DEFAULT_OPTIONS), as buildRunRequest sends them.
 WIZARD_OPTIONS = {"dedup": "auto", "dedup_mode": "flag", "snp_screen": "auto", "snp_mask": "",
                   "chimera_filter": True, "alignments": "primary-supplementary", "prob_threshold": None,
@@ -85,11 +103,17 @@ def _assert_called_bam(job: dict, names: set[str]) -> dict:
         records = [r for r in bam.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary)]
     # Every input read is in the called BAM once (nothing dropped, nothing doubled).
     assert sorted(r.query_name for r in records) == sorted(names)
-    called_reads = [r for r in records if r.has_tag("ns") or r.has_tag("as")]
+    # Called = MA/Ma (else legacy) call groups, the read loaders' rule; footprints counted as "Min footprints" does.
+    from services.bam_tags import footprint_call_count, read_has_footprint_calls
+    called_reads = [r for r in records if read_has_footprint_calls(r)]
     assert len(called_reads) == len(records), "reads left uncalled"
-    for tag in FIBERHMM_TAGS:
+    for tag in CALL_TAGS:
         assert all(r.has_tag(tag) for r in called_reads), f"{tag} missing"
-    assert sum(len(r.get_tag("ns")) for r in called_reads) > len(called_reads)  # footprints were found
+    # The legacy arrays: on every called read up to FiberHMM 3.2, on none from 3.3 (MA only by default).
+    want = 0 if _fiberhmm_writes_ma_only() else len(called_reads)
+    legacy = {tag: sum(r.has_tag(tag) for r in called_reads) for tag in LEGACY_TAGS}
+    assert set(legacy.values()) == {want}, legacy
+    assert sum(footprint_call_count(r) for r in called_reads) > len(called_reads)  # footprints were found
     return outputs
 
 
@@ -224,8 +248,7 @@ def test_wizard_api_runs_a_pacbio_hia5_bam(real_pipeline, tmp_path, aligned):
 
         def calls(path):
             with pysam.AlignmentFile(path) as bam:
-                return {r.query_name: tuple(tuple(r.get_tag(t)) if hasattr(r.get_tag(t), "__len__") else r.get_tag(t)
-                                            for t in FIBERHMM_TAGS)
+                return {r.query_name: _call_tags(r)
                         for r in bam.fetch(until_eof=True) if not (r.is_secondary or r.is_supplementary)}
         assert calls(state["outputs"]["called_bam"]) == calls(outputs["called_bam"])
 

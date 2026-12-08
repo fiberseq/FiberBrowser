@@ -137,12 +137,16 @@ def _clean(section: str, values: dict) -> dict:
             out["custom_path"] = values["custom_path"].strip()
         for key in ("overlay_version", "previous_overlay_version"):
             if key in values:
-                from services.fiberhmm_update import overlay_site
+                from services.fiberhmm_update import overlay_name, overlay_site, supported
                 if not isinstance(values[key], str):
                     raise ValueError(f"{key} must be text")
-                if values[key]:
-                    overlay_site(values[key])
-                out[key] = values[key]
+                if values[key] and key == "overlay_version":
+                    overlay_site(values[key])   # a newly selected overlay must be one this app loads
+                elif values[key] and not overlay_name(values[key]):
+                    raise ValueError(f"{key} must be a FiberHMM version")
+                # previous_overlay_version only keeps a folder from pruning: one this app can't load (an earlier
+                # app's overlay below today's minimum) is stored as none rather than refusing the whole write.
+                out[key] = values[key] if key == "overlay_version" or supported(values[key]) else ""
         return out
     if section == "updates":
         out = {}

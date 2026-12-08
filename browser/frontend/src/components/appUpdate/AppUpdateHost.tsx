@@ -33,8 +33,10 @@ const BANNER_STATUSES = new Set(['update_available', 'auth_required', 'auth_inva
 
 export function AppUpdateBanner() {
   const { check, bannerDismissed, dialogOpen, openDialog, dismissBanner } = useAppUpdateStore();
-  if (!check || bannerDismissed || dialogOpen || (!BANNER_STATUSES.has(check.status) && check.fiberhmm?.status !== 'update_available')) return null;
-  const update = check.status === 'update_available' || check.fiberhmm?.status === 'update_available';
+  // A FiberHMM release the person went back from is still offered in Settings and the dialog, not announced again.
+  const fiberhmmOffer = check?.fiberhmm?.status === 'update_available' && !check.fiberhmm.reverted;
+  if (!check || bannerDismissed || dialogOpen || (!BANNER_STATUSES.has(check.status) && !fiberhmmOffer)) return null;
+  const update = check.status === 'update_available' || fiberhmmOffer;
   return (
     <div
       role="status"
@@ -42,7 +44,7 @@ export function AppUpdateBanner() {
       className="fixed bottom-3 right-3 z-[90] flex max-w-sm items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-[12px] text-gray-700 shadow-lg dark:border-white/10 dark:bg-gray-800 dark:text-gray-200"
     >
       {update ? <Download size={14} /> : <AlertTriangle size={14} />}
-      <span className="min-w-0 flex-1">{check.status === 'update_available' ? updateSummary(check) : check.fiberhmm?.status === 'update_available' ? `FiberHMM ${check.fiberhmm.latest} is available.` : check.message}</span>
+      <span className="min-w-0 flex-1">{check.status === 'update_available' ? updateSummary(check) : fiberhmmOffer ? `FiberHMM ${check.fiberhmm?.latest} is available.` : check.message}</span>
       <button type="button" className="fb-btn-secondary px-2 py-0.5 text-[11px]" onClick={() => openDialog(false)}>
         {update ? 'View' : 'Settings'}
       </button>

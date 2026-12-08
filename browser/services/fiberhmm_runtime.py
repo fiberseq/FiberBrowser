@@ -47,6 +47,11 @@ FIBERHMM_REQUIREMENT = "fiberhmm[consensus]>=3.2.2,<4"
 # The supported range as versions, derived from the requirement above (compatibility checks and messages).
 MIN_FIBERHMM_VERSION = re.search(r">=\s*([0-9][0-9.]*)", FIBERHMM_REQUIREMENT).group(1)
 MAX_FIBERHMM_MAJOR = int(re.search(r"<\s*([0-9]+)", FIBERHMM_REQUIREMENT).group(1))
+# The FiberHMM releases this FiberBrowser was tested with end below this version (exclusive). The in-app updater
+# offers and loads only FiberHMM overlays below it, and a FiberHMM at or above it gets a startup note. The install pin
+# above stays wider (<4) so pip users can take a later FiberHMM 3.x alongside; packaged builds freeze this value in
+# their build info (packaging/write_build_info.py, "fiberhmm_tested_below").
+FIBERHMM_TESTED_BELOW = "3.4"
 # What every build needs. Plugin packs add theirs in their manifest (plugins/packs.py, ARCHITECTURE.md):
 #   "fiberhmm": {"features": [{"label": "...", "module": "fiberhmm.x.y",
 #                              "names": ["function", ...],                       (optional: defined in that module)
@@ -293,13 +298,13 @@ def fiberhmm_selection() -> dict:
         source, custom, overlay = _app_choice()
         requested = ("app", custom) if source == "custom" and custom else ("bundled", "")
         if source == "updated" and overlay:
-            from services.fiberhmm_update import minimum_version, overlay_site, supported
+            from services.fiberhmm_update import overlay_site, supported, unsupported_reason
             try:
                 requested = ("updated", str(overlay_site(overlay)))
             except ValueError:
                 requested = ("updated", "")
                 if not supported(overlay):
-                    overlay_reason = f"this app needs FiberHMM {minimum_version()} or newer"
+                    overlay_reason = unsupported_reason(overlay)
     else:
         from_file = settings_file_fiberhmm_source_dir()
         requested = ("settings", from_file) if from_file else ("installed", "")
@@ -403,6 +408,18 @@ def fiberhmm_version_supported(version: str) -> bool:
     return release is not None and _release(MIN_FIBERHMM_VERSION) <= release and release[0] < MAX_FIBERHMM_MAJOR
 
 
+def fiberhmm_version_tested(version: str) -> bool:
+    """Is ``version`` below the version this FiberBrowser was tested up to (FIBERHMM_TESTED_BELOW, or a packaged
+    build's frozen value)?"""
+    release = _release(version)
+    try:
+        from services.fiberhmm_update import tested_below
+        bound = tested_below()
+    except Exception:
+        bound = FIBERHMM_TESTED_BELOW
+    return release is not None and release < _release(bound)
+
+
 def describe_fiberhmm() -> dict:
     """Which FiberHMM this process imports: version, location, compatibility."""
     configure_fiberhmm_runtime()
@@ -414,7 +431,8 @@ def describe_fiberhmm() -> dict:
     version = str(getattr(fiberhmm, "__version__", "") or "unknown")
     path = str(Path(getattr(fiberhmm, "__file__", "") or "").parent) or None
     return {"available": True, "version": version, "path": path,
-            "compatible": fiberhmm_version_supported(version), "error": None}
+            "compatible": fiberhmm_version_supported(version), "tested": fiberhmm_version_tested(version),
+            "error": None}
 
 
 def fiberhmm_version() -> Optional[str]:
@@ -435,6 +453,10 @@ def log_fiberhmm_runtime(printer=print) -> dict:
                 f"{fiberhmm_install_help()}")
     else:
         printer(f"  FiberHMM: {info['version']} ({info['path']})")
+        if not info.get("tested", True):
+            from services.fiberhmm_update import tested_below
+            printer(f"  NOTE: FiberHMM {info['version']} is newer than this FiberBrowser was tested with "
+                    f"(below {tested_below()}); update FiberBrowser if something disagrees.")
     try:
         selection = fiberhmm_selection()
     except Exception as error:  # never stop the server over the report

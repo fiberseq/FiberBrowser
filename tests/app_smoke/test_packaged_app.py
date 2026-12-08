@@ -26,7 +26,8 @@ import pytest
 
 APP = os.environ.get("FIBERBROWSER_APP_SMOKE_APP", "")  # see tests/app_smoke/conftest.py
 
-CALL_TAGS = ("ns", "nl", "as", "al", "nq", "MA", "AQ")
+CALL_TAGS = ("MA", "AQ")   # FiberHMM 3.3 writes MA/AQ only by default; legacy ns/nl/as/al/nq only before 3.3
+LEGACY_CALL_TAGS = ("ns", "nl", "as", "al", "nq")
 WIZARD_OPTS = {"dedup": "auto", "dedup_mode": "flag", "snp_screen": "auto", "snp_mask": "", "chimera_filter": True,
                "alignments": "primary-supplementary", "prob_threshold": None, "use_m5c": "auto",
                "cpg_mask_policy": "unmethylated-only"}
@@ -159,9 +160,12 @@ def test_wizard_runs_qc_and_library_recall(packaged_app, smoke_inputs, smoke_roo
         out = job["outputs"]["called_bam"]
         recs = _primary(out)
         assert sorted(r.query_name for r in recs) == sorted(_read_names(reads)), f"{label}: reads lost or added"
-        calls = [r for r in recs if r.has_tag("ns")]
+        calls = [r for r in recs if r.has_tag("MA")]
         assert calls, f"{label}: no read was called"
-        missing = {t: sum(not r.has_tag(t) for r in calls) for t in CALL_TAGS}
+        legacy = sum(r.has_tag("ns") for r in calls)
+        # Legacy tags: on every called read (FiberHMM before 3.3) or on none (3.3, MA only by default).
+        tags = CALL_TAGS + (LEGACY_CALL_TAGS if legacy else ())
+        missing = {t: sum(not r.has_tag(t) for r in calls) for t in tags}
         assert not any(missing.values()), (label, missing)
         qc = app.call("GET", f"/api/pipeline/jobs/{job['id']}/qc")
         assert "http_error" not in qc, qc

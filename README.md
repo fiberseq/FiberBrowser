@@ -14,15 +14,15 @@ FiberBrowser shows the footprints called by
 [FiberHMM](https://github.com/fiberseq/FiberHMM). FiberBrowser 3.1 needs
 FiberHMM 3.2.2 or later (`fiberhmm[consensus]>=3.2.2,<4`) and installs it.
 
-> **Mac app on 3.0.0 to 3.1.0? Download 3.1.1 by hand.** Those Mac apps can't
-> check for updates, so they will never offer 3.1.1 themselves. They looked for
-> HTTPS certificates in a folder that exists only on the computer that built
-> them, so on other Macs most internet features fail with a certificate error.
-> That covers the app and FiberHMM update checks, genome and annotation
-> downloads (the run wizard's too), remote `https://` BAMs, UCSC tracks, ENCODE
-> search, track hubs and share links, and Dfam TE downloads. Local files, runs,
-> BLAST and primers, graph mode, exports, `s3://` BAMs and remote bigWigs keep
-> working. Get `FiberBrowser-3.1.1-arm64.dmg` from
+> **Mac app on 3.0.0 to 3.1.0? Download the latest (3.1.2) by hand.** Those
+> Mac apps can't check for updates, so they will never offer a newer version
+> themselves. They looked for HTTPS certificates in a folder that exists only on
+> the computer that built them, so on other Macs most internet features fail
+> with a certificate error. That covers the app and FiberHMM update checks,
+> genome and annotation downloads (the run wizard's too), remote `https://`
+> BAMs, UCSC tracks, ENCODE search, track hubs and share links, and Dfam TE
+> downloads. Local files, runs, BLAST and primers, graph mode, exports, `s3://`
+> BAMs and remote bigWigs keep working. Get `FiberBrowser-3.1.2-arm64.dmg` from
 > [Releases](https://github.com/fiberseq/FiberBrowser/releases/latest); from
 > 3.1.1 on, updates work again. Pip installs are not affected, and the Windows
 > app is not known to be.

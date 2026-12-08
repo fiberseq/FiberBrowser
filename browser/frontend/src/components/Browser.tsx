@@ -26,7 +26,6 @@ import { useBrowserStore, getTargetDatasetIds, getStateKeyMap, isLinkedGroup } f
 import type { ErrorAction } from '../stores/viewportSlice';
 import { useShallow } from 'zustand/react/shallow';
 import { CrashRecoveryBanner } from './controls/CrashRecoveryBanner';
-import { WindowQuantHost } from '../features/windowQuant/WindowQuantHost';
 import { GenomeMismatchBanner } from './controls/GenomeMismatchBanner';
 import { ReferenceNotices } from './controls/ReferenceNotices';
 import { PreviewSessionPrompt } from './controls/PreviewSessionPrompt';
@@ -2277,7 +2276,6 @@ export function Browser() {
       )}
       {/* Crash recovery banner — disabled in public mode (no session save) */}
       {!publicMode && !isSandboxPage() && <CrashRecoveryBanner />}
-      {!publicMode && <WindowQuantHost />}
       {!isRenderMode && <GenomeMismatchBanner />}
       {!isRenderMode && <ReferenceNotices />}
       {!isRenderMode && <PreviewSessionPrompt />}

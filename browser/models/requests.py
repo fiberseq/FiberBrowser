@@ -557,6 +557,9 @@ class RenderRequest(BaseModel):
     min_font_pt: Optional[float] = None                     # smallest text on the page, in final points
     raster_dpi: Optional[float] = None                      # read rasters (and PNG) at this many px per inch
     pdf_fonts: Optional[Literal["standard", "truetype"]] = None  # "truetype": embedded TrueType (fonttype 42)
+    # The metaprofiles' x-axis for this figure: {mode, anchor, gene, position, ruler, ruler_height} over the view's own
+    # (a relative axis band under each metaprofile; services/figure/tracks/relative_axis.py).
+    metaprofile_axis: Optional[Dict[str, Any]] = None
     manifest: bool = False                  # JSON reply: the figure (base64) plus per-panel read counts and stats
     manifest_read_ids: bool = False         # the manifest also lists each panel's drawn read ids, in order
     # A meta-locus (pooled loci, services/figure/meta_locus.py): {bed, anchor, flank_bp, datasets, seed, count, ...}

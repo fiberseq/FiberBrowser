@@ -114,6 +114,7 @@ options existed).
 | `spanning_only=True/False` | Only reads spanning the region, or all overlapping reads (else the session's setting). |
 | `sample_seed="S"` | Which reads a panel draws when it has more reads than it shows (else the session's seed). The same seed draws the same reads. |
 | `max_reads=N` or `{"ds1": 200, "Sample B": 150}` | Reads per panel; a dict sets them per dataset (dataset id, panel id or label). |
+| `metaprofile_axis={"mode": "relative", "anchor": "centre"}` | The metaprofiles' x-axis for this figure, over the view's own (keys as `set_metaprofile_axis`, plus `ruler`, `ruler_height`): a relative axis band under each metaprofile. The browser engine refuses it (it draws the tab as it is). |
 | `hide_tracks=["sv"]` | Leave rows out of every panel: `sv` (the "SV · in loaded reads" strip, also in sessions saved before it was its own row), `sv_marks` (all SV display, strip and per-read marks), `coverage`, `axis`, `gene`, `header`, `fire`, `sequence`, `consensus`, `composite`, `annotation`, `composite-<id>`. |
 | `annotations={...}` | BED overlay, opening-width classes, side statistics (below). |
 | `page_size="180x120mm"`, `page_fit="contain"` | Physical page size (`mm`, `cm`, `in`, `pt`; `"180mm"` keeps the aspect ratio) and fit: `contain` (uniform scale, top-left), `width` (fill the width, height follows), `height`, `stretch` (fill both; distorts). |
@@ -419,6 +420,7 @@ alias. `known_panel_types()` lists the ids:
 | Insertion lens | `insertion-lens` | `insertion` |
 | Graph view | `graph-view` | `graph` |
 | Feature hub | `feature-hub` | `hub` |
+| Quantify window | `quantify-window` | `quantify`, `window-quant` (also `open_quantify()`) |
 
 Plots and the feature hub's workspace cover the reads instead of opening in the
 strip. They are workspaces, not panels: use `set_workspace("plots")`, `"hub"`
@@ -813,8 +815,8 @@ Python you set what it measures and read its state back.
 | `set_window_quant(window=…, spec=None, axis=None, open_in=…)` | Set any of the window, the spec, the axis and where the card shows (fields left out are unchanged). |
 | `set_quant_window(chrom=None, start=None, end=None, relative=False)` | The window in genome bp, or with `relative=True` as distances from the axis anchor; no arguments clear it. |
 | `set_quant_spec(**spec)` | Measures × bounds × comparison and the statistics. Fields: `measures` (empty: the active layers), `bounds` (`window`, `region`, `sites`), `comparison` (`clusters`, `datasets`, `clusters-datasets`, `pools`), `value` (`raw`, `enrichment`), `baseline`, `stat` (`mean`, `area`), `compare` (`off`, `diff`, `log2ratio`), `ci`, `resamples`, `seed`, `min_reads`, `read_cap`, `layer_units` (`curve`, `exact`), `read_source` (`panel`, `fetch`), `size_from`/`size_to`. Snake case or the browser's camelCase. |
-| `set_metaprofile_axis(mode='relative', anchor='tss', gene=None, position=None)` | The metaprofiles' x-axis: `genome`, or `relative` to a gene's `tss` or `gene-end`, the view `centre`, a `position`, or the meta-locus `site`. `gene=None`: the gene nearest the view centre. |
-| `open_quantify(where='track')` | Show the card on the metaprofile track (`track`) or in the cluster profiles (`cluster`); `None` closes it. |
+| `set_metaprofile_axis(mode='relative', anchor='tss', gene=None, position=None, ruler=None, ruler_height=None)` | The metaprofiles' x-axis: `genome`, or `relative` to a gene's `tss` or `gene-end`, the view `centre`, a `position`, or the meta-locus `site`. `gene=None`: the gene nearest the view centre. On a relative axis, `ruler` (default on) draws a normal x-axis under each metaprofile in its own band of `ruler_height` px (14–48, default 20): the row grows by the band and the plot keeps its height. Figures draw the band too. |
+| `open_quantify(where='track')` | Open the Quantify window panel (`track`) or show the card in the cluster profiles (`cluster`); `None` closes it. |
 | `get_window_quant()` | `window`, `spec`, `axis`, `openIn` as the browser holds them (saved with the session as `frontend.windowQuant`). |
 
 ```python

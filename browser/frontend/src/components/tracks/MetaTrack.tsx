@@ -25,10 +25,12 @@ interface Props {
   sidebarWidth?: number;  // Width of cluster sidebar in ReadTrack (for alignment)
   /** A panel with its own view (a copy at another locus): draw and zoom it, not the main view. */
   viewport?: { chrom: string; start: number; end: number };
+  /** The panel's own assembly (panel.genome; none: the main one): the window band's gene anchors use its genes. */
+  genome?: string | null;
   onViewportChange?: (start: number, end: number) => void;
 }
 
-export function MetaTrack({ width, height, datasetId: datasetIdProp, profileKey, datasetLabel, datasetTitle, datasetColor, sidebarWidth = 0, viewport, onViewportChange }: Props) {
+export function MetaTrack({ width, height, datasetId: datasetIdProp, profileKey, datasetLabel, datasetTitle, datasetColor, sidebarWidth = 0, viewport, onViewportChange, genome }: Props) {
   const trackLabels = useTrackLabels();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const canvasRenderVersion = useCanvasRenderVersion();
@@ -273,7 +275,7 @@ export function MetaTrack({ width, height, datasetId: datasetIdProp, profileKey,
   return (
     <div style={{ width, height, overflow: 'hidden', position: 'relative' }}>
       {datasetLabel && <HoverLabel title={datasetTitle}>{datasetLabel}</HoverLabel>}
-      <TrackWindowOverlay width={width} height={height} sidebarWidth={sidebarWidth} view={{ chrom, start, end }} reversed={isReversed} />
+      <TrackWindowOverlay width={width} height={height} sidebarWidth={sidebarWidth} view={{ chrom, start, end, genome }} reversed={isReversed} />
       <canvas
         ref={canvasRef}
         title={datasetTitle || datasetLabel}

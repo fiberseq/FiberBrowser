@@ -128,10 +128,17 @@ def index(request, tmp_path, monkeypatch):
     monkeypatch.setattr(updater, 'PYPI_JSON_URL', base + '/pypi/fiberhmm/json')
     updater.reset()
     class Index:
-        def publish(self, version='3.2.3', digest=None, **kwargs):
+        def publish(self, version='3.2.3', digest=None, metadata=True, requires_python='>=3.10', **kwargs):
             data = wheel_bytes(version, **kwargs)
             path = f'/fiberhmm-{version}-py3-none-any.whl'
             routes[path] = data
+            # PyPI's per-release JSON, which the check reads before it offers a release (metadata=False: missing).
+            info = {'name': 'fiberhmm', 'version': version, 'requires_python': requires_python,
+                    'requires_dist': list(kwargs.get('requires', ())) or None}
+            if metadata:
+                routes[f'/pypi/fiberhmm/{version}/json'] = json.dumps({'info': info}).encode()
+            else:
+                routes.pop(f'/pypi/fiberhmm/{version}/json', None)
             entry = {'filename': path[1:], 'packagetype': 'bdist_wheel', 'yanked': False,
                      'url': base + path, 'digests': {'sha256': digest or hashlib.sha256(data).hexdigest()}}
             self.releases[version] = [entry]
@@ -174,7 +181,7 @@ def test_newest_stable_supported_non_yanked_wheel(index):
     check = updater.check(force=True)
     assert check['latest'] == '3.2.3' and check['current'] == '3.2.2'
     assert check['status'] == 'update_available'
-    assert index.requests == ['/pypi/fiberhmm/json']
+    assert index.requests == ['/pypi/fiberhmm/json', '/pypi/fiberhmm/3.2.3/json']
     index.releases = {'3.2.2': index.releases['3.2.3']}
     # No wheel whose filename version matches a release means no usable update.
     index.save()
@@ -195,8 +202,9 @@ def test_sha_mismatch_is_rejected_without_activation(index):
 @pytest.mark.parametrize('requirement', ['nonexistent-fb-test-dependency>=999', 'packaging>=999',
                                           'nonexistent-fb-test-dependency; extra == "consensus"'])
 def test_requirements_need_new_app(index, requirement):
-    index.publish(requires=[requirement])
-    updater.check(force=True)
+    # PyPI's per-release metadata missing: the check after the download still refuses it.
+    index.publish(requires=[requirement], metadata=False)
+    updater._offer = updater.select_release({'releases': index.releases})
     job = finish_install()
     assert job['state'] == 'needs_app_update'
     assert job['message'] == 'FiberHMM 3.2.3 needs a newer FiberBrowser app; update the app'
@@ -273,16 +281,16 @@ def test_startup_with_an_overlay_below_the_minimum_says_why(index, monkeypatch):
 
 
 def test_revert_and_pruning_keep_active_and_previous(index, monkeypatch):
-    for version in ['3.2.3', '3.3.0', '3.4.0']:
+    for version in ['3.2.3', '3.3.0', '3.3.1']:
         index.publish(version)
         updater.check(force=True)
         assert finish_install()['state'] == 'ready'
-    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.3.0', '3.4.0']
+    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.3.0', '3.3.1']
     assert updater.revert()['state'] == 'ready'
     assert app_settings.load()['fiberhmm']['source'] == 'bundled'
     monkeypatch.setattr(runtime, '_APP_CHOICE', None)
     assert runtime.fiberhmm_selection()['source'] == 'bundled'
-    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.4.0']
+    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.3.1']
 
 
 @pytest.mark.parametrize('override', ['env', 'custom'])
@@ -313,11 +321,11 @@ def test_settings_cadence_and_source_command(index, monkeypatch):
     assert not index.requests
     updater.check()
     updater.check()
-    assert len(index.requests) == 1
+    assert index.requests == ['/pypi/fiberhmm/json', '/pypi/fiberhmm/3.2.3/json']   # the index, then the offer's
     updater.check(force=True)
-    assert len(index.requests) == 2
+    assert len(index.requests) == 4
     monkeypatch.setattr(app_build, 'is_packaged', lambda: False)
-    assert updater.check()['pip_command'] == 'pip install -U "fiberhmm[consensus]>=3.2.2,<4"'
+    assert updater.check()['pip_command'] == 'pip install -U "fiberhmm[consensus]>=3.2.2,<3.4"'
     for action in [updater.start_install, updater.revert, updater.restart]:
         with pytest.raises(updater.UpdateError, match='pip install'):
             action()
@@ -466,17 +474,17 @@ def test_running_overlay_is_retained_as_previous_across_multiple_updates(index, 
     updater.check(force=True)
     assert finish_install()['state'] == 'ready'
     monkeypatch.setattr(runtime, '_APP_CHOICE', ('updated', '', '3.2.3'))
-    for version in ['3.3.0', '3.4.0']:
+    for version in ['3.3.0', '3.3.1']:
         index.publish(version)
         updater.check(force=True)
         assert finish_install()['state'] == 'ready'
-    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.2.3', '3.4.0']
+    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.2.3', '3.3.1']
     updater.revert()
     # The current process still needs 3.1; bundled startup releases it for pruning.
     assert updater.overlay_site('3.2.3').exists()
     monkeypatch.setattr(runtime, '_APP_CHOICE', None)
     assert runtime.fiberhmm_selection()['source'] == 'bundled'
-    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.4.0']
+    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.3.1']
 
 
 def test_fiberhmm_routes_cannot_be_opened_by_public_allowlist(index, monkeypatch):
@@ -710,3 +718,123 @@ def test_https_redirect_chain_and_loopback_hops_are_followed(monkeypatch):
 
 def test_default_urlopen_uses_the_checked_redirect_handler():
     assert any(isinstance(h, updater._CheckedRedirect) for h in updater._opener().handlers)
+
+
+# ---- 3.1.2: the tested upper bound and the dependency check before an offer ------------------------------------
+
+def test_offer_stops_below_the_tested_upper_bound(index, monkeypatch):
+    """FiberBrowser 3.1.1 offered FiberHMM 3.3.0 (inside its <4 pin) before it was tested with it. Only releases
+    below the tested bound are offered; a packaged build's frozen value wins over the source's."""
+    index.publish('3.3.2')
+    index.publish('3.4.0')
+    index.publish('3.10.0')
+    check = updater.check(force=True)
+    assert check['latest'] == '3.3.2' and check['tested_below'] == runtime.FIBERHMM_TESTED_BELOW == '3.4'
+    assert '/pypi/fiberhmm/3.4.0/json' not in index.requests
+    monkeypatch.setattr(app_build, 'build_info', lambda: {'fiberhmm_min_version': '3.2.2',
+                                                          'fiberhmm_tested_below': '3.3'})
+    check = updater.check(force=True)
+    assert check['latest'] == '3.2.3' and check['tested_below'] == '3.3'
+    assert updater.pip_command() == 'pip install -U "fiberhmm[consensus]>=3.2.2,<3.3"'
+    assert not updater.supported('3.3.0') and updater.supported('3.2.3')
+
+
+def test_stored_overlay_above_the_tested_bound_falls_back_and_says_why(index, monkeypatch):
+    monkeypatch.setattr(runtime, '_APP_CHOICE', ('updated', '', '3.4.0'))
+    selection = runtime.fiberhmm_selection()
+    assert selection['source'] == 'bundled' and selection['version'] == '3.2.2'
+    assert 'Updated FiberHMM 3.4.0 could not load (this app is tested with FiberHMM below 3.4)' in selection['notices'][0]
+
+
+@pytest.mark.parametrize('requirement', ['nonexistent-fb-test-dependency>=999', 'packaging>=999',
+                                          'nonexistent-fb-test-dependency; extra == "consensus"'])
+def test_release_whose_requirements_the_bundle_lacks_is_never_offered(index, requirement):
+    """The release's Requires-Dist is read from PyPI's per-release JSON before anything is offered; the newest
+    release the bundled environment can run is offered instead, and the held-back one is named."""
+    index.publish('3.3.0', requires=[requirement])
+    check = updater.check(force=True)
+    assert check['status'] == 'update_available' and check['latest'] == '3.2.3', check
+    assert check['needs_app_update']['version'] == '3.3.0' and check['needs_app_update']['unmet'] == [requirement]
+    assert not any(path.endswith('.whl') for path in index.requests)
+    del index.releases['3.2.3']
+    index.save()
+    check = updater.check(force=True)
+    assert check['status'] == 'up_to_date' and check['needs_app_update']['version'] == '3.3.0'
+    with pytest.raises(updater.UpdateError, match='Check for a newer FiberHMM first'):
+        updater.start_install()
+
+
+def test_release_whose_python_the_bundle_lacks_is_never_offered(index):
+    index.publish('3.3.0', requires_python='>=3.99')
+    check = updater.check(force=True)
+    assert check['latest'] == '3.2.3' and check['needs_app_update']['unmet'] == ['Python >=3.99']
+    # A file-level requires_python (the project JSON) is enough to skip it without reading its metadata.
+    index.releases['3.3.0'][0]['requires_python'] = '>=3.99'
+    index.save()
+    index.requests.clear()
+    assert updater.check(force=True)['latest'] == '3.2.3'
+    assert '/pypi/fiberhmm/3.3.0/json' not in index.requests
+
+
+def test_missing_release_metadata_offers_nothing(index, caplog):
+    index.publish('3.3.0', metadata=False)
+    check = updater.check(force=True)
+    assert check['status'] == 'unavailable' and 'latest' not in check
+    assert 'FiberHMM update check failed' in caplog.text
+
+
+def test_source_runs_offer_the_pip_command_without_reading_release_metadata(index, monkeypatch):
+    monkeypatch.setattr(app_build, 'is_packaged', lambda: False)
+    index.publish('3.3.0', requires=['packaging>=999'])
+    check = updater.check(force=True)
+    assert check['latest'] == '3.3.0' and check['pip_command'].endswith('<3.4"')
+    assert index.requests == ['/pypi/fiberhmm/json']
+
+
+def test_a_reverted_release_is_not_announced_again(index, monkeypatch):
+    index.publish('3.3.0')
+    updater.check(force=True)
+    assert finish_install()['state'] == 'ready'
+    monkeypatch.setattr(runtime, '_APP_CHOICE', None)
+    assert updater.check(force=True)['status'] == 'up_to_date'   # restarted on 3.3.0
+    assert updater.revert()['state'] == 'ready'
+    monkeypatch.setattr(runtime, '_APP_CHOICE', None)
+    monkeypatch.setattr(runtime, '_OVERLAY_CHECKS', {})
+    check = updater.check(force=True)
+    assert check['status'] == 'update_available' and check['latest'] == '3.3.0' and check['reverted'] is True
+    index.publish('3.3.1')
+    check = updater.check(force=True)
+    assert check['latest'] == '3.3.1' and check['reverted'] is False
+
+
+def test_an_installed_release_is_not_offered_again_before_the_restart(index, monkeypatch):
+    index.publish('3.3.0')
+    updater.check(force=True)
+    assert finish_install()['state'] == 'ready'
+    updater.reset()   # a reload of the page or a new check before the restart
+    check = updater.check(force=True)
+    assert check['current'] == '3.2.2' and check['pending_restart'] == '3.3.0'
+    assert check['status'] == 'up_to_date' and 'latest' not in check
+    index.publish('3.3.1')
+    check = updater.check(force=True)
+    assert check['status'] == 'update_available' and check['latest'] == '3.3.1'
+
+
+def test_an_overlay_that_could_not_load_at_startup_is_offered_again(index, monkeypatch):
+    # Codex port-3.2 MED: a selected overlay this process started with but could not load (a damaged copy; the bundled
+    # FiberHMM runs instead) is not "pending restart": it stays on offer, and installing it again repairs it.
+    index.publish('3.3.0')
+    updater.check(force=True)
+    assert finish_install()['state'] == 'ready'
+    monkeypatch.setattr(runtime, '_APP_CHOICE', None)   # the restart: the process starts with the saved overlay
+    monkeypatch.setattr(runtime, '_OVERLAY_CHECKS', {})
+    check_overlay = runtime.check_overlay
+    monkeypatch.setattr(runtime, 'check_overlay', lambda path, version: 'damaged')
+    updater.reset()
+    selection = runtime.fiberhmm_selection()
+    assert selection['version'] == '3.2.2' and not selection['app_choice']['restart_needed']
+    check = updater.check(force=True)
+    assert 'pending_restart' not in check
+    assert check['status'] == 'update_available' and check['latest'] == '3.3.0'
+    monkeypatch.setattr(runtime, 'check_overlay', check_overlay)   # the fresh copy checks out
+    assert finish_install()['state'] == 'ready'

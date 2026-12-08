@@ -89,9 +89,11 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   page.on('pageerror', e => errors.push(e.message));
   await openAt(page, server);
 
-  // The main metaprofile track: Select window, then a drag sets the window (no zoom); Quantify window opens its card.
+  // The Quantify window panel: Select window, then a drag on the metaprofile sets the window (no zoom); the card is in
+  // the panel.
   const view0 = await getState(page, s => [s.start, s.end] as [number, number]);
-  const select = page.getByTestId('quant-track-select').first();
+  await panelButton(page, 'quantify-window').first().click();
+  const select = page.getByTestId('quant-host-select-window').first();
   await expect(select).toBeVisible({ timeout: 30_000 });
   await select.click();
   const tcap = page.getByTestId('quant-track-band-capture').first();
@@ -105,13 +107,13 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   expect(Math.abs(tw.from - (view0[0] + 0.4 * span))).toBeLessThan(span * 0.01);
   expect(Math.abs(tw.to - (view0[0] + 0.6 * span))).toBeLessThan(span * 0.01);
   expect(await getState(page, s => [s.start, s.end])).toEqual(view0);
-  await page.getByTestId('quant-track-open').first().click();
   const host = page.getByTestId('quant-host-card');
   await expect(host).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
   await expect(host.getByTestId('quant-measures')).toContainText('per dataset');
   if (SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: `${SHOTS}/track_window_card.png` }); }
-  await host.getByTestId('quant-close').click();
+  await page.getByTestId('analysis-panel-header-quantify-window').getByRole('button', { name: 'Close panel' }).click();
   await page.getByTestId('quant-host-card').waitFor({ state: 'detached' });
+  expect(await getState(page, s => s.windowQuant.openIn)).toBeNull();
   await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().setQuantWindow(null));
 
   await cluster(page);
@@ -167,14 +169,40 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   const card = panel.getByTestId('quant-card');
   await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
   const qchart = card.getByTestId('quant-chart');
-  const values = JSON.parse((await qchart.getAttribute('data-values'))!) as Array<number | null>;
-  const intervals = JSON.parse((await qchart.getAttribute('data-intervals'))!) as Array<[number, number] | null>;
-  const groups = Number(await card.getByTestId('quant-result').getAttribute('data-groups'));
-  const nLayers = Number(await card.getByTestId('quant-result').getAttribute('data-measures'));
+  // One snapshot of the result: values, intervals and counts read together, once the result has stopped changing (it
+  // recomputes in place when the cluster assignments settle, so separate reads could mix two results).
+  const snapshot = () => card.evaluate(el => {
+    const ch = el.querySelector('[data-testid="quant-chart"]'), res = el.querySelector('[data-testid="quant-result"]');
+    return JSON.stringify([ch?.getAttribute('data-values'), ch?.getAttribute('data-intervals'), res?.getAttribute('data-groups'), res?.getAttribute('data-measures'), el.getAttribute('data-state')]);
+  });
+  let snap = '';
+  await expect(async () => {
+    const a = await snapshot();
+    await page.waitForTimeout(400);
+    const b = await snapshot();
+    expect(JSON.parse(b)[4]).toBe('ready');
+    expect(b).toBe(a);
+    snap = b;
+  }).toPass({ timeout: 30_000 });
+  const [valuesJson, intervalsJson, groupsAttr, measuresAttr] = JSON.parse(snap) as string[];
+  const values = JSON.parse(valuesJson) as Array<number | null>;
+  const intervals = JSON.parse(intervalsJson) as Array<[number, number] | null>;
+  const groups = Number(groupsAttr);
+  const nLayers = Number(measuresAttr);
+  expect(await qchart.count()).toBe(1);
   expect(groups).toBeGreaterThanOrEqual(2);
   expect(values.length).toBe(groups * nLayers);
   expect(values.filter(v => v != null).every(v => v! >= 0 && v! <= 1)).toBe(true);
-  values.forEach((v, i) => { if (v != null && intervals[i]) { expect(intervals[i]![0]).toBeLessThanOrEqual(v + 1e-9); expect(intervals[i]![1]).toBeGreaterThanOrEqual(v - 1e-9); } });
+  // A percentile bootstrap interval need not contain the value (bootstrapInterval.test.ts): check lo <= hi, the range,
+  // and that a value above 0 has an upper bound above 0 (a read with signal is in about 63% of resamples).
+  values.forEach((v, i) => {
+    const ci = intervals[i];
+    if (v == null || !ci) return;
+    expect(ci[0]).toBeLessThanOrEqual(ci[1] + 1e-9);
+    expect(ci[0]).toBeGreaterThanOrEqual(-1e-9);
+    expect(ci[1]).toBeLessThanOrEqual(1 + 1e-9);
+    if (v > 0) expect(ci[1]).toBeGreaterThan(0);
+  });
   expect(intervals.filter(Boolean).length).toBeGreaterThan(0);
   await expect(card.getByTestId('quant-measures')).toContainText('Mean over chr19:47,515,050–47,515,250 (200 bp) per cluster');
   await expect(card.getByTestId('quant-measures')).toContainText('bootstrap 95% (1,000 Poisson resamples of reads, seed 1)');

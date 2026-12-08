@@ -151,6 +151,14 @@ export interface FiberhmmUpdateCheck {
   packaged: boolean;
   blocked: boolean;
   pip_command: string;
+  /** The first FiberHMM version this FiberBrowser was not tested with: nothing at or above it is offered. */
+  tested_below?: string;
+  /** The person went back to the bundled FiberHMM from this release: offered here, not announced at every start. */
+  reverted?: boolean;
+  /** A newer release the bundled environment can't run (its Requires-Dist / Requires-Python): never offered. */
+  needs_app_update?: { version: string; unmet: string[] };
+  /** An overlay installed and selected, waiting for the restart: not offered again meanwhile. */
+  pending_restart?: string;
 }
 export interface FiberhmmUpdateJob {
   state: 'idle' | 'installing' | 'ready' | 'needs_app_update' | 'error' | 'restarting';

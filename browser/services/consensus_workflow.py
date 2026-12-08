@@ -311,6 +311,7 @@ def load_payload(state,request,options,progress):
     from fiberhmm.inference.tf_recaller import ENZYME_PRESETS
     runtime=loader_runtime();strata=[];start,end=request['start'],request['end'];chrom=request['chrom'];warnings=[]
     explicit=set(request.get('explicit_parameters') or ())
+    run_cpg=[None]  # one DddA CpG mask per run (FiberHMM 3.3's resolver; classes are pooled across datasets)
     for ordinal,dsid in enumerate(request['dataset_ids']):
         ds=state.get_dataset(dsid)
         chemistry=request.get('chemistry_overrides',{}).get(dsid) or dataset_consensus_chemistry(ds)
@@ -333,7 +334,9 @@ def load_payload(state,request,options,progress):
         # dataset, never its label or path, so the same files give the same classes wherever they are opened from.
         units=[evidence_unit(read,model,dsid,projections.get(_projection_member_key(read),[]),start,end,dataset_ordinal=ordinal)
                for read in representatives]
-        use_m5c=chemistry=='ddda' and options['input'].ddda_m5c_correction
+        cpg_policy=resolve_dataset_cpg_mask(options,ds,chemistry,run_cpg,progress)
+        use_m5c=chemistry=='ddda' and options['input'].ddda_m5c_correction and cpg_policy!='off'
+        cpg_kw={} if cpg_policy in (None,'off') else {'cpg_mask_policy':cpg_policy}
         if use_m5c and ds.data_type!='bam' and ds.available_layers.get('ddda_mcg'):
             # mCG conditioning needs BAM query coordinates. On by default: a BigBed run proceeds without it (and says
             # so); only a user who turned it on explicitly is refused.
@@ -371,7 +374,7 @@ def load_payload(state,request,options,progress):
                         # Identical SAM records may be distinct retained evidence
                         # units. Replay every unit; never collapse them in this lookup.
                         for read,u in lookup[key]:
-                            if use_m5c:condition_unit_on_m5c(alignment,u)
+                            if use_m5c:condition_unit_on_m5c(alignment,u,*([cpg_policy] if cpg_kw else []))
                             if options['input'].correct_native:
                                 if options['cr'].engine in STAGED_LIKE and chemistry.startswith('hia5') and options['families'].recall_hia5_nucleosomes:
                                     from fiberhmm.inference.consensus.upstream_recall import recall_hia5_alignment,install_recall
@@ -392,7 +395,7 @@ def load_payload(state,request,options,progress):
                                 calls=replay_alignment(alignment,replay_unit,model,preset['strand_mode'],mode,context_size,preset.get('prob_threshold'),
                                     minimum_llr,minimum_opportunities=options['input'].native_minimum_opportunities,
                                     minimum_nfr_length=options['input'].minimum_nfr_length,use_m5c=use_m5c,
-                                    maximum_alignment_gap_bp=int(getattr(options['input'],'native_maximum_alignment_gap_bp',0)))
+                                    maximum_alignment_gap_bp=int(getattr(options['input'],'native_maximum_alignment_gap_bp',0)),**cpg_kw)
                                 u['native_multi_interval_calls']=calls;u['native_multi_interval_tf_intervals']=[c['interval'] for c in calls]
                         found.add(key)
             if len(found)!=len(lookup):raise ValueError(f'{ds.label}: could not identify every representative alignment for native replay')
@@ -524,6 +527,37 @@ def recaller_preflight(state,dataset_ids,options):
     if not getattr(options.get('input'),'correct_native',True):
         raise ValueError(RECALLER_NEEDS_BAM.replace('existing BigBed TF calls cannot be used','it cannot run on existing calls')+
             'Turn "Replay corrected native TF decoder" back on, or choose Engine: Staged Monte Carlo (deprecated) to use the existing calls.')
+
+
+# FiberHMM's refusal of a dataset whose BAMs (or merged caller histories) disagree on the DddA CpG mask.
+CPG_MIXED_MARKERS=('called with and without the DddA CpG mask','record a different DddA CpG mask')
+
+
+def resolve_dataset_cpg_mask(options,ds,chemistry,run_cpg,progress=None):
+    """The DddA CpG mask of one dataset in FiberBrowser's own evidence loader, through FiberHMM 3.3's resolver
+    (fiberhmm.inference.consensus.bam.resolve_ddda_cpg_policy): explicit input.use_m5c / ddda_m5c_correction /
+    ddda_cpg_mask_policy win, else what the BAMs' calls recorded (--no-use-m5c = off, recorded explicit or
+    inherited). A mixed history is refused with FiberHMM's message. Returns 'off', a policy name, or None (not DddA,
+    or a FiberHMM without the resolver: 3.2.2 keeps its ddda_m5c_correction behaviour). ``run_cpg``: [the policy
+    of the run's earlier DddA datasets]; one run uses one mask."""
+    if chemistry!='ddda':return None
+    try:
+        from fiberhmm.inference.consensus.bam import (resolve_ddda_cpg_policy,ddda_cpg_mask_explicit,
+                                                      _recorded_cpg_masks)
+    except ImportError:
+        return None
+    explicit=ddda_cpg_mask_explicit(options['input'])
+    try:policy=resolve_ddda_cpg_policy(options['input'],() if explicit else _recorded_cpg_masks(ds))
+    except ValueError as error:raise ValueError(f'{ds.label}: {error}') from None
+    if policy=='off' and not explicit and progress is not None:
+        from fiberhmm.inference.consensus.progress import report
+        report(progress,'loading',f'{ds.label}: DddA CpG mask off, as recorded by the run that made its calls '
+               '(--no-use-m5c)',dataset_id=ds.id if hasattr(ds,'id') else None)
+    if run_cpg[0] is not None and policy!=run_cpg[0]:
+        raise ValueError(f'{ds.label}: its BAMs record a different DddA CpG mask ({policy}) than another dataset of '
+                         f'this run ({run_cpg[0]}); one run uses one mask. Set the CpG mask (input.use_m5c) explicitly.')
+    run_cpg[0]=policy
+    return policy
 
 
 def submit(state,request,*,payload_loader=None,analysis_runner=None):

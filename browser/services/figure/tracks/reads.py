@@ -828,7 +828,7 @@ class _Painter:
         self.sidebar = geo['sidebar']
         self.region = ctx.end - ctx.start
         self.scale = (self.width - self.sidebar) / max(1, self.region)
-        self.rev = bool(fe.get('isReversed'))
+        self.rev = ctx.reversed
         self.rh, self.gap = geo['rh'], geo['gap']
         self.fh = self.rh - self.gap                 # rowHeight - rowGap
         bg = rc.normalize_hex(self.cmap.get('noReadBackgroundColor', self.cmap.get('backgroundColor')), '#ffffff')
@@ -1689,7 +1689,7 @@ class _Axis:
         self.sidebar = SIDEBAR_WIDTH if _has_any_clusters(ctx.fe) else 0
         self.region = ctx.end - ctx.start
         self.scale = (self.width - self.sidebar) / max(1, self.region)
-        self.rev = bool(ctx.fe.get('isReversed'))
+        self.rev = ctx.reversed
 
     def x(self, rel):
         rel = np.asarray(rel, dtype=np.float64)

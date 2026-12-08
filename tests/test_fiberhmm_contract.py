@@ -125,8 +125,10 @@ def test_every_declared_fiberhmm_requirement_is_the_runtimes():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     listed = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout.split()
-    pattern = re.compile(r"fiberhmm\[consensus\]\s*>=\s*[0-9][0-9.]*\s*,\s*<\s*[0-9]+")
-    wanted = runtime.FIBERHMM_REQUIREMENT
+    pattern = re.compile(r"fiberhmm\[consensus\]\s*>=\s*[0-9][0-9.]*\s*,\s*<\s*[0-9]+(?:\.[0-9]+)*")
+    # The install pin, or the tested range the updater and its pip command name (FIBERHMM_TESTED_BELOW).
+    wanted = {runtime.FIBERHMM_REQUIREMENT,
+              f"fiberhmm[consensus]>={runtime.MIN_FIBERHMM_VERSION},<{runtime.FIBERHMM_TESTED_BELOW}"}
     stale = []
     for name in listed:
         if name == "CHANGELOG.md" or name.startswith(("browser/frontend/dist/", "tests/")) or ".test." in name or not name.endswith(
@@ -136,5 +138,5 @@ def test_every_declared_fiberhmm_requirement_is_the_runtimes():
             text = (root / name).read_text()
         except (OSError, UnicodeDecodeError):
             continue
-        stale += [f"{name}: {m.group(0)}" for m in pattern.finditer(text) if re.sub(r"\s", "", m.group(0)) != wanted]
+        stale += [f"{name}: {m.group(0)}" for m in pattern.finditer(text) if re.sub(r"\s", "", m.group(0)) not in wanted]
     assert not stale, stale

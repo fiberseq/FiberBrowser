@@ -18,7 +18,8 @@
 #                     (git archive: untracked files never reach the wheel; default: this checkout)
 #   FB_FIBERHMM       a FiberHMM wheel, or a git checkout (built from a fresh clone of its HEAD,
 #                     so the wheel records the commit), or a pip requirement
-#                     (default: fiberhmm[consensus]>=3.2.2,<4 from PyPI)
+#                     (default: fiberhmm[consensus]==3.2.2 from PyPI; a FiberHMM at or above the tested
+#                     bound, FIBERHMM_TESTED_BELOW, stops the build)
 #   FB_PYTHON         Python with `build` for the wheels (default: python3)
 #   FB_PYTHON_IMAGE   base image (default: python:3.12-slim-bookworm)
 #   FB_GZIP_LEVEL     1-9 (default 9)
@@ -86,7 +87,7 @@ if [ ! -f "$FB_SRC" ] && [ "${FB_ALLOW_STALE_DIST:-0}" != 1 ]; then
     || die "rebuild browser/frontend/dist (cd browser/frontend && npm run build), commit it, and build again (FB_ALLOW_STALE_DIST=1: a test build)"
 fi
 if [ -f "$FB_SRC" ]; then cp "$FB_SRC" "$WHEELS/"; else wheel_from_checkout "$FB_SRC" fiberbrowser; fi
-FH="${FB_FIBERHMM:-fiberhmm[consensus]>=3.2.2,<4}"
+FH="${FB_FIBERHMM:-fiberhmm[consensus]==3.2.2}"
 if [ -f "$FH" ]; then
   cp "$FH" "$WHEELS/"
 elif [ -d "$FH" ]; then
@@ -108,6 +109,10 @@ PY
 [ "$BUILT_FLAVOR" = "$FLAVOR" ] || die "FB_FLAVOR=$FLAVOR, but the FiberBrowser wheel from $FB_SRC is a $BUILT_FLAVOR build"
 VERSION="$(basename "$WHEELS"/fiberbrowser-*.whl | cut -d- -f2)"
 FIBERHMM_VERSION="$(basename "$WHEELS"/fiberhmm-*.whl | cut -d- -f2)"
+# Never bundle a FiberHMM this source was not tested with (packaging/write_build_info.py --check-fiberhmm).
+FH_CHECK_ROOT=("$ROOT"); [ -d "$FB_SRC" ] && FH_CHECK_ROOT=("$FB_SRC")
+"$PY" "$ROOT/packaging/write_build_info.py" --source-root "${FH_CHECK_ROOT[0]}" --check-fiberhmm "$FIBERHMM_VERSION" \
+  || die "FB_FIBERHMM=$FH gave a FiberHMM at or above the tested bound"
 echo "  $(cd "$WHEELS" && ls)"
 
 # --- 2. image --------------------------------------------------------------------------
