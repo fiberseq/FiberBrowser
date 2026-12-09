@@ -11,6 +11,10 @@ from lab.services import region_analysis as ra
 from services import consensus_workflow as cw
 from services.oriented_regions import genomic_interval, project_indexes, retain_provenance, display_regions
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 def request():
     return dict(dataset_ids=['d'], region_windows=[

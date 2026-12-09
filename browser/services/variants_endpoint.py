@@ -18,7 +18,7 @@ import numpy as np
 
 from services import snp_scan
 from services.bam_tags import record_passes_call_rule
-from services.signal_evidence import body_hide_uncalled
+from services.signal_evidence import body_hide_uncalled, body_min_footprints
 
 MAX_SPAN = 300_000
 from services.byte_cache import shared_cache
@@ -99,7 +99,18 @@ def _scoped_state(state, body):
     return scoped
 
 
-def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=None) -> Iterator:
+def _request_min_fp_quality() -> int:
+    from services.signal_evidence import request_min_fp_quality
+    return request_min_fp_quality()
+
+
+def _request_spanning() -> bool:
+    from services.signal_evidence import request_spanning
+    return request_spanning()
+
+
+def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=None, min_footprints=None,
+             min_fp_quality=None, spanning=None) -> Iterator:
     """The view's records for the SNP scan and allele reads: the panel's signal and uncalled-read rules
     (bam_tags.record_passes_call_rule; None: as the request asked; QC-fail and duplicates are the scan's own options)."""
     from services.bam_handles import get_bam_handle
@@ -121,7 +132,9 @@ def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=Non
         hidden = lift_hidden_predicate(bam.header)  # an unrepaired lift's ex-supplementaries, as the read track
         yield from (read for read in bam.fetch(actual, max(0, int(start)), int(end))
                     if (ids is None or read.query_name in ids) and record_keeps_signal(read, provenance)
-                    and (hidden is None or not hidden(read)) and record_passes_call_rule(read, hide_uncalled))
+                    and (hidden is None or not hidden(read))
+                    and record_passes_call_rule(read, hide_uncalled, min_footprints, min_fp_quality)
+                    and (not spanning or (read.reference_start <= int(start) and (read.reference_end or 0) >= int(end))))
 
 
 def _reference(state, chrom: str, start: int, end: int) -> Optional[np.ndarray]:
@@ -199,6 +212,11 @@ def scan_params(body: dict) -> dict:
         "include_qcfail": bool(body.get("include_qcfail", False)),
         # Min footprints' uncalled-read rule (body, else min_footprints -1, else the query; default hide).
         "hide_uncalled": body_hide_uncalled(body),
+        # Min footprints' threshold (body, else the query; default 5), and the request's footprint quality and
+        # Spanning reads only: part of the scan's identity.
+        "min_footprints": body_min_footprints(body),
+        "min_fp_quality": _request_min_fp_quality(),
+        "spanning": _request_spanning(),
     }
 
 
@@ -232,7 +250,7 @@ def _entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dic
     from services.signal_evidence import signal_filter_key
     key = (dataset_id, chrom, start, end, params["min_bq"], params["min_mapq"], params["max_indel"],
            params["include_duplicates"], params["include_qcfail"], stamps, str(fasta_id), getattr(state, "_variant_read_ids", None), signal_filter_key(state),
-           params["hide_uncalled"])
+           params["hide_uncalled"], params.get("min_footprints"), params.get("min_fp_quality"), params.get("spanning"))
     with _LOCK:
         hit = _CACHE.get(key) if stamps is not None else None
         if hit is not None:
@@ -241,7 +259,8 @@ def _entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dic
             return hit
     t0 = time.perf_counter()
     ref = _reference(state, chrom, start, end)
-    pile = snp_scan.pileup(_records(state, dataset, chrom, start, end, params["hide_uncalled"]), chrom, start, end, ref=ref,
+    pile = snp_scan.pileup(_records(state, dataset, chrom, start, end, params["hide_uncalled"], params.get("min_footprints"),
+                                    params.get("min_fp_quality"), params.get("spanning")), chrom, start, end, ref=ref,
                            min_bq=params["min_bq"], min_mapq=params["min_mapq"], max_indel=params["max_indel"],
                            include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"], cancelled=cancelled)
     if pile.cancelled:
@@ -271,7 +290,10 @@ def scan_key(dataset_id: str, chrom: str, start: int, end: int, params: dict, id
     return "|".join(str(x) for x in (dataset_id, chrom, start, end, params["min_maf"], params["min_depth"],
                                      params["both_strands"], params["min_bq"], params["min_mapq"],
                                      params["max_indel"], params["mode"], params["include_duplicates"], params["include_qcfail"],
-                                     *(() if params.get("hide_uncalled", True) else ("uncalled-shown",)), digest))
+                                     *(() if params.get("hide_uncalled", True) else ("uncalled-shown",)),
+                                     *(() if params.get("min_footprints", 5) == 5 else (f"min-footprints-{params['min_footprints']}",)),
+                                     *(() if not params.get("min_fp_quality") else (f"fp-quality-{params['min_fp_quality']}",)),
+                                     *(() if not params.get("spanning") else ("spanning",)), digest))
 
 
 def snps_payload(state, body: dict, cancelled: Optional[Callable[[], bool]] = None) -> dict:
@@ -322,7 +344,8 @@ def _matrix(state, entry: dict, candidates: list[dict], params: dict,
         # The reads' differences from the reference, kept by the scan: no second pass over the BAM.
         matrix = snp_scan.alleles_from_pileup(pile, candidates)
     else:
-        matrix = snp_scan.read_alleles(_records(state, entry["dataset"], pile.chrom, pile.start, pile.end, params["hide_uncalled"]),
+        matrix = snp_scan.read_alleles(_records(state, entry["dataset"], pile.chrom, pile.start, pile.end, params["hide_uncalled"], params.get("min_footprints"),
+                                               params.get("min_fp_quality"), params.get("spanning")),
                                        pile.chrom, pile.start, pile.end, candidates,
                                        min_bq=params["min_bq"], min_mapq=params["min_mapq"],
                                        include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"], cancelled=cancelled)

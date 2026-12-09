@@ -10,7 +10,7 @@ import os
 import re
 from typing import Iterator, Optional
 
-from services.bam_tags import read_has_footprint_calls
+from services.bam_tags import read_has_footprint_calls, record_footprint_count, record_footprint_qualities
 
 from services.sv_events import (
     SV_MIN_LEN_DEFAULT,
@@ -104,6 +104,10 @@ def _compact_record(read, file_chrom: str, floor: int, reference=None) -> dict:
         # A primary without footprint calls (bam_tags.read_has_footprint_calls): Min footprints hides its molecule
         # unless "All reads, including uncalled" (sv_evidence.call_rule_keeps; supplementaries follow the primary).
         "uncalled": not read.is_supplementary and not read_has_footprint_calls(read),
+        # Its footprint calls (bam_tags.record_footprint_count), for Min footprints' threshold on the primaries.
+        "fp_calls": None if read.is_supplementary else record_footprint_count(read),
+        # And their qualities, for a footprint-quality gate (None: no quality bytes, every call counts).
+        "fp_quals": None if read.is_supplementary else record_footprint_qualities(read),
         "file_chrom": file_chrom,
         **alignment_evidence(read),
     }

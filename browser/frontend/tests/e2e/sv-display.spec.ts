@@ -101,7 +101,9 @@ test('SV summary track, then split the reads by the deletion allele', async ({ p
   const split = page.waitForResponse(r => r.url().endsWith('/api/sv/split') && r.request().method() === 'POST');
   await menu.getByRole('menuitem', { name: 'Group in this panel by this SV' }).click();
   const splitJson = await (await split).json();
-  expect(splitJson.counts).toEqual([13, 8, 3]);
+  // One not-informative read carries fewer footprint calls than Min footprints' default: hidden on the read track,
+  // so not in the split either (3.1.3: every analysis follows the read filters).
+  expect(splitJson.counts).toEqual([13, 8, 2]);
 
   const state = await page.evaluate(() => {
     const s = (window as any).__FIBERBROWSER_STORE__.getState();
@@ -111,8 +113,8 @@ test('SV summary track, then split the reads by the deletion allele', async ({ p
   });
   expect(state.label).toMatch(/^DEL 1\.5 kb @ chrSV:10,0/);
   expect(state.order).toEqual([0, 1, 2]);
-  expect(state.sizes).toEqual([13, 8, 3]);
-  await expect(page.getByTestId('read-action-notice')).toContainText('13 carriers, 8 reference, 3 not informative');
+  expect(state.sizes).toEqual([13, 8, 2]);
+  await expect(page.getByTestId('read-action-notice')).toContainText('13 carriers, 8 reference, 2 not informative');
 
   // The groups are the panel's clusters: the cluster panel names them.
   await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().openAnalysisPanel('cluster-detail'));
@@ -124,6 +126,6 @@ test('SV summary track, then split the reads by the deletion allele', async ({ p
   await expect.poll(() => page.evaluate(() => {
     const s = (window as any).__FIBERBROWSER_STORE__.getState();
     return Object.keys(s.svSplits).length === 1 && Object.keys(Object.values(s.clusterAssignments)[0] as object).length;
-  })).toBeGreaterThanOrEqual(24);
+  })).toBeGreaterThanOrEqual(23);   // 13 + 8 + 2 (the read under Min footprints 5 is not in the groups)
   expect(errors).toEqual([]);
 });

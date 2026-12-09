@@ -121,7 +121,7 @@ async def scan_units(scan_id: str, chrom: str, start: int = Query(..., ge=0), en
 async def scan_plan(request: dict, state=Depends(get_state)):
     """What a live scan would compute: units, what open scans already cover, and the equivalent command line."""
     _not_on_lab_requests()
-    from services.scan.planning import ScanPlanError, build_plan
+    from services.scan.planning import ScanPlanError, build_plan, plan_note
     if not isinstance(request, dict):
         raise HTTPException(status_code=422, detail='Request must be an object')
     if request.get('bed'):
@@ -139,7 +139,7 @@ async def scan_plan(request: dict, state=Depends(get_state)):
                           for m, c in plan['coverage'].items()},
                 settingsHashes={m['name']: m['settings_hash'] for m in plan['modules']},
                 experimental=[m['name'] for m in plan['modules'] if m['experimental']],
-                readPolicy=plan['read_policy'], cli=plan['cli'], note=plan['signal_filters_note'])
+                readPolicy=plan['read_policy'], cli=plan['cli'], note=plan_note(plan))
 
 
 @router.post('/api/scan/jobs')

@@ -79,9 +79,15 @@ def cache_dir() -> Path:
 
 
 def calibration_filters(filters: Optional[dict]) -> dict:
-    """The read filters a calibration depends on: FiberHMM's, without the browser's uncalled-read rule (a read
-    without footprint calls adds nothing to a nucleosome size calibration), so scans and panels share fits."""
-    return {k: v for k, v in (filters or {}).items() if k != 'uncalled'}
+    """The read filters a calibration depends on: the ones FiberHMM's engine applies (with FiberHMM 3.3.1 or later,
+    which takes them, Min footprints' threshold and footprint quality too: they change the calibrated population),
+    never the uncalled-read rule (a read without footprint calls adds nothing to a nucleosome size calibration), so
+    scans and panels share fits read under the same filters."""
+    from services.scan.planning import scan_filter_supported
+    drop = {'uncalled'} | {k for k in ('min_footprints', 'min_fp_quality') if not scan_filter_supported(k)}
+    # At FiberHMM's default (0) they are left out, as a scan's manifest may leave them: the same reads, the same key.
+    return {k: v for k, v in (filters or {}).items()
+            if k not in drop and not (k in ('min_footprints', 'min_fp_quality') and not v)}
 
 
 def cache_key(source: NucSource, filters: dict, settings_hash: str, version: str) -> str:

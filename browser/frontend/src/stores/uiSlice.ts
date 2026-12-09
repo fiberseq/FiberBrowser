@@ -64,11 +64,18 @@ export interface MinFootprintsNotice {
   label: string;
   /** Reads in view the default hid. */
   hidden: number;
+  /** The relax went to "All reads, including uncalled": no read in view had footprint calls (an uncalled file). */
+  allReads?: boolean;
 }
 
 /** The notice is about this dataset, and Min footprints is still off (an undo or a restore may have put it back). */
 export function minFootprintsNoticeApplies(notice: MinFootprintsNotice | null, datasetId: string | null | undefined, minFootprints: number): boolean {
-  return Boolean(notice) && notice!.datasetId === datasetId && minFootprints === 0;
+  return Boolean(notice) && notice!.datasetId === datasetId && minFootprints === (notice!.allReads ? MIN_FOOTPRINTS_ALL_READS : 0);
+}
+
+/** The toolbar's words for an automatic "All reads" (null otherwise). */
+export function autoAllReadsText(notice: MinFootprintsNotice | null, minFootprints: number): string | null {
+  return notice?.allReads && minFootprints === MIN_FOOTPRINTS_ALL_READS ? 'auto: no footprint calls in this file' : null;
 }
 
 export interface UiSlice {
@@ -206,6 +213,9 @@ export interface UiSlice {
   /** The default Min footprints hid every read of a dataset in view: turn it off
    *  (once; only while the user hasn't set it) and say so on that dataset. */
   relaxDefaultMinFootprints: (notice: MinFootprintsNotice) => boolean;
+  /** Auto-relax when no read in view has footprint calls (an uncalled file): from the untouched default, or from its
+   *  automatic relax to 0, to "All reads, including uncalled", so the view and every analysis show those reads. */
+  relaxToAllReadsMinFootprints: (notice: MinFootprintsNotice) => boolean;
   dismissMinFootprintsNotice: () => void;
   setShowDuplicateReads: (show: boolean) => void;
   setShowQcFailReads: (show: boolean) => void;
@@ -569,6 +579,15 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
     const s = get();
     if (!s.minFootprintsAuto || s.minFootprints !== DEFAULT_MIN_FOOTPRINTS) return false;
     set({ minFootprints: 0, minFootprintsAuto: false, minFootprintsNotice: notice });
+    return true;
+  },
+  relaxToAllReadsMinFootprints: (notice) => {
+    const s = get();
+    const untouched = s.minFootprintsAuto && s.minFootprints === DEFAULT_MIN_FOOTPRINTS;
+    const autoRelaxed = s.minFootprints === 0 && !!s.minFootprintsNotice && !s.minFootprintsNotice.allReads;
+    if (!untouched && !autoRelaxed) return false;
+    set({ minFootprints: MIN_FOOTPRINTS_ALL_READS, minFootprintsBeforeAllReads: DEFAULT_MIN_FOOTPRINTS, minFootprintsAuto: false,
+      minFootprintsNotice: { ...notice, allReads: true } });
     return true;
   },
   dismissMinFootprintsNotice: () => set({ minFootprintsNotice: null }),

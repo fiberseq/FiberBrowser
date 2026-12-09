@@ -18,6 +18,10 @@ from live_lift_fixtures import MAT, PAT, SSIZE, TARGET, TSIZE, make_record, writ
 from services.graph_panel import reads as gr
 from services.lift import live_lift as ll
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 def _u32(values):
     return array.array("I", values)
@@ -1009,7 +1013,7 @@ def test_reads_follow_the_workspace_read_settings_and_quality_filters(env):
     assert _by_q(_reads(env, [did], paths).json())["explicit"][0]["nuc"]["id"] == ["MA0:0", "MA0:1"]
     policy = ("include_duplicates", "include_qcfail")  # the read track's toggles (request), graph reads only
     assert {k: v for k, v in gr.loader_options(st).items() if k not in policy} == \
-        {k: v for k, v in analysis._loader_options(st).items() if k not in ("min_footprints",) + policy}
+        {k: v for k, v in analysis._loader_options(st).items() if k not in policy}   # Min footprints too (3.1.3)
 
 
 def test_reads_follow_the_legacy_nuc_size_and_the_read_end_cutoff(env):
@@ -1101,3 +1105,18 @@ def test_settings_changed_while_decoding_never_cache_rows_under_the_earlier_key(
     assert again["explicit"][0]["nuc"]["id"] == ["MA0:0", "MA0:1"]
     assert not (again["legacy"][0].get("msp") or {}).get("iv")
     st.infer_legacy_layers = True
+
+
+def test_graph_rows_follow_min_footprints_at_the_browser_default(env, analyses_at_browser_default):
+    """The default path (3.1.3): graph rows are the reads the read track shows. These records carry at most two
+    footprint calls, so the browser's default (5) shows none; Min footprints 0 (sent as the browser sends it) shows them."""
+    did = _add_lifted(env)
+    paths = [{"binding": "mat", "windows": [{"start": 0, "end": 3000}]}]
+    default = _reads(env, [did], paths)
+    assert default.status_code == 200, default.text
+    assert "legacy" not in _by_q(default.json())
+    body = {"registration_id": "g1", "revisions": env.reg.revisions, "request_id": "r2", "panel_id": "p", "generation": 2,
+            "datasets": [{"dataset_id": did}], "paths": paths}
+    every = env.client.post("/api/graph/reads?min_footprints=0", json=body)
+    assert every.status_code == 200, every.text
+    assert "legacy" in _by_q(every.json())

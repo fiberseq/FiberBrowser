@@ -10,6 +10,10 @@ from live_lift_fixtures import MAT, make_record, write_bam
 from services.signal_evidence import STATUS_CODES, signal_filters_for_request
 from test_graph_panel_reads import _add_lifted, _reads, _u32, env  # noqa: F401 - the env fixture
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 HIDE = {"hideBackground": True}
 
 
@@ -67,3 +71,15 @@ def test_observation_snapshot_follows_the_signal_filters(env):
     assert plain != filtered
     with signal_filters_for_request({}):
         assert analysis.observation_snapshot(env.state, spec) == plain   # no filter on: the digest is unchanged
+
+
+def test_at_the_browser_default_the_two_call_reads_are_not_graph_rows(env, analyses_at_browser_default):  # noqa: F811
+    """The default path (3.1.3): these records carry two footprint calls, under Min footprints 5: no graph rows, with
+    or without the signal filter; Min footprints 0 (as the browser sends it) shows both."""
+    did = _add_lifted(env, paths=[_signal_bam(env)], dataset_id="signal")
+    paths = [{"binding": "mat", "windows": [{"start": 0, "end": 3000}]}]
+    assert _reads(env, [did], paths).json()["reads"] == []
+    body = {"registration_id": "g1", "revisions": env.reg.revisions, "request_id": "r3", "panel_id": "p",
+            "generation": 3, "datasets": [{"dataset_id": did}], "paths": paths}
+    every = env.client.post("/api/graph/reads?min_footprints=0", json=body).json()
+    assert sorted(r["q"] for r in every["reads"]) == ["background", "detectable"]

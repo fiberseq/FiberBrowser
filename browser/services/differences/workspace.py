@@ -718,10 +718,14 @@ def _workspace_revision(state, dataset_ids):
         paths = getattr(dataset, 'paths', [])
         contexts.append([dataset_id, getattr(dataset, 'consensus_chemistry', None),
             contig_links(state, dataset_id=dataset_id), [contig_links(state, path=p) for p in paths]])
-    from services.signal_evidence import request_hide_uncalled
-    # The cohort follows Min footprints' uncalled-read rule: frozen calls name the setting they were made under.
+    from services.signal_evidence import read_policy_key, request_hide_uncalled, request_min_footprints
+    # The cohort follows the read filters (Min footprints' uncalled rule and threshold, duplicates / QC-fail, footprint
+    # quality): frozen calls name the setting they were made under. Older revisions unchanged at the defaults.
+    mf = request_min_footprints()
+    policy = read_policy_key()
     return content_id("workspace-data-revision:v2", [dataset_identity(state,dataset_ids),signal_filter_key(state),
-        *([] if request_hide_uncalled() else ["uncalled-shown"]),
+        *([] if request_hide_uncalled() else ["uncalled-shown"]), *([] if mf == 5 else [f"min-footprints-{mf}"]),
+        *([] if not policy else [list(policy)]),
         reference_identity(state), getattr(state, 'chrom_map', None), contexts])
 
 

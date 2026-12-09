@@ -6,6 +6,10 @@ configure_fiberhmm_runtime()
 from services.consensus_workflow import _index,_register,_visible,active,apply_overlays,set_filters,state_read_ids
 from models.domain import WorkingSet
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 def result():
     call=dict(family='d:F0001',family_index=0,interval=[110,145],consensus=[112,143],

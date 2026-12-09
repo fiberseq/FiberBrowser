@@ -24,7 +24,9 @@ import { gunzipSync } from 'node:zlib';
 
 test.use({ fixtureBam: 'demo' });
 
-const REGION = { chrom: 'chr19', start: 47_515_000, end: 47_515_300 };
+// A demo tile with classes at the browser's default Min footprints on FiberHMM 3.2.2 and 3.3.x (3.1.3: the reads the
+// view shows; on chr19:47,515,000-47,515,300 FiberHMM 3.3's recaller keeps none once its 19 under-called reads go).
+const REGION = { chrom: 'chr19', start: 47_515_300, end: 47_515_600 };
 const DATASET = 'napa_ddda';
 const CORES = Number(process.env.FIBERBROWSER_E2E_CORES ?? 2);
 
@@ -100,7 +102,7 @@ test('footprint classes: find, compare, save, tiers, co-occupancy, session, tagg
   await expect(classTable.getByTestId('recaller-row')).toHaveCount(classes.length);
   await expect(panel.getByTestId('automatic-family-mode')).toHaveText('Find again');
   // The results name the region the run analysed (fb-n5-classregion): the view (the coordinates typed above are the view's).
-  await expect(panel.getByTestId('class-region-analysed')).toHaveText('Analysed: chr19:47,515,000–47,515,300 · 300 bp · this view');
+  await expect(panel.getByTestId('class-region-analysed')).toHaveText('Analysed: chr19:47,515,300–47,515,600 · 300 bp · this view');
   await page.screenshot({ path: info.outputPath('classes.png'), fullPage: true });
   if (process.env.FIBERBROWSER_E2E_SHOTS) await panel.screenshot({ path: `${process.env.FIBERBROWSER_E2E_SHOTS}/class_region_results.png` });
 
@@ -171,7 +173,7 @@ test('footprint classes: find, compare, save, tiers, co-occupancy, session, tagg
   await (await download).saveAs(tsvPath);
   // The table names the region its run analysed first (a '#' line), then the header.
   const [note, header, ...lines] = readFileSync(tsvPath, 'utf8').trim().split('\n');
-  expect(note).toBe('# analysed: chr19:47,515,000–47,515,300 · 300 bp · this view');
+  expect(note).toBe('# analysed: chr19:47,515,300–47,515,600 · 300 bp · this view');
   const columns = header.split('\t');
   for (const col of ['class', 'class_id', 'channel', 'molecules', 'prevalence_core', 'prevalence_edge', 'prevalence_loose', 'supported', 'flags']) {
     expect(columns, `TSV column ${col}`).toContain(col);

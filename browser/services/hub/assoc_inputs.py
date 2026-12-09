@@ -601,6 +601,8 @@ def native_haplotypes(state, mols: Molecules, regions, tag: str = 'HP') -> int:
         windows = merge_regions((c, max(0, a - HAP_FETCH_PAD), b + HAP_FETCH_PAD) for c, a, b in (regions or []))
         for path in paths:
             with pysam.AlignmentFile(str(path), 'rb') as bam:
+                from services.signal_evidence import record_keeps_signal, signal_header
+                provenance = signal_header(bam.header)
                 from services.nuc.live import bam_chrom
                 its = []
                 if windows:
@@ -611,10 +613,17 @@ def native_haplotypes(state, mols: Molecules, regions, tag: str = 'HP') -> int:
                 else:
                     its.append(bam.fetch(until_eof=True))
                 from .assoc import check_cancel
+                from services.bam_tags import record_passes_call_rule, record_passes_read_policy
                 for it in its:
                     for n, r in enumerate(it):
                         if not n & 8191:
                             check_cancel()
+                        # The records the read track shows: a hidden (duplicate, QC-fail, secondary, under-called)
+                        # record of a chosen molecule never sets its haplotype.
+                        if r.query_name not in wanted or r.is_secondary or r.is_unmapped \
+                                or not record_passes_read_policy(r) or not record_passes_call_rule(r) \
+                                or not record_keeps_signal(r, provenance):
+                            continue
                         for i in wanted.get(r.query_name, ()):
                             v = r.get_tag(tag) if r.has_tag(tag) else None
                             mols.note_hap(i, f'HP{v}' if v not in (None, 0, '0') else None)

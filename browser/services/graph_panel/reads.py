@@ -74,9 +74,13 @@ def loader_options(state=None) -> dict:
     including uncalled" shows them), the read track's duplicate / QC-fail toggles and, given the workspace ``state``,
     its read settings (ML threshold, legacy-layer inference, read-end footprint cutoff), as the graph analysis loads
     (analysis._loader_options): part of every composed record's cache key, as the read track keys it."""
-    from services.signal_evidence import request_hide_uncalled, request_include_duplicates, request_include_qcfail
-    # The read track's duplicate / QC-fail toggles (request; default hidden), in the cache key with the rest.
-    options = {**LOADER_OPTIONS, "hide_uncalled": request_hide_uncalled(),
+    from services.signal_evidence import (request_hide_uncalled, request_include_duplicates, request_include_qcfail,
+                                          request_min_footprints, request_min_fp_quality)
+    # The read track's duplicate / QC-fail toggles (request; default hidden) and Min footprints' threshold (request;
+    # default 5; whole-record calls, as the linear loader counts them), in the cache key with the rest.
+    hide = request_hide_uncalled()
+    options = {**LOADER_OPTIONS, "hide_uncalled": hide, "min_footprints": request_min_footprints() if hide else 0,
+               "min_fp_quality": request_min_fp_quality(),
                "include_duplicates": request_include_duplicates(), "include_qcfail": request_include_qcfail()}
     if state is not None:
         from services.compact_read_loader import short_terminal_footprint_bp_for

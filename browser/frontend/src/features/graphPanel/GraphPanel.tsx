@@ -1,4 +1,6 @@
 import { useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
+import { usePanelActive } from '../../hooks/usePanelDisplayStore';
+import { clearPanelReadState, reportPanelReadState } from '../../utils/minFootprintsAutoRelax';
 import { useConfirmedReadSettings } from '../../hooks/useReadSettingsSync';
 import { effectiveSignalFilters } from '../../utils/signalFilters';
 import { datasetHasFireScores } from '../../utils/layerColors';
@@ -383,7 +385,11 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   const scanLayersKey = useHubData(s => JSON.stringify(s.scans.filter(scan => !scan.annotate)
     .map(scan => [scan.scanId, scan.manifestDigest, (scan.datasets ?? []).map(d => [d.dataset, d.status])]).sort()));
   // Min footprints' "All reads, including uncalled" (hide_uncalled=false on the request): another read set.
-  const showUncalled = useBrowserStore(s => s.minFootprints === -1);
+  // Min footprints (its threshold and "All reads, including uncalled"): the graph rows follow it, as the read track.
+  const readMinFootprints = useBrowserStore(s => s.minFootprints);
+  const readMinFpQuality = useBrowserStore(s => s.minFpQuality);
+  // Spanning reads only has no graph-coordinate rule yet: the panel says so rather than differ silently (3.1.3).
+  const spanningOnlyNote = useBrowserStore(s => s.spanningOnly);
   // The signal read filters the request carries (inert unless a loaded dataset has bg/me/db tags): another read set.
   const signalKey = useBrowserStore(s => JSON.stringify(effectiveSignalFilters(s)));
   // The workspace read settings the server composes graph rows with (legacy-layer inference, its nucleosome minimum,
@@ -396,7 +402,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   // The duplicate / QC-fail toggles (include_duplicates / include_qcfail on the request): another read set.
   const readPolicy = useBrowserStore(s => `${s.showDuplicateReads ? 1 : 0}${s.showQcFailReads ? 1 : 0}`);
   const readsKey = reg && response && readPaths.length
-    ? JSON.stringify([reg.id, reg.revisions.package, readPaths, activeBindings.map(b => [b.dataset_id, b.revision, sourceIdentities[b.dataset_id] ?? '']), pinsKey, scanLayersKey, showUncalled, signalKey, readSettingsKey, readPolicy])
+    ? JSON.stringify([reg.id, reg.revisions.package, readPaths, activeBindings.map(b => [b.dataset_id, b.revision, sourceIdentities[b.dataset_id] ?? '']), pinsKey, scanLayersKey, readMinFootprints, readMinFpQuality, signalKey, readSettingsKey, readPolicy])
     : null;
   useEffect(() => {
     if (!readsKey || !reg || !panelId) { if (!readsKey) setReads(r => (r.response || r.loading ? { response: null, loading: false, error: null } : r)); return; }
@@ -630,6 +636,20 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
     }
     return { placed, lanes, strips, ms: performance.now() - t0 };
   }, [baseScene, response, readsShown, activeDatasetIds, rowsPerLane, hostMode, bandMembers, memberStates, bandSort, fillKey, reg]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Min footprints' automatic relax counts graph panels too: one showing reads keeps the view's threshold
+  // (utils/minFootprintsAutoRelax).
+  const graphReadCount = readLayout ? [...readLayout.lanes.values()].reduce((t, l) => t + l.rows.reduce((u, r) => u + r.length, 0), 0) : 0;
+  // Pending through the whole load (topology, bindings, then reads); a graph not shown counts for nothing.
+  // (A graph with nothing to load, e.g. no package, is 'none'; one whose topology is in but whose reads are not yet
+  // asked for is still pending.)
+  const graphRelaxState = query.loading || reads.loading || (Boolean(readsKey) && !reads.response && !reads.error) ? 'pending'
+    : graphReadCount > 0 ? 'shown' : 'none';
+  const graphPanelActive = usePanelActive();
+  useEffect(() => {
+    if (graphPanelActive) reportPanelReadState(`graph:${panelId}`, { kind: graphRelaxState });
+    else clearPanelReadState(`graph:${panelId}`);
+  }, [panelId, graphRelaxState, graphPanelActive]);
+  useEffect(() => () => clearPanelReadState(`graph:${panelId}`), [panelId]);
   // The rows each member shows here ("Reads shown" scopes, exports): the host and its folded members (a revealed
   // member's own read track publishes its rows).
   useEffect(() => {
@@ -1613,6 +1633,8 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
       onContextMenu={e => { if (!(e.target instanceof HTMLCanvasElement)) { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); } }}>
       {partsOpen && graphRun?.graph?.hostPanelId === panelId && <GraphPartsDialog run={graphRun} onClose={() => setPartsOpen(false)} />}
       {body}
+      {spanningOnlyNote && <div role="note" data-testid="graph-spanning-note" className="px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+        Spanning reads only isn't applied in graph mode</div>}
       {siteSortError && <div role="alert" data-testid="graph-site-sort-error" className="flex gap-2 px-2 py-1 text-xs text-red-600">
         <span>{siteSortError}</span><button type="button" onClick={() => setSiteSortError(null)} aria-label="Dismiss sort error">×</button>
       </div>}

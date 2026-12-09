@@ -640,7 +640,7 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
     cancelled analysis caches nothing and changes no parameters or layer labels."""
     import time
     from . import regularity as R
-    from .inputs import browser_read_policy, nuc_source
+    from .inputs import browser_filters_key, browser_read_policy, nuc_source
     from .jobs import REGULARITY_LAYERS, active_config, config_identity, refresh_after
     from services.lift.reads import lift_identity
     from .frames import view_frame
@@ -752,7 +752,7 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
     def key_now() -> str:
         # built after the references (computing one moves the file's revision): the key a repeat request builds
         return json.dumps([observations, patch.to_dict(), gp.to_dict(), view, ref_override, cohort_kind,
-                           include_duplicates, include_qcfail, policy['filters'].get('uncalled'), site, site_state, show, {d: R.digest8(regs[d]) for d in sources},
+                           include_duplicates, include_qcfail, browser_filters_key(policy['filters']), site, site_state, show, {d: R.digest8(regs[d]) for d in sources},
                            refs, [list(map(str, t)) for t in STORE.token(paths)],
                            {d: [R.content_revision(p, regs[d]) for p in s.paths] for d, s in sources.items()},
                            {d: config_identity(active_config(state, d)) for d in sources},

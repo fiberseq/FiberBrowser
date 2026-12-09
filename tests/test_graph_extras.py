@@ -11,6 +11,10 @@ import pytest
 from services.graph_panel import analysis, columns as gc, reads, site_sort
 from services.read_columns import IntColumn
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 @pytest.fixture
 def fixture():
@@ -237,3 +241,16 @@ def test_native_table_layers_enter_the_graph_cache_and_refresh_with_scan_revisio
         assert budgeted["reads"][0]["calls_omitted"] and "layers" not in budgeted["reads"][0]
     finally:
         reads.clear_cache()
+
+
+def test_graph_rows_load_at_the_browser_default(analyses_at_browser_default):
+    """The default path (3.1.3): graph rows and graph analyses load with the browser's Min footprints (5), a value in
+    their cache key; a request's own value (0, or -1 for all reads) replaces it."""
+    from services.signal_evidence import hide_uncalled_for_request, min_footprints_for_request
+    assert reads.loader_options(None)["min_footprints"] == 5
+    assert analysis._loader_options(None) == reads.loader_options(None)
+    with min_footprints_for_request("0"):
+        assert reads.loader_options(None)["min_footprints"] == 0
+    with hide_uncalled_for_request(None), min_footprints_for_request("-1"):
+        opts = reads.loader_options(None)
+        assert (opts["min_footprints"], opts["hide_uncalled"]) == (0, False)

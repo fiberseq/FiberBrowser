@@ -81,7 +81,7 @@ def test_coacc_scope_normalizes_seed_dataset_chrom_and_layer_working_set():
     assert scope.chrom == "2R"
     assert scope.sample_seed == "paper"
     assert scope.query.dataset_ids == ["ds1"]
-    assert args[:6] == ("ds1", "2R", 100, 200, False, 0)
+    assert args[:6] == ("ds1", "2R", 100, 200, False, 5)   # Min footprints: the browser's default
     assert kwargs["read_ids"] == ["r1", "r3"]
     assert kwargs["include_methylation"] is False
     assert kwargs["include_layers"] is True

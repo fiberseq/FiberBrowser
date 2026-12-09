@@ -115,21 +115,87 @@ def read_has_footprint_calls(read) -> bool:
     return False
 
 
-def record_passes_call_rule(read, hide_uncalled=None) -> bool:
-    """Min footprints' uncalled-read rule on one BAM record, for paths that read records themselves (not through
-    the compact loader or a working set): kept unless the rule is on and the record has no footprint calls
-    (``read_has_footprint_calls``). ``hide_uncalled`` None: as the request asked (default hide;
-    services/signal_evidence.request_hide_uncalled). As the loaders: a QC-fail record is exempt (shown only by
-    choice; FiberHMM chimeras carry no calls by design), and a supplementary record is kept (record-scoped: its
-    calls sit on the primary)."""
+def record_footprint_count(read, min_fp_quality: int = 0) -> int:
+    """A BAM record's footprint calls over the whole record, as the read loaders count them for Min footprints
+    (``footprint_call_count``). ``min_fp_quality``: only calls of at least this quality count (MA nuc ``nq``, legacy
+    ``nq``), as the loaders drop the others before counting; calls without a quality byte count. A record without tag
+    access counts as many as it needs (a stub)."""
+    if not callable(getattr(read, "has_tag", None)):
+        return 1 << 30
+    if int(min_fp_quality or 0) <= 0:
+        return footprint_call_count(read)
+    q = int(min_fp_quality)
+
+    def kept(starts, lengths, quals):
+        if quals is None or len(quals) != len(starts):
+            return list(starts), list(lengths)
+        pairs = [(a, b) for a, b, c in zip(starts, lengths, quals) if int(c) >= q]
+        return [a for a, _ in pairs], [b for _, b in pairs]
+    try:
+        arrays = record_ma_call_arrays(read)
+        if "nuc" in arrays:
+            starts, lengths = kept(arrays["nuc"][0], arrays["nuc"][1], arrays["nuc"][2])
+            return _mapped_legacy_count(read, starts, lengths, None, seq_frame=True)
+        starts, lengths = interval_tag_pair(read, "ns", "nl")
+        if starts is not None:
+            nq = list(read.get_tag("nq")) if read.has_tag("nq") else None
+            starts, lengths = kept(list(starts), list(lengths), nq)
+            return _mapped_legacy_count(read, starts, lengths, None)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return 0
+    return footprint_call_count(read)
+
+
+def record_footprint_qualities(read) -> Optional[list]:
+    """The per-call qualities of a record's footprint calls (MA nuc ``nq``, else legacy ``nq``), sorted; None when
+    its calls carry none (then every call counts at any footprint quality, as record_footprint_count does)."""
+    # Only the calls the count keeps (those that place on the reference: footprint_call_count's mapped rule).
+    def mapped(starts, lengths, quals, seq_frame):
+        return sorted(int(q) for st, ln, q in zip(starts, lengths, quals)
+                      if _mapped_legacy_count(read, [st], [ln], None, seq_frame=seq_frame) > 0)
+    try:
+        arrays = record_ma_call_arrays(read)
+        if "nuc" in arrays:
+            st, ln, q = arrays["nuc"][0], arrays["nuc"][1], arrays["nuc"][2]
+            return mapped(st, ln, q, True) if q is not None and len(q) == len(st) else None
+        starts, lengths = interval_tag_pair(read, "ns", "nl")
+        if starts is not None and read.has_tag("nq"):
+            q = list(read.get_tag("nq"))
+            return mapped(list(starts), list(lengths), q, False) if len(q) == len(starts) else None
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+    return None
+
+
+def record_passes_call_rule(read, hide_uncalled=None, min_footprints=None, min_fp_quality=None) -> bool:
+    """Min footprints on one BAM record, for paths that read records themselves (not through the compact loader or
+    a working set): kept unless the uncalled-read rule is on and the record has no footprint calls
+    (``read_has_footprint_calls``), or it has fewer footprint calls than the threshold (``record_footprint_count``).
+    ``hide_uncalled`` / ``min_footprints`` None: as the request asked (default hide, 5;
+    services/signal_evidence.request_hide_uncalled / request_min_footprints); ``hide_uncalled=False`` without a
+    threshold is "All reads, including uncalled". As the loaders: a QC-fail record is
+    exempt (shown only by choice; FiberHMM chimeras carry no calls by design), and a supplementary record is kept
+    (record-scoped: its calls sit on the primary)."""
+    from services.signal_evidence import request_hide_uncalled, resolve_min_footprints
     if hide_uncalled is None:
-        from services.signal_evidence import request_hide_uncalled
         hide_uncalled = request_hide_uncalled()
-    if not hide_uncalled:
+        threshold = resolve_min_footprints(min_footprints)
+    else:
+        # A caller that shows uncalled reads asks for every read ("All reads, including uncalled") unless it names a
+        # threshold too.
+        threshold = resolve_min_footprints(min_footprints) if (hide_uncalled or min_footprints is not None) else 0
+    if not hide_uncalled and threshold <= 0:
         return True
     if getattr(read, "is_qcfail", False) or getattr(read, "is_supplementary", False):
         return True
-    return read_has_footprint_calls(read)
+    if not read_has_footprint_calls(read):
+        return not hide_uncalled and threshold <= 0   # as the loaders: 0 calls fall to a threshold too
+    if threshold <= 0:
+        return True
+    if min_fp_quality is None:
+        from services.signal_evidence import request_min_fp_quality
+        min_fp_quality = request_min_fp_quality()
+    return record_footprint_count(read, min_fp_quality) >= threshold
 
 
 def record_passes_read_policy(read, include_duplicates=None, include_qcfail=None) -> bool:

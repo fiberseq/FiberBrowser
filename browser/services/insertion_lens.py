@@ -985,12 +985,12 @@ def _tiled_sv_reads(bam_paths, chrom, start, end, floor, *, tile_cache, bam_hand
                     contig_links, include_duplicates, include_qcfail=False, reference=None) -> list[dict]:
     """``_sv_reads`` over ``[start, end)`` from cached tiles; missing tiles are read in
     contiguous runs (one fetch per run, each read's events extracted once)."""
-    from services.signal_evidence import request_hide_uncalled, signal_filter_key
+    from services.signal_evidence import read_call_key, signal_filter_key
     size = cluster_tile_size(end - start)
     first, last = max(0, start) // size, max(0, end - 1) // size
     identity = (tuple((p, *_file_stamp(p)) for p in bam_paths), repr(chrom_map), repr(contig_links),
                 chrom, size, int(floor), bool(include_duplicates), bool(include_qcfail), signal_filter_key(), _reference_key(reference),
-                request_hide_uncalled())
+                read_call_key())
     tiles: dict[int, list] = {}
     missing = []
     for t in range(first, last + 1):
@@ -1135,7 +1135,7 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
                            ml_threshold: int = 125, layer_names: Optional[list[str]] = None,
                            include_methylation: bool = True, hide_terminal_gaps: bool = True, conflict_options=None) -> dict:
     from services.compact_read_loader import short_terminal_footprint_bp_for
-    from services.signal_evidence import request_hide_uncalled, signal_filter_key
+    from services.signal_evidence import read_call_key, signal_filter_key
     from services.plasmid_reconcile import contig_links
 
     chrom = state.translate_chrom(chrom)
@@ -1161,7 +1161,7 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
         "reconstruction:v1", "native-banded-wavefront:v1", dataset_id, stamps, repr(chrom_map), repr(links),
         chrom, int(pos), int(tolerance), int(len_min),
         len_max, ref, length, bool(include_duplicates), bool(include_qcfail), int(flank), int(max_carriers), int(max_reference), bool(consensus),
-        bool(include_sequences), repr(sorted(loader_kwargs.items())), daf, signal_filter_key(state), request_hide_uncalled(),
+        bool(include_sequences), repr(sorted(loader_kwargs.items())), daf, signal_filter_key(state), read_call_key(),
         _reference_key(getattr(state, 'fasta', None)),
         repr(sorted(normalize_conflict_options(conflict_options).items())),
     )

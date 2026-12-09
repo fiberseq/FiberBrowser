@@ -34,6 +34,11 @@ def _resolve_explicit(value):
     return parse_hide_uncalled(getattr(value, "default", value))
 
 
+def _request_spanning() -> bool:
+    from services.signal_evidence import request_spanning
+    return request_spanning()
+
+
 def _resolve_hide_uncalled(value) -> bool:
     """An explicit setting, else the request's ``hide_uncalled`` (default: hide)."""
     from services.signal_evidence import parse_hide_uncalled, request_hide_uncalled
@@ -67,6 +72,8 @@ class AnalysisReadQuery:
     # DAF-seq panels showing one strand: dataset id -> 'CT' / 'GA'.
     strand_by_dataset: dict[str, str] = field(default_factory=dict)
     lift_hap_by_dataset: dict[str, str] = field(default_factory=dict)
+    # Reads the user hid in a panel (its context menu's Hide read): dataset id -> read ids no analysis uses.
+    exclude_read_ids_by_dataset: dict[str, tuple] = field(default_factory=dict)
     cohort_descriptions: dict[str, dict] = field(default_factory=dict, compare=False)
 
     @classmethod
@@ -77,14 +84,14 @@ class AnalysisReadQuery:
         chrom: str,
         start: int,
         end: int,
-        spanning: bool = False,
+        spanning: Optional[bool] = None,
         dataset_id: Optional[str] = None,
         dataset_ids: Optional[Iterable[str] | str] = None,
         sample_seed: Optional[str] = None,
         read_ids: Optional[Sequence[str]] = None,
         read_ids_by_dataset: Optional[Mapping[str, Sequence[str]]] = None,
         max_reads: Optional[int] = None,
-        min_footprints: int = 0,
+        min_footprints: Optional[int] = None,
         hide_uncalled: Optional[bool] = None,
         include_methylation: bool = True,
         include_layers: bool = True,
@@ -95,9 +102,16 @@ class AnalysisReadQuery:
         strand_by_dataset: Optional[Mapping[str, str]] = None,
         capability: str = "analysis",
         lift_hap_by_dataset: Optional[Mapping[str, str]] = None,
+        exclude_read_ids_by_dataset: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> "AnalysisReadQuery":
         resolved_dataset_ids = resolve_dataset_ids(state, dataset_ids=dataset_ids, dataset_id=dataset_id)
-        if int(getattr(min_footprints, "default", min_footprints) or 0) < 0:
+        # Min footprints: the caller's, else the request's (services/signal_evidence.request_min_footprints:
+        # the browser's value, default 5), so an analysis sees the reads the read track shows.
+        explicit_min = getattr(min_footprints, "default", min_footprints)
+        if explicit_min is None:
+            from services.signal_evidence import request_min_footprints
+            min_footprints = request_min_footprints()
+        elif int(explicit_min or 0) < 0:
             # Min footprints' "All reads, including uncalled" choice (the frontend's -1).
             min_footprints = 0
             if _resolve_explicit(hide_uncalled) is None:
@@ -120,12 +134,14 @@ class AnalysisReadQuery:
         strands = {str(k): s for k, v in (strand_by_dataset or {}).items() if (s := normalize_strand(v))}
         if strands:
             include_methylation = True  # strands come from deamination marks
+        excluded = {str(k): tuple(sorted(str(r) for r in v)) for k, v in (exclude_read_ids_by_dataset or {}).items() if v}
         return cls(
             chrom=state.translate_chrom(chrom),
             start=int(start),
             end=int(end),
             dataset_ids=resolved_dataset_ids,
-            spanning=bool(spanning),
+            # Spanning reads only: the caller's, else the request's (the read track's toggle; default off).
+            spanning=bool(spanning) if getattr(spanning, "default", spanning) is not None else _request_spanning(),
             purpose="display" if capability in ("compact_reads", "compact_all") else "analysis",
             sample_seed=normalize_sample_seed(sample_seed),
             read_ids_by_dataset=normalized_read_ids,
@@ -138,6 +154,7 @@ class AnalysisReadQuery:
             include_methylation=bool(include_methylation),
             include_layers=bool(include_layers),
             requested_layers=normalize_requested_layers(requested_layers),
+            exclude_read_ids_by_dataset=excluded,
             include_layer_qualities=bool(include_layer_qualities),
             infer_legacy_layers=bool(
                 getattr(state, "infer_legacy_layers", True)
@@ -172,7 +189,17 @@ class AnalysisReadQuery:
             return self.singleton_read_ids
         return None
 
+    def without_excluded(self, dataset_id: str, reads: list[dict]) -> list[dict]:
+        """``reads`` without the ones the user hid in the panel (exclude_read_ids_by_dataset)."""
+        hidden = self.exclude_read_ids_by_dataset.get(dataset_id)
+        if not hidden:
+            return reads
+        from services.read_selection import read_matches_id_filter, with_graph_record_keys
+        drop = with_graph_record_keys(list(hidden))
+        return [read for read in reads if not read_matches_id_filter(read, drop)]
+
     def filter_reads_for_dataset(self, dataset_id: str, reads: list[dict], *, fallback_to_all: bool = False) -> list[dict]:
+        reads = self.without_excluded(dataset_id, reads)
         read_ids = self.read_ids_for_dataset(dataset_id)
         if read_ids is None:
             return reads

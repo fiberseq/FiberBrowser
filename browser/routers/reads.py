@@ -622,11 +622,11 @@ async def quality_filter_impact_endpoint(payload: dict, request: Request, state=
 
     from services.background_work import Cancelled, cancelled_response, dataset_identity, run_background
     from services.working_sets import read_load_token
-    from services.signal_evidence import request_hide_uncalled
+    from services.signal_evidence import read_call_key, request_hide_uncalled
     # The client's revision (a data refresh, a new footprint-class result) is part of the question.
     key = ("quality_impact", id(state), chrom, start, end,
            tuple((f["layer"], f["quality_name"], f["min_value"]) for f in filters),
-           dataset_identity(state, dataset_ids), repr(read_load_token(state, chrom)), request_hide_uncalled(),
+           dataset_identity(state, dataset_ids), repr(read_load_token(state, chrom)), read_call_key(),
            bool(getattr(state, "infer_legacy_layers", True)), int(getattr(state, "legacy_nuc_min_size", 90) or 90),
            str(payload.get("revision") or ""))
     try:

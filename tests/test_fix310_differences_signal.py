@@ -8,6 +8,11 @@ from live_lift_fixtures import MAT, TARGET, make_record, write_bam
 from services.lift import differences as diff
 from services.signal_evidence import STATUS_CODES, signal_filters_for_request
 from test_live_lift_differences import _all_reads_including_uncalled, evidence  # noqa: F401 - fixtures
+import pytest
+
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
 
 HIDE = {"hideBackground": True}
 

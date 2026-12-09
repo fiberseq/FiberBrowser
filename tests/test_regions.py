@@ -13,7 +13,8 @@ import pytest
 
 from conftest import auth_headers
 
-# These synthetic reads carry no footprint calls: the tests ask for all reads ("All reads, including uncalled").
+# These synthetic reads carry no footprint calls: the tests ask for all reads ("All reads, including uncalled"),
+# which shows every read whatever the Min footprints default (test_regions_at_the_browser_default checks the default).
 pytestmark = pytest.mark.usefixtures("all_reads_including_uncalled")
 
 
@@ -133,6 +134,32 @@ def test_amplicons_are_one_region_each_with_read_counts_and_gene_labels(workspac
     assert c["label"] == "between geneZ and geneW"
     assert "geneZ" in c["detail"] and "geneW" in c["detail"]
     assert isinstance(body["elapsed_ms"], float) and body["fingerprint"]
+
+
+def test_regions_at_the_browser_default(workspace, tmp_path):
+    """The default path (3.1.3): the Regions scan finds where the data is (navigation), so it applies the read
+    track's uncalled-read rule, duplicate / QC-fail toggles and signal filters but not Min footprints' threshold:
+    amplicon reads often carry fewer calls than the default, and opening a region applies the view's filters
+    (auto-relax included). Amplicon A's reads carry 8 footprint calls, B's 2 (under-called), C's none (uncalled):
+    A and B are found at the default (5) as at 0, C (uncalled) is not."""
+    from array import array
+    client, state = workspace
+    bam = _load(state, tmp_path)
+    called = str(tmp_path / "called.bam")
+    with pysam.AlignmentFile(str(bam)) as src, pysam.AlignmentFile(called, "wb", template=src) as out:
+        for read in src.fetch():
+            n = 8 if read.reference_start < 2000 else 2 if 9000 < read.reference_start < 14_000 else 0
+            if n:
+                read.set_tag("ns", array("I", [10 + 60 * k for k in range(n)]))
+                read.set_tag("nl", array("I", [40] * n))
+            out.write(read)
+    pysam.index(called)
+    state.add_dataset("called", called, "called")
+    body = client.get("/api/reads/regions", params={"dataset_id": "called", "hide_uncalled": "true", "min_footprints": "5"}).json()
+    assert body["success"] is True, body
+    assert [r["reads"] for r in body["regions"]] == [100, 60]      # A and B: no threshold (navigation)
+    every = client.get("/api/reads/regions", params={"dataset_id": "called", "hide_uncalled": "true", "min_footprints": "0"}).json()
+    assert [r["reads"] for r in every["regions"]] == [100, 60]
 
 
 def test_without_an_annotation_regions_are_named_by_locus(workspace, tmp_path):

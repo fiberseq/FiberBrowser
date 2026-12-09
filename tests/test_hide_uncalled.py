@@ -21,6 +21,10 @@ from services.signal_evidence import hide_uncalled_for_request
 from services.working_sets import make_working_cache_key
 from state.browser_state import BrowserState
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 CHROM = "chrH"
 LENGTH = 600
 CALLED = {"called_ma", "called_msp_only", "called_empty_nuc_msp", "called_legacy"}

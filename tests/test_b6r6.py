@@ -12,6 +12,10 @@ sys.path.insert(0, str(ROOT / 'browser'))
 
 from services.bam_tags import legacy_starts_in_seq_frame  # noqa: E402
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 DEMO = ROOT / 'browser' / 'data' / 'demo' / 'napa_ddda.bam'
 REGION = ('chr19', 47514000, 47518000)
 

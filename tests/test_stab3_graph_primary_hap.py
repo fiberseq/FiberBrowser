@@ -12,6 +12,11 @@ from live_lift_fixtures import MAT, PAT, make_record, write_bam
 from test_graph_panel_reads import _add_lifted, _reads, _u32, env  # noqa: F401  (the fixture)
 from services.graph_panel import reads as gr
 from services.lift import live_lift as ll
+import pytest
+
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
 
 TAGS = [("ns", _u32([30])), ("nl", _u32([50]))]
 
@@ -76,3 +81,16 @@ def test_no_primary_found_means_no_ph(env):  # noqa: F811
     out = _reads(env, [did], [{"binding": "mat", "windows": [{"start": 0, "end": 10_000}]}]).json()
     (sup,) = [r for r in out["reads"] if r["q"] == "split"]
     assert "ph" not in sup
+
+
+def test_at_the_browser_default_one_call_records_are_not_graph_rows(env, analyses_at_browser_default):  # noqa: F811
+    """The default path (3.1.3): one footprint call each, under Min footprints 5: the primaries are not graph rows
+    (the supplementary piece follows its primary); Min footprints 0 shows them."""
+    did = _add_lifted(env, paths=[_split_bam(env)], dataset_id="xhap")
+    paths = [{"binding": "mat", "windows": [{"start": 0, "end": 10_000}]}, {"binding": "pat", "windows": [{"start": 0, "end": 10_000}]}]
+    out = _reads(env, [did], paths).json()
+    assert not any(r["q"] == "plain" or not r.get("sup") for r in out["reads"])
+    body = {"registration_id": "g1", "revisions": env.reg.revisions, "request_id": "r9", "panel_id": "p",
+            "generation": 9, "datasets": [{"dataset_id": did}], "paths": paths}
+    every = env.client.post("/api/graph/reads?min_footprints=0", json=body).json()
+    assert {r["q"] for r in every["reads"]} == {"split", "plain"}

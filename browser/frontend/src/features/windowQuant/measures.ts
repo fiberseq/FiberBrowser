@@ -73,6 +73,8 @@ export interface LoadContext extends MeasureContext {
   readSource: 'panel' | 'fetch';
   readCap: number;
   seed: number;
+  /** The read track's filters, applied to every read Quantify fetches (readBasis.ts); absent: the store's. */
+  readFilters?: import('./readBasis').QuantReadFilters;
   flankFraction: number;
   /** Keep every bin of the view per read (curve units), for the flank and dataset baselines. */
   viewBins?: boolean;

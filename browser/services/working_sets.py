@@ -205,6 +205,12 @@ def read_load_token(state, chrom: str, terminal_bp: Optional[int] = None, *, sam
     signal_key = signal_filter_key(state)
     if any(signal_key):
         token += ("signal", signal_key)
+    # The request's read policy (duplicates / QC-fail shown, Min footprint quality): loads follow it
+    # (_load_broad_reads), so it is part of every read cache keyed by this token. () at the default.
+    from services.signal_evidence import read_policy_key
+    policy = read_policy_key()
+    if policy:
+        token += ("policy", policy)
     sources = dataset_identity(state, getattr(state, "dataset_order", ()))
     if sources:
         token += ("sources", sources)
@@ -425,8 +431,8 @@ def _sampled_entry_with_reads(state, dataset, dataset_id, chrom, start, end, rea
         return None, None
     token = read_load_token(state, chrom, terminal_bp, sample_level=level)
     base_token = read_load_token(state, chrom, terminal_bp)
-    # The display's load may carry a Min footprints filter the analysis doesn't:
-    # with every read asked about in it (checked below), any of them serves.
+    # Only a load under the same Min footprints serves (3.1.3): a name in a stricter load does not prove every
+    # record of that name is in it (another record of the name may have fewer calls).
     cache_lock, _inflight = _broad_cache_sync(state)
     with cache_lock:
         # A follow-up on explicitly assigned fibers may reuse the early
@@ -436,9 +442,7 @@ def _sampled_entry_with_reads(state, dataset, dataset_id, chrom, start, end, rea
             if k and k[0] == dataset_id and len(broad_cache_topology(k)) >= 3
             and broad_cache_topology(k)[-3] == 'cluster_sample_v1'
             and broad_cache_topology(k)[:-3] == base_token)) if assigned_cluster_scope.get() else [])
-        # Only floors at least as strict: a laxer load holds reads this analysis excludes.
-        floors = [min_footprints] + sorted({broad_cache_min_footprints(k) for k in state._broad_cache
-                                            if k and k[0] == dataset_id and broad_cache_min_footprints(k) > min_footprints})
+        floors = [min_footprints]
     for token in tokens:
         for floor in floors:
             reads, key = find_broad_cache_entry(
@@ -660,6 +664,13 @@ def _load_broad_reads(
         {} if short_terminal_footprint_bp is None
         else {"short_terminal_footprint_bp": int(short_terminal_footprint_bp)}
     )
+    # The read track's read policy, as the request asked (duplicates / QC-fail shown, Min footprint quality on BAM
+    # footprints): an analysis load holds the reads the display shows (part of read_load_token). Explicit display
+    # options win.
+    from services.signal_evidence import request_include_duplicates, request_include_qcfail, request_min_fp_quality
+    policy_options = dict(include_duplicates=request_include_duplicates(), include_qcfail=request_include_qcfail())
+    bigbed_read_options = {**policy_options, **(bigbed_read_options or {})}
+    bam_read_options = {**policy_options, "min_fp_quality": request_min_fp_quality(), **(bam_read_options or {})}
     if str(chrom).startswith("meta:"):
         # A meta-locus's virtual contig (services/meta_locus_jobs): the pool's current view, decoded with these
         # options and the display's read filters, relative to broad_start like any load.
@@ -669,7 +680,7 @@ def _load_broad_reads(
             requested_layers=requested_layers, include_layer_qualities=include_layer_qualities,
             infer_legacy_layers=infer_legacy_layers, legacy_nuc_min_size=legacy_nuc_min_size,
             min_footprints=min_footprints, hide_uncalled=bool(hide_uncalled), **terminal_option,
-            **{"min_fp_quality": 0, **(bam_read_options or {})}))
+            **(bam_read_options or {})))
     if dataset.data_type == "bam_livelift":
         # Source records lifted onto this region, with an explicit sampler for
         # deep display views. Broad rows remain free of display/haplotype rules.

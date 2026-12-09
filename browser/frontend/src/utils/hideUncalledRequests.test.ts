@@ -45,14 +45,16 @@ describe('Min footprints and uncalled reads: requests and counts', () => {
   it('every API request says when Min footprints shows uncalled reads (the server hides them by default)', () => {
     expect(signalFilterUrl('/api/cluster/vplot?chrom=chr1')).toBe('/api/cluster/vplot?chrom=chr1');
     useBrowserStore.setState({ minFootprints: 0 });
-    expect(signalFilterUrl('/api/cluster/vplot?chrom=chr1')).toBe('/api/cluster/vplot?chrom=chr1');
+    // Min footprints' threshold travels too unless it is the default (5), which the server assumes (3.1.2).
+    expect(signalFilterUrl('/api/cluster/vplot?chrom=chr1')).toBe('/api/cluster/vplot?chrom=chr1&min_footprints=0');
     expect(signalFilterParams(new URLSearchParams('a=1')).has('hide_uncalled')).toBe(false);
     useBrowserStore.getState().setMinFootprints(MIN_FOOTPRINTS_ALL_READS);
     expect(new URL(signalFilterUrl('/api/scan_peaks?chrom=chr1'), 'http://x').searchParams.get('hide_uncalled')).toBe('false');
     expect(new URL(signalFilterUrl('/api/reads/stats'), 'http://x').searchParams.get('hide_uncalled')).toBe('false');
     expect(signalFilterParams(new URLSearchParams('a=1')).get('hide_uncalled')).toBe('false');
     // An explicit value is kept.
-    expect(signalFilterUrl('/api/coverage?hide_uncalled=true')).toBe('/api/coverage?hide_uncalled=true');
+    expect(signalFilterUrl('/api/coverage?hide_uncalled=true')).toBe('/api/coverage?hide_uncalled=true&min_footprints=-1');
+    expect(signalFilterUrl('/api/coverage?min_footprints=3')).toBe('/api/coverage?min_footprints=3&hide_uncalled=false');
     expect(signalFilterUrl('https://example.org/x')).toBe('https://example.org/x');
   });
 

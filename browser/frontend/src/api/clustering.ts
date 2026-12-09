@@ -1,5 +1,6 @@
 import type { ClusterFeatureRule, ClusterMetricCohort, ClusterResponse, FilterMode, PeakMode } from '../types';
 import { fetchJson } from './sharedFetch';
+import { useReadActionsStore } from '../stores/readActionsStore';
 
 const API_BASE = '/api';
 
@@ -31,6 +32,13 @@ export interface PeakRegionWithMode {
   start: number;
   end: number;
   mode?: PeakMode;  // 'accessibility' (default) or 'tf'
+}
+
+/** The reads hidden with Hide read in the panels a clustering run covers, per dataset (undefined: none). */
+export function excludedReadIdsFor(keys: string[]): Record<string, string[]> | undefined {
+  const hidden = useReadActionsStore.getState().excludedReadIds;
+  const entries = keys.map(k => [k, [...(hidden[k] ?? [])].sort()] as const).filter(([, ids]) => ids.length > 0);
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 export async function clusterAllReads(
@@ -91,6 +99,10 @@ export async function clusterAllReads(
   if (readIds) {
     body.read_ids = readIds;
   }
+  // Reads the user hid in a panel (Hide read) are never clustered: each window's own panel (by its result key), else
+  // each dataset's main panel.
+  const excluded = viewports?.length ? excludedReadIdsFor(viewports.map(v => v.result_key)) : excludedReadIdsFor(datasetIds);
+  if (excluded) body[viewports?.length ? 'exclude_read_ids_by_view' : 'exclude_read_ids'] = excluded;
   if (maxReads) {
     body.max_reads = maxReads;
   }

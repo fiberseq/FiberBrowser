@@ -1300,6 +1300,7 @@ def run_cluster_all_endpoint(
         spanning=spanning,
         dataset_ids=dataset_ids,
         read_ids_by_dataset=None if getattr(req,'viewports',None) else req.read_ids,
+        exclude_read_ids_by_dataset=getattr(req, 'exclude_read_ids', None),
         max_reads=req.max_reads,
         sample_seed=sample_seed,
         include_methylation=include_methylation,
@@ -1443,6 +1444,12 @@ def run_cluster_all_endpoint(
         if view and view.read_ids is not None:
             allowed = set(view.read_ids)
             reads_for_job = [read for read in reads_for_job if read_matches_id_filter(read, allowed)]
+        if view:
+            hidden_here = (getattr(req, 'exclude_read_ids_by_view', None) or {}).get(result_key)
+            if hidden_here:
+                from services.read_selection import with_graph_record_keys
+                drop = with_graph_record_keys(list(hidden_here))
+                reads_for_job = [read for read in reads_for_job if not read_matches_id_filter(read, drop)]
         if view and getattr(view, 'strand', None):
             from services.read_strand import filter_reads_by_strand, strand_calls
             reads_for_job = filter_reads_by_strand(reads_for_job, view.strand, strand_calls(state, dataset_id))
@@ -1846,7 +1853,7 @@ def run_cluster_endpoint(
     end: int,
     spanning: bool,
     dataset_id: str | None,
-    min_footprints: int,
+    min_footprints: int | None,
     sample_seed: str | None,
     cluster_compact_reads_impl=cluster_compact_reads,
     hide_uncalled: bool | None = None,

@@ -95,6 +95,9 @@ def _view_spec_for(state, body: dict, session, meta):
                         session=session if isinstance(session, dict) else None,
                         dataset_ids=body.get("dataset_ids") or (list(meta.pool.order) if meta is not None and meta.source != "session" and meta.spec.get("dataset_ids") else None),
                         options=resolve_options(None, session if isinstance(session, dict) else None))
+    if body.get("min_footprints") is not None:
+        # The caller's Min footprints (quantify_window(min_footprints=...)): the panels' reads and Quantify's both.
+        spec.fe["minFootprints"] = _min_footprints_arg(body["min_footprints"])
     if meta is not None:
         spec.fe["_metaLocus"] = meta.axis()
         draw_whole_working_set(spec, meta, explicit_cap=False)
@@ -354,8 +357,56 @@ def _bounds(qspec: dict, window: Optional[list], view: dict, meta, relative: boo
     return {**whole, "kind": "region", "windowMissing": True}
 
 
-def _fresh_reads(state, view: dict, dataset_ids: list, layers: list, marks: bool, cap: int, seed: int) -> list:
-    """compactReads (sources.ts): the browser's fresh seeded sample per dataset (on the view's reference)."""
+DEFAULT_MIN_FOOTPRINTS = 5  # the browser's (stores/uiSlice.ts DEFAULT_MIN_FOOTPRINTS)
+
+
+def _min_footprints_arg(value) -> int:
+    """A Min footprints value: a threshold >= 0, or -1 ("All reads, including uncalled")."""
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        raise NumbersError(f"min_footprints must be an integer >= -1 (got {value!r})") from None
+    if v < -1:
+        raise NumbersError(f"min_footprints must be an integer >= -1 (got {v})")
+    return v
+
+
+def read_filters(fe: dict) -> dict:
+    """The read track's filters in a view's settings (features/windowQuant/readBasis.ts quantReadFilters), as
+    /api/reads/compact keywords: Min footprints (default 5; -1 shows uncalled reads), spanning, duplicates, QC-fail,
+    footprint quality (BAM only, applied per dataset)."""
+    raw = fe.get("minFootprints")
+    mf = DEFAULT_MIN_FOOTPRINTS if raw is None else _min_footprints_arg(raw)
+    return {"min_footprints": max(0, mf), "hide_uncalled": mf != -1, "spanning": bool(fe.get("spanningOnly")),
+            "include_duplicates": bool(fe.get("showDuplicateReads")), "include_qcfail": bool(fe.get("showQcFailReads")),
+            "min_fp_quality": max(0, int(fe.get("minFpQuality") or 0)), "_min_footprints": mf}
+
+
+def read_filters_text(f: dict) -> str:
+    """readFiltersText (readBasis.ts)."""
+    mf = f["_min_footprints"]
+    parts = ["all reads, including uncalled" if mf == -1 else f"Min footprints {mf}" if mf > 0 else "Min footprints off"]
+    if f["spanning"]:
+        parts.append("spanning reads only")
+    if f["min_fp_quality"] > 0:
+        parts.append(f"min footprint quality {f['min_fp_quality']}")
+    if f["include_duplicates"]:
+        parts.append("duplicates shown")
+    if f["include_qcfail"]:
+        parts.append("QC-fail shown")
+    return ", ".join(parts)
+
+
+def read_basis_text(sampled: dict, filters: dict) -> str:
+    """readBasisText (readBasis.ts): "4,560 reads (Min footprints 5)"."""
+    n = sum(int(s.get("used") or 0) for s in sampled.values())
+    return f"{n:,} read{'' if n == 1 else 's'} ({read_filters_text(filters)})"
+
+
+def _fresh_reads(state, view: dict, dataset_ids: list, layers: list, marks: bool, cap: int, seed: int,
+                 filters: Optional[dict] = None) -> list:
+    """compactReads (sources.ts): the browser's fresh seeded sample per dataset (on the view's reference), of the
+    reads the panel shows (the view's read filters, ``read_filters``)."""
     from services.read_endpoint import compact_reads_payload_for_request
     from services.panel_genomes import genome_view
     # panel_genome=<key>, as the route does it: the state as that reference's view.
@@ -369,6 +420,11 @@ def _fresh_reads(state, view: dict, dataset_ids: list, layers: list, marks: bool
             kwargs["layer_names"] = ",".join(layers)
         if marks:
             kwargs["include_methylation"] = True
+        f = filters if filters is not None else read_filters({})
+        kwargs.update(min_footprints=f["min_footprints"], hide_uncalled=f["hide_uncalled"], spanning=f["spanning"],
+                      include_duplicates=f["include_duplicates"], include_qcfail=f["include_qcfail"])
+        if f["min_fp_quality"] > 0 and _data_type(st.get_dataset(ds) if hasattr(st, "get_dataset") else None) == "bam":
+            kwargs["min_fp_quality"] = f["min_fp_quality"]
         payload = compact_reads_payload_for_request(st, **kwargs)
         out.append((ds, list(payload.get("reads") or [])))
     return out
@@ -446,12 +502,13 @@ def _quant_inputs(state, body, qspec, saved, spec, meta) -> dict:
     # they did not fetch), exactly the cases pool_layer_data refuses.
     need_fetch = qspec["readSource"] == "fetch" or not wq.pools_usable(layer_keys, pools, view)
     datasets = list(dict.fromkeys(p["datasetId"] for p in panels))
+    filters = read_filters(spec.fe)
     if layer_keys and need_fetch:
         ivl = [k for k in layer_keys if not wq.is_mark_layer(k)]
         layers = list(dict.fromkeys(x for k in ivl for x in wq.source_layers(k)))
-        fresh = _fresh_reads(state, view, datasets, layers, False, qspec["readCap"], qspec["seed"]) if ivl else []
-        marks = _fresh_reads(state, view, datasets, [], True, qspec["readCap"], qspec["seed"]) if len(ivl) < len(layer_keys) else []
-    size_reads = (_fresh_reads(state, view, datasets, wq.source_layers(wq.ALL_FOOTPRINTS), False, qspec["readCap"], qspec["seed"])
+        fresh = _fresh_reads(state, view, datasets, layers, False, qspec["readCap"], qspec["seed"], filters) if ivl else []
+        marks = _fresh_reads(state, view, datasets, [], True, qspec["readCap"], qspec["seed"], filters) if len(ivl) < len(layer_keys) else []
+    size_reads = (_fresh_reads(state, view, datasets, wq.source_layers(wq.ALL_FOOTPRINTS), False, qspec["readCap"], qspec["seed"], filters)
                   if wq.SIZE_BAND_MEASURE in ids else [])
     left_out = _left_out(state, spec, keys, _allowed(body, meta))
     lifted = _lifted_left_out(spec, state, _allowed(body, meta))
@@ -459,7 +516,7 @@ def _quant_inputs(state, body, qspec, saved, spec, meta) -> dict:
     return {"spec": qspec, "view": view, "bounds": bounds, "left_out": left_out, "lifted_left_out": lifted, "measures": ids, "has_tf": has_tf, "panels": panels,
             "cluster_panels": cps, "visible": visible, "assignments": assignments, "comparison": comparison,
             "y_baseline": y_base, "view_bins": view_bins, "pools": pools, "fresh": fresh, "marks": marks,
-            "size_reads": size_reads, "meta": spec.meta, "_metaview": meta, "labels": labels}
+            "size_reads": size_reads, "read_filters": filters, "meta": spec.meta, "_metaview": meta, "labels": labels}
 
 
 def compute_from_inputs(inp: dict) -> dict:
@@ -520,7 +577,8 @@ def _header(inp: dict, out: dict) -> list[str]:
              "intervals: " + ("; ".join(parts) if parts else "none"),
              f"layers: {'curve units (the profile curve bins and its mean over the window)' if out['readSource'] == 'panel' and inp['spec']['layerUnits'] == 'curve' else 'exact bp'}"
              f"; reads: {out['readSource'] or 'none'}; used per dataset: "
-             + ", ".join(f"{k} {v['used']}" for k, v in out["sampled"].items())]
+             + ", ".join(f"{k} {v['used']}" for k, v in out["sampled"].items()),
+             "read basis: " + read_basis_text(out["sampled"], inp["read_filters"])]
     if inp.get("left_out"):
         lines.append("left out (their panels are not drawn headlessly: collapsed or folded into a graph): "
                      + ", ".join(inp["left_out"]))
@@ -541,7 +599,10 @@ def quantify(state, body: dict) -> dict:
     result = out["result"]
     return {"success": True, "result": _json(result), "tsv": wq.quant_tsv(result, header), "header": header,
             "bounds": inp["bounds"], "comparison": inp["comparison"], "read_source": out["readSource"],
-            "bin_bp": out["binBp"], "sampled": out["sampled"], "measures": inp["measures"], "left_out": inp["left_out"],
+            "bin_bp": out["binBp"], "sampled": out["sampled"],
+            "read_basis": read_basis_text(out["sampled"], inp["read_filters"]),
+            "read_filters": {k: v for k, v in inp["read_filters"].items() if not k.startswith("_")} | {"min_footprints": inp["read_filters"]["_min_footprints"]},
+            "measures": inp["measures"], "left_out": inp["left_out"],
             "lifted_left_out": inp.get("lifted_left_out") or [], "spec": inp["spec"], "meta_locus": inp["meta"]}
 
 

@@ -291,6 +291,7 @@ def fiberhmm_selection() -> dict:
     packaged = is_packaged()
     default_kind = "bundled" if packaged else "installed"
     overlay_reason = "invalid overlay setting"
+    superseded = False   # the stored overlay is no newer than the bundled FiberHMM (an app update bundles a newer one)
     env = os.environ.get("FIBERHMM_SOURCE_DIR") or ""
     if env:
         requested = ("env", env)
@@ -305,6 +306,8 @@ def fiberhmm_selection() -> dict:
                 requested = ("updated", "")
                 if not supported(overlay):
                     overlay_reason = unsupported_reason(overlay)
+                    # Only when that is the reason (an overlay below the minimum keeps its own notice).
+                    superseded = overlay_reason.startswith("the bundled FiberHMM ")
     else:
         from_file = settings_file_fiberhmm_source_dir()
         requested = ("settings", from_file) if from_file else ("installed", "")
@@ -322,7 +325,12 @@ def fiberhmm_selection() -> dict:
             _OVERLAY_CHECKS[key] = check_overlay(Path(raw), overlay) if raw else overlay_reason
         error = _OVERLAY_CHECKS[key]
         if error:
-            notices.append(f"Updated FiberHMM {overlay} could not load ({error}); using {default_label}.")
+            if superseded:
+                from packaging.version import Version
+                relation = "the same version as" if Version(overlay) == Version(default_version) else "newer than"
+                notices.append(f"Using {default_label} ({relation} the installed update {overlay}).")
+            else:
+                notices.append(f"Updated FiberHMM {overlay} could not load ({error}); using {default_label}.")
             raw, kind = "", default_kind
     if raw:
         root = _valid_source_tree(raw)

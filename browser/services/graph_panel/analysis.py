@@ -112,7 +112,8 @@ def clear_caches() -> None:
 
 def _loader_options(state) -> dict:
     from services.graph_panel.reads import loader_options
-    return {**loader_options(state), "min_footprints": 0}
+    # The graph display's own options (Min footprints included): analyses read the rows the panel shows.
+    return loader_options(state)
 
 
 def graph_window_rows(state, source: GraphSource, start: int, end: int, cache: Optional[dict] = None):

@@ -1,5 +1,5 @@
 import { foldedInShownGraph } from './graphMembership';
-import { effectiveSignalFilters, setHideUncalledSource, setSignalFilterSource } from '../utils/signalFilters';
+import { effectiveSignalFilters, setHideUncalledSource, setMinFootprintsSource, setReadFilterSource, setSignalFilterSource } from '../utils/signalFilters';
 import { setAccessibilityLabelSource, setLayerColorSource } from '../utils/layerColors';
 import { clearLoadedReadRegions } from '../api/loadedReadRegion';
 import { useRunResultStore } from './runResultStore';
@@ -238,6 +238,16 @@ useBrowserStore.subscribe((state, previous) => {
 setSignalFilterSource(() => effectiveSignalFilters(useBrowserStore.getState()));
 // Min footprints' "All reads, including uncalled" choice: requests say so (hide_uncalled=false).
 setHideUncalledSource(() => useBrowserStore.getState().minFootprints !== -1);
+setMinFootprintsSource(() => useBrowserStore.getState().minFootprints);
+setReadFilterSource(() => {
+  const s = useBrowserStore.getState();
+  const out: Record<string, string> = {};
+  if (s.showDuplicateReads) out.include_duplicates = 'true';
+  if (s.showQcFailReads) out.include_qcfail = 'true';
+  if (s.minFpQuality > 0) out.min_fp_quality = String(Math.round(s.minFpQuality));
+  if (s.spanningOnly) out.spanning = 'true';
+  return out;
+});
 // The accessibility layer is named "FIRE" when the loaded files carry FIRE scores
 // (utils/layerColors getLayerLabel): keep that name in step with the datasets.
 let lastLabelDatasets: BrowserState['datasets'] | undefined;

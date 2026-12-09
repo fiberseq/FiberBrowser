@@ -8,6 +8,10 @@ import pytest
 from services import snp_scan
 from sv_fixtures import CHROM, DEL_LEN, DEL_START, INS_LEN, INS_POS, VIEW, write_sv_bam
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 M = snp_scan.MINUS
 SVS = [{"t": "D", "ref": DEL_START, "len": DEL_LEN, "name": "DEL"}, {"t": "I", "ref": INS_POS, "len": INS_LEN, "name": "INS"}]
 

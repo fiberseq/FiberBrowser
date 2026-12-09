@@ -4,6 +4,7 @@ import { isMetaChrom } from '../../../features/metaLocus/metaChrom';
 import { accumulateChannels, finishChannels, type ChannelRead } from '../../../features/plots/profileEngine';
 import { layerChannelRead } from '../../../utils/metaprofileReads';
 import { clearProfileReadPool, setProfileReadPool } from '../../../utils/profileReadPool';
+import { clearPanelReadState, reportPanelReadState, type PanelReadState } from '../../../utils/minFootprintsAutoRelax';
 import { useNucPatchLabels } from '../../../utils/nucPatchLabels';
 import { defaultMetaprofileTogglesKey, togglesFromKey } from '../../../utils/defaultMetaprofile';
 import { useNucGeoFocusStore } from '../../../stores/nucGeoFocusStore';
@@ -88,7 +89,6 @@ const EMPTY_POOL: CompactRead[] = [];
 const EMPTY_ANNOTATIONS: Record<string, ReadAnnotation[]> = {};
 const EMPTY_PEAKS: FirePeak[] = [];
 /** The default Min footprints is turned off only when it hid at least this many reads in view. */
-const AUTO_RELAX_MIN_HIDDEN = 10;
 
 const METHYLATION_LAYER_KEYS = new Set(['m6a', 'mod', 'm5c', 'deam']);
 const PRIMARY_INTERVAL_LAYER_KEYS = new Set(['footprint', 'subnuc']);
@@ -1392,11 +1392,28 @@ export function ReadTrack({
   // The default (untouched) Min footprints hid this dataset's reads: it suits
   // long reads, not this data; turn it off once and say so (the notice below).
   const autoRelaxLabel = currentDataset?.label || datasetLabel || datasetId;
+  // Min footprints is one value for the view: it relaxes (to 0, or to All reads for uncalled files) only when every
+  // read panel with reads in view would otherwise be empty (utils/minFootprintsAutoRelax). This panel reports its state.
+  // A view emptied by the user's own scope (hidden reads, a read filter, a cluster focus) is not evidence of a file
+  // without footprint calls: it keeps the threshold (counted as showing reads).
+  // (Hidden reads count only when they emptied this view: the server sent reads and the panel's own exclusions removed
+  // them; an exclusion saved at another locus removes nothing here.)
+  const userScoped = ((effectiveExcludeIds?.size ?? 0) > 0 && workingReads > 0) || hasFilter || hasClusterFocus;
+  const relaxState: PanelReadState = loading || isDataViewportStale ? { kind: 'pending' }
+    : displayReads.length > 0 || userScoped ? { kind: 'shown' }
+      : minFootprintsEmptied ? { kind: 'few', hidden: hiddenByMinFootprints, datasetId, label: autoRelaxLabel }
+        : uncalledEmptied ? { kind: 'uncalled', hidden: hiddenUncalled, datasetId, label: autoRelaxLabel }
+          : { kind: 'none' };
+  const relaxKey = JSON.stringify(relaxState);
+  // One report per mounted panel (split panels share a state key); a panel not shown (another one maximised) counts
+  // for nothing until it is shown again.
+  const relaxIdRef = useRef(`${Math.random().toString(36).slice(2)}`);
+  const relaxId = `${stateKey}#${relaxIdRef.current}`;
   useEffect(() => {
-    if (!minFootprintsEmptied || !minFootprintsAuto || minFootprints !== DEFAULT_MIN_FOOTPRINTS) return;
-    if (hiddenByMinFootprints < AUTO_RELAX_MIN_HIDDEN) return;
-    useBrowserStore.getState().relaxDefaultMinFootprints({ datasetId, label: autoRelaxLabel, hidden: hiddenByMinFootprints });
-  }, [minFootprintsEmptied, minFootprintsAuto, minFootprints, hiddenByMinFootprints, datasetId, autoRelaxLabel]);
+    if (panelActive) reportPanelReadState(relaxId, JSON.parse(relaxKey));
+    else clearPanelReadState(relaxId);
+  }, [relaxId, relaxKey, panelActive]);
+  useEffect(() => () => clearPanelReadState(relaxId), [relaxId]);
   const showMinFootprintsNotice = minFootprintsNoticeApplies(minFootprintsNotice, datasetId, minFootprints) && !loading && displayReads.length > 0;
 
   // Aggressive read-filter nudge — when a footprint-count / FP-quality read
@@ -1630,8 +1647,13 @@ export function ReadTrack({
         <div className="absolute top-1 left-1/2 -translate-x-1/2 z-20 max-w-[92%] pointer-events-none" data-render-hide="true">
           <div className="flex items-start gap-2 bg-amber-50 dark:bg-amber-900/50 border border-amber-300 dark:border-amber-600 rounded px-2 py-1.5 text-xs text-amber-800 dark:text-amber-200 shadow-sm pointer-events-auto" data-testid={`min-footprints-notice-${datasetId}`}>
             <div className="min-w-0">
-              <span className="font-medium">Min footprints is off</span>
-              {': '}none of the {minFootprintsNotice.hidden.toLocaleString()} reads of {minFootprintsNotice.label} in view had {DEFAULT_MIN_FOOTPRINTS} footprints (short reads).{' '}
+              {minFootprintsNotice.allReads ? (<>
+                <span className="font-medium">All reads (auto: no footprint calls in this file)</span>
+                {': '}none of the {minFootprintsNotice.hidden.toLocaleString()} reads of {minFootprintsNotice.label} in view has footprint calls, so Min footprints shows all reads, including uncalled.{' '}
+              </>) : (<>
+                <span className="font-medium">Min footprints is off</span>
+                {': '}none of the {minFootprintsNotice.hidden.toLocaleString()} reads of {minFootprintsNotice.label} in view had {DEFAULT_MIN_FOOTPRINTS} footprints (short reads).{' '}
+              </>)}
               <button
                 type="button"
                 onClick={() => useBrowserStore.getState().setMinFootprints(DEFAULT_MIN_FOOTPRINTS)}

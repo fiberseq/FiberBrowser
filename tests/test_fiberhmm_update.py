@@ -838,3 +838,28 @@ def test_an_overlay_that_could_not_load_at_startup_is_offered_again(index, monke
     assert check['status'] == 'update_available' and check['latest'] == '3.3.0'
     monkeypatch.setattr(runtime, 'check_overlay', check_overlay)   # the fresh copy checks out
     assert finish_install()['state'] == 'ready'
+
+
+def test_an_app_bundling_331_offers_no_downgrade(index, monkeypatch):
+    """FiberBrowser 3.1.3 bundles FiberHMM 3.3.1: older releases (3.3.0, 3.2.x) are never offered over it."""
+    for name, data in package_files('3.3.1').items():
+        dest = index.bundle / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(data)
+    monkeypatch.setattr(runtime, '_OVERLAY_CHECKS', {})
+    updater.reset()
+    for v in ('3.2.3', '3.3.0', '3.3.1'):
+        index.publish(v)
+    check = updater.check(force=True)
+    assert check['current'] == '3.3.1' and check['status'] == 'up_to_date' and 'latest' not in check
+    index.publish('3.3.2')
+    assert updater.check(force=True)['latest'] == '3.3.2'   # a newer tested release still is
+
+
+def test_a_312_app_bundling_322_offers_331_as_an_overlay(index):
+    """FiberBrowser 3.1.2 (FiberHMM 3.2.2 bundled) offers FiberHMM 3.3.1, inside its tested range (below 3.4)."""
+    for v in ('3.3.0', '3.3.1'):
+        index.publish(v)
+    check = updater.check(force=True)
+    assert check['current'] == '3.2.2' and check['status'] == 'update_available' and check['latest'] == '3.3.1'
+    assert check['tested_below'] == '3.4'

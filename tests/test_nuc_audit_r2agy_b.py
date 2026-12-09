@@ -7,6 +7,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+# Synthetic records without footprint calls (raw evidence): this module tests another rule, so its analyses read
+# every record (tests/test_min_footprints_analyses.py tests the read filters).
+pytestmark = pytest.mark.usefixtures("analyses_with_all_reads")
+
 
 # --- M16: a scan overlay's nucpatch flags are molecular; reverse-strand rows read them in reference order ---------
 

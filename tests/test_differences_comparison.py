@@ -21,7 +21,9 @@ from services.lift import live_lift as ll
 from services.lift.dataset import LiveLiftConfig
 
 # These synthetic reads carry no footprint calls: the tests ask for all reads ("All reads, including uncalled").
-pytestmark = pytest.mark.usefixtures("all_reads_including_uncalled")
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = [pytest.mark.usefixtures("analyses_at_min_footprints_0"), pytest.mark.usefixtures("all_reads_including_uncalled")]
 
 
 CHROM, TSIZE = "chrC", 20_000

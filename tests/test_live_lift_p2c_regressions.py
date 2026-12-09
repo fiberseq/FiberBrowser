@@ -14,6 +14,10 @@ from test_live_lift_cohort import row
 from services.lift.cohort import analysis_id, raw_qnames, prepare_lift_cohort
 from services.lift.live_lift import LiftSettings
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 @pytest.mark.parametrize('overlap_mode', ['aggressive', 'conservative'])
 @pytest.mark.parametrize('connector', [False, True])

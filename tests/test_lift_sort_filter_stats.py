@@ -10,6 +10,10 @@ import pytest
 from live_lift_fixtures import MAT, PAT, TARGET
 from test_live_lift_endpoints import _add, lift_env  # noqa: F401 - fixture
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 WINDOW = dict(chrom=TARGET, start=1000, end=19000)
 PREFIX = "lift-cohort:v1 "
 

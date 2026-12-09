@@ -71,6 +71,7 @@ def compute_read_stats(
         sample_seed=request.sample_seed,
         include_methylation=True,
         hide_uncalled=getattr(request, "hide_uncalled", None),
+        min_footprints=0,  # counted here, by reason (hidden["min_footprints"])
         capability="read_stats",
         lift_hap_by_dataset=getattr(request, "lift_hap_by_dataset", None),
     )
@@ -95,6 +96,7 @@ def compute_read_stats(
             sample_seed=request.sample_seed,
             include_methylation=True,
             hide_uncalled=query.hide_uncalled,
+            min_footprints=0,
             capability="read_stats",
             lift_hap_by_dataset=getattr(request, "lift_hap_by_dataset", None),
         )

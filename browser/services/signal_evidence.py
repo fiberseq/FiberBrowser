@@ -18,6 +18,17 @@ _hide_uncalled = ContextVar("hide_uncalled", default=None)
 # difference reads): the request's ``include_duplicates`` / ``include_qcfail`` query parameters (true: the
 # toolbar's Show duplicates / Show QC-fail reads); None: not given (hidden).
 _include_duplicates = ContextVar("include_duplicates", default=None)
+# Min footprints' threshold: the request's ``min_footprints`` query parameter (the browser sends its value with every
+# request: a threshold >= 0, or -1 for "All reads, including uncalled", which is threshold 0 with uncalled reads
+# shown); None: not given. Analyses read it through request_min_footprints (default 5, the browser's); the display
+# read routes keep their own explicit parameter (default 0).
+_min_footprints = ContextVar("min_footprints", default=None)
+# The read track's other read-set filters, for analyses (the browser sends them when not at their defaults):
+# Min footprint quality (``min_fp_quality``; BAM footprints below it are dropped, as the read track drops them) and
+# Spanning reads only (``spanning``). None: not given (0, off).
+_min_fp_quality = ContextVar("min_fp_quality", default=None)
+_spanning = ContextVar("spanning", default=None)
+DEFAULT_MIN_FOOTPRINTS = 5  # the browser's (frontend stores/uiSlice.ts DEFAULT_MIN_FOOTPRINTS)
 _include_qcfail = ContextVar("include_qcfail", default=None)
 _ABSENT = object()
 _CLASSES = {
@@ -72,6 +83,85 @@ def request_hide_uncalled(default: bool = True) -> bool:
     return default if value is None else bool(value)
 
 
+def parse_min_footprints(value):
+    """A ``min_footprints`` request value as an int >= -1; None when absent or unreadable."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if number >= -1 else None
+
+
+_default_min_footprints = [DEFAULT_MIN_FOOTPRINTS]
+
+
+@contextmanager
+def analysis_min_footprints_default(value: int):
+    """The threshold an analysis request without ``min_footprints`` uses, for code run inside (tests whose
+    synthetic reads carry fewer footprint calls than the browser's default and test another rule)."""
+    previous = _default_min_footprints[0]
+    _default_min_footprints[0] = int(value)
+    try:
+        yield
+    finally:
+        _default_min_footprints[0] = previous
+
+
+def request_min_footprints(default: int = None) -> int:
+    """Min footprints' threshold for this request's analyses (>= 0): the request's ``min_footprints`` (-1, "All
+    reads, including uncalled", is threshold 0), else ``default`` (5, the browser's default). Every analysis that
+    builds its reads without an explicit threshold uses this, so it sees the reads the read track shows."""
+    value = _min_footprints.get()
+    if value is None:
+        # A request that shows uncalled reads without naming a threshold asks for every read ("All reads, including
+        # uncalled": the browser sends -1 with it).
+        if not request_hide_uncalled():
+            return 0
+        value = _default_min_footprints[0] if default is None else default
+    return max(0, int(value))
+
+
+def given_min_footprints():
+    """The request's own Min footprints threshold (>= 0), or None when it gave none (the analyses' default)."""
+    value = _min_footprints.get()
+    return None if value is None else max(0, int(value))
+
+
+def resolve_min_footprints(value=None, default: int = None) -> int:
+    """An explicit threshold (-1 reads as 0), else the request's (``request_min_footprints``)."""
+    parsed = parse_min_footprints(getattr(value, "default", value))
+    return max(0, parsed) if parsed is not None else request_min_footprints(default)
+
+
+def read_call_key() -> tuple:
+    """Min footprints' rule for cache and job keys: (uncalled hidden, threshold), and the other read filters an
+    analysis follows (duplicates, QC-fail, footprint quality; read_policy_key) and Spanning reads only."""
+    return (request_hide_uncalled(), request_min_footprints(), read_policy_key(), request_spanning())
+
+
+@contextmanager
+def min_footprints_for_request(value):
+    """Set Min footprints (a request value; None: not given) for code run inside: -1 also shows uncalled reads
+    unless the request says otherwise."""
+    parsed = parse_min_footprints(value)
+    token = _min_footprints.set(parsed)
+    uncalled = _hide_uncalled.set(False) if parsed == -1 and _hide_uncalled.get() is None else None
+    try:
+        yield
+    finally:
+        if uncalled is not None:
+            _hide_uncalled.reset(uncalled)
+        _min_footprints.reset(token)
+
+
+def body_min_footprints(body=None) -> int:
+    """Min footprints' threshold for a JSON request: the body's ``min_footprints`` (-1: 0), else the request's."""
+    body = body if isinstance(body, dict) else {}
+    return resolve_min_footprints(body.get("min_footprints"))
+
+
 def body_hide_uncalled(body=None) -> bool:
     """Min footprints' uncalled-read rule for a JSON request: the body's ``hide_uncalled``, else hidden unless
     its ``min_footprints`` is -1 ("All reads, including uncalled"), else the query's (default hide)."""
@@ -97,10 +187,40 @@ def request_include_qcfail(default: bool = False) -> bool:
     return default if value is None else bool(value)
 
 
+def request_min_fp_quality() -> int:
+    """Min footprint quality of this request (0-255; 0: off), as the read track applies it to BAM footprints."""
+    value = _min_fp_quality.get()
+    return max(0, min(255, int(value))) if value is not None else 0
+
+
+def request_spanning(default: bool = False) -> bool:
+    """Spanning reads only, as this request asked (the read track's toggle); ``default`` when not given."""
+    value = _spanning.get()
+    return default if value is None else bool(value)
+
+
 def read_policy_key() -> tuple:
-    """The request's read policy for cache and job keys: () at the default (both hidden)."""
-    dups, qcfail = request_include_duplicates(), request_include_qcfail()
-    return (("duplicates", "shown") if dups else ()) + (("qcfail", "shown") if qcfail else ())
+    """The request's read policy for cache and job keys: () at the default (duplicates and QC-fail hidden, no
+    footprint quality gate)."""
+    dups, qcfail, quality = request_include_duplicates(), request_include_qcfail(), request_min_fp_quality()
+    return ((("duplicates", "shown") if dups else ()) + (("qcfail", "shown") if qcfail else ())
+            + (("min_fp_quality", quality) if quality else ()))
+
+
+@contextmanager
+def read_filters_for_request(min_fp_quality=None, spanning=None):
+    """Set Min footprint quality and Spanning reads only (request values; None: not given) for code run inside."""
+    try:
+        quality = int(str(min_fp_quality).strip()) if min_fp_quality not in (None, "") else None
+    except (TypeError, ValueError):
+        quality = None
+    t1 = _min_fp_quality.set(quality if quality is None or quality >= 0 else None)
+    t2 = _spanning.set(parse_hide_uncalled(spanning))
+    try:
+        yield
+    finally:
+        _spanning.reset(t2)
+        _min_fp_quality.reset(t1)
 
 
 @contextmanager
@@ -139,6 +259,8 @@ class SignalFilterMiddleware:
         except (ValueError, TypeError):
             value = {}
         with signal_filters_for_request(value), hide_uncalled_for_request(query.get("hide_uncalled", [None])[0]), \
+                min_footprints_for_request(query.get("min_footprints", [None])[0]), \
+                read_filters_for_request(query.get("min_fp_quality", [None])[0], query.get("spanning", [None])[0]), \
                 read_policy_for_request(query.get("include_duplicates", [None])[0],
                                         query.get("include_qcfail", [None])[0]):
             await self.app(scope, receive, send)

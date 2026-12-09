@@ -19,6 +19,10 @@ from services.bam_tags import read_has_footprint_calls, record_passes_read_polic
 from services.signal_evidence import read_policy_for_request
 from state.browser_state import BrowserState
 
+# Its expected read sets are the duplicate / QC-fail toggles' over every called read: it tests those toggles, so its
+# analyses run at Min footprints 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 DEMO_BAM = Path(__file__).resolve().parents[1] / "browser" / "data" / "demo" / "napa_ddda.bam"
 CHROM = "chr19"
 START, END = 47_515_900, 47_516_100

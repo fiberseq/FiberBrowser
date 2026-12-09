@@ -98,7 +98,6 @@ async def cluster_vplot(
         chrom=chrom,
         start=region_start,
         end=region_end,
-        spanning=False,
         sample_seed=request.sample_seed,
         include_methylation=False,
         include_layers=bool(request.layer),

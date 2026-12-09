@@ -181,6 +181,7 @@ def browser_feature_states(state, source, feature):
             from services.scan.states import _Keyer
             from services.signal_evidence import record_keeps_signal, signal_header
             from services.graph_lift import lift_hidden_predicate
+            from services.bam_tags import record_passes_call_rule, record_passes_read_policy
             from utils.chrom import resolve_reference_name
             keyer = _Keyer(state, ds, dict(enumerate(dataset.paths)))
             for i, path in enumerate(dataset.paths):
@@ -197,8 +198,10 @@ def browser_feature_states(state, source, feature):
                         occurrences[digest] = occ + 1
                         # The records the read loader keeps by default (as the other kinds' working sets): no
                         # secondary, duplicate or QC-fail record, no lift-hidden one, the signal filters applied.
-                        if (read.is_unmapped or read.is_secondary or read.is_duplicate or read.is_qcfail
-                                or (hidden is not None and hidden(read)) or not record_keeps_signal(read, provenance)):
+                        # The read track's read policy (duplicates / QC-fail unless shown) and Min footprints.
+                        if (read.is_unmapped or read.is_secondary or not record_passes_read_policy(read)
+                                or (hidden is not None and hidden(read)) or not record_keeps_signal(read, provenance)
+                                or not record_passes_call_rule(read)):
                             continue
                         key = keyer.key(i, read.query_name, f'{digest}:{occ}')
                         decoded = read

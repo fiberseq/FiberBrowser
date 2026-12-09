@@ -28,9 +28,13 @@ test('staged MC caller, hypothesis tracks, display grouping and history export',
   test.setTimeout(180000);
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/api/shutdown',r=>r.abort());
-  await page.addInitScript(()=>{(window as any).__FIBERBROWSER_E2E_DISABLE_GENOME_AUTOLOAD=true;localStorage.clear();sessionStorage.clear();});
+  await page.addInitScript(()=>{(window as any).__FIBERBROWSER_E2E_DISABLE_GENOME_AUTOLOAD=true;(window as any).__FIBERBROWSER_E2E_EXPOSE_STORE=true;localStorage.clear();sessionStorage.clear();});
   await page.setViewportSize({width:1700,height:1100});
   await page.goto(server.baseUrl+'/?chr=chrTest&start=100&end=280&shared=1');
+  // The synthetic records carry fewer footprint calls than Min footprints' default (5): every analysis follows the
+  // read filters (3.1.3), so this test reads all of them ("All reads, including uncalled").
+  await page.waitForFunction(()=>Boolean((window as any).__FIBERBROWSER_STORE__));
+  await page.evaluate(()=>(window as any).__FIBERBROWSER_STORE__.getState().setMinFootprints(-1));
   await panelButton(page, 'footprint-analysis').click();
   const panel=page.getByTestId('consensus-tools');await expect(panel).toBeVisible();
   // Deprecated engine: still selectable, no longer the default (lattice_recaller is; see release-consensus.spec.ts).
@@ -44,7 +48,8 @@ test('staged MC caller, hypothesis tracks, display grouping and history export',
   await panel.getByLabel('Consensus chromosome',{exact:true}).fill('chrTest');
   await panel.getByLabel('Consensus start (0-based)',{exact:true}).fill('100');
   await panel.getByLabel('Consensus end (exclusive)',{exact:true}).fill('280');
-  const continued=page.waitForResponse(r=>r.url().endsWith('/api/footprint/consensus/jobs')&&r.request().method()==='POST');
+  // (The read filters ride on the request's query: compare the path.)
+  const continued=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/footprint/consensus/jobs'&&r.request().method()==='POST');
   await panel.getByTestId('run-lattice-consensus').click();
   const submitted=await continued;expect(submitted.ok(),await submitted.text()).toBe(true);
   const job=await submitted.json();const url=server.baseUrl+'/api/footprint/consensus/jobs/'+job.job_id;

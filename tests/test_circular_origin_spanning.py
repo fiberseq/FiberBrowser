@@ -21,6 +21,10 @@ from services.read_coverage import compute_binned_read_coverage
 from services.read_endpoint import compact_reads_payload_for_request, load_direct_reads_for_dataset
 from state.browser_state import BrowserState
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 L = 1000
 CONTIG = "pWrap"
 

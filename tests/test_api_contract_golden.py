@@ -38,7 +38,8 @@ UPDATE = os.environ.get('FIBERBROWSER_UPDATE_API_CONTRACT') == '1'
 WINDOW = dict(chrom='chr19', start=47514800, end=47515800)
 MAX_ITEMS = 3
 
-pytestmark = pytest.mark.skipif(not DEMO_BAM.exists(), reason='tracked demo BAM browser/data/demo/napa_ddda.bam missing')
+# The analyses run at the browser's default Min footprints (5), as the browser does (3.1.3).
+pytestmark = [pytest.mark.skipif(not DEMO_BAM.exists(), reason='tracked demo BAM browser/data/demo/napa_ddda.bam missing')]
 
 MAP_KEY = re.compile(r'(read-\d+|-?\d+|ds\d*|demo|job-\d+)')
 # Subtrees that describe this machine rather than the API (an installed dorado or not): compared by presence only.

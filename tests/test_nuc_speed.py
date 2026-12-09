@@ -11,6 +11,10 @@ pytest.importorskip('fiberhmm.scan.modules.nuc')
 
 from test_nuc_patches import bam, computed, _state, CONTIG, LENGTH, OBS, SETTINGS
 
+# Browser scans and live rows compared with FiberHMM CLI scans, which read at FiberHMM's defaults (every read):
+# the browser at All reads keeps their read policy (3.1.3; test_scan_read_filters_browser tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_with_all_reads")
+
 
 def test_summary_cohort_is_reused_and_invalidated(computed, monkeypatch):
     import services.nuc.observations as observations

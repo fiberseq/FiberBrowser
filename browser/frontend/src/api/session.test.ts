@@ -983,7 +983,8 @@ describe('session transport', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/session/export');
+    // The read filters ride on every request (signalFilterUrl; here the session's Spanning reads only).
+    expect(String(url).split('?')[0]).toBe('/api/session/export');
     expect(init).toMatchObject({
       method: 'POST',
       credentials: 'include',
@@ -1016,7 +1017,8 @@ describe('session transport', () => {
     // The import, then the imported tracks (for their name filters).
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/session/import');
+    // The read filters ride on every request (signalFilterUrl; here the session's Spanning reads only).
+    expect(String(url).split('?')[0]).toBe('/api/session/import');
     expect(init).toMatchObject({
       method: 'POST',
       credentials: 'include',

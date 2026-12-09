@@ -25,6 +25,7 @@ import { isFamilySource, loadFamilyMembership, type FamilyMembership } from '../
 import { familyOptionsIn } from './useFamilySources';
 import { combineSourceGroups } from './multiSource';
 import { useProviderVersion } from './useFamilySources';
+import { withMinFootprints } from '../../utils/signalFilters';
 
 export interface ProfileGroup {
   /** Bootstrap units (reads) with their own raw profiles: kept while a summary is on (not stored in the Gallery). */
@@ -158,6 +159,7 @@ export async function fetchEngineReads(q: EngineReadsRequest): Promise<{ reads: 
     if (layers.length) params.set('layer_names', layers.join(','));
     if (srcs.includes('m6a')) params.set('include_methylation', 'true');
     if (q.region.genome) params.set('panel_genome', q.region.genome);
+    withMinFootprints(params);   // the reads the read track shows (Min footprints)
     return fetchJson<{ reads?: CompactRead[] }>(`/api/reads/compact?${params}`, { signal: q.signal }).then(r => [ds, r.reads ?? []] as const);
   }));
   const reads: Array<ProfileRead & { dataset?: string; source?: string; occluders?: Array<[number, number]>; footprints?: Array<[number, number]> }> = [];

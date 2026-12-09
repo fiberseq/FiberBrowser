@@ -7,6 +7,10 @@ from insertion_fixtures import SITE
 from live_lift_fixtures import make_record, write_bam
 from services.differences.workspace import inspect, _carrier_molecules
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 @pytest.fixture(autouse=True)
 def _all_reads_including_uncalled(monkeypatch):

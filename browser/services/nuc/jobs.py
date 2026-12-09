@@ -202,6 +202,8 @@ def plan_request(state, request: dict) -> dict:
                 source_regions=regions, include_duplicates=bool(request.get('include_duplicates')),
                 include_qcfail=bool(request.get('include_qcfail')),
                 hide_uncalled=_request_hides_uncalled(),
+                min_footprints=_request_min_footprints(),
+                min_fp_quality=_request_min_fp_quality(),
                 cores=_cores(request))
 
 
@@ -212,6 +214,17 @@ def _request_hides_uncalled() -> bool:
     return request_hide_uncalled()
 
 
+def _request_min_footprints() -> int:
+    """Min footprints' threshold of the request (the browser's value, default 5); captured in the plan."""
+    from services.signal_evidence import request_min_footprints
+    return request_min_footprints()
+
+
+def _request_min_fp_quality() -> int:
+    from services.signal_evidence import request_min_fp_quality
+    return request_min_fp_quality()
+
+
 def _plan_key(plan: dict) -> tuple:
     """Compute identity after validation/normalization, independent of request order and worker count."""
     return (tuple(sorted((s.browser_id,
@@ -219,7 +232,7 @@ def _plan_key(plan: dict) -> tuple:
                           tuple(sorted(set(plan['source_regions'].get(s.browser_id, [])))))
                          for s in plan['sources'])),
             plan['settings_hash'], plan['include_duplicates'], plan.get('include_qcfail', False),
-            plan.get('hide_uncalled', True))
+            plan.get('hide_uncalled', True), plan.get('min_footprints', 0), plan.get('min_fp_quality', 0))
 
 
 def submit(state, request: dict) -> dict:
@@ -264,7 +277,9 @@ def submit(state, request: dict) -> dict:
                 checkpoint()
                 policy = browser_read_policy(state, include_duplicates=plan['include_duplicates'],
                                              include_qcfail=plan.get('include_qcfail', False),
-                                             hide_uncalled=plan.get('hide_uncalled', True))
+                                             hide_uncalled=plan.get('hide_uncalled', True),
+                                             min_footprints=plan.get('min_footprints', 0),
+                                             min_fp_quality=plan.get('min_fp_quality', 0))
 
                 def cal_progress(message, _label=source.label, _i=i):
                     with lock:

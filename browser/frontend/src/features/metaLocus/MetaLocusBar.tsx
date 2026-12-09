@@ -90,6 +90,9 @@ export function MetaLocusControls() {
   const busy = useMetaLocusStore(s => s.busy);
   const findMore = useMetaLocusStore(s => s.findMore);
   const lastRealLocus = useMetaLocusStore(s => s.lastRealLocus);
+  // The view's reads follow Spanning reads only, but its refills and More reads pick reads without it (3.1.3):
+  // the count can fall short of the working set. Said, not silent.
+  const spanningOnly = useBrowserStore(s => s.spanningOnly);
   const [seedText, setSeedText] = useState<string | null>(null);
   const onMeta = isMetaChrom(chrom);
   if (!onMeta) {
@@ -132,6 +135,9 @@ export function MetaLocusControls() {
           onChange={e => setSeedText(e.target.value)} onBlur={commitSeed} onKeyDown={e => { if (e.key === 'Enter') commitSeed(); }} />
       </label>
       {(view?.enriched || findMore) && <FindMoreChip summary={findMore} enriched={!!view?.enriched} />}
+      {spanningOnly && <span role="note" className="text-amber-700 dark:text-amber-300" data-testid="meta-locus-spanning-note"
+        title="The reads shown follow Spanning reads only; the meta-locus's More reads and refills pick reads without it, so fewer may show">
+        Spanning reads only isn't applied when the meta-locus picks reads</span>}
     </div>
   );
 }

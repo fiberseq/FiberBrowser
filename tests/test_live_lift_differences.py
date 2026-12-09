@@ -20,6 +20,10 @@ from services.lift import live_lift as ll
 from services.lift.dataset import LiveLiftConfig
 from services.lift.reads import clip_geometry, lifted_reads_for_region, lifted_coverage
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 @pytest.fixture(autouse=True)
 def _all_reads_including_uncalled(monkeypatch):

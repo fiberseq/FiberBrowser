@@ -62,27 +62,48 @@ def nuc_source(state, dataset_id: str) -> NucSource:
 
 
 def browser_read_policy(state, include_duplicates: bool = False, include_qcfail: bool = False,
-                        hide_uncalled: Optional[bool] = None) -> dict:
+                        hide_uncalled: Optional[bool] = None, min_footprints: Optional[int] = None,
+                        min_fp_quality: Optional[int] = None) -> dict:
     """The browser's read policy, resolved by FiberHMM (defaults filled), plus the browser's own
     ``filters['uncalled']`` ("Hide reads without footprint calls": 'exclude' by default, as the read track; the
     request's ``hide_uncalled`` when not given). FiberHMM's engines ignore that key; the browser's record loops
-    apply it (``policy_passes`` / ``iter_policy_records``)."""
+    apply it (``policy_passes`` / ``iter_policy_records``). Likewise ``filters['min_footprints']``, Min footprints'
+    threshold (the request's when not given: the browser's value, default 5): a record with fewer footprint calls
+    is left out (bam_tags.record_passes_call_rule)."""
     from fiberhmm.scan.reads import resolve_read_policy
     from services.scan.planning import read_policy
     policy = resolve_read_policy(read_policy(state, include_duplicates=include_duplicates, include_qcfail=include_qcfail))
     if hide_uncalled is None:
         from services.signal_evidence import request_hide_uncalled
         hide_uncalled = request_hide_uncalled()
-    policy['filters'] = {**policy['filters'], 'uncalled': 'exclude' if hide_uncalled else 'include'}
+    from services.signal_evidence import request_min_fp_quality, resolve_min_footprints
+    threshold = resolve_min_footprints(min_footprints) if (hide_uncalled or min_footprints is not None) else 0
+    quality = request_min_fp_quality() if min_fp_quality is None else max(0, int(min_fp_quality))
+    # A snapshot of the request's filters: the record loops (and worker processes) read them from here only.
+    policy['filters'] = {**policy['filters'], 'uncalled': 'exclude' if hide_uncalled else 'include',
+                         'min_footprints': int(threshold), 'min_fp_quality': int(quality)}
     return policy
 
 
+BROWSER_FILTER_KEYS = ('uncalled', 'min_footprints', 'min_fp_quality')   # the browser's own record filters
+
+
+def browser_filters_key(filters) -> tuple:
+    """The browser's own read filters, for cache keys: (uncalled rule, Min footprints, footprint quality)."""
+    f = filters or {}
+    return (f.get('uncalled'), int(f.get('min_footprints') or 0), int(f.get('min_fp_quality') or 0))
+
+
 def keeps_uncalled(read, filters) -> bool:
-    """The browser's uncalled-read rule over a policy's filters (only 'exclude' filters)."""
-    if (filters or {}).get('uncalled') != 'exclude':
+    """The browser's Min footprints over a policy's filters: the uncalled-read rule ('exclude') and the threshold
+    (``min_footprints``; bam_tags.record_passes_call_rule, QC-fail and supplementary records exempt)."""
+    f = filters or {}
+    hide = f.get('uncalled') == 'exclude'
+    threshold = int(f.get('min_footprints') or 0)
+    if not hide and threshold <= 0:
         return True
-    from services.bam_tags import read_has_footprint_calls
-    return read_has_footprint_calls(read)
+    from services.bam_tags import record_passes_call_rule
+    return record_passes_call_rule(read, hide, threshold, int(f.get('min_fp_quality') or 0))
 
 
 def policy_passes(read, filters) -> bool:

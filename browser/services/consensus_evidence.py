@@ -228,6 +228,7 @@ def _select_bam_evidence_read_names(
     records_scanned = 0
     try:
         from services.signal_evidence import record_keeps_signal, signal_header
+        from services.bam_tags import record_passes_call_rule, record_passes_read_policy
         provenance = signal_header(getattr(handle, "header", None))
         from services.graph_lift import lift_hidden_predicate
         lift_hidden = lift_hidden_predicate(getattr(handle, "header", None))
@@ -239,6 +240,10 @@ def _select_bam_evidence_read_names(
             if lift_hidden is not None and lift_hidden(read):
                 continue
             if not record_keeps_signal(read, provenance):
+                continue
+            # The read track's read filters (Min footprints, footprint quality, duplicates / QC-fail): a hidden read
+            # never takes a slot of the capped cohort.
+            if not record_passes_read_policy(read) or not record_passes_call_rule(read):
                 continue
             if int(read.mapping_quality) < 20:
                 continue
@@ -868,6 +873,17 @@ def _load_dataset_evidence(
             start=evidence_start,
             end=evidence_end,
         )
+        # The read track's rules for BigBed molecules (compact_read_loader's BigBed path): Min footprints counts the
+        # calls in the primary footprint file, and Spanning reads only keeps molecules
+        # over the whole region. A molecule the read track hides is not class evidence.
+        from services.signal_evidence import request_min_footprints, request_spanning
+        threshold, spanning = request_min_footprints(), request_spanning()
+        def _footprints(r):   # its rows in the primary footprint file (none: the display never shows it)
+            return len(r.calls.get("footprint") or ())
+        if threshold > 0:
+            records = [r for r in records if _footprints(r) >= threshold]
+        if spanning:
+            records = [r for r in records if r.ref_start <= evidence_start and r.ref_end >= evidence_end]
         reads, evidence_diagnostics = _bigbed_read_evidence(
             state,
             dataset_id,

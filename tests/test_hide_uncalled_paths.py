@@ -23,6 +23,10 @@ from services.bam_tags import read_has_footprint_calls, record_passes_call_rule
 from services.signal_evidence import hide_uncalled_for_request
 from state.browser_state import BrowserState
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 CHROM = "chrU"
 LENGTH = 12_000
 SNP = 1300            # every read at 1000..1600 carries the alt base here

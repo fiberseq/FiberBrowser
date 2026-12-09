@@ -26,7 +26,8 @@ def use_columnar_clustering(state, req, query):
             or getattr(state, 'performance', {}).get('effective') == 'low'
             or getattr(req, 'viewports', None) or getattr(req, 'extra_chroms', None)
             or query.read_ids_by_dataset or query.singleton_read_ids is not None
-            or query.strand_by_dataset or getattr(state, 'consensus_workflow_active', False)):
+            or query.strand_by_dataset or query.exclude_read_ids_by_dataset or getattr(req, 'exclude_read_ids_by_view', None)
+            or getattr(state, 'consensus_workflow_active', False)):
         return False
     from services.circular_genome import is_circular_chrom
     from services.compact_read_loader import _bam_wrap_length_for

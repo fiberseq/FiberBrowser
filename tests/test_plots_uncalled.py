@@ -10,6 +10,10 @@ from fastapi.testclient import TestClient
 
 from test_circular_origin_spanning import CONTIG, L, _record, _sequence, _state
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 @pytest.fixture
 def client(tmp_path):

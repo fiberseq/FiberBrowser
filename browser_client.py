@@ -646,8 +646,10 @@ class BrowserClient:
             dataset_id: Specific dataset ID (default: browser's first/current dataset)
             spanning: Only return reads that span the entire region (default: True)
             min_footprints: Minimum footprints per read (default: 0, no filter).
-                           Set to 5 to filter out reads with <5 footprints;
-                           -1 is the browser's "All reads, including uncalled".
+                           These reads are unfiltered unless you pass it: the browser's
+                           own default is 5, which its analyses use (pass 5 to get the
+                           reads the read track shows by default); -1 is the browser's
+                           "All reads, including uncalled".
             as_dataframe: Return as pandas DataFrame (default: True)
             sample_seed: Optional seed for reproducible backend working-set caps
             hide_uncalled: False keeps reads without footprint calls (default:
@@ -4040,7 +4042,7 @@ class BrowserClient:
                 chrom: str = None, start: int = None, end: int = None,
                 spanning: bool = False, dataset_id: str = None,
                 filter_mode: str = "either",
-                min_footprints: int = 0,
+                min_footprints: int = 5,
                 sample_seed: str = None,
                 hide_uncalled: Optional[bool] = None) -> dict:
         """
@@ -4054,7 +4056,9 @@ class BrowserClient:
             end: End position
             spanning: Only use spanning reads
             dataset_id: Dataset ID (default: browser's first/current dataset)
-            min_footprints: Min footprints per read (-1: all reads, including uncalled)
+            min_footprints: Min footprints per read, as the browser's control: reads with
+                fewer footprint calls are not clustered (default 5, the browser's; 0: every
+                called read; -1: all reads, including uncalled)
             hide_uncalled: False keeps reads without footprint calls (default:
                 the client's read policy)
 
@@ -10138,7 +10142,7 @@ class BrowserClient:
     def quantify_window(self, bounds: Optional[dict] = None, measures: Optional[Sequence[str]] = None,
                         comparison: Optional[str] = None, seed: Optional[int] = None, *,
                         spec: Optional[dict] = None, out_tsv: Optional[str] = None, load_session: bool = False,
-                        **spec_fields) -> dict:
+                        min_footprints: Optional[int] = None, **spec_fields) -> dict:
         """Quantify a window headlessly: the table the browser's Quantify card gives, computed on the server with the
         card's own engine (its Python twin), the same Wilson and bootstrap intervals and the same seeds.
 
@@ -10160,9 +10164,14 @@ class BrowserClient:
                 ``size_to``, ``bounds`` ("window" | "region" | "sites").
             out_tsv: Also write the card's TSV (with header lines saying what was measured) here.
             load_session: Load the session's datasets first (replaces what an open browser shows).
+            min_footprints: Min footprints, as the read track's control: reads with fewer footprint calls are left
+                out, and reads without calls too unless -1 ("All reads, including uncalled"); 0 keeps every called
+                read. Default: the session's setting, else 5 (the browser's default). The other read filters
+                (spanning, duplicates, QC-fail, footprint quality) come from the session.
 
         Returns ``{"result": {cells, groups, measures, tests, ...}, "tsv", "header", "bounds", "comparison",
-        "read_source", "sampled", "meta_locus"}``.
+        "read_source", "sampled", "read_basis", "read_filters", "meta_locus"}``. ``read_basis`` is the card's
+        line, e.g. "4,560 reads (Min footprints 5)".
         """
         bounds = dict(bounds or {})
         q = dict(spec or {})
@@ -10185,6 +10194,8 @@ class BrowserClient:
             raise ValueError("Unknown bounds field(s): " + ", ".join(sorted(bounds))
                              + " (use meta_locus, session, window, window_genomic, region, seed, count)")
         body['spec'] = q
+        if min_footprints is not None:
+            body['min_footprints'] = int(min_footprints)
         reply = self._post_json_or_raise("/api/meta_locus/quantify", body)
         if out_tsv:
             with open(out_tsv, 'w', encoding='utf-8') as handle:

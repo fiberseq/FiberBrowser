@@ -254,6 +254,20 @@ def build_plan(state, request: dict) -> dict:
     raw_policy.pop('caps', None)
     for key, value in browser_policy.items():
         raw_policy[key] = {**(raw_policy.get(key) or {}), **value} if isinstance(value, dict) else value
+    # The read track's read filters (the request's), each where this FiberHMM's read policy has it (feature-detected);
+    # part of the scan key and the manifest. Only the ones that differ from FiberHMM's default are written, so a view
+    # at FiberHMM's defaults (All reads) keeps the key of a CLI scan and reuses it. The parameter file's own values
+    # stand. The ones this FiberHMM lacks are named.
+    f = dict(raw_policy.get('filters') or {})
+    missing = []
+    for key, label, value, active in browser_scan_filters(state):
+        if scan_filter_supported(key):
+            if active:
+                f.setdefault(key, value)
+        elif active:
+            missing.append(label)
+    raw_policy['filters'] = f
+    min_footprints_note = scan_filters_note(missing)
     try:
         policy = resolve_read_policy(raw_policy)
     except ValueError as error:
@@ -350,7 +364,56 @@ def build_plan(state, request: dict) -> dict:
     plan['coverage'] = coverage(state, plan)
     plan['cli'] = command_line(plan, cli_where)
     plan['signal_filters_note'] = _signal_note(state)
+    plan['min_footprints_note'] = min_footprints_note
     return plan
+
+
+MIN_FOOTPRINTS_SCAN_NOTE = 'Min footprints not applied to this scan: needs FiberHMM 3.3.1 or later'
+
+
+def scan_filter_supported(key: str) -> bool:
+    """Whether the installed FiberHMM's scan read policy takes ``filters.<key>`` (feature-detected)."""
+    try:
+        from fiberhmm.scan.reads import DEFAULT_READ_POLICY
+        return key in (DEFAULT_READ_POLICY.get('filters') or {})
+    except Exception:
+        return False
+
+
+def scan_supports_min_footprints() -> bool:
+    return scan_filter_supported('min_footprints')
+
+
+def browser_scan_filters(state) -> list:
+    """The read track's read filters as FiberHMM scan read-policy filters (the extended 3.3.1 contract):
+    (key, label, value, active: differs from FiberHMM's default, so a scan without it reads other reads)."""
+    from services.signal_evidence import (active_signal_filters, request_hide_uncalled, request_min_footprints,
+                                          request_min_fp_quality)
+    from services.read_quality_filters import active_quality_filters
+    hide, mf, mfq = request_hide_uncalled(), request_min_footprints(), request_min_fp_quality()
+    signal = {k: v for k, v in active_signal_filters(state).items() if v}
+    quality = [dict(layer=q.get('layer'), quality_name=q.get('quality_name'), min_value=q.get('min_value'))
+               for q in active_quality_filters(state)]
+    return [('min_footprints', 'Min footprints', mf if hide else 0, bool(hide and mf)),
+            ('uncalled', 'reads without footprint calls', 'exclude' if hide else 'include', bool(hide)),
+            ('min_fp_quality', 'footprint quality', mfq, mfq > 0),
+            ('signal', 'signal filters', signal, bool(signal)),
+            ('quality', 'quality filters', quality, bool(quality))]
+
+
+def scan_filters_note(missing: list) -> Optional[str]:
+    """The read filters a scan cannot apply with this FiberHMM, in one line (None: every one applies)."""
+    if not missing:
+        return None
+    if missing == ['Min footprints'] or missing == ['Min footprints', 'reads without footprint calls']:
+        return MIN_FOOTPRINTS_SCAN_NOTE
+    return f"Not applied to this scan: {', '.join(missing)} (needs FiberHMM 3.3.1 or later)"
+
+
+def plan_note(plan: dict) -> Optional[str]:
+    """The plan's notes on read filters a scan does not apply, in one line."""
+    notes = [n for n in (plan.get('signal_filters_note'), plan.get('min_footprints_note')) if n]
+    return '; '.join(notes) or None
 
 
 def default_workers() -> int:
@@ -358,12 +421,7 @@ def default_workers() -> int:
 
 
 def _signal_note(state) -> Optional[str]:
-    try:
-        from services.signal_evidence import active_signal_filters
-        if any(active_signal_filters(state).values()):
-            return 'Signal filters are not applied by scans: fiberhmm-scan reads the whole BAM files'
-    except Exception:
-        pass
+    """(Folded into the read-filter note, scan_filters_note.)"""
     return None
 
 

@@ -33,9 +33,18 @@ def filtered_bam_inputs(datasets, region):
     the signal filters' records, and an unrepaired graph lift's ex-supplementaries
     (hidden from the read track, so never inference evidence either). A dataset's
     ``exclude_read_names`` (molecules deduplicated into another dataset,
-    services/consensus_molecules.py) are left out of its inputs."""
+    services/consensus_molecules.py) are left out of its inputs. Min footprints
+    applies as in the read track (the request's: uncalled records and records with
+    fewer footprint calls than the threshold are left out; bam_tags.record_passes_call_rule),
+    so Find classes reads the reads the view shows."""
+    from services.signal_evidence import read_policy_key, request_hide_uncalled, request_min_footprints
+    from services.bam_tags import read_has_footprint_calls, record_passes_call_rule, record_passes_read_policy
+    hide_uncalled, min_footprints = request_hide_uncalled(), request_min_footprints()
+    # Min footprints, and the read track's duplicate / QC-fail toggles (hidden unless shown).
+    call_rule = hide_uncalled or min_footprints > 0 or bool(read_policy_key())
     lift_hidden = _lift_hidden_by_path(datasets)
-    if not any(signal_filter_key()) and not lift_hidden and not any(d.get("exclude_read_names") for d in datasets):
+    if not any(signal_filter_key()) and not lift_hidden and not call_rule \
+            and not any(d.get("exclude_read_names") for d in datasets):
         yield datasets, {}
         return
     import pysam
@@ -45,6 +54,7 @@ def filtered_bam_inputs(datasets, region):
 
     with tempfile.TemporaryDirectory(prefix="fiberbrowser-signal-") as folder:
         replacements, inputs = {}, []
+        kept = uncalled = fewer = 0
         for dataset in datasets:
             paths = dataset["paths"]
             paths = [paths] if isinstance(paths, str) else paths
@@ -67,12 +77,26 @@ def filtered_bam_inputs(datasets, region):
                                 continue
                             if excluded and read.query_name in excluded:
                                 continue
+                            if call_rule and not record_passes_read_policy(read):
+                                continue
+                            if call_rule and not record_passes_call_rule(read, hide_uncalled, min_footprints):
+                                if read_has_footprint_calls(read):
+                                    fewer += 1
+                                else:
+                                    uncalled += 1
+                                continue
                             if record_keeps_signal(read, provenance):
+                                kept += 1
                                 out.write(read)
                 pysam.index(target)
                 replacements[target] = str(path) if "://" in str(path) else str(Path(path).resolve())
                 selected.append(target)
             inputs.append({k: v for k, v in dataset.items() if k != "exclude_read_names"} | {"paths": selected})
+        if not kept and (uncalled or fewer):
+            parts = ([f"{uncalled:,} without footprint calls"] if uncalled else []) + \
+                ([f"{fewer:,} with fewer than {min_footprints} footprint calls"] if fewer else [])
+            raise ValueError(f"Min footprints hid every read in this region ({', '.join(parts)}). Lower Min footprints, "
+                             "or choose All reads, including uncalled, to use them.")
         yield inputs, replacements
 
 
@@ -100,6 +124,7 @@ def load_signal_bam_payload(loader, datasets, region, options, progress):
         if not replacements:
             return payload
         filters = active_signal_filters()
+        from services.signal_evidence import request_hide_uncalled, request_min_footprints
         def decorate(body):
             body = restore_source_paths(body, replacements)
             for source in body.get("input_files", []):
@@ -107,6 +132,8 @@ def load_signal_bam_payload(loader, datasets, region, options, progress):
                     stat = Path(source["path"]).stat()
                     source.update(size=stat.st_size, mtime_ns=stat.st_mtime_ns)
             body["signal_filters"] = filters
+            # Min footprints as the run read its records (recorded with the result, part of its identity).
+            body["read_call_rule"] = {"hide_uncalled": request_hide_uncalled(), "min_footprints": request_min_footprints()}
             return body
         if hasattr(payload, "refine"):
             from fiberhmm.inference.consensus.loader_sampling import SampledPayload

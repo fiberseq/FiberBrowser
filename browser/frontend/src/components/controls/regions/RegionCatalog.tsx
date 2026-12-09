@@ -619,7 +619,7 @@ export function RegionCatalog() {
             <span className="min-w-0 shrink-[4] truncate font-mono text-[10.5px] text-ink-muted" data-testid="region-entry-coords">{formatCoordinates(entry.chrom, entry.start, entry.end)}</span>
           </button>
         )}
-        {entry.reads != null && <span className="shrink-0 tabular-nums text-[10.5px] text-ink-muted" title="Reads">{entry.reads.toLocaleString()}</span>}
+        {entry.reads != null && <span className="shrink-0 tabular-nums text-[10.5px] text-ink-muted" title="Reads with footprint calls the region scan found (before Min footprints: opening the region applies the view's read filters)">{entry.reads.toLocaleString()}</span>}
         {entry.reads == null && entry.score != null && entry.score !== 0 && <span className="shrink-0 tabular-nums text-[10.5px] text-ink-muted" title="Score">{entry.score}</span>}
         <div className="relative flex shrink-0 items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
           <button type="button" className={ICON_BTN} title="Highlight" aria-label={`Highlight ${entry.label}`} onClick={() => highlightRegionEntries(genome, [entry])}

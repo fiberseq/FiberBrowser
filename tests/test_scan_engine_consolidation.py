@@ -14,6 +14,10 @@ import pytest
 from services.consensus_workflow import _runtime
 from services.scan.legacy_execution import native_inputs, run_peak_counts, run_prepared
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 _runtime()
 
 

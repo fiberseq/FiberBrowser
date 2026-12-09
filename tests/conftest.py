@@ -84,6 +84,38 @@ if browser_dir not in sys.path:
 
 
 @pytest.fixture
+def analyses_at_min_footprints_0():
+    """Analyses without a ``min_footprints`` run at 0 (every called read) instead of the browser's default, 5: for
+    modules whose small synthetic reads carry fewer footprint calls than that and test another rule
+    (tests/test_min_footprints_analyses.py tests the default itself)."""
+    from services.signal_evidence import analysis_min_footprints_default
+    with analysis_min_footprints_default(0):
+        yield
+
+
+@pytest.fixture
+def analyses_with_all_reads():
+    """In-process analyses read every record, uncalled ones included ("All reads, including uncalled"): for modules
+    whose synthetic records carry no footprint calls and test another rule (Find classes parity on raw evidence)."""
+    from services.signal_evidence import analysis_min_footprints_default, hide_uncalled_for_request
+    with analysis_min_footprints_default(0), hide_uncalled_for_request(False):
+        yield
+
+
+@pytest.fixture
+def analyses_at_browser_default(request):
+    """The browser's own defaults (Min footprints 5, uncalled reads hidden) for one test in a module that otherwise runs
+    at analyses_at_min_footprints_0 / analyses_with_all_reads: the module's default-path check. Requested after the
+    module's fixture, so it wins."""
+    for name in ("analyses_at_min_footprints_0", "analyses_with_all_reads"):
+        if name in request.fixturenames:
+            request.getfixturevalue(name)
+    from services.signal_evidence import DEFAULT_MIN_FOOTPRINTS, analysis_min_footprints_default, hide_uncalled_for_request
+    with analysis_min_footprints_default(DEFAULT_MIN_FOOTPRINTS), hide_uncalled_for_request(None):
+        yield
+
+
+@pytest.fixture
 def capable_mac(monkeypatch):
     """Copilot lifecycle tests run as if on an Apple Silicon Mac with mlx-lm and
     room on the disk, whatever machine (Linux CI, a full laptop disk) runs them."""

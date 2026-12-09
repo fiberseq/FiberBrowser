@@ -19,6 +19,7 @@ import { useLayerColorVersion } from '../layerColours/state';
 import { formatLocus } from './plotModel';
 import { GeneTrack } from '../../components/tracks/GeneTrack';
 import { getStatus } from '../../api/status';
+import { withMinFootprints } from '../../utils/signalFilters';
 
 /** Height of the gene line under the strip (only when a GTF / annotation is loaded). */
 export const STRIP_GENES_HEIGHT = 26;
@@ -151,7 +152,7 @@ export function MiniReadStrip({ datasetId, label }: { datasetId: string | null; 
     const controller = new AbortController();
     const at = { ...win };
     const t = window.setTimeout(() => {
-      const params = new URLSearchParams({ chrom, start: String(at.start), end: String(at.end), dataset_id: datasetId, max_reads: String(STRIP_MAX_READS) });
+      const params = withMinFootprints(new URLSearchParams({ chrom, start: String(at.start), end: String(at.end), dataset_id: datasetId, max_reads: String(STRIP_MAX_READS) }));
       fetchJson<{ reads?: CompactRead[]; total?: number }>(`/api/reads/compact?${params}`, { signal: controller.signal })
         .then(r => {
           const reads = stripReads(r.reads ?? [], at.start);

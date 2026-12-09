@@ -122,7 +122,7 @@ def test_run_scan_peaks_endpoint_updates_state_and_returns_signal():
         spanning=False,
     )
 
-    assert state.calls[0][:6] == ("ds1", "2R", 0, 30, False, 0)
+    assert state.calls[0][:6] == ("ds1", "2R", 0, 30, False, 5)   # Min footprints: the browser's default
     assert state.calls[0][6]["sample_seed"] == "scan-seed"
     assert state.calls[0][6]["include_layer_qualities"] is False
     assert result["n_reads"] == 2
@@ -241,12 +241,18 @@ def test_primary_peak_scan_reuses_display_sample_with_hidden_fire_gate(monkeypat
         {"id": "not-selected", "intervals": [[0, 100, 0]]},
     ]
     state._broad_cache = OrderedDict([(key, (reads, time.time()))])
+    # The same Min footprints as the display's load (3.1.3: a stricter load no longer serves a laxer query).
     query = AnalysisReadQuery(chrom="2R", start=120, end=150, dataset_ids=["ds1"],
         include_methylation=False, include_layers=False, include_layer_qualities=False,
-        read_ids_by_dataset={"ds1": ["r1", "r2"]})
+        read_ids_by_dataset={"ds1": ["r1", "r2"]}, min_footprints=5)
     counts = clustering_endpoint._compute_scan_counts_from_broad_cache(
         state=state, query=query, dataset_id="ds1", signal_source=source, region_width=30)
     assert counts is not None and counts[2] == 2
+    # A laxer query (every called read) is not served from the stricter load.
+    lax = AnalysisReadQuery(chrom="2R", start=120, end=150, dataset_ids=["ds1"], include_methylation=False,
+        include_layers=False, include_layer_qualities=False, read_ids_by_dataset={"ds1": ["r1", "r2"]}, min_footprints=0)
+    assert clustering_endpoint._compute_scan_counts_from_broad_cache(
+        state=state, query=lax, dataset_id="ds1", signal_source=source, region_width=30) is None
     # Compare the cached shortcut with applying the gate to full annotations.
     full = [{**r, "fire": [[20, 40, 100]], "layers": {"msp": {
         "intervals": [[20, 40, 20]], "quality_names": ["aq"], "qualities": [[100]],
@@ -540,7 +546,7 @@ def test_run_cluster_all_endpoint_uses_filtered_prefixed_reads(monkeypatch):
         spanning=True,
     )
 
-    assert state.calls[0][:6] == ("ds1", "2R", 0, 30, True, 0)
+    assert state.calls[0][:6] == ("ds1", "2R", 0, 30, True, 5)   # Min footprints: the browser's default
     assert state.calls[0][6]["sample_seed"] == "cluster-seed"
     ds_result = result["results"]["ds1"]
     assert ds_result["assignments"] == {"read-a": 1}

@@ -36,37 +36,37 @@
  ],
  "results": {
   "demo": {
-   "analysis_read_count": 2942,
+   "analysis_read_count": 2923,
    "assignments": {
     "read-4": 0,
     "read-5": 0,
     "read-6": 0
    },
    "cluster_counts": {
-    "0": 1957,
-    "1": 553,
-    "2": 308
+    "0": 1949,
+    "1": 551,
+    "2": 305
    },
-   "eligible_read_count": 3045,
+   "eligible_read_count": 3021,
    "filtered_read_ids": [
     "read-4",
     "read-5",
     "read-6"
    ],
-   "peak_covering_read_count": 2942,
-   "working_count": 2942
+   "peak_covering_read_count": 2923,
+   "working_count": 2923
   }
  },
  "sample_seed": "fiberbrowser-analysis",
  "timings": {
   "build_jobs": 0.0,
-  "cluster_compact": 0.0982,
-  "compact_prep": 0.0025,
+  "cluster_compact": 0.0536,
+  "compact_prep": 0.0018,
   "parse_peaks": 0.0,
-  "peak_cover_filter": 0.0109,
-  "response_assembly": 0.0018,
+  "peak_cover_filter": 0.007,
+  "response_assembly": 0.0011,
   "sample_selection": 0.0,
-  "total": 0.1763,
-  "working_set": 0.0581
+  "total": 1.2621,
+  "working_set": 1.1953
  }
 }

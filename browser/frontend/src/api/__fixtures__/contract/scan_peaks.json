@@ -25,13 +25,13 @@
   }
  ],
  "mode": "Fast",
- "n_reads": 3045,
+ "n_reads": 3019,
  "peaks": [
   {
    "end": 47515677,
    "index": 0,
    "layer": 0,
-   "score": 0.9895777106285095,
+   "score": 0.990856945514679,
    "start": 47514981,
    "threshold": 0.5,
    "width": 696
@@ -40,7 +40,7 @@
    "end": 47514956,
    "index": 1,
    "layer": 2,
-   "score": 0.32991930842399597,
+   "score": 0.32925090193748474,
    "start": 47514800,
    "threshold": 0.15,
    "width": 156
@@ -49,7 +49,7 @@
    "end": 47515800,
    "index": 2,
    "layer": 2,
-   "score": 0.36759138107299805,
+   "score": 0.36696720123291016,
    "start": 47515702,
    "threshold": 0.15,
    "width": 98
@@ -57,7 +57,6 @@
  ],
  "server_elapsed_ms": 0,
  "server_timings": {
-  "broad_scan_hits": 1.0,
   "detect_ms": 0,
   "format_ms": 0,
   "signal_ms": 0,

@@ -15,6 +15,7 @@ import { boundsText, isMetaChrom, relText, windowGenomic, type QuantSpec } from 
 import { AxisFrameControl, SelectWindowButton, useAxisAnchor } from './AxisControls';
 import { genomicToRelative } from './axisFrame';
 import { axisLabelOf, measureColor, measuresLine } from './labels';
+import { readBasisText } from './readBasis';
 import { useLayerColorVersion } from '../layerColours/state';
 import type { MeasureDef } from './measures';
 import type { ReadFilterSource } from '../../stores/clusterSlice';
@@ -165,8 +166,10 @@ export function QuantifyCard({ origin, width, extras, activeLayers, testId = 'qu
   const bText = view && q.bounds ? `${boundsText(view.chrom, q.bounds.from, q.bounds.to)}${wq.window?.relative && q.anchor && q.bounds.kind === 'window' ? `, ${relText(wq.window.from, wq.window.to)} from the ${q.anchor.name}` : ''}` : '';
   const liftedNote = liftedLeftOutNotice(q.liftedLeftOut);
   const measuresBase = q.result && q.bounds ? measuresLine(q.result, q.spec, { boundsText: bText, sampled: q.sampled, datasetLabel: dsLabel, readSource: q.readSource, binBp: q.binBp, windowMissing: q.bounds.windowMissing && spec.bounds === 'window' }) : '';
-  // The TSV header and a kept card say what was left out too.
-  const measures = measuresBase && liftedNote ? `${measuresBase} ${liftedNote}` : measuresBase;
+  // The reads behind the numbers, in one plain line: the read track's filters (readBasis.ts).
+  const basis = q.result ? `Reads: ${readBasisText(q.basisSampled, q.readFilters, q.unfilteredSources)}.` : '';
+  // The TSV header and a kept card say the read basis and what was left out too.
+  const measures = [measuresBase, measuresBase ? basis : '', measuresBase ? liftedNote : ''].filter(Boolean).join(' ');
 
   const cardInput = (): QuantCardInput | null => (q.result && q.bounds && view ? {
     result: q.result, spec: q.spec, window: wq.window, bounds: { chrom: view.chrom, from: q.bounds.from, to: q.bounds.to, kind: q.bounds.kind },
@@ -294,6 +297,9 @@ export function QuantifyCard({ origin, width, extras, activeLayers, testId = 'qu
           <span>Showing {link.n.toLocaleString('en-US')} reads: {link.label.replace(/^Quantify: /, '')}</span>
           <button type="button" aria-label="Show all reads again" data-testid="quant-link-undo" className="font-semibold hover:underline" onClick={undoLink}>×</button>
         </div>
+      )}
+      {basis && (
+        <div className="text-[11px] text-ink-secondary" data-testid="quant-read-basis">{basis}</div>
       )}
       {liftedNote && (
         <div className="text-[11px] text-amber-700 dark:text-amber-300" role="status" data-testid="quant-lifted-left-out">{liftedNote}</div>

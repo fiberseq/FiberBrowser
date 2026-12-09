@@ -8,6 +8,10 @@ from services.cluster_sample import (prepare_cluster_sample, select_names, using
                                      using_assigned_cluster_reads)
 from services.read_metrics import DEFAULT_SAMPLE_SEED
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 def test_selection_is_stable_bounded_and_nested_with_display():
     from services.read_sampling import keeps, name_hash

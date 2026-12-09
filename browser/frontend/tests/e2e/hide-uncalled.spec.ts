@@ -66,7 +66,8 @@ test('uncalled reads are hidden at every Min footprints; "All reads, including u
   await expect(control).toBeVisible();
 
   // 0: every called read; the uncalled ones stay hidden.
-  const zero = readsResponse(page, url => url.searchParams.get('hide_uncalled') === 'true' && !url.searchParams.has('min_footprints'));
+  // (min_footprints=0 rides on the request since 3.1.3: every analysis gets the value too.)
+  const zero = readsResponse(page, url => url.searchParams.get('hide_uncalled') === 'true' && (url.searchParams.get('min_footprints') ?? '0') === '0');
   await control.getByTestId('min-footprints-input').fill('0');
   const before = await (await zero).json() as ReadsPayload;
   expect(before.signal_counts?.uncalled_hidden).toBe(count);
@@ -111,9 +112,11 @@ test('the paths that read BAM records themselves follow the rule; signal filters
     expect(res.ok(), `${path} ${res.status()}`).toBe(true);
     return res.json();
   };
-  // Dense loader (/api/reads/info): the uncalled reads only with hide_uncalled=false.
-  const hidden = (await json('/api/reads/info', view)).count;
-  const shown = (await json('/api/reads/info', { ...view, hide_uncalled: 'false' })).count;
+  // Dense loader (/api/reads/info): the uncalled reads only with hide_uncalled=false (at Min footprints 0: the
+  // threshold applies too since 3.1.3, default 5).
+  const hidden = (await json('/api/reads/info', { ...view, min_footprints: '0' })).count;
+  const shown = (await json('/api/reads/info', { ...view, min_footprints: '0', hide_uncalled: 'false' })).count;
+  expect((await json('/api/reads/info', view)).count).toBeLessThan(hidden);   // the default (5) hides few-call reads
   expect(shown - hidden).toBe(UNCALLED.length);
   // Region detection answers under both settings.
   for (const hide of [undefined, 'false']) {

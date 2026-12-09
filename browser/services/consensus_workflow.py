@@ -565,7 +565,11 @@ def submit(state,request,*,payload_loader=None,analysis_runner=None):
     from services.lift.capability import require_for_ids
     require_for_ids(state,list(request.get('dataset_ids') or ()) or [request.get('dataset_id')],'consensus')
     from services.signal_evidence import active_signal_filters
-    request = {**request, "signal_filters": active_signal_filters()}
+    from services.signal_evidence import request_hide_uncalled, request_min_footprints
+    # The reads the view shows: the signal filters and Min footprints (recorded with the job; the worker applies
+    # them to its input records, services/signal_bam_input.py).
+    request = {**request, "signal_filters": active_signal_filters(),
+               "read_call_rule": {"hide_uncalled": request_hide_uncalled(), "min_footprints": request_min_footprints()}}
     if request.get("region_windows") and payload_loader is None:
         raise ValueError("Use the selected-region analysis entry point for oriented windows.")
     workflow,parameters=_runtime()

@@ -68,13 +68,30 @@ def pip_command() -> str:
     return f'pip install -U "fiberhmm[consensus]>={minimum_version()},<{tested_below()}"'
 
 
+def bundled_version() -> str:
+    """The FiberHMM a packaged app bundles ('' for pip installs and source runs, which have no overlays)."""
+    if not app_build.is_packaged():
+        return ""
+    return str(runtime._default_version(runtime.default_package_dir()) or "")
+
+
+def superseded_by_bundled(version: str) -> bool:
+    """An overlay no newer than the bundled FiberHMM, e.g. 3.1.2's FiberHMM 3.3.0 update in an app bundling 3.3.1: the
+    bundled one runs, and the overlay is treated like any overlay this app no longer loads."""
+    bundled = bundled_version()
+    try:
+        return bool(bundled) and Version(version) <= Version(bundled)
+    except InvalidVersion:
+        return False
+
+
 def supported(version: str) -> bool:
-    """A FiberHMM release this app offers and loads as an overlay: stable, at least the app's minimum and below the
-    version it was tested up to."""
+    """A FiberHMM release this app offers and loads as an overlay: stable, at least the app's minimum, below the
+    version it was tested up to, and newer than the FiberHMM it bundles."""
     try:
         v = Version(version)
         return (not v.is_prerelease and not v.is_devrelease and
-                Version(minimum_version()) <= v < Version(tested_below()))
+                Version(minimum_version()) <= v < Version(tested_below()) and not superseded_by_bundled(version))
     except InvalidVersion:
         return False
 
@@ -89,6 +106,9 @@ def unsupported_reason(version: str) -> str:
         return f"this app is tested with FiberHMM below {tested_below()}"
     if v < Version(minimum_version()):
         return f"this app needs FiberHMM {minimum_version()} or newer"
+    if superseded_by_bundled(version):
+        bundled = bundled_version()
+        return f"the bundled FiberHMM {bundled} is {'newer' if v < Version(bundled) else 'the same version'}"
     return "invalid overlay setting"
 
 

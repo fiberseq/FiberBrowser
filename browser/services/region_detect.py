@@ -347,10 +347,11 @@ def _scan(contigs, deadline: float, chrom: Optional[str] = None, start: Optional
                 if hidden is not None and hidden(read):
                     continue
                 # The read track's duplicate / QC-fail toggles, signal filters and Min footprints' uncalled-read
-                # rule (request):
-                # regions of reads the read panel shows.
+                # rule (request). Not its threshold: finding where the data is is navigation (amplicon reads often
+                # carry fewer calls than the default), and opening a region applies the view's filters, auto-relax
+                # included (3.1.3).
                 if (not record_passes_read_policy(read) or not record_keeps_signal(read, provenance)
-                        or not record_passes_call_rule(read)):
+                        or not record_passes_call_rule(read, min_footprints=0)):
                     continue
                 rs = int(read.reference_start)
                 re_ = int(read.reference_end or rs + 1)
@@ -533,6 +534,7 @@ def _index_regions(contigs, max_regions: int):
 
 
 def _request_hide_uncalled() -> bool:
+    """The uncalled-read rule for keys (the scan applies no Min footprints threshold: navigation)."""
     from services.signal_evidence import request_hide_uncalled
     return request_hide_uncalled()
 

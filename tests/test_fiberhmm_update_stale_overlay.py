@@ -138,3 +138,95 @@ print(json.dumps([fiberhmm.__version__, sel['source'], sel['missing'], sel['noti
     version, source, missing, notices, where = json.loads(result.stdout.strip().splitlines()[-1])
     assert (version, source, missing, notices) == ('3.3.0', 'updated', [], [])
     assert Path(where) == site / 'fiberhmm'
+
+
+# ---- 3.1.3: an app update that bundles a FiberHMM at least as new as the stored overlay ---------------------------
+# FiberBrowser 3.1.2 (FiberHMM 3.2.2 bundled) offered FiberHMM 3.3.0 as an overlay; 3.1.3 bundles 3.3.1. The stored
+# 3.3.0 overlay loads fine (it is no stub), so only its version keeps it from running in place of the bundled 3.3.1.
+
+def _bundle(index, version):  # noqa: F811
+    for name, data in package_files(version).items():
+        dest = index.bundle / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(data)
+
+
+@pytest.fixture
+def overlay_under_bundle(index, monkeypatch):  # noqa: F811
+    """An app bundling FiberHMM 3.3.1 with the settings 3.1.2 stores after installing its FiberHMM 3.3.0 offer."""
+    def make(overlay):
+        _bundle(index, '3.3.1')
+        site = _stale_overlay(overlay)
+        path = app_settings.settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'fiberhmm': {'overlay_version': overlay, 'previous_overlay_version': '',
+                                                 'source': 'updated'}}))
+        monkeypatch.setattr(runtime, '_APP_CHOICE', None)
+        monkeypatch.setattr(runtime, '_OVERLAY_CHECKS', {})
+        updater.reset()
+        return site
+    return make
+
+
+def test_an_older_overlay_gives_way_to_the_newer_bundled_fiberhmm(index, overlay_under_bundle):  # noqa: F811
+    site = overlay_under_bundle('3.3.0')
+    assert runtime.check_overlay(site, '3.3.0') is None          # a real overlay that loads: not why it is skipped
+    selection = runtime.fiberhmm_selection()
+    assert selection['source'] == 'bundled' and selection['version'] == '3.3.1'
+    assert selection['notices'] == ['Using the bundled FiberHMM 3.3.1 (newer than the installed update 3.3.0).']
+    assert runtime.worker_environment()[runtime.ACTIVE_CHOICE_ENV] == json.dumps(['bundled', '', ''])
+
+
+def test_an_overlay_of_the_bundled_version_gives_way_too(index, overlay_under_bundle):  # noqa: F811
+    overlay_under_bundle('3.3.1')
+    selection = runtime.fiberhmm_selection()
+    assert selection['source'] == 'bundled' and selection['version'] == '3.3.1'
+    assert selection['notices'] == ['Using the bundled FiberHMM 3.3.1 (the same version as the installed update 3.3.1).']
+
+
+def test_a_newer_overlay_still_runs(index, overlay_under_bundle):  # noqa: F811
+    overlay_under_bundle('3.3.2')
+    selection = runtime.fiberhmm_selection()
+    assert selection['source'] == 'updated' and selection['version'] == '3.3.2' and not selection['notices']
+
+
+def test_after_the_skip_no_downgrade_and_no_skipped_version_is_offered(index, overlay_under_bundle, monkeypatch):  # noqa: F811
+    overlay_under_bundle('3.3.0')
+    for v in ('3.2.3', '3.3.0', '3.3.1'):
+        index.publish(v)
+    check = updater.check(force=True)
+    assert check['current'] == '3.3.1' and check['status'] == 'up_to_date' and 'latest' not in check
+    assert not updater.supported('3.3.0') and not updater.supported('3.3.1') and updater.supported('3.3.2')
+    # A newer release is offered and installs; the skipped overlay is not kept to go back to and is pruned.
+    index.publish('3.3.2')
+    check = updater.check(force=True)
+    assert check['status'] == 'update_available' and check['latest'] == '3.3.2'
+    assert finish_install()['state'] == 'ready'
+    stored = app_settings.load()['fiberhmm']
+    assert stored == {**stored, 'source': 'updated', 'overlay_version': '3.3.2', 'previous_overlay_version': ''}
+    monkeypatch.setattr(runtime, '_APP_CHOICE', None)
+    monkeypatch.setattr(runtime, '_OVERLAY_CHECKS', {})
+    selection = runtime.fiberhmm_selection()
+    assert selection['source'] == 'updated' and selection['version'] == '3.3.2' and not selection['notices']
+    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.3.2']
+
+
+def test_use_bundled_from_a_skipped_overlay(index, overlay_under_bundle, monkeypatch):  # noqa: F811
+    overlay_under_bundle('3.3.0')
+    assert runtime.fiberhmm_selection()['source'] == 'bundled'   # the running process, started with the 3.3.0 choice
+    assert updater.revert()['state'] == 'ready'
+    stored = app_settings.load()['fiberhmm']
+    assert stored['source'] == 'bundled' and stored['overlay_version'] == '' and stored['previous_overlay_version'] == ''
+    # The skipped 3.3.0 is not kept to go back to; its folder goes at the next start (deferred, as for any overlay).
+    assert sorted(p.name for p in updater.overlays_dir().iterdir()) == ['3.3.0']
+    monkeypatch.setattr(runtime, '_APP_CHOICE', None)
+    selection = runtime.fiberhmm_selection()
+    assert selection['source'] == 'bundled' and not selection['notices']
+    assert not any(updater.overlays_dir().iterdir())
+
+
+def test_a_prerelease_overlay_is_called_newer_bundled_not_the_same(index, overlay_under_bundle, monkeypatch):  # noqa: F811
+    overlay_under_bundle('3.3.1rc1')
+    selection = runtime.fiberhmm_selection()
+    assert selection['source'] == 'bundled'
+    assert selection['notices'] == ['Using the bundled FiberHMM 3.3.1 (newer than the installed update 3.3.1rc1).']

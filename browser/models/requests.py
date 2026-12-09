@@ -145,6 +145,10 @@ class ClusterAllRequest(BaseModel):
     method: str = 'combinatorial'
     dataset_ids: List[str] = []
     read_ids: Optional[Dict[str, List[str]]] = None
+    # Reads the user hid in each panel (Hide read): never clustered.
+    exclude_read_ids: Optional[Dict[str, List[str]]] = None
+    # The same for each viewport (by its result key): one panel's hidden reads stay in another panel of its dataset.
+    exclude_read_ids_by_view: Optional[Dict[str, List[str]]] = None
     max_reads: Optional[int] = None
     sample_seed: Optional[str] = None
     extra_chroms: Optional[List[str]] = None

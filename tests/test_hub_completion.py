@@ -16,6 +16,7 @@ from services.scan.registry import open_scan, new_generation
 from services.scan.session import export_scans, restore_scans
 
 
+
 @pytest.fixture
 def scanned(tmp_path):
     bam = tiny_bam(tmp_path / 'sample.bam')
@@ -241,6 +242,13 @@ def test_sv_graph_and_difference_state_adapters(monkeypatch):
     assert run(dict(kind='difference', target={'target_id': 'frozen'})) == {('sample', 'carrier'): '1', ('sample', 'reference'): '0'}
 
 
+def _called(record):
+    """Footprint calls on a synthetic record (6 ns/nl footprints): the SNP states read the reads the view shows."""
+    from array import array
+    record.set_tag('ns', array('I', [2, 17, 32, 47, 62, 77]))
+    record.set_tag('nl', array('I', [10] * 6))
+
+
 def test_snp_state_adapter_reads_alleles_with_quality(tmp_path):
     import pysam
     from services.hub.provider_states import browser_feature_states
@@ -252,6 +260,7 @@ def test_snp_state_adapter_reads_alleles_with_quality(tmp_path):
             r.query_name = f'synthetic-{i}'
             r.reference_id, r.reference_start, r.flag, r.mapping_quality = 0, 100, 0, 60
             r.query_sequence, r.cigarstring, r.query_qualities = base*100, '100M', pysam.qualitystring_to_array(('!' if i == 2 else 'I')*100)
+            _called(r)
             bam.write(r)
     pysam.index(str(bam_path))
     state = _state([_dataset('sample', str(bam_path))], chroms=[('chrT', 1000)])
@@ -275,6 +284,7 @@ def test_snp_state_adapter_skips_records_the_loader_drops_and_bigbed_datasets(tm
             r.query_name = name
             r.reference_id, r.reference_start, r.flag, r.mapping_quality = 0, 100, flag, 60
             r.query_sequence, r.cigarstring, r.query_qualities = base*100, '100M', pysam.qualitystring_to_array('I'*100)
+            _called(r)
             bam.write(r)
     pysam.index(str(bam_path))
     bigbed = tmp_path / 'var.bb'

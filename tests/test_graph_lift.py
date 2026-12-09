@@ -15,6 +15,10 @@ from services import compact_read_loader, graph_lift
 from services.bam_tags import legacy_tag_frame_report
 from services.read_strand import read_strand, record_strand_fields
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 @pytest.fixture(autouse=True)
 def _all_reads_including_uncalled(monkeypatch):

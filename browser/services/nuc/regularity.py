@@ -1196,7 +1196,7 @@ def regularity_analysis(state, observations: Sequence[dict], *, params: Optional
     are cached per request, parameters, stored outputs and configuration, so a repeated request costs nothing.
     ``cohort``: overlapping (default) or spanning (else the older ``spanning`` flag). ``cancel``: a checkpoint
     (callable raising InterruptedError, or an Event); a cancelled request caches nothing and changes no parameters."""
-    from .inputs import browser_read_policy, nuc_source
+    from .inputs import browser_filters_key, browser_read_policy, nuc_source
     from .jobs import REGULARITY_LAYERS, active_config, config_identity, refresh_after
     from .observations import ObservationError
     from services.lift.reads import lift_identity
@@ -1221,7 +1221,7 @@ def regularity_analysis(state, observations: Sequence[dict], *, params: Optional
     scans_before = bound_scans_identity(state, sources)
 
     def key_now() -> str:
-        return json.dumps([observations, {d: digest8(use[d]) for d in sources}, cohort, include_duplicates, include_qcfail, policy['filters'].get('uncalled'),
+        return json.dumps([observations, {d: digest8(use[d]) for d in sources}, cohort, include_duplicates, include_qcfail, browser_filters_key(policy['filters']),
                            per_molecule, [list(map(str, t)) for t in STORE.token(paths)],
                            {d: [content_revision(p, use[d]) for p in src.paths] for d, src in sources.items()},
                            {d: config_identity(active_config(state, d)) for d in sources},

@@ -387,6 +387,11 @@ def _job_key(key):
     filters = signal_filter_key()
     key = (key, "signal", filters) if any(filters) else key
     key = key if request_hide_uncalled() else (key, "uncalled", "shown")
+    # Min footprints' threshold and Spanning reads only (older keys unchanged at the defaults: 5, off).
+    from services.signal_evidence import DEFAULT_MIN_FOOTPRINTS, given_min_footprints, request_spanning
+    mf = given_min_footprints()
+    key = key if mf is None or mf == DEFAULT_MIN_FOOTPRINTS else (key, "min_footprints", mf)
+    key = (key, "spanning") if request_spanning() else key
     # The duplicate / QC-fail toggles (query parameters on the dense, DAF-C, autozoom and lift paths).
     policy = read_policy_key()
     return (key, "policy", policy) if policy else key

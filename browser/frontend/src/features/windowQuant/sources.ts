@@ -22,6 +22,7 @@ import { isMarkLayer, layerChannelRead, markLayerPoints, readPointChannels } fro
 import { accumulateChannels } from '../plots/profileEngine';
 import { originalBounds } from '../plots/sizeHistogram';
 import { isMetaChrom } from './spec';
+import { applyReadFilters, hiddenReadIds, quantReadFilters } from './readBasis';
 
 type CompactRead = Parameters<typeof engineRead>[0];
 
@@ -53,7 +54,8 @@ export function activeLayerMeasureIds(ctx: MeasureContext): string[] {
   return all.filter(m => on[canon(m.id.slice('layer:'.length))]).map(m => m.id);
 }
 
-/** Compact reads per dataset over the view (a seeded sample of readCap), with the layers asked for. */
+/** Compact reads per dataset over the view (a seeded sample of readCap of the reads the panel shows), with the layers
+ *  asked for. */
 async function compactReads(ctx: LoadContext, layers: string[], marks: boolean): Promise<Array<[string, CompactRead[]]>> {
   const datasets = [...new Set(ctx.allReads.panels.map(p => p.datasetId))];
   return Promise.all(datasets.map(async ds => {
@@ -64,8 +66,14 @@ async function compactReads(ctx: LoadContext, layers: string[], marks: boolean):
     if (layers.length) params.set('layer_names', layers.join(','));
     if (marks) params.set('include_methylation', 'true');
     if (ctx.view.genome) params.set('panel_genome', ctx.view.genome);
+    // The read track's filters (Min footprints, uncalled reads, spanning, duplicates, QC-fail, footprint quality): the
+    // reads the panel shows, never the whole file.
+    applyReadFilters(params, ctx.readFilters ?? quantReadFilters(ctx.state ?? {}), ctx.state?.datasets?.find(d => d.id === ds) ?? null);
     const r = await fetchJson<{ reads?: CompactRead[]; total_reads?: number }>(`/api/reads/compact?${params}`, { signal: ctx.signal });
-    return [ds, r.reads ?? []] as [string, CompactRead[]];
+    // Reads hidden in the dataset's panels (Hide read) are not quantified.
+    const hidden = hiddenReadIds(ctx.allReads.panels.filter(p => p.datasetId === ds).map(p => p.key));
+    const reads = r.reads ?? [];
+    return [ds, hidden.size ? reads.filter(x => !hidden.has(x.id) && !hidden.has(readIdOf(x as { id: string; analysis_id?: string }))) : reads] as [string, CompactRead[]];
   }));
 }
 

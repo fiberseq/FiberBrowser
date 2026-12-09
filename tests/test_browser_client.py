@@ -1281,7 +1281,7 @@ def test_cluster_frontend_name_aliases_map_current_payloads():
         "end": 1000,
         "spanning": "true",
         "dataset_id": "ds1",
-        "min_footprints": 0,
+        "min_footprints": 5,   # the browser's default (3.1.3)
     }
     assert body == {"peak_indices": [1, 2], "k": 4, "filter_mode": "all"}
 

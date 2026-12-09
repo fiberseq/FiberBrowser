@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.1.3 — 2026-12-08
+
+- **Analyses use the reads you see.** Every analysis now follows the read
+  filters, as the read track does (Min footprints, signal filters, shown
+  duplicates and QC-fail reads, footprint quality, spanning reads only and
+  reads you hid): clustering and the cluster counts, Find
+  classes, peak and correspondence scans, Quantify, Plots (metaprofiles,
+  random and BED plots, footprint sizes, size enrichment, V-plots), the
+  Nucleosomes panel and regularity, co-accessibility and variants. The Regions
+  scan, which finds where the data is, applies the read filters except the
+  Min footprints threshold; opening a region applies the view's filters. Before,
+  they also used the reads that Min footprints hides, such as under-called
+  reads. Quantify states its read basis in one line, for example "4,560 reads
+  (Min footprints 5)". A request without a value uses the browser's default
+  of 5, in the API and in Python too. FiberHMM scans apply it from FiberHMM
+  3.3.1; until then the scan plan says it is not applied. With 3.3.1, a
+  command-line scan at FiberHMM's defaults reads every read, so the browser
+  reuses it at **All reads, including uncalled**, not at the default. The plots' own
+  setting is now called **Min footprints per row**. On the demo data, a peak
+  scan of the default view now reads 3,019 reads instead of 3,045. A view of
+  files without footprint calls switches to **All reads, including uncalled**
+  by itself, and says so. Graph mode does not apply **Spanning reads only**
+  yet; the graph panel says so.
+- **Old sessions in headless figures.** A session saved without a Min
+  footprints value now draws its headless metaprofile at the browser's
+  default of 5, as its read panels already did, instead of 0.
+- **FiberHMM 3.3.1 in the apps.** The Mac and Windows apps bundle FiberHMM
+  3.3.1, which applies the browser's read filters in its scans. Find classes
+  results can differ from FiberHMM 3.2.2, because 3.3 masks DddA CpG sites by
+  default. Pip installs still accept FiberHMM 3.2.2 or later. An app that
+  installed a FiberHMM update no newer than the one it now bundles (such as
+  3.3.0, offered by 3.1.1 and 3.1.2) runs the bundled 3.3.1 and says so.
+- **Python clustering default.** `BrowserClient.cluster` now uses Min
+  footprints 5 by default, as the browser does (it was 0).
+
 ## 3.1.2 — 2026-12-07
 
 - **FiberHMM updates after an app update.** Installing a FiberHMM update

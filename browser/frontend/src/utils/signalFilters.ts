@@ -78,21 +78,51 @@ export function keepsSignal(signal: SignalEvidence | undefined, filters: SignalF
 
 let source = () => DEFAULT_SIGNAL_FILTERS;
 let hideUncalledSource = () => true;
+let minFootprintsSource: () => number | null = () => null;
 /** Installed by the store without introducing a fetch/store import cycle. */
 export function setSignalFilterSource(get: () => SignalFilters): void { source = get; }
 /** Whether Min footprints hides reads without footprint calls (every choice but "All reads,
  *  including uncalled"), installed by the store. */
 export function setHideUncalledSource(get: () => boolean): void { hideUncalledSource = get; }
+/** Min footprints (a threshold, 0 = off, or -1 = "All reads, including uncalled"), installed by the store. Every
+ *  request carries it unless it is the default (5), which is what an analysis assumes when a request doesn't say
+ *  (services/signal_evidence.request_min_footprints), so analyses use the reads the read track shows. The display
+ *  read routes (/api/reads/compact…) take an explicit min_footprints (absent: 0): their callers set it. */
+const SERVER_DEFAULT_MIN_FOOTPRINTS = 5;   // stores/uiSlice DEFAULT_MIN_FOOTPRINTS (no store import here)
+export function setMinFootprintsSource(get: () => number | null): void { minFootprintsSource = get; }
+const minFootprintsValue = (): number | null => {
+  const v = minFootprintsSource();
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+  const mf = Math.max(-1, Math.round(v));
+  return mf === SERVER_DEFAULT_MIN_FOOTPRINTS ? null : mf;
+};
+/** Min footprints on a display read route's request (/api/reads/compact: absent means 0 there), for analyses that
+ *  read through it (Plots, the hub's SV summary, mini read strips): the store's value, -1 included. */
+export function withMinFootprints(params: URLSearchParams): URLSearchParams {
+  const v = minFootprintsSource();
+  if (!params.has('min_footprints') && typeof v === 'number' && Number.isFinite(v)) params.set('min_footprints', String(Math.max(-1, Math.round(v))));
+  return params;
+}
+
+/** The read track's other read-set filters, as request parameters, installed by the store: shown duplicates and
+ *  QC-fail reads, Min footprint quality and Spanning reads only, each only when not at its default (the server's
+ *  default when a request doesn't say). Analyses then use the reads the read track shows. */
+let readFilterSource: () => Record<string, string> = () => ({});
+export function setReadFilterSource(get: () => Record<string, string>): void { readFilterSource = get; }
+
 export function signalFilterParams(params: URLSearchParams): URLSearchParams {
   const next = new URLSearchParams(params);
+  for (const [k, v] of Object.entries(readFilterSource())) if (!next.has(k)) next.set(k, v);
   if (!next.has('signal_filters') && Object.values(source()).some(Boolean)) next.set('signal_filters', JSON.stringify(source()));
   if (!next.has('hide_uncalled') && !hideUncalledSource()) next.set('hide_uncalled', 'false');
+  const mf = minFootprintsValue();
+  if (!next.has('min_footprints') && mf != null) next.set('min_footprints', String(mf));
   return next;
 }
 /** Capture the predicate in the URL so shared requests cannot cross settings. Every
  *  analysis request also says when reads without footprint calls are shown
- *  (hide_uncalled=false; the server hides them by default), so it sees the
- *  reads the read track shows. */
+ *  (hide_uncalled=false; the server hides them by default) and Min footprints'
+ *  value (min_footprints), so it sees the reads the read track shows. */
 export function signalFilterUrl(url: string): string {
   if (!url.startsWith('/api/')) return url;
   const [, query = ''] = url.split('?');
@@ -102,6 +132,9 @@ export function signalFilterUrl(url: string): string {
     parts.push(`signal_filters=${encodeURIComponent(JSON.stringify(source()))}`);
   }
   if (!present.has('hide_uncalled') && !hideUncalledSource()) parts.push('hide_uncalled=false');
+  const mf = minFootprintsValue();
+  if (!present.has('min_footprints') && mf != null) parts.push(`min_footprints=${mf}`);
+  for (const [k, v] of Object.entries(readFilterSource())) if (!present.has(k)) parts.push(`${k}=${encodeURIComponent(v)}`);
   if (!parts.length) return url;
   return `${url}${query ? '&' : '?'}${parts.join('&')}`;
 }

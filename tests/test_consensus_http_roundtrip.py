@@ -19,7 +19,8 @@ from conftest import auth_headers
 
 DEMO_BAM = Path(__file__).resolve().parents[1] / "browser" / "data" / "demo" / "napa_ddda.bam"
 # One recaller tile (tile_bp=350) inside the demo reads: ~25 s on 2 cores, several classes.
-REGION = dict(chrom="chr19", start=47515000, end=47515300)
+# (At the browser default, Min footprints 5, as the read track shows the reads: 3 classes on FiberHMM 3.3.0.)
+REGION = dict(chrom="chr19", start=47515300, end=47515600)
 
 pytestmark = [
     pytest.mark.slow,

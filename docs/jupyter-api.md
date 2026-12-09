@@ -341,6 +341,10 @@ ported to Python and pinned to the browser's by a golden file both test suites c
 - **Which reads.** The same rules as the card. Layers use curve units, from each panel's
   profile reads. Where the browser draws the server's metaprofile (one dataset,
   unclustered), they use a fresh seeded sample in exact bp.
+- **Read filters.** Every read comes from the reads the read track shows: Min footprints
+  (`min_footprints=`, default the session's, else 5; `-1` is "All reads, including
+  uncalled"), spanning reads only, duplicates, QC-fail and footprint quality. The answer's
+  `read_basis` and the TSV header say it in one line, e.g. "4,560 reads (Min footprints 5)".
 - **Comparisons.** `clusters` (datasets when nothing is clustered), `datasets`,
   `clusters-datasets` or `pools`.
 - **Other settings.** Every QuantSpec field is a keyword: `value`, `baseline`, `form`,
@@ -531,6 +535,15 @@ footprints threshold, unless Min footprints is "All reads, including uncalled"
   hides duplicates and QC-fail reads).
 - `set_read_policy` sets a default for all of them. A value passed to one call
   wins over the policy.
+- **Analyses follow Min footprints.** Every analysis (clustering, Find classes,
+  Plots, footprint sizes, Quantify, the nucleosome panel, variants and the
+  scans' read loops) reads only the reads the read track shows: reads with
+  fewer footprint calls than Min footprints are left out. The browser sends its
+  value with every request; a request without it uses the browser's default,
+  5. Pass `min_footprints=` where a method takes it (`-1`: all reads, including
+  uncalled). The read methods (`get_reads`, `get_compact_reads`, …) return
+  unfiltered reads unless you pass it. FiberHMM scans apply it only with
+  FiberHMM 3.3.1 or later; the scan plan says so otherwise.
 
 ```python
 client.set_read_policy(include_qcfail=True, hide_uncalled=False)
@@ -541,7 +554,7 @@ client.set_read_policy(reset=True)             # back to the browser's defaults
 
 | Method | Description |
 |--------|-------------|
-| `get_reads(dataset_id=None, spanning=True, min_footprints=0, as_dataframe=True, sample_seed=None, hide_uncalled=None)` | Get reads from the browser's WORKING SET (same reads used for analysis). `min_footprints=-1` is "All reads, including uncalled". |
+| `get_reads(dataset_id=None, spanning=True, min_footprints=0, as_dataframe=True, sample_seed=None, hide_uncalled=None)` | Get reads from the browser's WORKING SET. The reads are unfiltered unless you pass `min_footprints`: the browser's default is 5, which every analysis uses, so pass 5 for the reads the read track shows by default. `min_footprints=-1` is "All reads, including uncalled". |
 | `get_jupyter_reads(dataset_id, chrom=None, start=None, end=None, sample_seed=None)` | Frontend-name wrapper for `/api/jupyter/reads`. |
 | `get_compact_reads(chrom=None, start=None, end=None, dataset_id=None, spanning=True, …)` | Get compact read data with intervals and per-type modification marks. |
 | `get_all_reads(chrom=None, start=None, end=None, dataset_id=None, spanning=True, …)` | Get all compact reads for one dataset. |
@@ -879,7 +892,7 @@ local or lab server; the live calls drive the open tab.
 | `meta_locus_back()` / `meta_locus_return()` | Back to the real locus; back to the meta-locus. |
 | `get_meta_locus_state()` | The open meta-locus (BED, anchor, flank, seed, count, added reads, pool id), or None. |
 | `get_meta_locus_profile(pool=None, seed=None, count=None, channels=None, *, session=None, bins=None, out_tsv=None, out_json=None, load_session=False)` | Headless: the metaprofile per bin, channel and group (all, per dataset, per cluster) of a pool or a session on a meta-locus view; see "Pooled loci (meta-locus) from Python and the command line". |
-| `quantify_window(bounds=None, measures=None, comparison=None, seed=None, *, spec=None, out_tsv=None, load_session=False, **spec_fields)` | Headless: the Quantify card's table (Wilson and bootstrap intervals, the same seeds) for a window of a pool (`bounds={"meta_locus": ..., "window": [-200, 50]}`) or a session's view. |
+| `quantify_window(bounds=None, measures=None, comparison=None, seed=None, *, spec=None, out_tsv=None, load_session=False, min_footprints=None, **spec_fields)` | Headless: the Quantify card's table (Wilson and bootstrap intervals, the same seeds) for a window of a pool (`bounds={"meta_locus": ..., "window": [-200, 50]}`) or a session's view. Its reads are the ones the read track shows: `min_footprints` (default the session's, else 5; -1 is "All reads, including uncalled") and the session's other read filters. `read_basis` says it in one line, e.g. "4,560 reads (Min footprints 5)". |
 
 ```python
 pool = client.start_meta_locus_pool("tss.bed", flank_bp=2000, wait=True)

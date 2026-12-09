@@ -1,6 +1,6 @@
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../../../stores/browserStore';
-import { MIN_FOOTPRINTS_ALL_READS, minFootprintsThreshold } from '../../../../stores/uiSlice';
+import { MIN_FOOTPRINTS_ALL_READS, autoAllReadsText, minFootprintsThreshold } from '../../../../stores/uiSlice';
 import { openSummaryTarget } from '../../shared';
 import { defineSettings, inSidebar, settingAnchor, storeToggle } from '../../../../utils/settingsCatalog';
 
@@ -48,6 +48,7 @@ export function FootprintReadFilters() {
 
   const hasLegacyQualityFilter = minFpQuality > 0;
   const allReads = minFootprints === MIN_FOOTPRINTS_ALL_READS;
+  const autoAllReads = useBrowserStore(st => autoAllReadsText(st.minFootprintsNotice, st.minFootprints));
 
   return (
     <>
@@ -88,6 +89,7 @@ export function FootprintReadFilters() {
             onChange={e => (e.target.checked ? setMinFootprints(MIN_FOOTPRINTS_ALL_READS) : useBrowserStore.getState().leaveAllReadsMinFootprints())} />
           {MIN_FOOTPRINTS_ALL_READS_LABEL}
         </label>
+        {autoAllReads && <span className="text-[11px] text-amber-700 dark:text-amber-300" data-testid="min-footprints-auto-all-reads">({autoAllReads})</span>}
       </div>
 
       <div className="text-[11px] text-gray-500 dark:text-gray-400">

@@ -16,6 +16,8 @@ import { defaultMetaprofileTogglesKey } from '../../utils/defaultMetaprofile';
 import { useAxisAnchor } from './AxisControls';
 import { onProfileReadPool, profileReadPoolVersion } from '../../utils/profileReadPool';
 import { effectiveBounds, isMetaChrom, type QuantSpec, type QuantWindow } from './spec';
+import { hiddenReadsKey, quantReadFilters, readFiltersKey, UNFILTERED_SOURCE_WORDS, type QuantReadFilters } from './readBasis';
+import { useReadActionsStore } from '../../stores/readActionsStore';
 
 export interface WindowQuantState {
   ctx: MeasureContext | null;
@@ -27,6 +29,12 @@ export interface WindowQuantState {
   bounds: ReturnType<typeof effectiveBounds> | null;
   result: QuantResult | null;
   sampled: Record<string, { used: number }>;
+  /** The read filters the reads were loaded with (the read track's), and the reads they leave per dataset (layer and
+   *  size-band sources), for the card's read-basis line. */
+  readFilters: QuantReadFilters;
+  basisSampled: Record<string, { used: number }>;
+  /** Picked sources whose reads come from their own run (families, regularity): the read filters don't reach them. */
+  unfilteredSources: string[];
   loading: boolean;
   error: string | null;
   /** Why nothing can be computed (no groups, no measure). */
@@ -60,6 +68,13 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
   const assignments = useBrowserStore(s => s.clusterAssignments);
   const yBaseline = useBrowserStore(s => (s as unknown as { clusterViewSettings?: { yScale?: { baseline?: EnrichmentBaseline } } }).clusterViewSettings?.yScale?.baseline ?? 'region');
   const hubTick = useBrowserStore(s => s.featureHub);
+  // The read track's filters: Quantify loads the reads the panel shows (a change reloads them).
+  const filtersKey = useBrowserStore(s => readFiltersKey(quantReadFilters(s)));
+  // And the other inputs of the reads: signal filters, hidden reads, the analysis settings (refresh generation).
+  const signalKey = useBrowserStore(s => JSON.stringify(s.signalFilters ?? null));
+  const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
+  const excluded = useReadActionsStore(s => s.excludedReadIds);
+  const readFilters = useMemo(() => quantReadFilters(useBrowserStore.getState()), [filtersKey]);   // eslint-disable-line react-hooks/exhaustive-deps
   // The panels' profile pools (the curves' reads): a new pool for this view reloads the layers.
   const [poolTick, setPoolTick] = useState(profileReadPoolVersion());
   useEffect(() => onProfileReadPool(() => setPoolTick(profileReadPoolVersion())), []);
@@ -114,7 +129,8 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
   const usedSources = new Set(catalog.filter(c => c.measures.some(x => measures.includes(x))).map(c => c.source));
   const sigs = ctx ? measureSources().filter(s => usedSources.has(s.id)).map(s => s.signature?.(ctx) ?? '').join('|') : '';
   const loadKey = JSON.stringify({ v: [view.genome, view.chrom, view.start, view.end], b: bounds ? [bounds.from, bounds.to] : null, m: measures.map(m => m.id),
-    p: view.panels.map(p => `${p.key}:${p.datasetId}`), cap: spec.readCap, seed: spec.seed, ff: spec.flankFraction, band: measures.some(m => m.id === 'size:band') ? [spec.sizeFrom, spec.sizeTo] : null, lu: spec.layerUnits, rs: spec.readSource, vb: viewBins, pool: poolTick, sigs });
+    p: view.panels.map(p => `${p.key}:${p.datasetId}`), cap: spec.readCap, seed: spec.seed, ff: spec.flankFraction, band: measures.some(m => m.id === 'size:band') ? [spec.sizeFrom, spec.sizeTo] : null, lu: spec.layerUnits, rs: spec.readSource, vb: viewBins, pool: poolTick, sigs, rf: filtersKey, sf: signalKey, rg: refreshGeneration,
+    hr: excluded ? hiddenReadsKey(view.panels.map(p => p.key)) : '' });
   const [loaded, setLoaded] = useState<{ key: string; data: Record<string, MeasureData> | null; error: string | null }>({ key: '', data: null, error: null });
 
   useEffect(() => {
@@ -131,7 +147,7 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
           if (src) bySource.set(src, [...(bySource.get(src) ?? []), m]);
         }
         const parts = await Promise.all([...bySource].map(([id, ms]) => measureSources().find(s => s.id === id)!.load(ms, {
-          ...ctx, readCap: spec.readCap, seed: spec.seed, flankFraction: spec.flankFraction, sizeBand: [spec.sizeFrom, spec.sizeTo], layerUnits: spec.layerUnits, readSource: spec.readSource, viewBins, signal: ac.signal })));
+          ...ctx, readCap: spec.readCap, seed: spec.seed, flankFraction: spec.flankFraction, sizeBand: [spec.sizeFrom, spec.sizeTo], layerUnits: spec.layerUnits, readSource: spec.readSource, readFilters, viewBins, signal: ac.signal })));
         if (ac.signal.aborted) return;
         const data = Object.assign({}, ...parts) as Record<string, MeasureData>;
         LOADS.set(loadKey, data);
@@ -161,12 +177,23 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
     return out;
   }, [data]);
 
+  const unfilteredSources = [...usedSources].filter(id => id in UNFILTERED_SOURCE_WORDS).sort();
+  const basisSampled = useMemo(() => {
+    const srcOf = new Map(catalog.flatMap(c => c.measures.map(x => [x.id, c.source] as const)));
+    const out: Record<string, { used: number }> = {};
+    for (const [id, d] of Object.entries(data ?? {})) {
+      if ((srcOf.get(id) ?? '') in UNFILTERED_SOURCE_WORDS) continue;
+      for (const [ds, s] of Object.entries(d.sampled ?? {})) out[ds] = { used: Math.max(out[ds]?.used ?? 0, s.used) };
+    }
+    return out;
+  }, [data, catalog]);
+
   const readsFor = (measure: string, group: string): Record<string, string[]> => {
     const g = groups.find(x => x.id === group);
     const m = measures.find(x => x.id === measure);
     return g && m ? cellReads(data?.[measure], m.kind, g, assignments as Record<string, Record<string, number>>) : {};
   };
 
-  return { readsFor, anchor, frame, spec, readSource, binBp, ctx, catalog, measures, groups, bounds, result, sampled, loading: enabled && !blocker && loaded.key !== loadKey, error: loaded.key === loadKey ? loaded.error : null,
+  return { readsFor, anchor, frame, spec, readSource, binBp, ctx, catalog, measures, groups, bounds, result, sampled, readFilters, basisSampled, unfilteredSources, loading: enabled && !blocker && loaded.key !== loadKey, error: loaded.key === loadKey ? loaded.error : null,
     blocker, requestKey: loadKey, liftedLeftOut: targets.liftedLeftOut };
 }

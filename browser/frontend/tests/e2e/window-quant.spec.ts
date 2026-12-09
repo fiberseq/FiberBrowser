@@ -17,7 +17,8 @@ test.use({ fixtureBam: 'demo' });
 
 const SHOTS = process.env.FIBERBROWSER_E2E_SHOTS;
 const CORES = Number(process.env.FIBERBROWSER_E2E_CORES ?? 2);
-const CLASS_REGION = { chrom: 'chr19', start: 47_515_000, end: 47_515_300 };
+// A demo tile with classes at the default Min footprints on FiberHMM 3.2.2 and 3.3.x (see release-consensus.spec.ts).
+const CLASS_REGION = { chrom: 'chr19', start: 47_515_300, end: 47_515_600 };
 
 const getState = <T,>(page: Page, fn: (s: any) => T) =>
   page.evaluate(f => { const s = (window as any).__FIBERBROWSER_STORE__.getState(); return new Function('s', `return (${f})(s)`)(s); }, fn.toString()) as Promise<T>;
@@ -158,10 +159,10 @@ test('quantify a window on the cluster profiles: layers and footprint families p
 
   // Typed bounds win: the class stretch (the families overlap it).
   const bar = panel.getByTestId('quant-window-bar');
-  await bar.getByTestId('quant-window-from').fill('47515050');
-  await bar.getByTestId('quant-window-to').fill('47515250');
+  await bar.getByTestId('quant-window-from').fill('47515350');
+  await bar.getByTestId('quant-window-to').fill('47515550');
   await bar.getByTestId('quant-window-to').press('Enter');
-  await expect.poll(() => getState(page, s => s.windowQuant.window)).toEqual({ chrom: 'chr19', from: 47_515_050, to: 47_515_250 });
+  await expect.poll(() => getState(page, s => s.windowQuant.window)).toEqual({ chrom: 'chr19', from: 47_515_350, to: 47_515_550 });
   await expect(bar.getByTestId('quant-window-text')).toHaveText('200 bp');
 
   // Quantify: the active layers per cluster, bars with 95% whiskers, the measure and scale on the axis.
@@ -204,7 +205,7 @@ test('quantify a window on the cluster profiles: layers and footprint families p
     if (v > 0) expect(ci[1]).toBeGreaterThan(0);
   });
   expect(intervals.filter(Boolean).length).toBeGreaterThan(0);
-  await expect(card.getByTestId('quant-measures')).toContainText('Mean over chr19:47,515,050–47,515,250 (200 bp) per cluster');
+  await expect(card.getByTestId('quant-measures')).toContainText('Mean over chr19:47,515,350–47,515,550 (200 bp) per cluster');
   await expect(card.getByTestId('quant-measures')).toContainText('bootstrap 95% (1,000 Poisson resamples of reads, seed 1)');
   await expect(card.getByTestId('quant-axis')).toContainText('fraction of covered bp');
   if (SHOTS) { await page.waitForTimeout(300); await panel.screenshot({ path: `${SHOTS}/cluster_profiles_window_layers.png` }); }
@@ -284,10 +285,10 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   if (SHOTS) await panel.locator('[data-testid="cluster-profile-chart"]').first().screenshot({ path: `${SHOTS}/relative_axis_profile.png` });
   // Back to genome coordinates and the class stretch.
   await panel.getByTestId('quant-axis-frame-genome').click();
-  await bar.getByTestId('quant-window-from').fill('47515050');
-  await bar.getByTestId('quant-window-to').fill('47515250');
+  await bar.getByTestId('quant-window-from').fill('47515350');
+  await bar.getByTestId('quant-window-to').fill('47515550');
   await bar.getByTestId('quant-window-to').press('Enter');
-  await expect.poll(() => getState(page, s => s.windowQuant.window)).toEqual({ chrom: 'chr19', from: 47_515_050, to: 47_515_250 });
+  await expect.poll(() => getState(page, s => s.windowQuant.window)).toEqual({ chrom: 'chr19', from: 47_515_350, to: 47_515_550 });
 
   // The picker: measures grouped by source; footprint families from the Find classes run, available.
   await card.getByTestId('quant-measures-button').click();
@@ -351,7 +352,7 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   const qplot = page.getByTestId('plots-quant-plot');
   await expect(qplot).toBeVisible({ timeout: 20_000 });
   await expect(qplot).toHaveAttribute('data-state', 'current');
-  await expect(page.getByTestId('plots-quant-builder')).toContainText('chr19:47,515,050–47,515,250 (window)');
+  await expect(page.getByTestId('plots-quant-builder')).toContainText('chr19:47,515,350–47,515,550 (window)');
   await expect(qplot.getByTestId('quant-result')).toHaveAttribute('data-measures', String(famIds.length));
   // The kept copy is in the Gallery (one card).
   await expect(page.getByTestId('plots-tab-gallery')).toHaveText('Gallery (1)');

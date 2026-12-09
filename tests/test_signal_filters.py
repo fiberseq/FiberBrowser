@@ -12,6 +12,10 @@ from state.browser_state import BrowserState
 from services.signal_evidence import (STATUS_CODES, parse_signal_tags, record_signal, signal_header,
     signal_keeps, signal_filters_for_request)
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 def detail(code, schema=5, structure=None):
     return dict(schema=schema, signal_status=STATUS_CODES[code], signal_reason="test_evidence",

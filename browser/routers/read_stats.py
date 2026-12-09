@@ -43,6 +43,8 @@ def _read_stats(*, chrom, start, end, spanning, request, state):
         read_ids_by_dataset=request.read_ids_by_dataset,
         sample_seed=request.sample_seed,
         hide_uncalled=request.hide_uncalled,
+        # Read Stats counts what Min footprints hides itself (services/read_stats.py): load before it.
+        min_footprints=0,
         capability="read_stats",
         lift_hap_by_dataset=request.lift_hap_by_dataset,
     )

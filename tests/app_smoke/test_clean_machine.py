@@ -249,10 +249,13 @@ print("download: OK" if head[:2] == b"PK" and len(head) == 1 << 20 else "downloa
 @network
 def test_fiberhmm_update_installs_into_an_overlay(in_app):
     """The app's own FiberHMM installer downloads the newest supported wheel from PyPI, verifies and unpacks it into
-    ~/.fiberhmm/fiberhmm/<version>/site (a scratch HOME here), and a child process of the app then imports it."""
+    ~/.fiberhmm/fiberhmm/<version>/site (a scratch HOME here), and a child process of the app then imports it.
+    PyPI's newest release may be the bundled version, which the app does not load as an overlay (3.1.3); the test
+    lifts that one rule in both processes so the installer and the overlay import are still exercised."""
     code = """
 import json, subprocess, sys, time
 from services import fiberhmm_update as fu
+fu.superseded_by_bundled = lambda version: False   # install even the bundled version (see the docstring)
 offer = fu.select_release(json.loads(fu._read_url(fu.PYPI_JSON_URL, 8 << 20)))
 fu._offer = offer          # offered even when the bundled FiberHMM is already this version
 fu.start_install()
@@ -262,7 +265,8 @@ for _ in range(300):
         break
     time.sleep(1)
 print("install:", json.dumps(st))
-child = ("from services.fiberhmm_runtime import configure_fiberhmm_runtime as c; c(); import fiberhmm; "
+child = ("import services.fiberhmm_update as fu; fu.superseded_by_bundled = lambda version: False; "
+         "from services.fiberhmm_runtime import configure_fiberhmm_runtime as c; c(); import fiberhmm; "
          "print('child', fiberhmm.__version__, fiberhmm.__file__)")
 r = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=300)
 print(r.stdout.strip(), r.stderr[-500:])

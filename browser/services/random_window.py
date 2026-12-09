@@ -481,8 +481,9 @@ def top_covered_windows(
                          for d in datasets for c in scope.contigs.get(getattr(d, "id", None), ())))
     from services.signal_evidence import read_policy_key, signal_filter_key
     # (The candidates' coverage applies the request's read policy and signal filters: both are in the key.)
+    from services.signal_evidence import request_min_footprints
     key = (tuple(sorted(tuple(d.paths) for d in datasets)), reach, span, samples, seed, hide_uncalled,
-           read_policy_key(), signal_filter_key())
+           read_policy_key(), signal_filter_key(), request_min_footprints())
     candidates = _TOP_WINDOW_CACHE.get(key)
     complete = True
     if candidates is None:

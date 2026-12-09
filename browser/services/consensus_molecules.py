@@ -50,6 +50,8 @@ def shared_molecules(datasets, region, usable_out=None, minimum_mapq: int = 0) -
     minimum_mapq}}`` (the copies the class load keeps)."""
     from services.remote_sources.opening import open_alignment_file
     from services.background_work import checkpoint
+    from services.bam_tags import record_passes_call_rule, record_passes_read_policy
+    from services.signal_evidence import record_keeps_signal, signal_header
     from utils.chrom import resolve_reference_name
 
     holders = defaultdict(lambda: defaultdict(set))
@@ -63,10 +65,15 @@ def shared_molecules(datasets, region, usable_out=None, minimum_mapq: int = 0) -
                 chrom = resolve_reference_name(region['chrom'], bam.references)
                 if chrom is None:
                     continue
+                provenance = signal_header(bam.header)
                 for i, read in enumerate(bam.fetch(chrom, max(0, region['start']), region['end'])):
                     if not i & 1023:
                         checkpoint()
                     if read.is_secondary or read.is_unmapped:
+                        continue
+                    # Only the records the class load reads (the read filters, as signal_bam_input gates them).
+                    if (not record_passes_read_policy(read) or not record_passes_call_rule(read)
+                            or not record_keeps_signal(read, provenance)):
                         continue
                     keys = {molecule_key(read.query_name)}
                     if duplex and read.has_tag('cs'):

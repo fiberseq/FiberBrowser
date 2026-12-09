@@ -55,7 +55,7 @@ def test_collect_assigned_feature_rows_uses_shared_query_scope(monkeypatch):
     )
 
     args, kwargs = state.calls[0]
-    assert args[:6] == ("ds1", "2R", 100, 200, True, 0)
+    assert args[:6] == ("ds1", "2R", 100, 200, True, 5)   # Min footprints: the browser's default
     assert kwargs["sample_seed"] == "feature-seed"
     assert kwargs["include_methylation"] is False
     assert kwargs["include_layers"] is True

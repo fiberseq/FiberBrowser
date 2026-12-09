@@ -86,12 +86,19 @@ def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *
     sources = tuple((path, file_stamp(path, bam_index_candidates(path))) for path in paths)
     links = [contig_links(state, path=path) for path in paths]
     chrom_map = getattr(state, 'chrom_map', None) or {}
-    # Uncalled reads Min footprints hides never take a sample slot (as QC-fail ones).
-    from services.signal_evidence import request_hide_uncalled
-    from services.bam_tags import read_has_footprint_calls
+    # Reads the read track hides never take a sample slot: Min footprints (uncalled, fewer calls, footprint quality),
+    # the duplicate / QC-fail toggles and the signal filters. All part of the selection's identity.
+    from services.signal_evidence import (read_policy_key, record_keeps_signal, request_hide_uncalled,
+                                          request_min_footprints, request_min_fp_quality, request_spanning,
+                                          signal_filter_key, signal_header)
+    from services.bam_tags import record_passes_call_rule, record_passes_read_policy
     hide_uncalled = request_hide_uncalled()
+    min_footprints = request_min_footprints()
+    min_fp_quality = request_min_fp_quality()
+    spanning = request_spanning()   # Spanning reads only: a read that doesn't span the view takes no slot
     key = ('cluster_names_v1', dataset_id, generation, sources, chrom, start, end, target, seed,
-           json.dumps([chrom_map, links], sort_keys=True), hide_uncalled)
+           json.dumps([chrom_map, links], sort_keys=True), hide_uncalled, min_footprints, read_policy_key(),
+           signal_filter_key(state), spanning)
     cached = _selections.get(key)
     if cached is not None:
         _selections.move_to_end(key)
@@ -120,17 +127,22 @@ def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *
                     return
                 from services.graph_lift import lift_hidden_predicate
                 lift_hidden = lift_hidden_predicate(bam.header)
+                provenance = signal_header(bam.header)
                 records = bam.fetch(actual, start, end)
                 try:
                     for index, read in enumerate(records):
                         if not index & 255:
                             checkpoint()
-                        if read.flag & (4 | 256 | 512 | 2048):
-                            continue
+                        if read.flag & (4 | 256 | 2048) or not record_passes_read_policy(read):
+                            continue  # unmapped, secondary, supplementary; duplicates / QC-fail unless shown
                         if lift_hidden is not None and lift_hidden(read):
                             continue  # hidden by the read loaders: not a clustering candidate
-                        if hide_uncalled and not read_has_footprint_calls(read):
-                            continue
+                        if not record_passes_call_rule(read, hide_uncalled, min_footprints, min_fp_quality):
+                            continue  # hidden by Min footprints (uncalled, or fewer calls)
+                        if not record_keeps_signal(read, provenance):
+                            continue  # hidden by the signal filters
+                        if spanning and not (read.reference_start <= start and (read.reference_end or 0) >= end):
+                            continue  # Spanning reads only
                         total += 1
                         yield read.query_name
                 finally:

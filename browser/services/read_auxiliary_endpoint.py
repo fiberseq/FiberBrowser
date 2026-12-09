@@ -213,9 +213,9 @@ def get_meta_payload(
     read_ids_token = _read_ids_cache_token(read_ids)
     from services.signal_evidence import signal_filter_key
     from services.background_work import dataset_identity
-    from services.signal_evidence import read_policy_key, request_hide_uncalled
+    from services.signal_evidence import read_call_key, read_policy_key, request_hide_uncalled
     # The dense reads follow Min footprints' uncalled-read rule (Dataset.get_reads): one entry per setting.
-    cache_key = (dataset_id, chrom, start, end, read_ids_token, request_hide_uncalled())
+    cache_key = (dataset_id, chrom, start, end, read_ids_token, read_call_key())
     if str(chrom).startswith("meta:"):
         from services.meta_locus_jobs import meta_load_token
         cache_key += meta_load_token(chrom)  # the view changes under the same contig

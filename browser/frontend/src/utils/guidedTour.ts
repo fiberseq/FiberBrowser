@@ -6,6 +6,7 @@ import { panelReversed } from '../hooks/usePanelDisplayStore';
  * step for you (load, scan peaks, select, cluster, open panels). No model is
  * involved, so it works with Copilot off.
  */
+import { withMinFootprints } from './signalFilters';
 import { revealDrawerPanel } from '../stores/drawerTabsStore';
 import { getDemo, loadDemo, type DemoEntry, type DemoId, type DemoInfo, type DemoReference, type DemoRegion } from '../api/demo';
 import { getChromosomes } from '../api/reference';
@@ -1033,12 +1034,14 @@ async function sortByInsertNfr(session: TourSession, panelId: string, datasetId:
   const nfr = { start: insertStart + INSERT_NFR.start, end: insertStart + INSERT_NFR.end };
   const fp = { start: insertStart + INSERT_FOOTPRINT.start, end: insertStart + INSERT_FOOTPRINT.end };
   const params = new URLSearchParams({
-    chrom, start: String(nfr.start), end: String(nfr.end), dataset_id: datasetId, max_reads: '5000', spanning: 'false',
+    chrom, start: String(nfr.start), end: String(nfr.end), dataset_id: datasetId, max_reads: '5000',
+    spanning: String(Boolean(useBrowserStore.getState().spanningOnly)),   // the panel's Spanning reads only
     include_layers: 'true', layer_names: 'nuc,tf',
   });
   type Interval = [number, number, number?];
   let reads: Array<{ id: string; intervals?: Interval[]; layers?: Record<string, { intervals?: Interval[] }> }> = [];
   try {
+    withMinFootprints(params);   // the reads the demo panel shows
     reads = (await fetchJson<{ reads?: typeof reads }>(`/api/reads/compact?${params}`)).reads ?? [];
   } catch {
     return;  // the panel stays in its own order

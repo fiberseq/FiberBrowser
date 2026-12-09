@@ -143,8 +143,8 @@ function SizeDisplay({ settings, onChange, comparing }: { settings: FootprintSiz
             onCommit={v => onChange({ sizeMax: Math.max(v, settings.sizeMin + settings.sizeBin) })} className={FIELD_NUMBER_NARROW} />
         </span>
       </Field>
-      <Field label="Min footprints" title="Size rows (or positions) drawn from fewer footprints are left blank (hatched).">
-        <CommitNumber value={settings.minFootprints} min={0} ariaLabel="Min footprints" testId="plots-min-footprints" onCommit={v => onChange({ minFootprints: v })} className={FIELD_NUMBER} />
+      <Field label="Min footprints per row" title="This plot's own setting: size rows (or positions) drawn from fewer footprints are left blank (hatched). Which reads are counted follows the read filter Min footprints in View, like every analysis.">
+        <CommitNumber value={settings.minFootprints} min={0} ariaLabel="Min footprints per row" testId="plots-min-footprints" onCommit={v => onChange({ minFootprints: v })} className={FIELD_NUMBER} />
       </Field>
       <label className="flex items-center gap-1.5 text-[11px] text-gray-600 dark:text-gray-300">
         <input type="checkbox" checked={settings.log} onChange={e => onChange({ log: e.target.checked })} className="h-3 w-3 accent-amber-700" data-testid="plots-log" />

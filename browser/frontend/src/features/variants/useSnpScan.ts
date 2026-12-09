@@ -68,8 +68,9 @@ export function useSnpScan({ datasetId, params, autoScan, active }: {
     return {
       chrom: view.chrom, start: view.start, end: view.end, genome: view.genome, readScope: JSON.stringify(view.readIds ?? null),
       panelKey: view.panelKey, duplicates: Boolean(s.showDuplicateReads), qcfail: Boolean(s.showQcFailReads),
-      // Min footprints' "All reads, including uncalled" changes the read set of the FiberHMM var layer.
-      identity: variantScanIdentity(s, datasetId) + (s.minFootprints === -1 ? '|uncalled' : ''),
+      // Min footprints ("All reads, including uncalled", and its threshold) changes the read set of the scan.
+      identity: variantScanIdentity(s, datasetId) + (s.minFootprints === -1 ? '|uncalled' : s.minFootprints !== 5 ? `|minfp${s.minFootprints}` : '')
+        + (s.minFpQuality > 0 ? `|fpq${s.minFpQuality}` : '') + (s.spanningOnly ? '|spanning' : ''),
     };
   }));
   const target = useMemo<ScanTarget | null>(() => (datasetId && chrom ? { datasetId, chrom, ...(genome ? { genome } : {}), ...(readScope !== "null" ? { readIds: JSON.parse(readScope), ...(panelKey ? { panelKey } : {}) } : {}), start: Math.floor(start), end: Math.ceil(end) } : null),

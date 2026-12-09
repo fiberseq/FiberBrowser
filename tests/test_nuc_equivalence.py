@@ -27,6 +27,10 @@ CONTIG, LENGTH = 'chrS', 160_000
 # Self calibration on a small population keeps the test quick; the browser passes the same settings.
 SETTINGS = {'calibration': 'self', 'calibration_population': 400}
 
+# Browser scans and live rows compared with FiberHMM CLI scans, which read at FiberHMM's defaults (every read):
+# the browser at All reads keeps their read policy (3.1.3; test_scan_read_filters_browser tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_with_all_reads")
+
 
 @pytest.fixture(scope='module')
 def bam(tmp_path_factory):

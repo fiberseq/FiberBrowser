@@ -29,7 +29,7 @@ pack adds its own in its `fiberbrowser-pack.json`, ARCHITECTURE.md). The FiberHM
 files when FiberBrowser starts. An app whose custom FiberHMM lacks something falls back to its bundled FiberHMM and
 says so in one line (in the server log, in Settings and in About), for example:
 
-> Custom FiberHMM at /src/FiberHMM lacks the provenance API; using the bundled FiberHMM 3.2.2.
+> Custom FiberHMM at /src/FiberHMM lacks the provenance API; using the bundled FiberHMM 3.3.1.
 
 A pip or source run keeps the FiberHMM it was given and says what won't work with it. Nothing runs silently without
 the features it needs.
@@ -87,7 +87,7 @@ applies to every FiberBrowser on this computer; remove that key to go back to th
 
 The same update check also queries `https://pypi.org/pypi/fiberhmm/json` for the newest stable,
 non-yanked `fiberhmm` wheel in the range this build was tested with: at or above the build's minimum and
-below its tested upper bound (FiberHMM 3.2.2 up to, not including, 3.4 for FiberBrowser 3.1.2; the build info
+below its tested upper bound (FiberHMM 3.2.2 up to, not including, 3.4 for FiberBrowser 3.1.2 and 3.1.3; the build info
 records both as `fiberhmm_min_version` and `fiberhmm_tested_below`). It compares that release with the FiberHMM in
 use. In the apps it also reads the release's PyPI metadata (`/pypi/fiberhmm/<version>/json`) and offers it only
 when the bundled environment meets its `Requires-Dist` (with the consensus extra) and `Requires-Python`; otherwise
@@ -107,7 +107,9 @@ Settings shows **bundled X** or **updated Y** and offers **Use bundled FiberHMM*
 you left stays offered in Settings and the update dialog but is not announced in the banner again. Old overlays
 are pruned, retaining the active and previous versions; overlays an earlier app installed that this one can't
 load are removed and never block an install. A broken overlay automatically falls back
-to bundled FiberHMM at startup, with a notice in Settings and the log. `FIBERHMM_SOURCE_DIR` and
+to bundled FiberHMM at startup, with a notice in Settings and the log. So does an overlay no newer than the FiberHMM
+the app bundles (an app update that bundles a newer FiberHMM): "Using the bundled FiberHMM 3.3.1 (newer than the
+installed update 3.3.0)." `FIBERHMM_SOURCE_DIR` and
 **Custom path** always take precedence; install, revert and restart actions for overlays are
 unavailable while either override is selected. Public and lab visitors cannot use these routes.
 

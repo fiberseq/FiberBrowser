@@ -28,6 +28,10 @@ NFR_PARAMS = {'nfr': {'nfr': {'bootstrap': 0, 'kmax': 3, 'splits': 2}}}
 TABLES = ('fp/hits.tsv.bgz', 'fp/values.tsv.bgz', 'fp/classes.tsv.bgz', 'fp/states.tsv.bgz',
           'nfr/hits.tsv.bgz', 'nfr/values.tsv.bgz', 'nfr/variants.tsv.bgz', 'nfr/states.tsv.bgz')
 
+# Browser scans and live rows compared with FiberHMM CLI scans, which read at FiberHMM's defaults (every read):
+# the browser at All reads keeps their read policy (3.1.3; test_scan_read_filters_browser tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_with_all_reads")
+
 
 @pytest.fixture(scope='module')
 def bams(tmp_path_factory):

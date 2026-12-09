@@ -26,6 +26,10 @@ pytest.importorskip('fiberhmm.assoc')
 
 from scan_fixtures import row, write_table
 
+# Synthetic records without footprint calls (raw evidence): this module tests another rule, so its analyses read
+# every record (tests/test_min_footprints_analyses.py tests the read filters).
+pytestmark = pytest.mark.usefixtures("analyses_with_all_reads")
+
 CONTIG, LENGTH = 'chrT', 200_000
 
 

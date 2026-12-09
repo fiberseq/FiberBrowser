@@ -84,7 +84,14 @@ def _distance(x, m, centroid) -> float:
 def _scan_loader() -> dict:
     """The read filters a refill / find-more scan decodes with: the display's, and the request's uncalled rule (3.0.6:
     uncalled reads are hidden by default and so never scanned or added; "All reads, including uncalled" scans them)."""
-    return dict(SCAN_LOADER, hide_terminal_gaps=True, terminal_gap_threshold=500, hide_uncalled=mj._hide_uncalled())
+    from services.signal_evidence import (request_include_duplicates, request_include_qcfail, request_min_footprints,
+                                          request_min_fp_quality)
+    hide = mj._hide_uncalled()
+    # And the rest of the read track's filters (the request's): Min footprints' threshold (default 5), shown duplicates
+    # / QC-fail, footprint quality. A read the view would hide is never added (part of the decode cache's options).
+    return dict(SCAN_LOADER, hide_terminal_gaps=True, terminal_gap_threshold=500, hide_uncalled=hide,
+                min_footprints=request_min_footprints() if hide else 0, include_duplicates=request_include_duplicates(),
+                include_qcfail=request_include_qcfail(), min_fp_quality=request_min_fp_quality())
 
 
 def _view_rows(pool, dataset_ids) -> dict:

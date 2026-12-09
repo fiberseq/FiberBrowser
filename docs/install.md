@@ -34,7 +34,7 @@ workspace), **New Independent Workspace**, **Open in Browser** (the same
 session in your default web browser) and **Quit**. The guided tour opens in a
 window of its own. Quitting (or closing the last window) stops the server.
 
-It is self-contained: it bundles Python, FiberHMM 3.2 (footprint classes,
+It is self-contained: it bundles Python, FiberHMM 3.3 (footprint classes,
 chemistry detection, BAM export), minimap2 (MIT licence, for new DAF-seq
 runs) and NCBI BLAST+ 2.17.0 (`blastn` and `makeblastdb`, for primer checks;
 NCBI's code is public domain, the libraries NCBI's binaries include keep
@@ -114,7 +114,7 @@ Windows (Z:) are not visible to WSL unless mounted inside it (see the message
 FiberBrowser shows); files of your other WSL distributions are not visible to
 FiberBrowser's either: copy them to a Windows folder or FiberBrowser's own.
 
-**What's inside**: the same as the Mac app (Python, FiberHMM 3.2, minimap2,
+**What's inside**: the same as the Mac app (Python, FiberHMM 3.3, minimap2,
 BLAST+ `blastn`/`makeblastdb` (Debian bookworm's `ncbi-blast+` 2.12.0, in
 `/usr/bin`), primer design, contact maps,
 UMAP; no Copilot; licences in `/usr/local/share/licenses` and, for the Debian

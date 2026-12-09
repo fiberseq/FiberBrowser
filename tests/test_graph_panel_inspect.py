@@ -9,6 +9,10 @@ import pytest
 from services.graph_panel.differences import file_sha256
 from test_graph_panel_reads import _add_lifted, env  # noqa: F401  (fixture)
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 def _items(env, did):
     from services.lift.differences import assembly_items_for_region

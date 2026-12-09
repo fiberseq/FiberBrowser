@@ -16,7 +16,7 @@ from services.background_work import checkpoint
 from services.byte_cache import shared_cache
 from services.byte_cache import retained_size
 
-EXTRACTION_VERSION = 'native-sv-scan:v3'
+EXTRACTION_VERSION = 'native-sv-scan:v5'
 NORMALIZATION_VERSION = 'cigar-replacements:v1'
 SCAN_MAX_SPAN = 2_000_000
 SCAN_MAX_RECORDS = 100_000
@@ -177,11 +177,30 @@ def resolve_hide_uncalled(value=None) -> bool:
     return bool(value)
 
 
-def call_rule_keeps(entry, hide_uncalled: bool) -> bool:
-    """Min footprints' uncalled-read rule on a compact SV entry (sv_endpoint._compact_record): a primary without
-    footprint calls is dropped while the rule is on, unless it is QC-fail (shown only by choice; FiberHMM
-    chimeras carry no calls). Entries without the flag (FiberHMM var/sv layer rows) are called."""
-    return not (hide_uncalled and entry.get('uncalled') and not entry.get('qcfail'))
+def call_rule_keeps(entry, hide_uncalled: bool, min_footprints=None) -> bool:
+    """Min footprints on a compact SV entry (sv_endpoint._compact_record): a primary without footprint calls is
+    dropped while the uncalled-read rule is on, and one with fewer footprint calls than the threshold
+    (``min_footprints``; None: the request's, default 5, or 0 when uncalled reads are shown), unless it is QC-fail
+    (shown only by choice; FiberHMM chimeras carry no calls). Entries without the flags (FiberHMM var/sv layer
+    rows) are called."""
+    if entry.get('qcfail'):
+        return True
+    if hide_uncalled and entry.get('uncalled'):
+        return False
+    calls = entry.get('fp_calls')
+    if calls is None:
+        return True
+    if min_footprints is None:
+        from services.signal_evidence import request_min_footprints
+        min_footprints = request_min_footprints() if hide_uncalled else 0
+    threshold = max(0, int(min_footprints))
+    if threshold <= 0:
+        return True
+    from services.signal_evidence import request_min_fp_quality
+    quality, quals = request_min_fp_quality(), entry.get('fp_quals')
+    if quality > 0 and quals is not None:
+        calls = sum(1 for q in quals if int(q) >= quality)   # as the read track drops low-quality footprints
+    return int(calls) >= threshold
 
 
 def select_cohort(entries, *, read_ids=None, include_duplicates=True, include_qcfail=True, hide_uncalled=False):

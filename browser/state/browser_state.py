@@ -933,7 +933,7 @@ class BrowserState:
         return local_fa
 
     def build_working_set(self, dataset_id: str, chrom: str, start: int, end: int,
-                          spanning: bool = False, min_footprints: int = 0,
+                          spanning: bool = False, min_footprints: Optional[int] = None,
                           read_ids: list = None, include_methylation: bool = True,
                           include_layers: bool = True,
                           requested_layers=None,
@@ -956,6 +956,8 @@ class BrowserState:
         
         Args:
             min_footprints: Minimum number of footprints (intervals with size > 0) required.
+                None: the request's Min footprints (services/signal_evidence.request_min_footprints:
+                the browser's value, default 5); -1 reads as 0 with uncalled reads shown.
             hide_uncalled: Leave out BAM reads without footprint calls ("Hide reads
                 without footprint calls"), independently of min_footprints.
             include_methylation: Include methylation/deamination fields in BAM/BigBed
@@ -967,6 +969,11 @@ class BrowserState:
             include_layer_qualities: Include per-layer quality arrays. Disable for
                 faster display when interval geometry is enough.
         """
+        if min_footprints is None or int(min_footprints) < 0:
+            from services.signal_evidence import resolve_min_footprints
+            if min_footprints is not None and hide_uncalled is None:
+                hide_uncalled = False  # -1: "All reads, including uncalled"
+            min_footprints = resolve_min_footprints(min_footprints)
         from services.working_sets import build_working_set as _build_working_set
         from services.bam_handles import get_bam_handle as _get_bam_handle
         from services.bigbed_detection import detect_overlay_type as _detect_overlay_type

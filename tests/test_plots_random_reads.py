@@ -10,6 +10,10 @@ from fastapi.testclient import TestClient
 
 from services import plots_random_reads as R
 
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 
 def make_bam(path, per_contig):
     header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": c, "LN": 1_000_000} for c, _ in per_contig]}

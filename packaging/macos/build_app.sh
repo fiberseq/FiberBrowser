@@ -30,7 +30,7 @@
 #                       checksum-checked)
 #   FB_FIBERBROWSER     what to install as FiberBrowser (default: this checkout)
 #   FB_FIBERHMM         FiberHMM to bundle: a pip requirement or a source folder
-#                       (default: fiberhmm[consensus]==3.2.2 from PyPI). A FiberHMM at or above the
+#                       (default: fiberhmm[consensus]==3.3.1 from PyPI). A FiberHMM at or above the
 #                       tested bound (FIBERHMM_TESTED_BELOW) stops the build.
 #   FB_MINIMAP2         an existing arm64 minimap2 to bundle (default: build v$MINIMAP2_VERSION
 #                       from source; MIT licence, copied into the app)
@@ -181,7 +181,7 @@ python_ok "$VENV/bin/python" || die "the build venv $VENV was made with a Python
 pip_install() { env PATH="$VENV/bin:$CLEAN_PATH" "$VENV/bin/python" -m pip install --disable-pip-version-check "$@"; }
 say "Installing FiberBrowser, FiberHMM, pywebview and PyInstaller into $VENV"
 pip_install -q --upgrade pip
-FIBERHMM_SPEC="${FB_FIBERHMM:-fiberhmm[consensus]==3.2.2}"
+FIBERHMM_SPEC="${FB_FIBERHMM:-fiberhmm[consensus]==3.3.1}"
 if [ -d "$FIBERHMM_SPEC" ]; then
   # A source folder: always reinstall it (its version may not have changed).
   pip_install -q --force-reinstall --no-deps "$FIBERHMM_SPEC"

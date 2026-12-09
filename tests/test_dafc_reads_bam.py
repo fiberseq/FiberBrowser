@@ -8,6 +8,11 @@ from array import array
 
 from services import dafc_reads
 from test_graph_lift import CHROM_LEN, VG_LIFT_PGS, _split_molecule_specs, _write_bam
+import pytest
+
+# Synthetic reads with fewer footprint calls than the browser's Min footprints default (5): this module tests
+# another rule, so its analyses run at 0 (tests/test_min_footprints_analyses.py tests the default).
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
 
 
 def _nuc_blocks(rows):

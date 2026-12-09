@@ -69,7 +69,7 @@ def test_analysis_read_query_applies_singleton_read_ids_and_working_set_args():
 
     result = query.build_working_set(state, "ds-a", include_layers=False)
     assert result["args"][:5] == ("ds-a", "chrX", 100, 200, False)
-    assert result["args"][5] == 0
+    assert result["args"][5] == 5   # Min footprints: the request's, else the browser's default (3.1.3)
     assert result["kwargs"]["read_ids"] == ["r1", "r2"]
     assert result["kwargs"]["sample_seed"] == "paper"
     assert result["kwargs"]["include_layers"] is False
