@@ -17,6 +17,10 @@ from models.requests import ReadStatsRequest
 from services.read_stats import compute_read_stats
 from state.browser_state import BrowserState
 
+# Synthetic reads with few footprint calls testing other rules: Read Stats takes the request's Min footprints when
+# its body leaves it out (Codex r2 H1), so these run at Min footprints 0 as they did.
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
+
 CHROM = "chrS"
 LENGTH = 600
 

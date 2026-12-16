@@ -7,7 +7,7 @@ import numpy as np
 
 from services.bam_handles import get_bam_handle
 # One uncalled-read rule for the read loaders and read stats (re-exported here).
-from services.bam_tags import footprint_call_count, read_has_footprint_calls  # noqa: F401
+from services.bam_tags import footprint_call_count, read_has_footprint_calls, record_footprint_count  # noqa: F401
 from services.compact_read_loader import qcfail_metadata
 from utils.chrom import resolve_reference_name
 from services.analysis_query import AnalysisReadQuery
@@ -51,6 +51,35 @@ def log_read_stats_diagnostic(message: str) -> None:
     log_if_enabled(READ_STATS_DIAGNOSTICS_ENV, message)
 
 
+def resolve_read_stats_request(request):
+    """Fill the policy fields a Read Stats request left out (None) from the request's read filters (its query, the
+    browser's), in place: the body is authoritative, the query its default (Codex r2 H1). Min footprints -1 is All
+    reads (threshold 0, uncalled shown)."""
+    if request is None:
+        return request
+    from services.signal_evidence import (request_hide_uncalled, request_include_duplicates, request_include_qcfail,
+                                          request_min_footprints, request_min_fp_quality)
+    if getattr(request, "include_qcfail", None) is None:
+        request.include_qcfail = request_include_qcfail()
+    if getattr(request, "include_duplicates", None) is None:
+        request.include_duplicates = request_include_duplicates()
+    if getattr(request, "min_fp_quality", None) is None:
+        request.min_fp_quality = request_min_fp_quality()
+    if getattr(request, "min_footprints", None) is None:
+        if getattr(request, "hide_uncalled", None) is False:
+            # hide_uncalled=False without a threshold is All reads, as the model documents (Codex r3 M9).
+            request.min_footprints = 0
+        else:
+            request.min_footprints = request_min_footprints()
+        if getattr(request, "hide_uncalled", None) is None:
+            request.hide_uncalled = request_hide_uncalled()
+    elif getattr(request, "hide_uncalled", None) is None:
+        request.hide_uncalled = request.min_footprints >= 0
+    if request.min_footprints < 0:
+        request.min_footprints, request.hide_uncalled = 0, False
+    return request
+
+
 def compute_read_stats(
     state,
     chrom: str,
@@ -61,6 +90,7 @@ def compute_read_stats(
     query: AnalysisReadQuery | None = None,
 ) -> dict:
     """Compute per-read alignment and footprint statistics for selected reads."""
+    resolve_read_stats_request(request)
     query = query or AnalysisReadQuery.from_request(
         state,
         chrom=chrom,
@@ -116,7 +146,7 @@ def compute_read_stats(
     # Reads in the regions the read filters hid (whichever reads were selected), by reason, in the read track's
     # order: QC-fail, duplicate, uncalled, Min footprints; "quality": selected reads the quality filters left no
     # intervals (the read track drops those rows too).
-    hidden = {"qcfail": 0, "duplicate": 0, "uncalled": 0, "min_footprints": 0, "quality": 0}
+    hidden = {"qcfail": 0, "duplicate": 0, "uncalled": 0, "min_footprints": 0, "terminal_gap": 0, "quality": 0}
     min_footprints = max(0, int(getattr(request, "min_footprints", 0) or 0))
     include_qcfail = bool(getattr(request, "include_qcfail", False))
     include_duplicates = bool(getattr(request, "include_duplicates", False))
@@ -161,6 +191,10 @@ def compute_read_stats(
     aggregate["n_hidden_duplicate"] = 0 if include_duplicates else hidden["duplicate"]
     aggregate["min_fp_quality"] = min_fp_quality
     aggregate["n_hidden_quality"] = hidden["quality"]
+    # Hide terminal gaps (Max gap): BAM reads the read track hides for a terminal gap longer than Max gap.
+    from services.signal_evidence import given_max_terminal_gap
+    aggregate["max_terminal_gap"] = max(0, int(given_max_terminal_gap() or 0))
+    aggregate["n_hidden_terminal_gap"] = hidden["terminal_gap"]
     aggregate["quality_filters"] = quality_impact.summary()
 
     any_bam = any(
@@ -256,6 +290,11 @@ def _collect_scope(
                 broad_prefetch_multiplier=READ_STATS_PREFETCH_MULTIPLIER if is_bam else None,
             )
         gate = None if is_lifted else _QualityGate(ws, quality_filters, wanted, quality_impact)
+        if min_footprints > 0 and (is_lifted or not is_bam):
+            # Lifted and BigBed rows come from a working set loaded before Min footprints (it is counted here):
+            # a row with fewer calls than it, after the quality filters, is hidden as the read track hides it
+            # (Codex r2 M4: only the BAM collector applied the threshold).
+            requested_ids = _drop_below_min_footprints(ws, requested_ids, wanted, min_footprints, gate, hidden)
 
         if is_lifted:
             _collect_lifted_read_stats(
@@ -274,6 +313,9 @@ def _collect_scope(
                 short_terminal_footprint_bp=_short_terminal_bp(state),
                 include_qcfail=include_qcfail,
                 hide_uncalled=query.hide_uncalled,
+                include_duplicates=include_duplicates,
+                min_footprints=min_footprints,
+                min_fp_quality=min_fp_quality,
                 requested_ids=requested_ids,
                 wanted=wanted,
                 ws=ws,
@@ -297,6 +339,7 @@ def _collect_scope(
                 include_qcfail=include_qcfail,
                 include_duplicates=include_duplicates,
                 gate=gate,
+                min_fp_quality=min_fp_quality,
                 hide_uncalled=query.hide_uncalled,
                 spanning=query.spanning,
                 min_footprints=min_footprints,
@@ -348,9 +391,28 @@ def _meta_real_view(meta: dict, start: int, end: int):
     return int(origin) + int(start), int(origin) + int(end)
 
 
+def _drop_below_min_footprints(ws, requested_ids, wanted, min_footprints, gate, hidden):
+    from services.read_selection import base_read_id
+    kept = []
+    for rid in requested_ids:
+        row = ws.read_by_id.get(rid) or ws.read_by_id.get(base_read_id(rid))
+        if row is not None:
+            intervals = row.get("intervals") or []
+            if gate is not None:
+                intervals = gate.intervals(rid, intervals)
+            if sum(1 for iv in intervals if len(iv) > 2 and iv[2] > 0) < min_footprints:
+                wanted.discard(rid)
+                if hidden is not None:
+                    hidden["min_footprints"] += 1
+                continue
+        kept.append(rid)
+    return kept
+
+
 def _collect_meta_read_stats(*, dataset, dataset_id, requested_ids, wanted, ws, start, end, per_read, all_fp_sizes,
                              all_acc_pcts, all_lengths, all_mapqs, all_methyl_pcts, strand_counts, contig_links=None,
-                             include_qcfail=False, hide_uncalled=False, short_terminal_footprint_bp=0) -> None:
+                             include_qcfail=False, hide_uncalled=False, short_terminal_footprint_bp=0,
+                             include_duplicates=False, min_footprints=0, min_fp_quality=0) -> None:
     """Read Stats on a meta-locus contig (``meta:<pool>``): one entry per selected (read, site) observation, under
     the row's own id. Each row's provenance (``meta``: read name, real chromosome, site window and strand) finds the
     real BAM record; its footprints are the row's (the view's [start, end) at that site, minus-strand sites flipped
@@ -384,6 +446,8 @@ def _collect_meta_read_stats(*, dataset, dataset_id, requested_ids, wanted, ws, 
             all_mapqs=all_mapqs, all_methyl_pcts=all_methyl_pcts, strand_counts=strand_counts,
             contig_links=contig_links, include_qcfail=include_qcfail, hide_uncalled=hide_uncalled,
             short_terminal_footprint_bp=short_terminal_footprint_bp,
+            # The request's read policy reaches the meta-locus rows too (Codex r2 M4: it was not forwarded).
+            include_duplicates=include_duplicates, min_footprints=min_footprints, min_fp_quality=min_fp_quality,
         )
         site_meta = {k: group["meta"].get(k) for k in ("site", "site_name", "chrom", "window", "strand", "anchor") if k in group["meta"]}
         for entry in per_read[before:]:
@@ -423,6 +487,7 @@ def _collect_bam_read_stats(
     short_terminal_footprint_bp: int = 0,
     include_duplicates: bool = False,
     gate: "_QualityGate | None" = None,
+    min_fp_quality: int = 0,
 ) -> None:
     """Collect stats from BAM alignment records plus compact working-set intervals.
 
@@ -442,6 +507,7 @@ def _collect_bam_read_stats(
     they are shown) hid. A read either filter hides is never reported as selected: it is
     left out of the listing and the distributions, as the read track leaves it out."""
     counted = set()
+    rejected = set()          # names a hidden record carried: hidden, not missing, unless another record was shown
     for bam_path in dataset.paths:
         bam = get_bam_handle(bam_path)
         if bam is None:
@@ -459,6 +525,15 @@ def _collect_bam_read_stats(
         ma_frame, ma_contracts = _ma_header_context(bam)
         from services.graph_lift import lift_hidden_predicate
         lift_hidden = lift_hidden_predicate(getattr(bam, "header", None))
+        from services.signal_evidence import given_max_terminal_gap
+        gap = max(0, int(given_max_terminal_gap() or 0))
+        gap_gone = frozenset()
+        if gap > 0:
+            # The read loader's own decision over the window (signal_bam_input.terminal_gap_rejected).
+            from services.signal_bam_input import terminal_gap_rejected
+            gap_gone = terminal_gap_rejected(bam_path, bam_chrom, max(0, start), max(end, max(0, start) + 1), gap,
+                                             min_fp_quality=min_fp_quality)
+        from services.compact_read_loader import gap_record_key
         try:
             # A meta-locus site near the contig start has a logical start below 0: only the fetch is clamped
             # (pysam refuses a negative start); offsets below stay relative to the logical start.
@@ -474,6 +549,11 @@ def _collect_bam_read_stats(
                 if not record_keeps_signal(read, provenance):
                     continue
                 in_scope = not spanning or (read.reference_start <= start and (read.reference_end or 0) >= end)
+                if not in_scope:
+                    # Spanning reads only hides this record from the read track (audit 63 B-H12). Another record of
+                    # the name (another library) may still be the shown one: the name stays wanted (Codex r2 H8).
+                    rejected.add(read.query_name)
+                    continue
                 # QC-fail, then duplicate: hidden unless their toggles show them (the read track's order).
                 policy = ("qcfail" if getattr(read, "is_qcfail", False) and not include_qcfail else
                           "duplicate" if getattr(read, "is_duplicate", False) and not include_duplicates else None)
@@ -481,25 +561,33 @@ def _collect_bam_read_stats(
                     if hidden is not None and read.query_name not in counted and in_scope:
                         counted.add(read.query_name)
                         hidden[policy] += 1
-                    wanted.discard(read.query_name)   # hidden from the read track: not a selected read
+                    rejected.add(read.query_name)   # this record is hidden; another of the name may be shown (r2 H8)
                     continue
                 called = read_has_footprint_calls(read)
                 # A QC-fail read shown by choice is never hidden as uncalled (chimeras carry no calls).
                 exempt = bool(getattr(read, "is_qcfail", False))
                 hidden_uncalled = hide_uncalled and not called and not exempt
                 # With uncalled reads shown, Min footprints hides them too (0 calls), as the loaders do.
+                # The calls Min footprints counts are those at Min footprint quality or above (audit 63 B-H12), as
+                # the loader counts them after dropping the others.
                 fails_min = (not hidden_uncalled and min_footprints > 0
-                             and (not called or footprint_call_count(read, legacy_frame) < min_footprints))
+                             and (not called or record_footprint_count(read, min_fp_quality, legacy_frame)
+                                  < min_footprints))
+                gap_hidden = (not hidden_uncalled and not fails_min and bool(gap_gone)
+                              and gap_record_key(read) in gap_gone)
                 if hidden is not None and read.query_name not in counted and in_scope:
                     counted.add(read.query_name)
                     if hidden_uncalled:
                         hidden["uncalled"] += 1
                     elif fails_min:
                         hidden["min_footprints"] += 1
-                if hidden_uncalled or fails_min:
+                    elif gap_hidden:
+                        # Hide terminal gaps (Max gap), after Min footprints (the loader's order; coordinator, 14 Dec)
+                        hidden["terminal_gap"] += 1
+                if hidden_uncalled or fails_min or gap_hidden:
                     # Hidden from the read track and every analysis (owner, 20 Nov 2026: Min footprints too): not a
                     # selected read, so neither listed nor in the distributions; counted as hidden above.
-                    wanted.discard(read.query_name)
+                    rejected.add(read.query_name)
                     continue
                 if read.query_name not in wanted:
                     continue
@@ -525,6 +613,12 @@ def _collect_bam_read_stats(
                 if called and _calls_only_in_ma(read):
                     ma_intervals = _ma_only_intervals(
                         read, start, end, ma_frame, ma_contracts, short_terminal_footprint_bp)
+                if ws_read is None and ma_intervals is None and called and min_fp_quality > 0:
+                    # The read track has no row for it (its calls all fell below the footprint quality, at Min 0):
+                    # never rebuilt from nothing as a read with no footprints (Codex r2 H8).
+                    if hidden is not None:
+                        hidden["quality"] += 1
+                    continue
                 fp_source = ma_intervals if ma_intervals is not None else (ws_read.get("intervals") if ws_read else [])
                 if gate is not None:
                     fp_source = gate.intervals(read.query_name, fp_source)
@@ -603,6 +697,7 @@ def _collect_bam_read_stats(
                     all_methyl_pcts.append(methyl_pct)
         except Exception as exc:
             log_read_stats_diagnostic(f"[read_stats] Error fetching from BAM {bam_path}: {exc}")
+    wanted.difference_update(rejected)
 
 
 def _lift_row_rank(row) -> tuple:

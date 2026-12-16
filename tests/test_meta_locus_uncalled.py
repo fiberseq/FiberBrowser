@@ -140,3 +140,47 @@ def test_find_more_and_refill_never_add_uncalled_reads_by_default(client):
     assert filled["success"] is not False
     view = c.get(f"/api/meta_locus/pools/{pid}/view").json()
     assert not any(str(name).startswith("u") for _d, name, _s in view["extra_entries"])
+
+
+def test_meta_coverage_and_dense_table_follow_min_footprints(client):
+    """Audit 63 B-M9: the meta-locus coverage and dense table decoded the view without Min footprints; a threshold
+    above every read's call count leaves nothing to count, as the read track shows nothing."""
+    from services import meta_locus_jobs as mj
+    from services.signal_evidence import min_footprints_for_request
+    c, did, bed = client
+    st = c.post("/api/meta_locus/pools", json={"bed_path": str(bed), "flank_bp": 1000}).json()
+    st = _ready(c, st["pool_id"])
+    chrom, width = st["chrom"], st["width"]
+    c.post(f"/api/meta_locus/pools/{st['pool_id']}/view", json={"seed": 1, "count": 60})
+    cov = lambda mf: c.get("/api/coverage", params=dict(chrom=chrom, start=0, end=width, bins=4, dataset_id=did,
+                                                      min_footprints=mf)).json()["coverage"]
+    assert max(cov(5)) > 0 and max(cov(500)) == 0
+    with min_footprints_for_request(500):
+        assert mj.meta_reads_dataframe(chrom, 0, width, False, did).empty
+    with min_footprints_for_request(5):
+        assert not mj.meta_reads_dataframe(chrom, 0, width, False, did).empty
+
+
+def test_native_coverage_all_reads_counts_uncalled_reads(client):
+    """Codex r8 M3: /api/coverage's hide_uncalled defaulted to True and overrode min_footprints=-1 ("All reads,
+    including uncalled"); absent, it now follows the request's rule."""
+    c, did, _bed = client
+    q = dict(chrom="chrT", start=9_000, end=11_000, bins=1, dataset_id=did)
+    every = c.get("/api/coverage", params={**q, "min_footprints": -1}).json()["coverage"]
+    explicit = c.get("/api/coverage", params={**q, "min_footprints": -1, "hide_uncalled": "false"}).json()["coverage"]
+    called = c.get("/api/coverage", params={**q, "min_footprints": 0}).json()["coverage"]
+    assert every == explicit and every[0] > called[0]
+
+
+def test_meta_coverage_follows_spanning_reads_only(client):
+    """Codex r8 M4: meta-locus coverage counted reads not spanning the window under Spanning reads only."""
+    c, did, bed = client
+    st = c.post("/api/meta_locus/pools", json={"bed_path": str(bed), "flank_bp": 1000}).json()
+    st = _ready(c, st["pool_id"])
+    chrom, width = st["chrom"], st["width"]
+    c.post(f"/api/meta_locus/pools/{st['pool_id']}/view", json={"seed": 1, "count": 60})
+    q = dict(chrom=chrom, start=0, end=width, bins=1, dataset_id=did)
+    every = c.get("/api/coverage", params=q).json()["coverage"][0]
+    spanning = c.get("/api/coverage", params={**q, "spanning": "true"}).json()["coverage"][0]
+    inner = c.get("/api/coverage", params={**q, "start": width // 2 - 5, "end": width // 2 + 5, "spanning": "true"}).json()["coverage"][0]
+    assert every > 0 and spanning < every and inner > 0

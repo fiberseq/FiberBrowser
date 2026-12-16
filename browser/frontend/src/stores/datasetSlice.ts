@@ -338,6 +338,7 @@ export function createDatasetSlice(set: (partial: Partial<BrowserState> | ((stat
       ...(goneKeys.size > 0 ? {
         clusterAssignments: dropGone(state.clusterAssignments),
         clusterOrder: dropGone(state.clusterOrder),
+        clusterLabelSpace: dropGone(state.clusterLabelSpace ?? {}),
         readSortOrder: dropGone(state.readSortOrder),
         clusterFocus: dropGone(state.clusterFocus),
         filteredReadIds: dropGone(state.filteredReadIds),
@@ -496,6 +497,7 @@ export function createDatasetSlice(set: (partial: Partial<BrowserState> | ((stat
       selectedDatasets: newSelectedDatasets,
       clusterAssignments: filterRecord(state.clusterAssignments),
       clusterOrder: filterRecord(state.clusterOrder),
+      clusterLabelSpace: filterRecord(state.clusterLabelSpace ?? {}),
       readSortOrder: filterRecord(state.readSortOrder),
       clusterFocus: filterRecord(state.clusterFocus),
       filteredReadIds: filterRecord(state.filteredReadIds),

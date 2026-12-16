@@ -29,7 +29,7 @@ pack adds its own in its `fiberbrowser-pack.json`, ARCHITECTURE.md). The FiberHM
 files when FiberBrowser starts. An app whose custom FiberHMM lacks something falls back to its bundled FiberHMM and
 says so in one line (in the server log, in Settings and in About), for example:
 
-> Custom FiberHMM at /src/FiberHMM lacks the provenance API; using the bundled FiberHMM 3.3.1.
+> Custom FiberHMM at /src/FiberHMM lacks the provenance API; using the bundled FiberHMM 3.3.2.
 
 A pip or source run keeps the FiberHMM it was given and says what won't work with it. Nothing runs silently without
 the features it needs.
@@ -108,7 +108,7 @@ you left stays offered in Settings and the update dialog but is not announced in
 are pruned, retaining the active and previous versions; overlays an earlier app installed that this one can't
 load are removed and never block an install. A broken overlay automatically falls back
 to bundled FiberHMM at startup, with a notice in Settings and the log. So does an overlay no newer than the FiberHMM
-the app bundles (an app update that bundles a newer FiberHMM): "Using the bundled FiberHMM 3.3.1 (newer than the
+the app bundles (an app update that bundles a newer FiberHMM): "Using the bundled FiberHMM 3.3.2 (newer than the
 installed update 3.3.0)." `FIBERHMM_SOURCE_DIR` and
 **Custom path** always take precedence; install, revert and restart actions for overlays are
 unavailable while either override is selected. Public and lab visitors cannot use these routes.

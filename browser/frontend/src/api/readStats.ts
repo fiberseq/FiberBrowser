@@ -96,6 +96,9 @@ export interface ReadStatsAggregate {
   min_fp_quality?: number;
   /** Selected reads the quality filters left no intervals (the read track drops them too). */
   n_hidden_quality?: number;
+  /** Hide terminal gaps' Max gap (bp; 0: off) and the BAM reads it hid. */
+  max_terminal_gap?: number;
+  n_hidden_terminal_gap?: number;
   /** Each active colour-rule quality filter: calls it applies to in the selected reads and how many it removed. */
   quality_filters?: ReadStatsQualityFilter[];
 }

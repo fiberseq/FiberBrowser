@@ -127,6 +127,8 @@ class ClusterViewport(BaseModel):
     start: int = Field(ge=0)
     end: int = Field(gt=0)
     read_ids: Optional[List[str]] = None
+    # Reads hidden in this panel (Hide read): left out of this window (a dynamic reassignment; Codex round 3 #5).
+    exclude_read_ids: Optional[List[str]] = None
     lift_hap: Optional[str] = None
     strand: Optional[Literal["CT", "GA"]] = None  # DAF-seq panel showing one strand
     # This window's own peaks (absolute), matched one-to-one and equal in width
@@ -134,7 +136,21 @@ class ClusterViewport(BaseModel):
     peak_regions: Optional[List[PeakRegion]] = None
 
 
+class ClusterReference(BaseModel):
+    """An earlier fit whose numbers this fit takes (per-panel clustering matched to a shared reference): each new
+    cluster takes the number of the reference centroid nearest it (one-to-one, least total distance); a cluster without
+    a counterpart takes next_id, next_id + 1, ... The caller sends one only for a fit on the reference's features."""
+    label_space: str
+    centroids: Dict[int, List[float]]
+    next_id: int = 0
+
+
 class ClusterAllRequest(BaseModel):
+    # The fit's label space (cluster_fit_id of the datasets it numbers): the browser's, so a render shares one cluster
+    # order across exactly the datasets the browser does. None: a new id.
+    label_space: Optional[str] = None
+    # Match this fit's numbers to an earlier fit (ClusterReference); the response says so (matched_label_space).
+    reference: Optional[ClusterReference] = None
     # A target in distinct BAM read names, selected before tag decoding.
     # None preserves the full-cohort API behavior.
     preparation_sample_count: Optional[int] = Field(None, ge=1, le=100000)
@@ -164,6 +180,8 @@ class MatchedViewPanel(BaseModel):
     dataset_id: str
     result_key: str
     read_ids: Optional[List[str]] = None
+    # Reads hidden in the panel (Hide read): never clustered.
+    exclude_read_ids: Optional[List[str]] = None
     lift_hap: Optional[str] = None
     strand: Optional[Literal["CT", "GA"]] = None
 
@@ -187,6 +205,10 @@ class MatchedClusterRequest(BaseModel):
     # joint: one model over both views (shared, comparable states).
     # separate: one model per view (each view's own states).
     mode: Literal["joint", "separate"] = "joint"
+    # separate mode: True (default) renumbers each later view's states to the first view's state with the nearest
+    # centroid on the matched features (one to one; unmatched states get new numbers), so a number, colour and
+    # place mean the closest state in both views; False numbers each view's states apart (label_space per_view).
+    match_labels: bool = True
     k: int = Field(default=5, ge=1, le=200)
     method: str = "kmeans"
     bins_per_feature: int = Field(default=20, ge=2, le=200)
@@ -252,6 +274,16 @@ class AssignToClustersRequest(BaseModel):
     accessibility_threshold: float = 0.5
     sample_seed: Optional[str] = None
     cluster_feature_rules: List[Dict[str, Any]] = []
+    # The model's fit (the browser's label space): its labels are merged only into a dataset that fit numbered
+    # (cluster_fit_id; Codex round 3 #5). Absent: the dataset's own (older clients).
+    label_space: Optional[str] = None
+    # Cluster refill: a read farther than this from every cluster (mean squared difference over its observed features,
+    # 0-1; services/dynamic_clustering.DEFAULT_REFILL_MAX_DISTANCE) stays Unassigned. None: no cutoff (dynamic
+    # reassignment as before).
+    max_distance: Optional[float] = None
+    # False: a result only, the workspace's stored assignments left as they are (the notebook's cluster refill: its fit
+    # may not be the stored one; final 3.1.4 audit #7).
+    publish: bool = True
 
 class ClusterExpandRequest(BaseModel):
     cluster_ids: List[int] = []
@@ -387,6 +419,8 @@ class SortReadsRequest(BaseModel):
     descending: bool = True
     linked: bool = True
     read_ids: Optional[Dict[str, List[str]]] = None
+    # Reads the user hid in each panel (Hide read), by dataset: never sorted, nor counted in a cluster's value.
+    exclude_read_ids: Optional[Dict[str, List[str]]] = None
     cluster_assignments: Optional[Dict[str, Dict[str, int]]] = None
     peak_regions: Optional[List[List[int]]] = None
     selected_peak_windows: Optional[List[List[int]]] = None
@@ -462,14 +496,16 @@ class ReadStatsRequest(BaseModel):
     # The read track's read policy and footprint-quality gate: QC-fail and duplicate reads are hidden unless
     # their toggles show them, and footprints below min_fp_quality (legacy nq) are dropped, as the read track
     # does. The colour-rule quality filters are the server's (state.quality_filters).
-    include_qcfail: bool = False
-    include_duplicates: bool = False
-    min_fp_quality: int = 0
+    # A field left out is the request's read filters (its query, the browser's: Codex r2 H1, a client policy sent
+    # only in the query was ignored for the body's defaults).
+    include_qcfail: Optional[bool] = None
+    include_duplicates: Optional[bool] = None
+    min_fp_quality: Optional[int] = None
     # Min footprints as the read track applies it: hide_uncalled=false (or
     # min_footprints=-1) is its "All reads, including uncalled" choice; which reads it
     # hid in the region, by reason, is part of the summary.
-    hide_uncalled: bool = True
-    min_footprints: int = 0
+    hide_uncalled: Optional[bool] = None
+    min_footprints: Optional[int] = None
     read_ids_by_dataset: Dict[str, List[str]]
     sample_seed: Optional[str] = None
     # Live lift: a split panel's haplotype (dataset id -> MAT/PAT or a map haplotype key); absent: every haplotype.
@@ -536,6 +572,9 @@ class RenderRequest(BaseModel):
     sort_by: Optional[str] = None
     n_clusters: int = 3
     cluster_order: Optional[Dict[str, List[int]]] = None
+    # Datasets without an explicit cluster_order: "shared" (default) draws every dataset's clusters in one shared
+    # similarity order; "per_panel" orders each dataset on its own (the pre-3.1.4 behaviour).
+    cluster_order_scope: Literal["shared", "per_panel"] = "shared"
     read_sort_order: Optional[Dict[str, List[str]]] = None
     show_mods: bool = False
     show_deam_opportunities: bool = False
@@ -616,6 +655,9 @@ class RenderClusterRequest(BaseModel):
     meta_locus: Optional[Union[Dict[str, Any], str]] = None
     features_relative: Optional[List[List[int]]] = None
     anchor_window: int = Field(500, ge=1, le=50_000)
+    # A panel's saved read filter: "auto" applies it unless none of its reads is in the data (a swap), "apply"
+    # always, "ignore" never. Hidden reads (Hide read) are always left out (audit 63 B-H10).
+    saved_read_filters: Literal["auto", "apply", "ignore"] = "auto"
 
 
 class CompileRegion(BaseModel):
@@ -627,7 +669,8 @@ class CompileRegion(BaseModel):
 class CompileRequest(BaseModel):
     regions: List[CompileRegion]
     dataset_ids: Optional[List[str]] = None
-    spanning: bool = True
+    # None: the request's Spanning reads only (the read track's; Codex r2 H1)
+    spanning: Optional[bool] = None
     max_reads_per_region: int = 200
     anchor: str = 'center'
     target_width: Optional[int] = None
@@ -920,8 +963,13 @@ class JupyterBrowserSettingsRequest(BaseModel):
     active_colormap: Optional[dict] = None
     cluster_method: Optional[str] = None
     cluster_k: Optional[int] = None
+    # One cluster order for every panel ("shared", the browser's default) or each panel its own ("per-panel").
+    cluster_order_scope: Optional[Literal["shared", "per-panel"]] = None
     small_footprint_threshold_bp: Optional[int] = None
     accessibility_threshold: Optional[float] = None
+    # Cluster refill (hidden clusters fill the display from the whole working set) and its distance cutoff (0-1).
+    cluster_refill: Optional[bool] = None
+    cluster_refill_max_distance: Optional[float] = Field(None, ge=0, le=1)
     capture_regions: Optional[List[dict]] = None
     capture_padding: Optional[int] = None
     catalog: Optional[List[dict]] = None
@@ -1068,6 +1116,10 @@ class AnnotationClusterRequest(BaseModel):
     start: int = 0
     end: int = 0
     sample_seed: Optional[str] = None
+    # The reads each dataset's panels show (their read filter, split, branch, focus) and the reads hidden in them;
+    # a notebook's read filter applies on the server (Codex round 3 #9).
+    read_ids: Optional[Dict[str, List[str]]] = None
+    exclude_read_ids: Optional[Dict[str, List[str]]] = None
 
 class AnnotationThresholdRequest(BaseModel):
     type_name: str

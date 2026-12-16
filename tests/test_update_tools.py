@@ -40,7 +40,7 @@ def test_write_build_info_makes_a_packaged_app(tmp_path, monkeypatch):
     monkeypatch.setenv("FB_UPDATE_URL", "file:///Volumes/builds/fiberbrowser-update-public.json")
     monkeypatch.delenv("FB_UPDATE_REPO", raising=False)
     assert tool.main(["--out", str(out), "--flavor", "public", "--version", "3.0.0", "--platform", "macos-arm64",
-                      "--fiberhmm-version", "3.0.0", "--commit", "abc1234"]) == 0
+                      "--fiberhmm-version", "3.3.1", "--commit", "abc1234"]) == 0   # a supported FiberHMM (B-L1 floor)
     info = json.loads(out.read_text())
     assert info["schema"] == app_build.BUILD_INFO_SCHEMA and info["channel"] == "public"
     assert info["build"] == "20261005.1432" and info["update_manifest_url"].startswith("file://")

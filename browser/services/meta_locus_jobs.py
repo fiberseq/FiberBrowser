@@ -24,6 +24,13 @@ import numpy as np
 
 from services import meta_locus_pool as mp
 
+
+def _request_max_terminal_gap():
+    """The read track's terminal-gap rule (Hide terminal gaps + Max gap) the request gave, which the decode follows (part
+    of its options); None outside a request (the body's hide_terminal_gaps / terminal_gap_threshold decide)."""
+    from services.signal_evidence import given_max_terminal_gap
+    return given_max_terminal_gap()
+
 WORKING_DEFAULTS = {
     "seed": 1,
     "count": 2000,               # reads per request (the working set; "More reads" asks for its step)
@@ -416,6 +423,12 @@ def working_set(pool: PoolState, body: dict, state=None, cancelled=None) -> dict
                   hide_terminal_gaps=bool(opts["hide_terminal_gaps"]), terminal_gap_threshold=int(opts["terminal_gap_threshold"]),
                   min_footprints=int(opts["min_footprints"]), min_fp_quality=int(opts["min_fp_quality"]),
                   include_duplicates=bool(opts["include_duplicates"]),
+                  # The request's Max gap, unless the body sets its own terminal-gap options (the Python client's
+                  # per-call terminal_gap_threshold).
+                  # (Codex r11 M2: the body's own rule is explicit, never the request context's default.)
+                  terminal_gap_rule=((int(opts["terminal_gap_threshold"]) if bool(opts["hide_terminal_gaps"]) else 0)
+                                     if ("hide_terminal_gaps" in body or "terminal_gap_threshold" in body)
+                                     else _request_max_terminal_gap()),
                   short_terminal_footprint_bp=int(getattr(state, "short_terminal_footprint_bp", 0) or 0))
     decode_options = {k: body[k] for k in ("decode_workers", "parallel_min_reads", "batch_span_bp", "batch_reads") if k in body}
     if "decode_workers" in decode_options:
@@ -762,15 +775,19 @@ def meta_coverage(state, chrom: str, start: int, end: int, bins: int, dataset_id
     if pool is None or end <= start:
         return {"coverage": cov.tolist(), "max": 0}
     ids = [dataset_id] if dataset_id else list(pool.order)
-    opts = dict(include_methylation=False, include_layers=False, include_layer_qualities=False,
-                include_duplicates=bool(include_duplicates))
+    opts = _request_read_options(include_duplicates=bool(include_duplicates))
     width = end - start
     edges = start + (np.arange(bins + 1) * width) // bins
+    from services.signal_evidence import request_spanning
+    spanning = request_spanning()
     for d in ids:
         if d not in pool.order:
             continue
         for row in _decode_view(pool, d, opts):
-            for a, b in row.get("aligned_blocks") or []:
+            blocks = row.get("aligned_blocks") or []
+            if spanning and blocks and (min(int(a) for a, _ in blocks) > start or max(int(b) for _, b in blocks) < end):
+                continue   # Spanning reads only, as the dense table (Codex r8 M4)
+            for a, b in blocks:
                 lo, hi = max(int(a), start), min(int(b), end)
                 if hi <= lo:
                     continue
@@ -780,6 +797,22 @@ def meta_coverage(state, chrom: str, start: int, end: int, bins: int, dataset_id
     return {"coverage": cov.tolist(), "max": int(cov.max()) if bins else 0}
 
 
+def _request_read_options(**extra) -> dict:
+    """The decode options of a view read under the request's read filters (Min footprints and its uncalled rule,
+    Min footprint quality, duplicates / QC-fail), as the working-set loader passes them to ``meta_broad_reads``
+    (audit 63 B-M9: the dense table and the coverage decoded with none of them)."""
+    from services.signal_evidence import (request_hide_uncalled, request_include_duplicates, request_include_qcfail,
+                                          request_min_footprints, request_min_fp_quality)
+    hide = bool(request_hide_uncalled())
+    from services.signal_evidence import given_max_terminal_gap
+    if given_max_terminal_gap() is not None and "terminal_gap_rule" not in extra:
+        extra = {**extra, "terminal_gap_rule": given_max_terminal_gap()}
+    return dict(include_methylation=False, include_layers=False, include_layer_qualities=False,
+                min_footprints=int(request_min_footprints()), hide_uncalled=hide, min_fp_quality=int(request_min_fp_quality() or 0),
+                **{"include_duplicates": bool(request_include_duplicates()), "include_qcfail": bool(request_include_qcfail()),
+                   **extra})
+
+
 def meta_reads_dataframe(chrom: str, start: int, end: int, spanning: bool, dataset_id):
     """Dataset.get_reads' table for a meta-locus contig: one row per view read, a column per base of [start, end)
     holding the footprint size there (positive), the gap size (negative) inside the read, 0 outside it; read_id."""
@@ -787,7 +820,7 @@ def meta_reads_dataframe(chrom: str, start: int, end: int, spanning: bool, datas
     pool = pool_for_chrom(chrom)
     if pool is None or dataset_id not in pool.order or end <= start:
         return pd.DataFrame()
-    rows = _decode_view(pool, dataset_id, dict(include_methylation=False, include_layers=False, include_layer_qualities=False))
+    rows = _decode_view(pool, dataset_id, _request_read_options())
     width = end - start
     data, ids = [], []
     for row in rows:

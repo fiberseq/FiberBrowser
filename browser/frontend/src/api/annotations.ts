@@ -138,7 +138,10 @@ export async function clusterByAnnotations(
   start: number,
   end: number,
   sampleSeed?: string,
-  options?: Pick<RequestInit, 'signal'>,
+  options?: Pick<RequestInit, 'signal'> & {
+    /** The reads each dataset's panels show and those hidden in all of them (utils/panelDisplayScope.ts). */
+    readIds?: Record<string, string[]>; excludeReadIds?: Record<string, string[]>;
+  },
 ): Promise<{
   assignments: Record<string, number>; assignments_by_dataset?: Record<string, Record<string, number>>;
   order: number[]; patterns: Record<number, number[]>; sample_seed?: string; annotation_random_state?: number;
@@ -157,6 +160,8 @@ export async function clusterByAnnotations(
       start,
       end,
       sample_seed: sampleSeed ?? null,
+      ...(options?.readIds && Object.keys(options.readIds).length ? { read_ids: options.readIds } : {}),
+      ...(options?.excludeReadIds && Object.keys(options.excludeReadIds).length ? { exclude_read_ids: options.excludeReadIds } : {}),
     }),
   });
 }

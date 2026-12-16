@@ -16,6 +16,7 @@ import { GripVertical, Split } from '../../ui/Icons';
 import type { MergedClusterInfo } from '../../../stores/clusterMergeLog';
 import { useLayerColorVersion } from '../../../features/layerColours/state';
 import { fullSetLegend } from '../../../utils/plotSetLegend';
+import { REFILL_MERGE_REFUSAL, refillHoldsAssignments } from '../../../features/clusterRefill/clusterRefill';
 
 export type ClusterSummary = {
   cluster: number;
@@ -101,6 +102,7 @@ export function OverviewTabContent({
     for (const cluster of selectedClusters[dsId] ?? []) selectedUnion.add(cluster);
   }
   const selectedCount = selectedUnion.size;
+  const refillHolds = useBrowserStore(s => refillHoldsAssignments(s));
   const allClusterIds = clusterData.map(d => d.cluster);
   const visibleClusterIds = firstDsId ? clusterFocus[firstDsId] : null;
   const hiddenClusterIds = visibleClusterIds
@@ -267,12 +269,12 @@ export function OverviewTabContent({
           )}
           <AnalysisButton
             onClick={handleMergeSelected}
-            disabled={selectedCount < 2}
+            disabled={selectedCount < 2 || refillHolds}
             data-copilot-anchor="cluster-merge-button"
             theme="emerald"
             variant="primary"
             className="px-1.5 py-0"
-            title="Merge selected clusters into the first selected cluster in the current order"
+            title={refillHolds ? REFILL_MERGE_REFUSAL : 'Merge selected clusters into the first selected cluster in the current order'}
           >
             Merge
           </AnalysisButton>

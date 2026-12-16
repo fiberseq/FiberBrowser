@@ -31,6 +31,8 @@ async def get_read_stats(
 
 def _read_stats(*, chrom, start, end, spanning, request, state):
     request = request or ReadStatsRequest(read_ids_by_dataset={})
+    from services.read_stats import resolve_read_stats_request
+    resolve_read_stats_request(request)
     if request.min_footprints < 0:
         # Min footprints' "All reads, including uncalled" choice (the frontend's -1).
         request.min_footprints, request.hide_uncalled = 0, False
@@ -99,6 +101,10 @@ def export_read_subset_bam(payload: dict, state=Depends(get_state)):  # sync: BA
     except Exception as exc:
         os.unlink(out_path)
         return JSONResponse({"success": False, "error": f"Could not write the BAM: {exc}"}, status_code=500)
+    if result["reads"] == 0 and result.get("hidden"):
+        os.unlink(out_path)
+        from services.read_bam_subset import filtered_empty_response
+        return filtered_empty_response(result)
     if result["reads"] == 0:
         os.unlink(out_path)
         return JSONResponse({"success": False, "error": "None of these reads align in this region"}, status_code=404)

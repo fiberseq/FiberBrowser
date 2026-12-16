@@ -85,11 +85,21 @@ def superseded_by_bundled(version: str) -> bool:
         return False
 
 
+# Overlays this process installed or repaired (verified): pending until restart whatever the saved choice says.
+_INSTALLED_THIS_PROCESS: set = set()
+
+
 def supported(version: str) -> bool:
     """A FiberHMM release this app offers and loads as an overlay: stable, at least the app's minimum, below the
     version it was tested up to, and newer than the FiberHMM it bundles."""
     try:
+        if not isinstance(version, str):
+            return False
         v = Version(version)
+        # Only the normalized spelling (audit 63 B-M13): "v3.3.2" or "3.3.2-1" parse, but no overlay folder is named
+        # so and overlay_site refuses them; kept as "previous", they would block installs and reverts.
+        if str(v) != version:
+            return False
         return (not v.is_prerelease and not v.is_devrelease and
                 Version(minimum_version()) <= v < Version(tested_below()) and not superseded_by_bundled(version))
     except InvalidVersion:
@@ -243,7 +253,11 @@ def check(*, startup=False, force=False) -> dict:
             # not load (damaged; the bundled FiberHMM runs instead) stays on offer, so installing it again repairs it.
             stored = app_settings.load()["fiberhmm"]
             restart_needed = bool((selection.get("app_choice") or {}).get("restart_needed"))
-            pending = stored.get("overlay_version") if stored.get("source") == "updated" and restart_needed else ""
+            # An overlay installed (or repaired) by this process is pending too, even when the saved choice equals the
+            # one the process started with (audit 63 B-M13: a repaired damaged overlay is not offered again).
+            overlay = stored.get("overlay_version") if isinstance(stored.get("overlay_version"), str) else ""
+            restart_needed = restart_needed or (bool(overlay) and overlay in _INSTALLED_THIS_PROCESS)
+            pending = overlay if stored.get("source") == "updated" and restart_needed else ""
             if pending and supported(pending) and Version(pending) > current:
                 current = Version(pending)
                 base = {**base, "pending_restart": pending}
@@ -420,6 +434,7 @@ def _install(offer: dict) -> None:
             # back to: no previous, and the next start prunes it.
             app_settings.update("fiberhmm", {"source": "updated", "overlay_version": version,
                                              "previous_overlay_version": previous if supported(previous) else ""})
+            _INSTALLED_THIS_PROCESS.add(version)
             prune()
             outcome = dict(state="ready", version=version, message="FiberHMM update saved. Restart FiberBrowser to use it.")
     except Exception as error:
@@ -435,7 +450,8 @@ def _install(offer: dict) -> None:
 
 def prune() -> None:
     choice = app_settings.load()["fiberhmm"]
-    keep = {choice.get("overlay_version"), choice.get("previous_overlay_version")}
+    # Only string versions (audit 63 B-M13: a stored list or number must not stop startup pruning).
+    keep = {v for v in (choice.get("overlay_version"), choice.get("previous_overlay_version")) if isinstance(v, str)}
     # A running process still uses its previous selection until restart.
     if runtime._APP_CHOICE and runtime._APP_CHOICE[0] == "updated" and len(runtime._APP_CHOICE) > 2:
         keep.add(runtime._APP_CHOICE[2])
@@ -487,5 +503,6 @@ def restart() -> dict:
 def reset() -> None:
     global _last, _last_at, _offer
     _last, _last_at, _offer = None, 0.0, None
+    _INSTALLED_THIS_PROCESS.clear()   # a fresh process (tests' restart)
     _job.clear()
     _job.update(state="idle")

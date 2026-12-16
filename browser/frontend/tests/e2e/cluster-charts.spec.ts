@@ -162,6 +162,18 @@ test('metaprofile cards draw the full legend: a layer one cluster lacks keeps ev
   await panel.locator('[data-analysis-tab="overview"]').click();
   const cards = panel.getByTestId('cluster-overview-profile');
   await expect.poll(() => panel.locator('canvas').count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+  // The read panel recomputes the cluster profiles once the clustering and the added layer land (an idle callback,
+  // up to 1.2 s later, later still under load): the fixture goes in after that, or the recompute puts the layer
+  // back and the card rightly draws it.
+  await page.evaluate(() => {
+    const store = (window as any).__FIBERBROWSER_STORE__;
+    const w = window as any;
+    w.__clusterProfilesChangedAt = performance.now();
+    let prev = store.getState().clusterProfiles;
+    store.subscribe((s: any) => { if (s.clusterProfiles !== prev) { prev = s.clusterProfiles; w.__clusterProfilesChangedAt = performance.now(); } });
+  });
+  await expect.poll(() => page.evaluate(() => performance.now() - (window as any).__clusterProfilesChangedAt),
+    { timeout: 30_000 }).toBeGreaterThan(2500);
 
   // Fixture: one cluster loses the layer (as when none of its reads carry it).
   const dropped = await page.evaluate(key => {

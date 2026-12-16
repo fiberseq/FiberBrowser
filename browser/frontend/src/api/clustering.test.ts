@@ -166,6 +166,7 @@ describe('clustering API client', () => {
       method: 'kmeans',
       bins_per_feature: 20,
       balance_views: false,
+      match_labels: true,
       max_reads: 2000,
       sample_seed: 'paired-seed',
       subnucleosomal_threshold: 90,

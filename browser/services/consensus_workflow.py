@@ -13,6 +13,8 @@ import tempfile
 import threading
 import time
 import uuid
+
+from services.signal_bam_input import EmptyCohortError
 from services.fiberhmm_runtime import configure_fiberhmm_runtime
 from services.consensus_progress import update_progress, finish_progress
 from services.chemistry_metadata import dataset_consensus_chemistry
@@ -293,15 +295,20 @@ def load_payload(state,request,options,progress):
         from services.signal_bam_input import load_signal_bam_payload
         region={k:request[k] for k in ('chrom','start','end')}
         warning=None
+        from services.read_policy import ReadPolicy
+        # The run's read policy with the state: the server's layer-quality filters are in it (Codex r1 H2).
+        policy=ReadPolicy.capture(state)
         if request.get('_one_view_per_molecule') and len(datasets)>1:
             # The class engines count each physical molecule once (FiberHMM prepare_sources); refuse or deduplicate
             # shared molecules before the load (services/consensus_molecules.py). Other loaders keep both copies.
             from services.consensus_molecules import resolve_shared_molecules
             inp=options.get('input') if isinstance(options,dict) else None
             removed,warning=resolve_shared_molecules(state,datasets,region,
-                                                     minimum_mapq=int(getattr(inp,'minimum_mapq',0) or 0))
+                                                     minimum_mapq=int(getattr(inp,'minimum_mapq',0) or 0),
+                                                     max_terminal_gap=policy.max_terminal_gap,
+                                                     min_fp_quality=policy.min_fp_quality)
             datasets=[dict(d,exclude_read_names=removed[d['dataset_id']]) if removed.get(d['dataset_id']) else d for d in datasets]
-        payload=load_signal_bam_payload(load_bam_payload, datasets, region, options, progress)
+        payload=load_signal_bam_payload(load_bam_payload, datasets, region, options, progress, policy)
         if warning:payload['browser_warnings']=[*payload.get('browser_warnings',[]),warning]
         return payload
 
@@ -568,8 +575,13 @@ def submit(state,request,*,payload_loader=None,analysis_runner=None):
     from services.signal_evidence import request_hide_uncalled, request_min_footprints
     # The reads the view shows: the signal filters and Min footprints (recorded with the job; the worker applies
     # them to its input records, services/signal_bam_input.py).
+    # The whole read policy, frozen now (Codex r2 H5: the worker captured the server's layer-quality filters when
+    # it started, so a change while queued reached the loader); the worker runs under it.
+    from services.read_policy import ReadPolicy
+    frozen_policy = ReadPolicy.capture(state)
     request = {**request, "signal_filters": active_signal_filters(),
-               "read_call_rule": {"hide_uncalled": request_hide_uncalled(), "min_footprints": request_min_footprints()}}
+               "read_call_rule": {"hide_uncalled": request_hide_uncalled(), "min_footprints": request_min_footprints()},
+               "read_policy": frozen_policy.as_dict()}
     if request.get("region_windows") and payload_loader is None:
         raise ValueError("Use the selected-region analysis entry point for oriented windows.")
     workflow,parameters=_runtime()
@@ -644,11 +656,16 @@ def submit(state,request,*,payload_loader=None,analysis_runner=None):
                     update_progress(job,stage,message,**work)
             progress.report=progress
             progress('loading','Loading native observations')
+            from services.signal_bam_input import collect_empty_inputs
+            filtered_empty=collect_empty_inputs()   # mixed-run inputs the read filters leave empty
             payload=(payload_loader(state,request,options,progress) if payload_loader else
                      load_payload(state,{**request,'_one_view_per_molecule':True},options,progress))
             skipped=payload.pop('browser_warnings',None)
             if skipped:
                 with lock:job['warnings']=list(skipped)
+            if not any(s['units'] for s in payload['strata']) and any(filtered_empty.values()):
+                from services.signal_bam_input import empty_cohort_message
+                raise EmptyCohortError(empty_cohort_message(filtered_empty), filtered_empty)
             if not any(s['units'] for s in payload['strata']):
                 raise ValueError('No eligible observations in the pinned region. Check chromosome, coordinates, MAPQ and datatype before running.')
             # A dataset with no reads in the region adds nothing but still
@@ -706,12 +723,24 @@ def submit(state,request,*,payload_loader=None,analysis_runner=None):
                 finish_progress(job)
         except workflow.ConsensusCancelled as exc:
             with lock:job.update(status='cancelled',message=str(exc),finished_at=time.time())
+        except EmptyCohortError as exc:
+            # The read filters leave no read in the region: an empty result, not a failure (owner decision 2, audit
+            # 63 B-M11). Nothing is installed; previous layers stay.
+            with lock:
+                job.update(status='empty',stage='complete',message=str(exc),empty_counts=dict(exc.counts),
+                           finished_at=time.time())
+                # Finished with nothing installed (Codex r2 M8: the progress said results were installed).
+                finish_progress(job, 'no reads pass the current filters; nothing installed')
         except Exception as exc:
             import traceback
             traceback.print_exc()
             with lock:job.update(status='error',message=str(exc),error_type=type(exc).__name__,finished_at=time.time())
     import contextvars
-    job['_future']=_EXECUTOR.submit(contextvars.copy_context().run, worker)
+
+    def frozen_worker():
+        with frozen_policy.applied(state):
+            worker()
+    job['_future']=_EXECUTOR.submit(contextvars.copy_context().run, frozen_worker)
     return _summary(job)
 
 

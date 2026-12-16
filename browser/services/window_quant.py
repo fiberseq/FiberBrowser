@@ -47,10 +47,10 @@ DEFAULT_SPEC = {
     "measures": [], "bounds": "window", "comparison": "clusters", "reference": None, "value": "raw", "baseline": "auto",
     "form": "log2", "stat": "mean", "compare": "off", "ci": "auto", "resamples": 1000, "bootSeed": None, "test": "chi2",
     "adjust": "bh", "minReads": 20, "readCap": 10000, "seed": 1, "flankFraction": 0.1, "layerUnits": "curve",
-    "readSource": "panel", "sizeFrom": 0, "sizeTo": 90, "chart": "bar", "view": "chart", "sort": "panel",
+    "readSource": "panel", "familyReads": "current", "sizeFrom": 0, "sizeTo": 90, "chart": "bar", "view": "chart", "sort": "panel",
 }
 SNAKE = {"boot_seed": "bootSeed", "min_reads": "minReads", "read_cap": "readCap", "flank_fraction": "flankFraction",
-         "layer_units": "layerUnits", "read_source": "readSource", "size_from": "sizeFrom", "size_to": "sizeTo"}
+         "layer_units": "layerUnits", "read_source": "readSource", "family_reads": "familyReads", "size_from": "sizeFrom", "size_to": "sizeTo"}
 
 
 def _pick(v, opts, d):
@@ -92,6 +92,8 @@ def normalize_spec(raw: Any) -> dict:
         "flankFraction": ff,
         "layerUnits": _pick(r.get("layerUnits"), ("curve", "exact"), d["layerUnits"]),
         "readSource": _pick(r.get("readSource"), ("panel", "fetch"), d["readSource"]),
+        # Family shares (browser-only measures here, refused): kept so a spec round-trips with the browser's.
+        "familyReads": _pick(r.get("familyReads"), ("current", "run"), d["familyReads"]),
         "chart": _pick(r.get("chart"), ("bar", "line"), d["chart"]),
         "view": _pick(r.get("view"), ("chart", "table"), d["view"]),
         "sort": _pick(r.get("sort"), ("panel", "value", "enrichment", "spread"), d["sort"]),

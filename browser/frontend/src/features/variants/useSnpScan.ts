@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_TERMINAL_GAP, maxTerminalGapOf } from '../../utils/readPolicyKey';
 import { datasetPanelView } from '../../utils/panelScope';
 import { variantScanTarget, variantScanIdentity } from './scanTarget';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
@@ -70,7 +71,8 @@ export function useSnpScan({ datasetId, params, autoScan, active }: {
       panelKey: view.panelKey, duplicates: Boolean(s.showDuplicateReads), qcfail: Boolean(s.showQcFailReads),
       // Min footprints ("All reads, including uncalled", and its threshold) changes the read set of the scan.
       identity: variantScanIdentity(s, datasetId) + (s.minFootprints === -1 ? '|uncalled' : s.minFootprints !== 5 ? `|minfp${s.minFootprints}` : '')
-        + (s.minFpQuality > 0 ? `|fpq${s.minFpQuality}` : '') + (s.spanningOnly ? '|spanning' : ''),
+        + (s.minFpQuality > 0 ? `|fpq${s.minFpQuality}` : '') + (s.spanningOnly ? '|spanning' : '')
+        + (maxTerminalGapOf(s) !== DEFAULT_MAX_TERMINAL_GAP ? `|gap${maxTerminalGapOf(s)}` : ''),
     };
   }));
   const target = useMemo<ScanTarget | null>(() => (datasetId && chrom ? { datasetId, chrom, ...(genome ? { genome } : {}), ...(readScope !== "null" ? { readIds: JSON.parse(readScope), ...(panelKey ? { panelKey } : {}) } : {}), start: Math.floor(start), end: Math.ceil(end) } : null),

@@ -81,6 +81,11 @@ describe('summarizeComparison', () => {
     R: { view_id: 'view2', assignments: { s1: 0, s2: 1, s3: 1, s4: 1 } },
   } as any;
 
+  it('pairs matched states in one row per number, without a shift (separate fits, matched numbers)', () => {
+    const rows = summarizeComparison({ results, label_space: 'per_view_matched' }, views);
+    expect(rows.map(r => [r.label, r.counts, r.shiftPp])).toEqual([[0, [2, 1], null], [1, [2, 3], null]]);
+  });
+
   it('reports each shared state per view and its shift in percentage points', () => {
     const rows = summarizeComparison({ results, label_space: 'shared', cluster_patterns: { 0: [1, 0], 1: [0, 0] } }, views);
     expect(rows).toEqual([
@@ -92,5 +97,33 @@ describe('summarizeComparison', () => {
   it('gives no shift when each view has its own states', () => {
     const rows = summarizeComparison({ results, label_space: 'per_view', cluster_patterns: null }, views);
     expect(rows.map(row => [row.name, row.shiftPp])).toEqual([['C0', null], ['C1', null]]);
+  });
+});
+
+describe('comparison clustering scope (Codex round 1 #12: only the reads each panel shows)', () => {
+  it('read filter, cluster focus and notebook filter together, hidden reads excluded', async () => {
+    const { comparisonPanelScope, scopeDigest } = await import('./haplotypeComparison');
+    const s = {
+      filteredReadIds: { k: new Set(['a', 'b', 'c', 'd']) },
+      clusterFocus: { k: new Set([0]) },
+      clusterAssignments: { k: { a: 0, b: 0, c: 1, d: 0 } },
+      jupyterReadFilter: { ds: ['a', 'b', 'c'] },
+    };
+    const scope = comparisonPanelScope(s, { k: new Set(['b']) }, 'k', 'ds');
+    expect(scope).toEqual({ read_ids: ['a', 'b'], exclude_read_ids: ['b'] });
+    expect(comparisonPanelScope({ filteredReadIds: {}, clusterFocus: {}, clusterAssignments: {}, jupyterReadFilter: {} }, {}, 'k', 'ds')).toEqual({});
+    // A tighter filter is another scope: a cached result on the old one is computed again.
+    expect(scopeDigest(scope)).not.toBe(scopeDigest({ read_ids: ['a'], exclude_read_ids: ['b'] }));
+  });
+});
+
+describe('comparison clustering scope matches reads by identity', () => {
+  it('a graph row id in the read filter meets its record key and QNAME in other scopes', async () => {
+    const { comparisonPanelScope } = await import('./haplotypeComparison');
+    const row = 'lift-cohort:v1 ["lib#0|m1/ccs","m1/ccs","abc:0",0,"primary"]';
+    const rec = 'lift-record:v1 ["lib#0|m1/ccs","m1/ccs","abc:0"]';
+    const s = { filteredReadIds: { k: new Set([row]) }, clusterFocus: { k: new Set([0]) },
+      clusterAssignments: { k: { [rec]: 0 } }, jupyterReadFilter: { ds: ['m1/ccs'] } };
+    expect(comparisonPanelScope(s, {}, 'k', 'ds').read_ids).toEqual([row]);
   });
 });

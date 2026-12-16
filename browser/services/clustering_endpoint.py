@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from services.scoped_read_analysis import scoped_analysis
 
+import uuid
 import hashlib
 import time
 from typing import Any, Dict, Optional
@@ -11,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from services.analysis_query import AnalysisReadQuery
-from services.read_selection import cohort_read_id, read_matches_id_filter
+from services.read_selection import cohort_read_id, read_matches_id_filter, with_graph_record_keys
 from services.cluster_analysis import (
     MERGE_DEFAULT_ALPHA,
     compute_cluster_projection,
@@ -1238,6 +1239,55 @@ def run_cluster_projection_endpoint(
     return response
 
 
+def reference_label_map(reference, centroids) -> dict:
+    """The renumbering that puts a fit's clusters on a reference fit's numbers (ClusterReference): one-to-one by least
+    total centroid distance; clusters without a counterpart take next_id upwards. Empty: no reference, or centroids
+    of another shape (another feature set)."""
+    if reference is None or not centroids or not reference.centroids:
+        return {}
+    import numpy as np
+    from scipy.optimize import linear_sum_assignment
+    ref_ids = sorted(int(c) for c in reference.centroids)
+    new_ids = sorted(int(c) for c in centroids)
+    ref = np.asarray([reference.centroids[c] for c in ref_ids], dtype=float)
+    new = np.asarray([centroids.get(c, centroids.get(str(c))) for c in new_ids], dtype=float)
+    if ref.ndim != 2 or new.ndim != 2 or ref.shape[1] != new.shape[1]:
+        return {}
+    cost = np.linalg.norm(new[:, None, :] - ref[None, :, :], axis=2)
+    rows, cols = linear_sum_assignment(cost)
+    out = {new_ids[r]: ref_ids[c] for r, c in zip(rows, cols)}
+    next_id = max([int(reference.next_id), *(c + 1 for c in ref_ids)])
+    for c in new_ids:
+        if c not in out:
+            out[c] = next_id
+            next_id += 1
+    return out
+
+
+
+def _publish_empty_fit(state, req, viewports, dataset_ids) -> dict:
+    """A fit with no read to cluster (every read hidden or filtered out): its datasets hold no clustering now, as the
+    browser shows (Codex round 3 #14), under the run's fit id. A copy's window (its key is not its dataset's) is the
+    panel's; the dataset keeps its own panel's clustering."""
+    from services.background_work import checkpoint
+    checkpoint()  # A cancelled fit must not replace the workspace's clustering (Codex round 4 #15).
+    keys = list(viewports) if viewports else list(dataset_ids)
+    fit_id = getattr(req, "label_space", None) or uuid.uuid4().hex
+    for key in keys:
+        view = viewports.get(key) if viewports else None
+        ds_id = getattr(view, "dataset_id", key) if view is not None else key
+        dataset = state.get_dataset(ds_id) if key == ds_id else None
+        if dataset is not None:
+            dataset.cluster_assignments = {}
+            dataset.cluster_fit_id = fit_id
+            # Nor the old fit's features (assemble_cluster_all_results writes them with a fit).
+            for field in ("cluster_element_info", "cluster_feature_settings"):
+                if hasattr(dataset, field):
+                    setattr(dataset, field, None)
+            if hasattr(dataset, "cluster_peak_regions"):
+                dataset.cluster_peak_regions = []
+    return empty_cluster_all_results(keys)
+
 @scoped_analysis
 def run_cluster_all_endpoint(
     *,
@@ -1282,7 +1332,10 @@ def run_cluster_all_endpoint(
     timings.add("parse_peaks", phase_start)
 
     if not peaks:
-        return timings.attach({"results": empty_cluster_all_results(dataset_ids)})
+        # No active peak: a fit of nothing, published as one (Codex round 4 #15).
+        # (Only windows of the requested datasets: the request names what it fits.)
+        views_by_key = {v.result_key: v for v in (getattr(req, 'viewports', None) or []) if v.dataset_id in dataset_ids}
+        return timings.attach({"results": _publish_empty_fit(state, req, views_by_key, dataset_ids)})
 
     use_compact_path = any(mode != "off" for mode in peak_modes)
     include_methylation = cluster_modes_need_methylation(peak_modes)
@@ -1301,6 +1354,7 @@ def run_cluster_all_endpoint(
         dataset_ids=dataset_ids,
         read_ids_by_dataset=None if getattr(req,'viewports',None) else req.read_ids,
         exclude_read_ids_by_dataset=getattr(req, 'exclude_read_ids', None),
+        notebook_scope=True,
         max_reads=req.max_reads,
         sample_seed=sample_seed,
         include_methylation=include_methylation,
@@ -1392,7 +1446,10 @@ def run_cluster_all_endpoint(
         sample = prepare_cluster_sample(state, dataset_id, job_chrom,
             view.start if view else start, view.end if view else end,
             req.preparation_sample_count, sample_seed,
-            read_ids=view.read_ids if view else analysis_query.read_ids_for_dataset(dataset_id))
+            read_ids=view.read_ids if view else analysis_query.read_ids_for_dataset(dataset_id),
+            exclude_ids=((getattr(req, 'exclude_read_ids_by_view', None) or {}).get(result_key) if view
+                         else (getattr(analysis_query, 'exclude_read_ids_by_dataset', None) or {}).get(dataset_id)),
+            strand=getattr(view, 'strand', None) if view else None)
         timings.add('sample_selection', phase_start)
         phase_start = time.perf_counter()
         with using_cluster_sample(sample), bounded_read_analysis() if columnar is not None else nullcontext():
@@ -1556,13 +1613,13 @@ def run_cluster_all_endpoint(
     cluster_features = {}
     if columnar is not None:
         if not len(columnar):
-            return timings.attach(with_performance_sampling({"results": empty_cluster_all_results(list(viewports) if viewports else dataset_ids)}))
+            return timings.attach(with_performance_sampling({"results": _publish_empty_fit(state, req, viewports, dataset_ids)}))
         phase_start = time.perf_counter()
         assignments, counts, sorted_idx, element_info = columnar.finish()
         timings.add('cluster_columnar', phase_start)
     elif use_compact_path:
         if not all_compact:
-            return timings.attach(with_performance_sampling({"results": empty_cluster_all_results(list(viewports) if viewports else dataset_ids)}))
+            return timings.attach(with_performance_sampling({"results": _publish_empty_fit(state, req, viewports, dataset_ids)}))
 
         phase_start = time.perf_counter()
         assignments, counts, sorted_idx, element_info = cluster_compact_reads(
@@ -1584,7 +1641,7 @@ def run_cluster_all_endpoint(
         timings.add("cluster_compact", phase_start)
     else:
         if not all_reads:
-            return timings.attach(with_performance_sampling({"results": empty_cluster_all_results(list(viewports) if viewports else dataset_ids)}))
+            return timings.attach(with_performance_sampling({"results": _publish_empty_fit(state, req, viewports, dataset_ids)}))
 
         phase_start = time.perf_counter()
         combined_df = pd.concat(all_reads, ignore_index=True)
@@ -1657,6 +1714,11 @@ def run_cluster_all_endpoint(
             response["cluster_centroids"] = centroids
             response["cluster_peak_widths"] = centroid_peak_widths
             response["peak_regions"] = _peak_region_payload()
+    # The feature thresholds the model was fitted with, so a later assignment to it (the notebook's refill) reads
+    # each read's features as the fit did (final 3.1.4 audit #10).
+    if response.get("cluster_patterns") or response.get("cluster_centroids"):
+        response["subnucleosomal_threshold"] = int(req.subnucleosomal_threshold)
+        response["accessibility_threshold"] = float(req.accessibility_threshold)
     # The fit's molecule metric cohort, for every fit with a metric column (with or without patterns or centroids):
     # dynamic assignment (Codex C2-1), merges and the map rank a view's reads against the reads the fit ranked, not
     # against the view's own. Kept with the stored feature settings for requests without explicit peaks.
@@ -1664,9 +1726,17 @@ def run_cluster_all_endpoint(
     if metric_cohort:
         response["cluster_metric_cohort"] = metric_cohort
 
+    # Per-panel clustering matched to a shared reference: this fit's clusters take the reference's numbers.
+    label_map = reference_label_map(getattr(req, "reference", None), response.get("cluster_centroids"))
+    if label_map:
+        assignments = {rid: label_map.get(int(c), int(c)) for rid, c in assignments.items()}
+        response["cluster_centroids"] = {label_map.get(int(c), int(c)): v for c, v in response["cluster_centroids"].items()}
+        response["matched_label_space"] = req.reference.label_space
+        response["label_map"] = {int(a): int(b) for a, b in label_map.items()}
     from services.background_work import checkpoint
     checkpoint()  # A cancelled fit must not replace the workspace's clustering.
     results = assemble_cluster_all_results(
+        fit_id=(req.reference.label_space if label_map else getattr(req, "label_space", None)),
         assignments=assignments,
         dataset_read_ids=dataset_read_ids,
         dataset_read_stats=dataset_read_stats,
@@ -1725,6 +1795,16 @@ def _fitted_metric_cohort(columnar, compact_reads, peak_modes, cluster_feature_r
     return out
 
 
+def fit_assignments(dataset) -> dict:
+    """A dataset's stored assignments without the labels a cluster refill added (``cluster_refill_added``, while the
+    stored map is still the one that pass wrote): what a saved session keeps (final 3.1.4 audit #6)."""
+    stored = dict(getattr(dataset, "cluster_assignments", None) or {})
+    written, added = getattr(dataset, "cluster_refill_added", None) or (None, {})
+    if written is not getattr(dataset, "cluster_assignments", None) or not added:
+        return stored
+    return {rid: label for rid, label in stored.items() if not (rid in added and added[rid] == label)}
+
+
 def run_assign_to_clusters_endpoint(
     *,
     state,
@@ -1733,8 +1813,16 @@ def run_assign_to_clusters_endpoint(
     start: int,
     end: int,
     spanning: bool,
+    publish: bool = True,
 ) -> Dict[str, Any]:
-    """Assign viewport reads to stored cluster patterns for dynamic clustering."""
+    """Assign viewport reads to stored cluster patterns for dynamic clustering.
+
+    ``publish=False`` (the headless figure's cluster refill) leaves the workspace's stored assignments as they are.
+    Each result carries ``working_count``: the reads of the working set that were assigned (Unassigned included)."""
+    from services.dynamic_clustering import check_max_distance
+    publish = publish and getattr(req, "publish", True) is not False
+    max_distance = check_max_distance(getattr(req, "max_distance", None))
+    refill = getattr(req, "max_distance", None) is not None
     from services.lift.capability import require_for_ids
     require_for_ids(state, req.dataset_ids, "clustering")  # live-lift datasets: P2b
     t0 = time.time()
@@ -1780,6 +1868,11 @@ def run_assign_to_clusters_endpoint(
             continue
 
         reads = query.filter_reads_for_dataset(ds_id, working_set.reads)
+        hidden_here = getattr(view, "exclude_read_ids", None) if view else None
+        if hidden_here:
+            # (Exact identities, graph rows by record: services/read_selection.with_graph_record_keys.)
+            drop = with_graph_record_keys(list(hidden_here))
+            reads = [read for read in reads if not read_matches_id_filter(read, drop)]
         if not reads:
             results[result_key] = {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": []}
             continue
@@ -1799,6 +1892,7 @@ def run_assign_to_clusters_endpoint(
                 cluster_feature_rules=req.cluster_feature_rules,
                 cluster_rule_context=cluster_rule_context,
                 metric_cohort=metric_cohort,
+                max_distance=max_distance,
             )
         else:
             results[result_key] = assign_reads_to_cluster_patterns(
@@ -1813,6 +1907,7 @@ def run_assign_to_clusters_endpoint(
                 cluster_feature_rules=req.cluster_feature_rules,
                 cluster_rule_context=cluster_rule_context,
                 metric_cohort=metric_cohort,
+                max_distance=max_distance,
             )
 
         assignments = results[result_key]["assignments"]
@@ -1824,17 +1919,44 @@ def run_assign_to_clusters_endpoint(
                                                       if rid in results[result_key]['assignments']}
         if getattr(working_set, "lift_cohort", None):
             results[result_key]["cohort"] = working_set.lift_cohort
+        results[result_key]["working_count"] = len(reads)
         dataset = state.get_dataset(ds_id)
-        if dataset:
+        model_fit = getattr(req, "label_space", None)
+        stored_fit = getattr(dataset, "cluster_fit_id", None) if dataset else None
+        # A copy whose panel key is not the dataset's: its labels are the panel's (the dataset keeps its own panel's).
+        own_panel = result_key == ds_id
+        # Old assignments with no fit recorded (a session from before fit ids) are not known to be this model's: a
+        # labelled model never merges into them (Codex round 4 #6); an empty store takes the model's fit.
+        stored_any = bool(dataset.cluster_assignments) if dataset else False
+        compatible = not model_fit or stored_fit == model_fit or (not stored_fit and not stored_any)
+        if dataset and own_panel and compatible and publish:
             # Dynamic assignment covers only the reads available in this
             # viewport (and, for child branches, the explicit read scope).
             # Preserve labels for reads outside that partial response so
             # server-side analyses and the frontend's live projection retain
-            # the same non-shrinking clustered cohort.
-            dataset.cluster_assignments = {
-                **(dataset.cluster_assignments or {}),
-                **results[result_key]["assignments"],
-            }
+            # the same non-shrinking clustered cohort. Another fit's stored
+            # clustering is never merged into (Codex round 3 #5).
+            # A cluster refill (a cutoff given, 1 included) adds the reads the fit did not label: the stored labels
+            # are the fit's, apart from the ones an earlier refill added (kept as `cluster_refill_added`), which this
+            # pass replaces (another cutoff or read filter moves them), as the browser's live labels do.
+            stored = dict(dataset.cluster_assignments or {})
+            new_labels = results[result_key]["assignments"]
+            # The labels an earlier refill added, while the stored map is still the one it wrote (a new fit or any
+            # other publish writes a new map).
+            written, prior = getattr(dataset, "cluster_refill_added", None) or (None, {})
+            if written is not dataset.cluster_assignments:
+                prior = {}
+            if refill:
+                fit = {rid: label for rid, label in stored.items() if not (rid in prior and prior[rid] == label)}
+                dataset.cluster_assignments = {**new_labels, **fit}
+                dataset.cluster_refill_added = (dataset.cluster_assignments,
+                                                {rid: label for rid, label in new_labels.items() if rid not in fit})
+            else:
+                dataset.cluster_assignments = {**stored, **new_labels}
+                dataset.cluster_refill_added = (dataset.cluster_assignments,
+                                                {rid: label for rid, label in prior.items() if rid not in new_labels}) if prior else None
+            if model_fit and not stored_fit:
+                dataset.cluster_fit_id = model_fit
 
     log_clustering_diagnostic(
         "  Dynamic cluster assignment: "
@@ -1923,6 +2045,8 @@ def run_cluster_endpoint(
     )
 
     dataset.cluster_assignments = assignments
+    # A fit of this dataset alone (services/clustering_results.py: cluster_fit_id).
+    dataset.cluster_fit_id = uuid.uuid4().hex
     dataset.sorted_indices = sorted_idx
     # This k-means run replaces any earlier clustering's metadata: no
     # combinatorial patterns, and the peaks it was built on (absolute).

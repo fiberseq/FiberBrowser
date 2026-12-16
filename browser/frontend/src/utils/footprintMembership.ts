@@ -3,6 +3,7 @@
  * neither), from a co-occupancy result. Shared by the Footprints panel's
  * Cluster button and the `cluster_by_saved_footprints` browser action.
  */
+import { newLabelSpace } from '../stores/sharedClusterOrder';
 import type { FootprintAnalysisResult } from '../api/footprints';
 import type { FootprintGroup, SelectedFootprint } from '../types';
 import { useBrowserStore } from '../stores/browserStore';
@@ -136,9 +137,10 @@ export function applyMembershipClusters(
   // focus cleared as part of this step, not as a step of its own (stabilize 3, item 2).
   seedHistoryBaseline(store, 'Before clustering by footprints', 'clustering');
   const order = clusters.patterns.map((_, index) => index);
+  const labelSpace = newLabelSpace('membership');
   for (const [dsId, assignments] of Object.entries(clusters.byDataset)) {
     for (const key of stateKeyMap[dsId] ?? [dsId]) {
-      store.setClusterAssignments(key, assignments);
+      store.setClusterAssignments(key, assignments, { labelSpace });
       store.setClusterOrder(key, order);
       // The old clusters' focus and selection name IDs these new clusters reuse.
       store.setClusterFocus(key, null, { record: false });

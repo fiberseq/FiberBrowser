@@ -167,7 +167,9 @@ def test_read_stats_list_reads_that_pass_min_footprints(bam, hide):
 
 
 def test_read_stats_request_defaults_to_hide():
-    assert ReadStatsRequest(read_ids_by_dataset={}).hide_uncalled is True
+    # The model leaves the rule to the request's read policy (Codex r2 H2); resolved, the default hides uncalled reads.
+    from services.read_stats import resolve_read_stats_request
+    assert resolve_read_stats_request(ReadStatsRequest(read_ids_by_dataset={})).hide_uncalled is True
 
 
 @pytest.mark.parametrize("hide", [True, False])

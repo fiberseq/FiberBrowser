@@ -378,6 +378,24 @@ def _ensure_numpy():
     return _np
 
 
+def _install_read_policy(session, client):
+    """Make every request of ``session`` to the server's /api/ carry ``client``'s read policy
+    (``BrowserClient.set_read_policy``) unless the call gave its own value (audit 63 B-H11)."""
+    import weakref
+    request = getattr(session, "request", None)
+    if request is None:
+        return session
+    ref = weakref.ref(client)
+
+    def request_with_policy(method, url, params=None, json=None, **kwargs):
+        owner = ref()
+        if owner is not None:
+            url, params, json = owner._with_read_policy(url, params, json)
+        return request(method, url, params=params, json=json, **kwargs)
+    session.request = request_with_policy
+    return session
+
+
 class BrowserClient:
     """Client for interacting with a running FiberBrowser instance."""
     ANALYSIS_PANEL_TYPES = ANALYSIS_PANEL_TYPES
@@ -423,7 +441,7 @@ class BrowserClient:
         """Return the persistent HTTP session, recreating it after close() if needed."""
         session = getattr(self, "_session", None)
         if session is None:
-            session = requests.Session()
+            session = _install_read_policy(requests.Session(), self)
             token = getattr(self, "token", None)
             if token:
                 session.headers[TOKEN_HEADER] = token
@@ -532,18 +550,38 @@ class BrowserClient:
     # The read track's read policy, as the browser's toggles set it: duplicates and QC-fail reads hidden unless
     # shown, reads without footprint calls hidden unless "All reads, including uncalled", and the footprint-quality
     # gate. ``set_read_policy`` sets the client's defaults; each read method also takes them per call.
-    READ_POLICY_KEYS = ("include_duplicates", "include_qcfail", "hide_uncalled", "min_fp_quality")
+    READ_POLICY_KEYS = ("include_duplicates", "include_qcfail", "hide_uncalled", "min_fp_quality", "min_footprints",
+                        "spanning", "signal_filters", "max_terminal_gap")
+    SIGNAL_FILTER_KEYS = ("hideBackground", "excludeUnscored", "requireDetectable", "requireStructure")
 
     def set_read_policy(self, include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
                         hide_uncalled: Optional[bool] = None, min_fp_quality: Optional[int] = None,
-                        reset: bool = False, sync_browser: bool = False) -> dict:
-        """Set the read policy this client's read methods send by default.
+                        reset: bool = False, sync_browser: bool = False, *,
+                        min_footprints: Optional[int] = None, spanning: Optional[bool] = None,
+                        signal_filters: Optional[Dict[str, bool]] = None,
+                        max_terminal_gap: Optional[int] = None) -> dict:
+        """Set the read policy every request of this client sends by default: the read track's read filters.
 
-        ``get_reads``, ``get_compact_reads``, ``get_all_reads`` / ``get_all_reads_response``,
-        ``get_read_stats``, ``get_coverage`` and ``cluster`` send these unless a call passes its own. A value left
-        ``None`` is not sent (the server's default: duplicates and QC-fail reads hidden, uncalled reads hidden,
-        no quality gate). ``reset=True`` forgets the earlier policy first. ``sync_browser=True`` also sets the open
-        browser's toggles (:meth:`set_read_filters`). Returns the policy.
+        Every read and analysis method (``get_reads``, ``get_compact_reads``, ``get_all_reads``,
+        ``get_read_stats``, ``get_coverage``, ``cluster``, ``scan_peaks``, footprint and co-accessibility analyses,
+        figures, ...) sends these with its request unless the call passes its own value for one of them, so it
+        uses the reads the browser shows under these filters. A value left ``None`` is not sent (the server's
+        default, the browser's: duplicates and QC-fail reads hidden, uncalled reads hidden, Min footprints 5, no
+        footprint-quality gate, every read overlapping the region, no signal filter).
+
+        Args:
+            include_duplicates / include_qcfail: show duplicate (0x400) / QC-fail (0x200) reads.
+            hide_uncalled: False is "All reads, including uncalled" (as ``min_footprints=-1``).
+            min_fp_quality: Min footprint quality (0-255; 0 off).
+            min_footprints: Min footprints per read (0: every called read; -1: all reads, including uncalled).
+            spanning: Spanning reads only (a read must cover the whole region).
+            signal_filters: the signal filters (``hideBackground``, ``excludeUnscored``, ``requireDetectable``,
+                ``requireStructure``: True to apply).
+            max_terminal_gap: Hide terminal gaps' Max gap (bp): a read whose first or last call lies further than
+                this from its alignment end is left out (0: Hide terminal gaps off; the browser's default 500).
+
+        ``reset=True`` forgets the earlier policy first. ``sync_browser=True`` also sets the open browser's
+        toggles (:meth:`set_read_filters`). Returns the policy.
 
         Example::
 
@@ -551,34 +589,151 @@ class BrowserClient:
             reads = b.get_compact_reads()                                  # uses it
         """
         policy = {} if reset else dict(getattr(self, "_read_policy", None) or {})
+        if min_footprints is not None and int(min_footprints) < -1:
+            raise ValueError("min_footprints must be -1 (all reads, including uncalled) or more")
+        if min_fp_quality is not None and not 0 <= int(min_fp_quality) <= 255:
+            raise ValueError("min_fp_quality must be 0-255")
+        if max_terminal_gap is not None and int(max_terminal_gap) < 0:
+            raise ValueError("max_terminal_gap must be 0 (off) or more")
+        if signal_filters is not None:
+            unknown = set(signal_filters) - set(self.SIGNAL_FILTER_KEYS)
+            if unknown:
+                raise ValueError(f"signal_filters: unknown filter(s) {', '.join(sorted(unknown))}")
         given = {"include_duplicates": include_duplicates, "include_qcfail": include_qcfail,
-                 "hide_uncalled": hide_uncalled, "min_fp_quality": min_fp_quality}
+                 "hide_uncalled": hide_uncalled, "min_fp_quality": min_fp_quality, "min_footprints": min_footprints,
+                 "spanning": spanning, "signal_filters": signal_filters, "max_terminal_gap": max_terminal_gap}
         for key, value in given.items():
-            if value is not None:
-                policy[key] = int(value) if key == "min_fp_quality" else bool(value)
+            if value is None:
+                continue
+            if key in ("min_fp_quality", "min_footprints", "max_terminal_gap"):
+                policy[key] = int(value)
+            elif key == "signal_filters":
+                policy[key] = {k: True for k in self.SIGNAL_FILTER_KEYS if value.get(k)}
+            else:
+                policy[key] = bool(value)
+        if policy.get("min_footprints") == -1:
+            policy["hide_uncalled"] = False      # "All reads, including uncalled"
+        elif min_footprints is not None and hide_uncalled is None and policy.get("hide_uncalled") is False:
+            policy.pop("hide_uncalled")          # a threshold again: uncalled reads hidden (the server's default)
+        if sync_browser and (spanning is not None or signal_filters is not None or max_terminal_gap is not None):
+            # Checked before the client's policy changes (Codex r1): the browser's toolbar is not set from here.
+            raise ValueError("sync_browser sets the browser's Min footprints, footprint quality and duplicate / "
+                             "QC-fail toggles; set Spanning reads only, Max gap and the signal filters in the browser")
         self._read_policy = policy
-        if sync_browser:
+        if sync_browser and any(k in policy for k in ("include_duplicates", "include_qcfail", "min_fp_quality",
+                                                         "min_footprints", "hide_uncalled")):
             self.set_read_filters(
                 show_duplicates=policy.get("include_duplicates"), show_qc_fail=policy.get("include_qcfail"),
                 min_fp_quality=policy.get("min_fp_quality"),
+                min_footprints=policy.get("min_footprints") if policy.get("min_footprints", -1) >= 0 else None,
                 all_reads=(not policy["hide_uncalled"]) if "hide_uncalled" in policy else None,
             )
         return dict(policy)
+
+    def _policy_query(self) -> Dict[str, str]:
+        """The client's read policy as request query parameters (the browser's names; only the keys set)."""
+        policy = self.get_read_policy()
+        out: Dict[str, str] = {}
+        for key in ("include_duplicates", "include_qcfail", "spanning"):
+            if key in policy:
+                out[key] = str(bool(policy[key])).lower()
+        # The call rule always, at the browser's default when unset (Codex r2 H2: the compact routes default to 0,
+        # the analyses to 5; the client documents 5).
+        mf, hide = self._call_rule()
+        out["min_footprints"] = str(mf)
+        if not hide:
+            out["hide_uncalled"] = "false"
+        if int(policy.get("min_fp_quality") or 0) > 0:
+            out["min_fp_quality"] = str(int(policy["min_fp_quality"]))
+        if "max_terminal_gap" in policy:
+            out["max_terminal_gap"] = str(int(policy["max_terminal_gap"]))
+        signal = policy.get("signal_filters") or {}
+        if any(signal.values()):
+            out["signal_filters"] = json.dumps({k: True for k, v in signal.items() if v}, sort_keys=True)
+        return out
+
+    def _with_read_policy(self, url: str, params, body):
+        """(url, params, body) of a request to ``url`` with the client's read policy: every /api/ request carries it
+        unless the call gave its own value. A policy key the call left None (``spanning=None``) takes the client's
+        value, else is dropped (the server's default)."""
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        parts = urlsplit(str(url))
+        if not parts.path.startswith("/api/"):
+            return url, params, body
+        if params is not None and not isinstance(params, dict):
+            return url, params, body     # (a list of pairs: the caller's own, untouched)
+        params = dict(params or {})
+        policy_keys = ("spanning", "min_footprints", "hide_uncalled", "min_fp_quality", "include_duplicates",
+                       "include_qcfail", "signal_filters", "max_terminal_gap")
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        kept = [(k, v) for k, v in pairs if not (k in policy_keys and v.lower() == "none")]
+        if len(kept) != len(pairs):      # a method's f"spanning={spanning}" with spanning None
+            url = urlunsplit(parts._replace(query=urlencode(kept)))
+        in_url = {k for k, _ in kept}
+        policy = self._policy_query()
+        for key in policy_keys:
+            if key in params and (params[key] is None or str(params[key]).lower() == "none"):
+                params.pop(key)
+            if isinstance(body, dict) and key in body and body[key] is None:
+                body = dict(body)
+                body.pop(key)
+                if key in policy and key in ("spanning", "min_footprints"):
+                    body[key] = (policy[key] == "true") if key == "spanning" else int(policy[key])
+        explicit_min = params.get("min_footprints")
+        if explicit_min is None and isinstance(body, dict):
+            explicit_min = body.get("min_footprints")
+        if explicit_min is None and "min_footprints" in in_url:
+            # A method's own threshold written into its URL (final 3.1.4 audit #9): it decides the uncalled rule too.
+            explicit_min = next(v for k, v in kept if k == "min_footprints")
+        for key, value in policy.items():
+            if key in params or key in in_url:
+                continue
+            if key == "hide_uncalled" and explicit_min is not None:
+                continue          # the call's own threshold decides the uncalled rule (-1: All reads; else called)
+            params[key] = value
+        return url, params, body
+
+    def _spanning_param(self, spanning: Optional[bool]) -> str:
+        """A method's ``spanning`` as a query value: the call's, else the client's read policy, else off."""
+        if spanning is None:
+            spanning = self.get_read_policy().get("spanning", False)
+        return str(bool(spanning)).lower()
 
     def get_read_policy(self) -> dict:
         """The read policy set with :meth:`set_read_policy` (empty: the server's defaults)."""
         return dict(getattr(self, "_read_policy", None) or {})
 
+    DEFAULT_MIN_FOOTPRINTS = 5
+
+    def _call_rule(self, min_footprints=None, hide_uncalled=None):
+        """(min_footprints, hide_uncalled) of a call, as the read track has them: the call's values first, then the
+        client's read policy, then the browser's default (Min footprints 5, uncalled reads hidden). The read track
+        has one rule: a threshold (uncalled reads hidden) or All reads (-1, uncalled shown); ``hide_uncalled=False``
+        is All reads whatever threshold comes with it, for every method (Codex r2 M2)."""
+        if min_footprints is not None:
+            m = int(min_footprints)
+            if m < 0 or hide_uncalled is False:
+                return -1, False
+            return m, True
+        if hide_uncalled is False:
+            return -1, False
+        policy = self.get_read_policy()
+        stored = policy.get("min_footprints")
+        if hide_uncalled is None and policy.get("hide_uncalled") is False:
+            return -1, False
+        return (int(stored) if stored is not None and int(stored) >= 0 else self.DEFAULT_MIN_FOOTPRINTS), True
+
     def _read_policy_values(self, include_duplicates=None, include_qcfail=None, hide_uncalled=None,
                             min_fp_quality=None, min_footprints=None) -> dict:
-        """This call's read policy: the call's values over the client's; None: not sent."""
+        """This call's read policy: the call's values over the client's, the call rule always resolved (the
+        browser's default when neither says: Codex r2 H2); other keys None: not sent."""
         policy = self.get_read_policy()
         given = {"include_duplicates": include_duplicates, "include_qcfail": include_qcfail,
-                 "hide_uncalled": hide_uncalled, "min_fp_quality": min_fp_quality}
+                 "min_fp_quality": min_fp_quality}
         out = {k: (v if v is not None else policy.get(k)) for k, v in given.items()}
-        if min_footprints is not None and int(min_footprints) < 0:
-            # Min footprints -1 is the browser's "All reads, including uncalled".
-            out["hide_uncalled"] = False
+        out["min_footprints"], hide = self._call_rule(min_footprints, hide_uncalled)
+        if not hide:
+            out["hide_uncalled"] = False      # (hidden is every route's default: not sent)
         return {k: v for k, v in out.items() if v is not None}
 
     def _add_read_policy_params(self, params: dict, include_quality: bool = True, **values) -> dict:
@@ -587,6 +742,8 @@ class BrowserClient:
             if key == "min_fp_quality":
                 if include_quality and "min_fp_quality" not in params and int(value) > 0:
                     params[key] = int(value)
+            elif key == "min_footprints":
+                params[key] = int(value)          # the resolved rule (the call's own value resolves to itself)
             else:
                 params[key] = str(bool(value)).lower()
         return params
@@ -629,8 +786,8 @@ class BrowserClient:
         """
         return self._get("/api/jupyter/region")
     
-    def get_reads(self, dataset_id: str = None, spanning: bool = True,
-                  min_footprints: int = 0, as_dataframe: bool = True,
+    def get_reads(self, dataset_id: str = None, spanning: Optional[bool] = None,
+                  min_footprints: Optional[int] = None, as_dataframe: bool = True,
                   sample_seed: str = None,
                   hide_uncalled: Optional[bool] = None) -> Union[pd.DataFrame, List[dict]]:
         """
@@ -644,8 +801,10 @@ class BrowserClient:
         
         Args:
             dataset_id: Specific dataset ID (default: browser's first/current dataset)
-            spanning: Only return reads that span the entire region (default: True)
-            min_footprints: Minimum footprints per read (default: 0, no filter).
+            spanning: Only return reads that span the entire region (default: the client's read policy, else
+                the browser's default, off)
+            min_footprints: Min footprints per read, as the browser's control (default: the client's read
+                policy, else the browser's default, 5; 0: every called read; -1: all reads, including uncalled).
                            These reads are unfiltered unless you pass it: the browser's
                            own default is 5, which its analyses use (pass 5 to get the
                            reads the read track shows by default); -1 is the browser's
@@ -669,17 +828,16 @@ class BrowserClient:
             - total_overlapping: Total overlapping reads
             - working_count: Number of reads in working set
         """
-        params = {'spanning': str(spanning).lower()}
+        params = {'spanning': self._spanning_param(spanning)}
         if dataset_id:
             params['dataset_id'] = dataset_id
-        if min_footprints:
-            params['min_footprints'] = int(min_footprints)
         if sample_seed:
             params['sample_seed'] = str(sample_seed)
-        # The working set always hides duplicates and QC-fail reads; only the uncalled rule applies here.
-        hide = self._read_policy_values(hide_uncalled=hide_uncalled, min_footprints=min_footprints).get("hide_uncalled")
-        if hide is not None:
-            params['hide_uncalled'] = str(bool(hide)).lower()
+        # The working set always hides duplicates and QC-fail reads; only the call rule applies here.
+        params['min_footprints'], hide = self._call_rule(min_footprints, hide_uncalled)
+        if not hide:
+            params['hide_uncalled'] = 'false'
+
         
         result = self._get("/api/jupyter/reads", params)
         reads = result.get('reads', [])
@@ -1223,13 +1381,13 @@ class BrowserClient:
         
         return element_read_ids.get(str(element_idx)) or element_read_ids.get(element_idx, [])
     
-    def get_reads_with_clusters(self, dataset_id: str = None, spanning: bool = True) -> pd.DataFrame:
+    def get_reads_with_clusters(self, dataset_id: str = None, spanning: Optional[bool] = None) -> pd.DataFrame:
         """
         Get reads with cluster assignments merged in.
         
         Args:
             dataset_id: Dataset ID (default: browser's first/current dataset)
-            spanning: Only return reads that span the entire region (default: True)
+            spanning: Only return reads that span the entire region (default: the client's read policy, else off)
         
         Returns:
             DataFrame with reads and 'cluster' column
@@ -1962,7 +2120,10 @@ class BrowserClient:
     def set_cluster_settings(self, method: str = None, k: int = None,
                              small_footprint_threshold_bp: int = None,
                              accessibility_threshold: float = None,
-                             subnucleosomal_threshold: int = None) -> dict:
+                             subnucleosomal_threshold: int = None,
+                             cluster_order_scope: str = None, *,
+                             cluster_refill: bool = None,
+                             cluster_refill_max_distance: float = None) -> dict:
         """
         Push browser clustering controls from a notebook.
 
@@ -1975,8 +2136,28 @@ class BrowserClient:
                 to call that read/peak open.
             subnucleosomal_threshold: Backward-readable alias for
                 ``small_footprint_threshold_bp``.
+            cluster_order_scope: ``"shared"`` (the browser's default): every
+                open panel draws its clusters in one shared order, so sorting,
+                dragging or re-clustering in one panel reorders them in all;
+                ``"per-panel"``: each panel keeps its own order.
+            cluster_refill: Clusters panel "Fill from all reads" (default on): while clusters are hidden, every read
+                in view is assigned to the stored clusters so the display fills with the visible clusters' reads.
+            cluster_refill_max_distance: its distance cutoff, 0-1 (default 0.5; 1 keeps every read): see
+                ``refill_cluster_assignments``.
         """
         data = {}
+        if cluster_order_scope is not None:
+            scope = {'per_panel': 'per-panel'}.get(str(cluster_order_scope), str(cluster_order_scope))
+            if scope not in ('shared', 'per-panel'):
+                raise ValueError("cluster_order_scope must be 'shared' or 'per-panel'")
+            data["cluster_order_scope"] = scope
+        if cluster_refill is not None:
+            data["cluster_refill"] = bool(cluster_refill)
+        if cluster_refill_max_distance is not None:
+            value = float(cluster_refill_max_distance)
+            if not 0 <= value <= 1:
+                raise ValueError("cluster_refill_max_distance must be between 0 and 1")
+            data["cluster_refill_max_distance"] = value
         if method is not None:
             data["cluster_method"] = str(method)
         if k is not None:
@@ -3264,7 +3445,7 @@ class BrowserClient:
 
     def get_working_set_info(self, chrom: str = None, start: int = None,
                              end: int = None, dataset_id: str = None,
-                             spanning: bool = False,
+                             spanning: Optional[bool] = None,
                              sample_seed: str = None) -> dict:
         """
         Get info about the working set for a region.
@@ -3284,7 +3465,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         if dataset_id:
             params['dataset_id'] = dataset_id
         if sample_seed:
@@ -3292,7 +3473,7 @@ class BrowserClient:
         return self._get("/api/working_set_info", params)
 
     def get_read_info(self, chrom: str = None, start: int = None,
-                      end: int = None, spanning: bool = False) -> dict:
+                      end: int = None, spanning: Optional[bool] = None) -> dict:
         """
         Get read count for a region.
 
@@ -3310,7 +3491,7 @@ class BrowserClient:
             chrom, start, end = region['chrom'], region['start'], region['end']
         return self._get("/api/reads/info", {
             'chrom': chrom, 'start': int(start), 'end': int(end),
-            'spanning': str(spanning).lower()
+            'spanning': self._spanning_param(spanning)
         })
 
     # =========================================================================
@@ -3976,7 +4157,7 @@ class BrowserClient:
 
     def scan_peaks(self, chrom: str = None, start: int = None, end: int = None,
                    dataset_id: str = None, dataset_ids: Union[str, Sequence[str]] = None,
-                   spanning: bool = False, signal_source: str = None,
+                   spanning: Optional[bool] = None, signal_source: str = None,
                    read_ids: Optional[Sequence[str]] = None,
                    read_ids_by_dataset: Optional[Dict[str, Sequence[str]]] = None,
                    sample_seed: str = None, return_signal: bool = False,
@@ -4016,10 +4197,27 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         if dataset_id:
             params['dataset_id'] = dataset_id
         data = dict(kwargs) if kwargs else {}
+        # The call rule in its one canonical form (Codex r3 M9): hide_uncalled=False is All reads (-1) here too.
+        if data.get('min_footprints') is not None or data.get('hide_uncalled') is not None:
+            m, hide = self._call_rule(data.pop('min_footprints', None), data.pop('hide_uncalled', None))
+            params['min_footprints'] = int(m)
+            params['hide_uncalled'] = str(hide).lower()
+        # The read filters are query parameters (the request's read policy), never ScanPeaksRequest fields: a
+        # min_footprints=... given here was silently dropped before (audit 63 B-H11).
+        for key in ('min_footprints', 'hide_uncalled', 'min_fp_quality', 'include_duplicates', 'include_qcfail'):
+            if key in data:
+                value = data.pop(key)
+                if value is not None:
+                    params[key] = str(value).lower() if isinstance(value, bool) else int(value)
+        if 'signal_filters' in data:
+            value = data.pop('signal_filters')
+            if value is not None:
+                # An explicit {} clears the client's signal filters for this call (Codex r2 M2).
+                params['signal_filters'] = json.dumps({k: True for k, v in dict(value).items() if v}, sort_keys=True)
         if signal_source:
             data['signal_source'] = signal_source
         ds_list = self._list_param(dataset_ids)
@@ -4040,9 +4238,9 @@ class BrowserClient:
 
     def cluster(self, peak_indices: List[int], k: int = 5,
                 chrom: str = None, start: int = None, end: int = None,
-                spanning: bool = False, dataset_id: str = None,
+                spanning: Optional[bool] = None, dataset_id: str = None,
                 filter_mode: str = "either",
-                min_footprints: int = 5,
+                min_footprints: Optional[int] = None,
                 sample_seed: str = None,
                 hide_uncalled: Optional[bool] = None) -> dict:
         """
@@ -4068,23 +4266,24 @@ class BrowserClient:
         if chrom is None:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
+        # The call rule: the call's, the client's read policy, else the browser's 5 (Codex r2 M2: one canonical form).
+        min_footprints, hide = self._call_rule(min_footprints, hide_uncalled)
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower(),
-                  'min_footprints': min_footprints}
+                  'spanning': self._spanning_param(spanning),
+                  'min_footprints': int(min_footprints)}
+        if not hide or hide_uncalled is not None:      # (hidden, unasked: every route's default)
+            params['hide_uncalled'] = str(hide).lower()
         if dataset_id:
             params['dataset_id'] = dataset_id
         if sample_seed:
             params['sample_seed'] = str(sample_seed)
-        hide = self._read_policy_values(hide_uncalled=hide_uncalled, min_footprints=min_footprints).get("hide_uncalled")
-        if hide is not None:
-            params['hide_uncalled'] = str(bool(hide)).lower()
         return self._post("/api/cluster",
                           data={'peak_indices': peak_indices, 'k': k, 'filter_mode': filter_mode},
                           params=params)
 
     def cluster_reads(self, chrom: str, start: int, end: int,
                       peak_indices: List[int], k: int,
-                      filter_mode: str = "either", spanning: bool = False,
+                      filter_mode: str = "either", spanning: Optional[bool] = None,
                       dataset_id: str = None,
                       sample_seed: str = None) -> dict:
         """Alias matching the frontend `clusterReads` helper."""
@@ -4150,7 +4349,7 @@ class BrowserClient:
                          signal_source: str = 'accessibility',
                          min_layer: int = 0, max_layer: int = None,
                          chrom: str = None, start: int = None, end: int = None,
-                         spanning: bool = False, dataset_ids: List[str] = None,
+                         spanning: Optional[bool] = None, dataset_ids: List[str] = None,
                          **kwargs) -> dict:
         """Convenience: scan peaks + cluster in one call.
 
@@ -4228,7 +4427,7 @@ class BrowserClient:
     def cluster_all(self, peak_regions: List[dict] = None, k: int = 5,
                     method: str = 'combinatorial', dataset_ids: List[str] = None,
                     chrom: str = None, start: int = None, end: int = None,
-                    spanning: bool = False, **kwargs) -> dict:
+                    spanning: Optional[bool] = None, **kwargs) -> dict:
         """
         Cluster reads across multiple datasets.
 
@@ -4255,7 +4454,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data = {'k': k, 'method': method}
         if peak_regions:
             data['peak_regions'] = peak_regions
@@ -4597,7 +4796,7 @@ class BrowserClient:
 
     def sort_reads(self, sort_by: str = 'fp_count', chrom: str = None,
                    start: int = None, end: int = None,
-                   spanning: bool = False, **kwargs) -> dict:
+                   spanning: Optional[bool] = None, **kwargs) -> dict:
         """
         Sort reads/clusters by a metric.
 
@@ -4618,13 +4817,13 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data = {'sort_by': sort_by}
         data.update(kwargs)
         return self._post("/api/sort_reads", data=data, params=params)
 
     def sort_by_analysis_rule(self, rule: dict, chrom: str = None, start: int = None,
-                              end: int = None, spanning: bool = False,
+                              end: int = None, spanning: Optional[bool] = None,
                               dataset_ids: Union[str, Sequence[str]] = None,
                               linked: bool = True, scope_windows: Sequence[Sequence[int]] = None,
                               peak_regions: Sequence[Sequence[int]] = None,
@@ -4672,7 +4871,7 @@ class BrowserClient:
 
     def sort_by_transcription_state(self, gene_ids: Union[str, Sequence[str]], state_kind: str = "elongating",
                                     chrom: str = None, start: int = None, end: int = None,
-                                    spanning: bool = False, dataset_ids: Union[str, Sequence[str]] = None,
+                                    spanning: Optional[bool] = None, dataset_ids: Union[str, Sequence[str]] = None,
                                     descending: bool = True, linked: bool = True,
                                     selected_peak_windows: Sequence[Sequence[int]] = None,
                                     sample_seed: str = None) -> dict:
@@ -4693,7 +4892,7 @@ class BrowserClient:
         )
 
     def filter_by_analysis_rule(self, rule: dict = None, chrom: str = None, start: int = None,
-                                end: int = None, spanning: bool = False,
+                                end: int = None, spanning: Optional[bool] = None,
                                 dataset_ids: Union[str, Sequence[str]] = None,
                                 metric: str = None, operator: str = None, threshold: float = None,
                                 scope_windows: Sequence[Sequence[int]] = None,
@@ -4755,7 +4954,7 @@ class BrowserClient:
             resolved_layer = layer or (self._analysis_rule_layer(term) if rule else None)
             if resolved_layer:
                 body["layer"] = resolved_layer
-        params = {"chrom": chrom, "start": int(start), "end": int(end), "spanning": str(spanning).lower()}
+        params = {"chrom": chrom, "start": int(start), "end": int(end), "spanning": self._spanning_param(spanning)}
         result = self._post("/api/filter_by_analysis_rule", data=body, params=params)
         if pin:
             self.pin_analysis_filter_result(result)
@@ -4786,7 +4985,7 @@ class BrowserClient:
         return self.filter_reads(list(read_ids), dataset_id=dataset_id)
 
     def cluster_by_feature_rule(self, rule: dict, chrom: str = None, start: int = None,
-                                end: int = None, spanning: bool = False,
+                                end: int = None, spanning: Optional[bool] = None,
                                 dataset_ids: Union[str, Sequence[str]] = None,
                                 rules: Sequence[dict] = None, method: str = "kmeans",
                                 k: int = 5, peaks: Optional[Sequence[dict]] = None,
@@ -4819,7 +5018,7 @@ class BrowserClient:
 
     def filter_by_transcription_state(self, gene_ids: Union[str, Sequence[str]], filters: dict = None,
                                       chrom: str = None, start: int = None,
-                                      end: int = None, spanning: bool = False,
+                                      end: int = None, spanning: Optional[bool] = None,
                                       dataset_ids: Union[str, Sequence[str]] = None,
                                       pause: Optional[bool] = None,
                                       pic: Optional[bool] = None,
@@ -4852,7 +5051,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         merged_filters = dict(filters or {})
         for key, value in (
             ('pause', pause),
@@ -4872,7 +5071,7 @@ class BrowserClient:
 
     def get_transcription_state_counts(self, gene_ids: Union[str, Sequence[str]],
                                        chrom: str = None, start: int = None,
-                                       end: int = None, spanning: bool = False,
+                                       end: int = None, spanning: Optional[bool] = None,
                                        dataset_ids: Union[str, Sequence[str]] = None,
                                        sample_seed: str = None) -> dict:
         """Fetch the same state-count summary used when the browser panel opens."""
@@ -4891,7 +5090,7 @@ class BrowserClient:
                      fp_size_min: int = 35, fp_size_max: int = 65,
                      n_bins: int = 100, chrom: str = None,
                      start: int = None, end: int = None,
-                     spanning: bool = False,
+                     spanning: Optional[bool] = None,
                      smoothing_sigma: float = None,
                      sample_seed: str = None) -> dict:
         """
@@ -4916,7 +5115,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data: Dict[str, Any] = {
             'gene_ids': gene_ids,
             'fp_size_min': fp_size_min,
@@ -4954,7 +5153,7 @@ class BrowserClient:
 
     def autozoom(self, distance: int = 1000, chrom: str = None,
                  start: int = None, end: int = None,
-                 spanning: bool = False, **kwargs) -> dict:
+                 spanning: Optional[bool] = None, **kwargs) -> dict:
         """
         Find the optimal window that maximizes spanning reads.
 
@@ -4976,7 +5175,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data = {'distance': distance}
         data.update(kwargs)
         return self._post("/api/autozoom", data=data, params=params)
@@ -4984,7 +5183,7 @@ class BrowserClient:
     def dissolve_cluster(self, cluster_id: int, assignments: Dict[str, Dict[str, int]],
                          peak_regions: List[dict], dataset_ids: List[str] = None,
                          chrom: str = None, start: int = None, end: int = None,
-                         spanning: bool = False, sample_seed: str = None,
+                         spanning: Optional[bool] = None, sample_seed: str = None,
                          cluster_feature_rules: Sequence[dict] = None,
                          **kwargs) -> dict:
         """
@@ -5017,7 +5216,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data = {
             'cluster_to_dissolve': cluster_id,
             'current_assignments': assignments,
@@ -5034,7 +5233,7 @@ class BrowserClient:
         return self._post("/api/dissolve_cluster", data=data, params=params)
 
     def get_cluster_vplot(self, chrom: str = None, start: int = None,
-                          end: int = None, spanning: bool = False,
+                          end: int = None, spanning: Optional[bool] = None,
                           size_bin: int = 10, pos_bin: int = 10,
                           size_min: int = 10, size_max: int = 300,
                           log_norm: bool = True, smooth: float = 1.0,
@@ -5179,7 +5378,7 @@ class BrowserClient:
     def get_cluster_projection(self, peak_regions: List[dict],
                                dataset_ids: List[str] = None,
                                chrom: str = None, start: int = None, end: int = None,
-                               spanning: bool = False,
+                               spanning: Optional[bool] = None,
                                method: str = "tsne",
                                n_components: int = 2,
                                simulate_autocull: bool = False,
@@ -5205,7 +5404,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data = {
             'dataset_ids': dataset_ids or [],
             'peak_regions': peak_regions,
@@ -5232,7 +5431,7 @@ class BrowserClient:
                              dataset_ids: List[str] = None,
                              chrom: str = None, start: int = None, end: int = None,
                              peak_regions: List[dict] = None,
-                             spanning: bool = False,
+                             spanning: Optional[bool] = None,
                              sample_seed: str = None,
                              max_reads: int = None,
                              cluster_feature_rules: Sequence[dict] = None,
@@ -5268,10 +5467,40 @@ class BrowserClient:
             write_projection_table(df, path)
         return df
 
+    def cluster_matched_views(self, views: Sequence[dict], mode: str = "joint", k: int = 5,
+                              method: str = "kmeans", match_labels: bool = True,
+                              balance_views: bool = True, bins_per_feature: int = 20,
+                              max_reads: int = None, sample_seed: str = None,
+                              subnucleosomal_threshold: int = 90,
+                              accessibility_threshold: float = 0.5) -> dict:
+        """Cluster two comparison views (haplotypes, loci) on their matched features (the Haplotype panel's Cluster).
+
+        Args:
+            views: Two views, each ``{"id", "chrom", "start", "end", "panels": [{"dataset_id", "result_key", ...}],
+                "peak_regions": [{"start", "end", "mode"}], "reverse": False}``; feature i of each view is matched.
+            mode: ``"joint"`` (one model over both views: shared states) or ``"separate"`` (one model per view).
+            match_labels: Separate mode only. True (default): each later view's states take the number of the first
+                view's nearest state (centroid on the matched features, one to one), so cluster numbers, colours and
+                order mean the closest state in both views (``label_space`` ``per_view_matched``). False: each view's
+                states numbered apart (``per_view``).
+
+        Returns the server's response: per result key ``assignments`` and ``cluster_counts``, ``label_space``.
+        """
+        data = {"views": list(views), "mode": mode, "k": int(k), "method": method,
+                "match_labels": bool(match_labels), "balance_views": bool(balance_views),
+                "bins_per_feature": int(bins_per_feature),
+                "subnucleosomal_threshold": int(subnucleosomal_threshold),
+                "accessibility_threshold": float(accessibility_threshold)}
+        if max_reads:
+            data["max_reads"] = int(max_reads)
+        if sample_seed:
+            data["sample_seed"] = str(sample_seed)
+        return self._post("/api/cluster_matched_views", data=data)
+
     def sort_by_projection(self, dataset_ids: List[str] = None,
                            chrom: str = None, start: int = None, end: int = None,
                            peak_regions: List[dict] = None,
-                           spanning: bool = False,
+                           spanning: Optional[bool] = None,
                            sample_seed: str = None,
                            subnucleosomal_threshold: int = 90,
                            max_reads: int = None,
@@ -5287,7 +5516,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data = {'dataset_ids': dataset_ids or [], 'sort_by': 'projection'}
         # The same map get_projection_table draws for these settings.
         projection = {'subnucleosomal_threshold': int(subnucleosomal_threshold)}
@@ -5307,7 +5536,7 @@ class BrowserClient:
                                  dataset_ids: List[str],
                                  peak_regions: List[dict],
                                  method: str = "tsne",
-                                 spanning: bool = False,
+                                 spanning: Optional[bool] = None,
                                  simulate_autocull: bool = False,
                                  min_fraction: float = 0.05,
                                  max_cosine_similarity: float = 0.95,
@@ -5337,7 +5566,7 @@ class BrowserClient:
 
     def get_read_stats(self, read_ids_by_dataset: Union[Dict[str, List[str]], List[str]],
                        chrom: str = None, start: int = None, end: int = None,
-                       spanning: bool = False, as_dataframe: bool = True,
+                       spanning: Optional[bool] = None, as_dataframe: bool = True,
                        dataset_id: str = None,
                        sample_seed: str = None,
                        include_duplicates: Optional[bool] = None,
@@ -5382,15 +5611,14 @@ class BrowserClient:
             chrom, start, end = region['chrom'], region['start'], region['end']
         read_ids_by_dataset = self._normalize_read_ids_by_dataset(read_ids_by_dataset, dataset_id)
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         data = {'read_ids_by_dataset': read_ids_by_dataset}
         if sample_seed:
             data['sample_seed'] = str(sample_seed)
+        # The body is authoritative for Read Stats: the whole resolved policy goes in it (Codex r2 H1).
         data.update(self._read_policy_values(include_duplicates=include_duplicates, include_qcfail=include_qcfail,
                                              hide_uncalled=hide_uncalled, min_fp_quality=min_fp_quality,
                                              min_footprints=min_footprints))
-        if min_footprints is not None:
-            data['min_footprints'] = int(min_footprints)
         resp = self._post("/api/reads/stats", data=data, params=params)
         resp = self._read_stats_with_viewer_order(resp, read_ids_by_dataset)
         if as_dataframe:
@@ -5403,7 +5631,7 @@ class BrowserClient:
 
     def get_read_stats_tsv(self, read_ids_by_dataset: Union[Dict[str, List[str]], List[str]],
                            chrom: str = None, start: int = None, end: int = None,
-                           spanning: bool = False, dataset_id: str = None,
+                           spanning: Optional[bool] = None, dataset_id: str = None,
                            sample_seed: str = None,
                            columns: Sequence[str] = None) -> str:
         """Return selected read stats as TSV in browser/table viewer order."""
@@ -5427,7 +5655,7 @@ class BrowserClient:
     def save_read_stats_tsv(self, filepath: str,
                             read_ids_by_dataset: Union[Dict[str, List[str]], List[str]],
                             chrom: str = None, start: int = None, end: int = None,
-                            spanning: bool = False, dataset_id: str = None,
+                            spanning: Optional[bool] = None, dataset_id: str = None,
                             sample_seed: str = None,
                             columns: Sequence[str] = None) -> str:
         """Write ``get_read_stats_tsv()`` output to ``filepath`` and return the path."""
@@ -6476,7 +6704,7 @@ class BrowserClient:
     def analyze_footprints(self, chrom: str = None, start: int = None,
                            end: int = None, dataset_id: str = None,
                            read_ids: list = None, footprints: List[dict] = None,
-                           dataset_ids: List[str] = None, spanning: bool = False,
+                           dataset_ids: List[str] = None, spanning: Optional[bool] = None,
                            groups: List[dict] = None, max_reads: int = None,
                            read_ids_by_dataset: Dict[str, List[str]] = None,
                            layer: str = None, include_overlap_sizes: bool = True,
@@ -6564,7 +6792,7 @@ class BrowserClient:
 
         params = (
             f"chrom={chrom}&region_start={int(start)}&region_end={int(end)}"
-            f"&spanning={str(spanning).lower()}"
+            f"&spanning={self._spanning_param(spanning)}"
         )
         body = {
             'footprints': normalized_footprints,
@@ -6822,7 +7050,7 @@ class BrowserClient:
             "chrom": chrom,
             "region_start": int(start),
             "region_end": int(end),
-            "spanning": str(bool(spanning)).lower(),
+            "spanning": self._spanning_param(spanning),
         }
         body = {
             "dataset_ids": target_dataset_ids,
@@ -6854,7 +7082,7 @@ class BrowserClient:
     def auto_cull_clusters(self, chrom: str = None, start: int = None,
                            end: int = None, assignments: dict = None,
                            peak_regions: list = None, dataset_ids: list = None,
-                           spanning: bool = False,
+                           spanning: Optional[bool] = None,
                            subnucleosomal_threshold: int = 90,
                            accessibility_threshold: float = 0.5,
                            min_fraction: float = 0.05,
@@ -6873,7 +7101,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         body = {
             'current_assignments': assignments or {},
             'peak_regions': peak_regions or [],
@@ -6952,12 +7180,12 @@ class BrowserClient:
 
     def get_compact_reads(self, chrom: str = None, start: int = None,
                           end: int = None, dataset_id: str = None,
-                          spanning: bool = True, include_methylation: bool = True,
+                          spanning: Optional[bool] = None, include_methylation: bool = True,
                           include_layers: bool = False,
                           layer_names: Optional[Union[str, Sequence[str]]] = None,
                           include_cigar: bool = False,
                           min_fp_quality: Optional[int] = None,
-                          min_footprints: int = 0,
+                          min_footprints: Optional[int] = None,
                           max_reads: int = 500,
                           fill_gap_size: int = None,
                           infer_legacy_layers: Optional[bool] = None,
@@ -7011,7 +7239,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower(),
+                  'spanning': self._spanning_param(spanning),
                   'include_methylation': str(include_methylation).lower(),
                   'include_cigar': str(include_cigar).lower(),
                   'max_reads': max_reads}
@@ -7028,7 +7256,7 @@ class BrowserClient:
         if min_fp_quality is not None:
             # An explicit value (0 too) wins over the client's read policy.
             params['min_fp_quality'] = int(min_fp_quality)
-        if min_footprints:
+        if min_footprints is not None:
             params['min_footprints'] = int(min_footprints)
         self._add_read_policy_params(params, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
                                      hide_uncalled=hide_uncalled, min_footprints=min_footprints)
@@ -7075,8 +7303,8 @@ class BrowserClient:
 
     def get_modifications(self, mod_type: str = 'm6a',
                           chrom: str = None, start: int = None, end: int = None,
-                          dataset_id: str = None, spanning: bool = True,
-                          min_footprints: int = 0, max_reads: int = 500,
+                          dataset_id: str = None, spanning: Optional[bool] = None,
+                          min_footprints: Optional[int] = None, max_reads: int = 500,
                           read_ids: List[str] = None,
                           sample_seed: str = None) -> Dict[str, list]:
         """Return per-read modification positions for the current viewport.
@@ -7122,7 +7350,7 @@ class BrowserClient:
 
     def get_deam_by_strand(self, strand: str,
                            chrom: str = None, start: int = None, end: int = None,
-                           dataset_id: str = None, spanning: bool = True,
+                           dataset_id: str = None, spanning: Optional[bool] = None,
                            **kwargs) -> Dict[str, List[int]]:
         """Deamination positions filtered to a single strand flavor.
 
@@ -7154,7 +7382,7 @@ class BrowserClient:
 
     def count_modifications(self, mod_type: str = 'm6a',
                             chrom: str = None, start: int = None, end: int = None,
-                            dataset_id: str = None, spanning: bool = True,
+                            dataset_id: str = None, spanning: Optional[bool] = None,
                             **kwargs) -> Dict[str, int]:
         """Per-read mark count for the given modification type.
 
@@ -7169,7 +7397,7 @@ class BrowserClient:
 
     def scan_mod_peaks(self, mod_type: str = 'm6a',
                        chrom: str = None, start: int = None, end: int = None,
-                       dataset_id: str = None, spanning: bool = True,
+                       dataset_id: str = None, spanning: Optional[bool] = None,
                        **kwargs) -> dict:
         """Peak-call on per-base modification density.
 
@@ -7186,7 +7414,7 @@ class BrowserClient:
     def cluster_by_mod(self, mod_type: str = 'm6a', k: int = 5,
                        method: str = 'kmeans',
                        chrom: str = None, start: int = None, end: int = None,
-                       spanning: bool = False, **kwargs) -> dict:
+                       spanning: Optional[bool] = None, **kwargs) -> dict:
         """Scan peaks on modification density, then cluster reads by them.
 
         Shortcut for :meth:`scan_and_cluster` with the signal source wired
@@ -7207,7 +7435,7 @@ class BrowserClient:
 
     def get_interval_qualities(self, layer: str, quality_name: str = None,
                                chrom: str = None, start: int = None, end: int = None,
-                               dataset_id: str = None, spanning: bool = True,
+                               dataset_id: str = None, spanning: Optional[bool] = None,
                                max_reads: int = 500,
                                read_ids: List[str] = None,
                                sample_seed: str = None) -> Dict[str, list]:
@@ -7273,7 +7501,7 @@ class BrowserClient:
                                 max: Optional[int] = None,
                                 mode: str = 'any',
                                 chrom: str = None, start: int = None, end: int = None,
-                                dataset_id: str = None, spanning: bool = True,
+                                dataset_id: str = None, spanning: Optional[bool] = None,
                                 max_reads: int = 500,
                                 sample_seed: str = None) -> List[str]:
         """Return read IDs whose layer intervals pass a quality gate.
@@ -7560,7 +7788,7 @@ class BrowserClient:
     # =========================================================================
 
     def compile_regions(self, regions: list, dataset_id: str = None,
-                        spanning: bool = True, max_reads_per_region: int = 200,
+                        spanning: Optional[bool] = None, max_reads_per_region: int = 200,
                         anchor: str = 'center', target_width: int = None,
                         sample_seed: str = None,
                         include_deam_opportunities: bool = False) -> dict:
@@ -7576,7 +7804,7 @@ class BrowserClient:
                 - ``[('chr1', 1000, 2000), ...]``
                 - ``[('chr1', 1000, 2000, 'Gene X'), ...]``
             dataset_id: Specific dataset (default: all datasets)
-            spanning: Only include spanning reads
+            spanning: Only include spanning reads (None: the client's read policy, else off)
             max_reads_per_region: Max reads per region (downsampled)
             anchor: Alignment mode: 'center' (default), 'start', or 'end'
             target_width: Normalize all regions to this bp width (default: max region width)
@@ -7614,7 +7842,7 @@ class BrowserClient:
 
         body = {
             'regions': normalized,
-            'spanning': spanning,
+            'spanning': self._spanning_param(spanning) == 'true',   # the call's, the client's, else off (Codex r2 H1)
             'max_reads_per_region': max_reads_per_region,
             'anchor': anchor,
         }
@@ -7632,7 +7860,7 @@ class BrowserClient:
                         row_height: int = 3, max_reads: int = 500,
                         show_mods: bool = False, show_fire: bool = False,
                         sort_by: str = None, title: str = None,
-                        dataset_id: str = None, spanning: bool = True,
+                        dataset_id: str = None, spanning: Optional[bool] = None,
                         anchor: str = 'center', target_width: int = None,
                         max_reads_per_region: int = 200,
                         sample_seed: str = None,
@@ -7676,7 +7904,7 @@ class BrowserClient:
 
         body = {
             'regions': normalized,
-            'spanning': spanning,
+            'spanning': self._spanning_param(spanning) == 'true',   # the call's, the client's, else off (Codex r2 H1)
             'max_reads_per_region': max_reads_per_region,
             'anchor': anchor,
         }
@@ -7811,12 +8039,12 @@ class BrowserClient:
 
     def _compact_all_params(self, chrom: str = None, start: int = None,
                             end: int = None, dataset_id: str = None,
-                            spanning: bool = True,
+                            spanning: Optional[bool] = None,
                             include_methylation: bool = False,
                             include_layers: bool = False,
                             layer_names: Optional[Union[str, Sequence[str]]] = None,
                             min_fp_quality: Optional[int] = None,
-                            min_footprints: int = 0,
+                            min_footprints: Optional[int] = None,
                             fill_gap_size: int = None,
                             max_reads: Optional[int] = None,
                             profile_max_reads: Optional[int] = None,
@@ -7832,7 +8060,7 @@ class BrowserClient:
             chrom, start, end = region['chrom'], region['start'], region['end']
         target_id = self.resolve_dataset_id(dataset_id)
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower(),
+                  'spanning': self._spanning_param(spanning),
                   'include_methylation': str(include_methylation).lower(),
                   'max_reads': 0 if max_reads is None else int(max_reads)}
         if target_id:
@@ -7848,7 +8076,7 @@ class BrowserClient:
         if min_fp_quality is not None:
             # An explicit value (0 too) wins over the client's read policy.
             params['min_fp_quality'] = int(min_fp_quality)
-        if min_footprints:
+        if min_footprints is not None:
             params['min_footprints'] = int(min_footprints)
         self._add_read_policy_params(params, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
                                      hide_uncalled=hide_uncalled, min_footprints=min_footprints)
@@ -7864,12 +8092,12 @@ class BrowserClient:
 
     def get_all_reads_response(self, chrom: str = None, start: int = None,
                                end: int = None, dataset_id: str = None,
-                               spanning: bool = True,
+                               spanning: Optional[bool] = None,
                                include_methylation: bool = False,
                                include_layers: bool = False,
                                layer_names: Optional[Union[str, Sequence[str]]] = None,
                                min_fp_quality: Optional[int] = None,
-                               min_footprints: int = 0,
+                               min_footprints: Optional[int] = None,
                                fill_gap_size: int = None,
                                max_reads: Optional[int] = None,
                                profile_max_reads: Optional[int] = None,
@@ -7912,12 +8140,12 @@ class BrowserClient:
 
     def get_all_reads(self, chrom: str = None, start: int = None,
                       end: int = None, dataset_id: str = None,
-                      spanning: bool = True,
+                      spanning: Optional[bool] = None,
                       include_methylation: bool = False,
                       include_layers: bool = False,
                       layer_names: Optional[Union[str, Sequence[str]]] = None,
                       min_fp_quality: Optional[int] = None,
-                      min_footprints: int = 0,
+                      min_footprints: Optional[int] = None,
                       fill_gap_size: int = None,
                       max_reads: Optional[int] = None,
                       profile_max_reads: Optional[int] = None,
@@ -7968,7 +8196,7 @@ class BrowserClient:
     def get_reads_image(self, chrom: str = None, start: int = None,
                         end: int = None, dataset_id: str = None,
                         width: int = 2000, height: int = None,
-                        spanning: bool = True) -> 'PILImage.Image':
+                        spanning: Optional[bool] = None) -> 'PILImage.Image':
         """Get reads rendered as a PNG image (server-side)."""
         from PIL import Image as PILImageMod
         import io as _io
@@ -7976,7 +8204,7 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'width': width, 'spanning': str(spanning).lower()}
+                  'width': width, 'spanning': self._spanning_param(spanning)}
         if dataset_id:
             params['dataset_id'] = dataset_id
         if height:
@@ -7986,13 +8214,13 @@ class BrowserClient:
 
     def get_meta_all(self, chrom: str = None, start: int = None,
                      end: int = None, dataset_ids: List[str] = None,
-                     spanning: bool = False) -> dict:
+                     spanning: Optional[bool] = None) -> dict:
         """Get metaprofiles for all datasets at once."""
         if chrom is None:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
-                  'spanning': str(spanning).lower()}
+                  'spanning': self._spanning_param(spanning)}
         if dataset_ids:
             params['dataset_ids'] = ','.join(dataset_ids)
         return self._get('/api/meta_all', params=params)
@@ -8149,7 +8377,7 @@ class BrowserClient:
     def assign_to_clusters(self, cluster_patterns: dict, peak_regions: list,
                            dataset_ids: List[str] = None,
                            chrom: str = None, start: int = None, end: int = None,
-                           spanning: bool = False, sample_seed: str = None,
+                           spanning: Optional[bool] = None, sample_seed: str = None,
                            cluster_feature_rules: Sequence[dict] = None,
                            **kwargs) -> dict:
         """Assign reads to existing cluster patterns (for dynamic clustering).
@@ -8161,7 +8389,7 @@ class BrowserClient:
         if chrom is None:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
-        params = f"chrom={chrom}&start={int(start)}&end={int(end)}&spanning={str(spanning).lower()}"
+        params = f"chrom={chrom}&start={int(start)}&end={int(end)}&spanning={self._spanning_param(spanning)}"
         body = {'cluster_patterns': cluster_patterns, 'peak_regions': peak_regions}
         if dataset_ids:
             body['dataset_ids'] = dataset_ids
@@ -8173,16 +8401,94 @@ class BrowserClient:
         body.update(kwargs)
         return self._post(f"/api/assign_to_clusters?{params}", body)
 
+    def refill_cluster_assignments(self, fit: dict, dataset_id: str, chrom: str = None, start: int = None,
+                                   end: int = None, spanning: Optional[bool] = None, max_distance: float = 0.5,
+                                   overlap_mode: str = 'aggressive', min_footprints: int = None,
+                                   max_terminal_gap: int = None, min_fp_quality: int = None,
+                                   sample_seed: str = None, cluster_feature_rules: Sequence[dict] = None,
+                                   read_ids: Optional[Sequence[str]] = None,
+                                   exclude_read_ids: Optional[Sequence[str]] = None,
+                                   subnucleosomal_threshold: Optional[int] = None,
+                                   accessibility_threshold: Optional[float] = None) -> dict:
+        """The browser's cluster refill for a notebook: every read in view (after the read filters) assigned to a
+        fit, the fitted reads keeping their labels.
+
+        Args:
+            fit: a ``cluster_all`` / ``cluster_all_reads`` response (its ``peak_regions`` and ``cluster_centroids``
+                + ``cluster_peak_widths``, or ``cluster_patterns``, and ``results[dataset_id]['assignments']``).
+            max_distance: reads farther than this from every cluster (mean squared difference over the read's
+                observed features, 0-1; for patterns the share of differing peaks) stay Unassigned (-1). 1: none.
+            min_footprints, max_terminal_gap, min_fp_quality: the read track's filters (Min footprints; Max gap,
+                0 = "Hide terminal gaps" off; Min footprint quality), applied before assignment. None: the server's
+                request defaults (5, 500 bp, 0), as for every client request.
+            read_ids: the reads the panel shows (a read filter); None: the notebook's read filter for the dataset
+                (:meth:`get_read_filter`), else every read. exclude_read_ids: reads hidden in the panel.
+            subnucleosomal_threshold, accessibility_threshold: the fit's feature thresholds (None: the fit's, else
+                the browser defaults 90 / 0.5). The fit's metric cohort (``cluster_metric_cohort``) is sent with it.
+
+        Returns ``{'assignments', 'added', 'counts', 'working_count'}``: final labels for the whole working set,
+        the reads the fit didn't label, each cluster's reads in the working set, and that set's size.
+        """
+        if chrom is None:
+            region = self.get_region()
+            chrom, start, end = region['chrom'], region['start'], region['end']
+        if not 0 <= float(max_distance) <= 1:
+            raise ValueError("max_distance must be between 0 and 1")
+        centroids = fit.get('cluster_centroids') or {}
+        patterns = fit.get('cluster_patterns') or {}
+        if not centroids and not patterns:
+            raise ValueError("fit has neither cluster_centroids nor cluster_patterns: nothing to assign to")
+        extra = {'max_distance': float(max_distance), 'overlap_mode': overlap_mode}
+        if not patterns:
+            extra.update(cluster_centroids=centroids, cluster_peak_widths=fit.get('cluster_peak_widths') or [])
+        params = f"chrom={chrom}&start={int(start)}&end={int(end)}&spanning={self._spanning_param(spanning)}"
+        for name, value in (('min_footprints', min_footprints), ('max_terminal_gap', max_terminal_gap),
+                            ('min_fp_quality', min_fp_quality)):
+            if value is not None:
+                params += f"&{name}={int(value)}"
+        # A result for the notebook, never published: the workspace's stored fit may be another one by now.
+        body = {'cluster_patterns': patterns, 'peak_regions': fit.get('peak_regions') or [],
+                'dataset_ids': [dataset_id], 'publish': False, **extra}
+        if sample_seed:
+            body['sample_seed'] = str(sample_seed)
+        rules = self._cluster_feature_rules_for_regions(body['peak_regions'], cluster_feature_rules)
+        if rules:
+            body['cluster_feature_rules'] = rules
+        if read_ids is None:
+            read_ids = self.get_read_filter(dataset_id) or None
+        if read_ids is not None or exclude_read_ids:
+            body['viewports'] = [{'dataset_id': dataset_id, 'result_key': dataset_id, 'chrom': chrom,
+                                  'start': int(start), 'end': int(end),
+                                  **({'read_ids': [str(r) for r in read_ids]} if read_ids is not None else {}),
+                                  **({'exclude_read_ids': [str(r) for r in exclude_read_ids]} if exclude_read_ids else {})}]
+        for name, value in (('subnucleosomal_threshold', subnucleosomal_threshold),
+                            ('accessibility_threshold', accessibility_threshold)):
+            value = value if value is not None else fit.get(name)
+            if value is not None:
+                body[name] = value
+        if fit.get('cluster_metric_cohort'):
+            body['cluster_metric_cohort'] = fit['cluster_metric_cohort']
+        res = self._post(f"/api/assign_to_clusters?{params}", body)
+        result = (res.get('results') or {}).get(dataset_id) or {}
+        fitted = ((fit.get('results') or {}).get(dataset_id) or {}).get('assignments') or {}
+        returned = result.get('assignments') or {}
+        final = {rid: fitted.get(rid, c) for rid, c in returned.items()}
+        counts: Dict[int, int] = {}
+        for c in final.values():
+            counts[int(c)] = counts.get(int(c), 0) + 1
+        return {'assignments': final, 'added': {r: c for r, c in returned.items() if r not in fitted},
+                'counts': counts, 'working_count': int(result.get('working_count', len(returned)))}
+
     def expand_cluster(self, cluster_ids: List[int], chrom: str = None,
                        start: int = None, end: int = None,
-                       spanning: bool = False, max_reads: int = 500,
+                       spanning: Optional[bool] = None, max_reads: int = 500,
                        dataset_id: str = None,
                        sample_seed: str = None) -> dict:
         """Expand clusters to get reads from all datasets matching the pattern."""
         if chrom is None:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
-        params = f"chrom={chrom}&start={int(start)}&end={int(end)}&spanning={str(spanning).lower()}"
+        params = f"chrom={chrom}&start={int(start)}&end={int(end)}&spanning={self._spanning_param(spanning)}"
         body = {'cluster_ids': cluster_ids, 'max_reads': max_reads}
         if dataset_id:
             body['dataset_id'] = dataset_id
@@ -8212,7 +8518,7 @@ class BrowserClient:
     def filter_by_peaks(self, peak_regions: list = None, peak_indices: list = None,
                         filter_mode: str = 'either', dataset_id: str = None,
                         chrom: str = None, start: int = None, end: int = None,
-                        spanning: bool = False, layer: str = None,
+                        spanning: Optional[bool] = None, layer: str = None,
                         sample_seed: str = None) -> dict:
         """Filter reads by peak region overlap.
 
@@ -8226,7 +8532,7 @@ class BrowserClient:
         if chrom is None:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
-        params = f"chrom={chrom}&start={int(start)}&end={int(end)}&spanning={str(spanning).lower()}"
+        params = f"chrom={chrom}&start={int(start)}&end={int(end)}&spanning={self._spanning_param(spanning)}"
         if dataset_id:
             params += f"&dataset_id={dataset_id}"
         body = {'filter_mode': filter_mode}
@@ -9068,6 +9374,7 @@ class BrowserClient:
                sort_by: str = None,
                n_clusters: int = None,
                title: str = None,
+               cluster_order_scope: str = None,
                **kwargs) -> 'PILImage.Image':
         """Render the browser's view of a region as a PIL Image, headlessly.
 
@@ -9095,6 +9402,10 @@ class BrowserClient:
                 ``cluster_all`` call.
             cluster_order: Explicit per-dataset cluster draw order, e.g.
                 ``{"primary": [2, 0, 1]}``.
+            cluster_order_scope: For datasets without an explicit order:
+                ``"shared"`` (the server's default) draws every dataset's
+                clusters in one shared similarity order, so cluster 2 sits in
+                the same place in each; ``"per_panel"`` orders each on its own.
             read_sort_order: Explicit per-dataset read order. Highest priority;
                 use ``get_browser_order()`` to mirror the current screen order.
             spanning_only: Only show spanning reads
@@ -9134,6 +9445,8 @@ class BrowserClient:
             'use_clusters': use_clusters,
             'cluster_order': cluster_order,
             'read_sort_order': read_sort_order,
+            'cluster_order_scope': ({'per-panel': 'per_panel'}.get(cluster_order_scope, cluster_order_scope)
+                                    if cluster_order_scope is not None else None),
             'show_layers': show_layers,
             'show_mods': show_mods,
             'show_fire': show_fire,
@@ -9368,7 +9681,8 @@ class BrowserClient:
                           region: Optional[str] = None, load_session: bool = True,
                           out_session: Optional[str] = None, out_tsv: Optional[str] = None,
                           meta_locus: Optional[Union[dict, str]] = None,
-                          features_relative: Optional[Sequence] = None, anchor_window: Optional[int] = None) -> dict:
+                          features_relative: Optional[Sequence] = None, anchor_window: Optional[int] = None,
+                          saved_read_filters: str = 'auto') -> dict:
         """Re-cluster a saved session's panels on the data it points at, reproducibly.
 
         Cluster assignments in a session are keyed by read name, so they are lost when the
@@ -9389,6 +9703,10 @@ class BrowserClient:
             feature_mode: Per-feature signal (default ``"accessibility"``; also ``"tf"``, ...).
             max_reads: Reads per panel to cluster (seeded sample); default all.
             dataset_ids: Only these panels (dataset ids, panel ids or labels).
+            saved_read_filters: A panel's saved read filter: ``"auto"`` (default) applies it unless
+                none of its reads is in the data (a data swap; reported per panel as
+                ``saved_read_filter``), ``"apply"`` always, ``"ignore"`` never. Reads hidden in a
+                panel (Hide read) are never clustered.
             region: Cluster another region than the session's view (``"chr1:1-2000"``).
             out_session: Also write the updated session JSON here.
             out_tsv: Also write the assignments here (panel, dataset, label, read, cluster) and
@@ -9413,6 +9731,8 @@ class BrowserClient:
             raise ValueError("Pass session, or meta_locus for a meta-locus view")
         body = {'session': session, 'load_session': bool(load_session and session is not None), 'method': method, 'k': int(k),
                 'seed': str(seed), 'feature_mode': feature_mode, 'balance_windows': bool(balance_windows)}
+        if saved_read_filters != 'auto':
+            body['saved_read_filters'] = str(saved_read_filters)
         if features is not None:
             body['features'] = [[int(a), int(b)] for a, b in features]
         optional = {'max_reads': max_reads, 'dataset_ids': self._list_param(dataset_ids), 'region': region,
@@ -10413,6 +10733,64 @@ class BrowserClient:
     def cancel_pipeline_job(self, job_id: str) -> dict:
         """Cancel a run job."""
         return self._post(f"/api/pipeline/jobs/{job_id}/cancel", {})
+
+    # ---------- Feature hub live scans (the same engine as fiberhmm-scan) ----------
+
+    def _scan_request(self, datasets: Sequence[str], modules: Sequence[str], chrom: str = None, start: int = None,
+                      end: int = None, scope: str = "view", parameters: dict = None, **extra):
+        """(body, query): read-policy arguments (``max_terminal_gap``, ``min_footprints``, ``spanning``, ...) for this
+        call go to the query, where the server reads every request's read filters; the rest to the body."""
+        body: Dict[str, Any] = {"datasets": list(datasets), "modules": list(modules), "scope": scope,
+                                "parameters": dict(parameters or {})}
+        if scope == "view":
+            body.update(chrom=chrom, start=int(start), end=int(end))
+        policy = {k: extra.pop(k) for k in list(extra) if k in self.READ_POLICY_KEYS}
+        body.update({k: v for k, v in extra.items() if v is not None})
+        params = {}
+        if policy:
+            # The client's own spelling of each filter as the server reads it (set_read_policy's rules).
+            saved = getattr(self, "_read_policy", None)
+            try:
+                self._read_policy = dict(saved or {})
+                self.set_read_policy(**{k: v for k, v in policy.items() if v is not None})
+                params = {k: v for k, v in self._policy_query().items()}
+            finally:
+                self._read_policy = saved
+            # A value the call gave explicitly is sent even when it is the off value _policy_query leaves out
+            # (min_fp_quality=0, no signal filters, hide_uncalled=True), so the client's own policy is not injected
+            # in its place (final audit #8).
+            for key, value in policy.items():
+                if value is None or key in params:
+                    continue
+                if key == "signal_filters":
+                    params[key] = json.dumps({k: True for k, v in (value or {}).items() if v}, sort_keys=True)
+                elif isinstance(value, bool):
+                    params[key] = str(value).lower()
+                else:
+                    params[key] = str(int(value))
+        return body, params
+
+    def plan_scan(self, datasets: Sequence[str], modules: Sequence[str], chrom: str = None, start: int = None,
+                  end: int = None, scope: str = "view", parameters: dict = None, **extra) -> dict:
+        """What a live scan of these datasets would compute, as the Scan dialog shows it: its units, the command
+        line, and per module what open scans already cover (``coverage[module]``: ``precomputed``, ``toCompute``,
+        ``reuse`` (why an opened scan made without Max gap is reused: no read it kept has a terminal gap above
+        Max gap here) and ``notReused`` (why a scan that differs only in Max gap or read policy is not)). It
+        reads with the client's read policy (:meth:`set_read_policy`, Max gap included). ``extra``: the dialog's
+        other request keys (``workers``, ``caps``, ``bed``, ``genes``, ``regions``, the opt-ins)."""
+        body, params = self._scan_request(datasets, modules, chrom, start, end, scope, parameters, **extra)
+        return self._post("/api/scan/plan", body, params=params)
+
+    def start_scan(self, datasets: Sequence[str], modules: Sequence[str], chrom: str = None, start: int = None,
+                   end: int = None, scope: str = "view", parameters: dict = None, **extra) -> dict:
+        """Start the live scan :meth:`plan_scan` describes; returns the job (its ``coverage`` carries the same
+        ``reuse`` / ``notReused`` reasons). Follow it with :meth:`get_scan_job`."""
+        body, params = self._scan_request(datasets, modules, chrom, start, end, scope, parameters, **extra)
+        return self._post("/api/scan/jobs", body, params=params)
+
+    def get_scan_job(self, job_id: str) -> dict:
+        """One live scan job: status, progress, coverage and the scans it opened."""
+        return self._get(f"/api/scan/jobs/{job_id}")
 
     def recall_library_entry(self, entry_id: str, dry_run: bool = True, plan_id: str = None, cores: int = None,
                              outdir: str = None, input: str = None, keep_old: Sequence[str] = None) -> dict:

@@ -68,6 +68,9 @@ export interface QuantSpec {
   /** Layers: the reads the panel's curves were computed from (same reads, filters and spans), or a fresh seeded sample
    *  (readCap per dataset). A panel without curves for this view uses the fresh sample. */
   readSource: 'panel' | 'fetch';
+  /** Footprint and NFR family shares: of the family run's evaluated reads that the view shows now ('current', owner
+   *  decision 6: Quantify uses the current view's reads), or of every read the run evaluated ('run'). */
+  familyReads: 'current' | 'run';
   /** Footprint size band (bp, [from, to)) of the size-band measure. */
   sizeFrom: number;
   sizeTo: number;
@@ -79,7 +82,7 @@ export interface QuantSpec {
 export const DEFAULT_QUANT_SPEC: QuantSpec = Object.freeze({
   measures: [], bounds: 'window', comparison: 'clusters', reference: null, value: 'raw', baseline: 'auto', form: 'log2',
   stat: 'mean', compare: 'off', ci: 'auto', resamples: 1000, bootSeed: null, test: 'chi2', adjust: 'bh', minReads: 20,
-  readCap: 10000, seed: 1, flankFraction: 0.1, layerUnits: 'curve', readSource: 'panel', sizeFrom: 0, sizeTo: 90, chart: 'bar', view: 'chart', sort: 'panel',
+  readCap: 10000, seed: 1, flankFraction: 0.1, layerUnits: 'curve', readSource: 'panel', familyReads: 'current', sizeFrom: 0, sizeTo: 90, chart: 'bar', view: 'chart', sort: 'panel',
 }) as QuantSpec;
 
 const pick = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (typeof v === 'string' && (opts as readonly string[]).includes(v) ? v as T : d);
@@ -110,6 +113,7 @@ export function normalizeQuantSpec(raw: unknown): QuantSpec {
     flankFraction: ff,
     layerUnits: pick(r.layerUnits, ['curve', 'exact'] as const, d.layerUnits),
     readSource: pick(r.readSource, ['panel', 'fetch'] as const, d.readSource),
+    familyReads: pick(r.familyReads, ['current', 'run'] as const, d.familyReads),
     ...(() => { const a = int(r.sizeFrom, 0, 100000, d.sizeFrom), b = int(r.sizeTo, 1, 100000, d.sizeTo); return a < b ? { sizeFrom: a, sizeTo: b } : { sizeFrom: d.sizeFrom, sizeTo: d.sizeTo }; })(),
     chart: pick(r.chart, ['bar', 'line'] as const, d.chart),
     view: pick(r.view, ['chart', 'table'] as const, d.view),

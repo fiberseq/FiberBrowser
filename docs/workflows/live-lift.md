@@ -146,6 +146,20 @@ Lifted panels are ordinary dataset panels: filters, selections, Sort, Filter,
 Read Stats and clustering work on them, and native and lifted panels can share
 one clustering model. A read keeps its own name everywhere.
 
+### Read filters on lifted reads
+
+**Min footprints** counts the footprint calls of the whole source record,
+including read-end calls and calls outside the view. A lifted read is shown or
+hidden the same way in every window, at any zoom. **Hide terminal gaps**
+(**Max gap**) judges each lifted read by its first and last calls, and
+analyses and exports leave out the reads it hides.
+
+A BAM lifted with `liftbam` (or `fiberhmm-lift --map`) and opened as an
+ordinary dataset is counted differently. Its records carry only the calls that
+lifted, so a molecule with calls in sequence that does not lift has fewer
+calls there. Near the Min footprints threshold, a molecule can show in a live
+lift panel and be hidden in the `liftbam` BAM's panel.
+
 ## Supplementary alignments
 
 **Supplementary alignments** (in the dialog's **Advanced** section and in the
@@ -180,7 +194,9 @@ dataset.
 ## Exporting lifted reads
 
 **Export data → Reads → BAM subset** writes the lifted reads in view as they
-are in the BAM you opened: on the sample's own assembly, with every tag. The
+are in the BAM you opened: on the sample's own assembly, with every tag. It
+writes only the reads the panel shows: the read filters, **Max gap**
+included, apply as they do on screen. The
 **Read table** export gives each lifted read's alignment on its source
 assembly. BAM export is not available on a public server.
 

@@ -838,6 +838,10 @@ def test_an_overlay_that_could_not_load_at_startup_is_offered_again(index, monke
     assert check['status'] == 'update_available' and check['latest'] == '3.3.0'
     monkeypatch.setattr(runtime, 'check_overlay', check_overlay)   # the fresh copy checks out
     assert finish_install()['state'] == 'ready'
+    # Audit 63 B-M13: the repaired overlay is pending a restart (same saved choice as at startup) and not offered again.
+    assert runtime.fiberhmm_selection()['app_choice']['restart_needed']
+    again = updater.check(force=True)
+    assert again.get('pending_restart') == '3.3.0' and again['status'] == 'up_to_date'
 
 
 def test_an_app_bundling_331_offers_no_downgrade(index, monkeypatch):
@@ -863,3 +867,34 @@ def test_a_312_app_bundling_322_offers_331_as_an_overlay(index):
     check = updater.check(force=True)
     assert check['current'] == '3.2.2' and check['status'] == 'update_available' and check['latest'] == '3.3.1'
     assert check['tested_below'] == '3.4'
+
+
+def test_invalid_stored_overlay_versions_are_not_supported_and_do_not_stop_pruning(monkeypatch, tmp_path):
+    """Audit 63 B-M13: 'v3.3.2' and '3.3.2-1' parse but are not overlay folder names: not supported (so never kept as
+    previous); a stored list does not stop startup pruning."""
+    assert not updater.supported('v3.3.2') and not updater.supported('3.3.2-1') and not updater.supported([])
+    from services import app_settings
+    monkeypatch.setattr(app_settings, 'load', lambda: {'fiberhmm': {'overlay_version': [], 'previous_overlay_version': 7}})
+    monkeypatch.setattr(updater, 'overlays_dir', lambda: tmp_path / 'none')
+    updater.prune()
+
+
+def test_strict_bundled_fallback_refuses_a_loaded_superseded_overlay(monkeypatch, tmp_path):
+    """Audit 63 B-M13: with no bundled source root in a packaged app, a FiberHMM already imported from an overlay folder
+    is refused by strict configuration instead of silently kept."""
+    import sys
+    import types
+    from services import app_settings, app_build
+    settings = tmp_path / 'settings.json'
+    overlay_pkg = tmp_path / 'fiberhmm' / '3.3.2' / 'site' / 'fiberhmm'
+    overlay_pkg.mkdir(parents=True)
+    (overlay_pkg / '__init__.py').write_text('')
+    monkeypatch.setattr(app_settings, 'settings_path', lambda: settings)
+    monkeypatch.setattr(app_build, 'is_packaged', lambda: True)
+    monkeypatch.setattr(runtime, 'bundled_fiberhmm_root', lambda: None)
+    fake = types.ModuleType('fiberhmm')
+    fake.__file__ = str(overlay_pkg / '__init__.py')
+    monkeypatch.setitem(sys.modules, 'fiberhmm', fake)
+    with pytest.raises(ValueError, match='overlay this app'):
+        runtime.configure_fiberhmm_runtime(strict=True)
+    runtime.configure_fiberhmm_runtime(strict=False)

@@ -22,22 +22,22 @@ import { sameChrom } from './chromAliases';
 import { getDatasetDisplayLabel } from './datasetLabels';
 import { panelTraits } from './panelExtensions';
 import { panelTitle } from './panelTitle';
-import { useSplitPanelStore } from '../stores/splitPanelStore';
-import { splitShowsAll } from './splitLocus';
 import { foldedInShownGraph } from '../stores/graphMembership';
 import { idSetHas, qnameOfId, recordKey } from './recordKeys';
+import { shownBy as scopeShows, panelDisplayScope, type DisplayScopeState, type HiddenReads } from './panelDisplayScope';
 
 export type ClusterPeak = { start: number; end: number; mode?: string; chrom?: string; genome?: string; match?: MatchedRegionInfo };
 
 export type PlanState = Pick<BrowserState, 'panels' | 'datasets' | 'selectedDatasets' | 'chrom' | 'start' | 'end' | 'currentGenome'
   | 'filteredReadIds' | 'selectedPeaks' | 'peakModes' | 'clusterPeakMode' | 'clusterFeatureRules' | 'selectedGenes' | 'selectedFeatures'>
-  & Partial<Pick<BrowserState, 'clusterAssignments' | 'selectedClusters' | 'clusterFocus' | 'clusterMethod'>>
+  & Partial<Pick<BrowserState, 'clusterAssignments' | 'selectedClusters' | 'clusterFocus' | 'clusterMethod' | 'jupyterReadFilter'
+    | 'clusterTreeNodes' | 'activeClusterTreeNodeId'>>
   & { getAllPeaks: BrowserState['getAllPeaks'] };
 
 /** One panel's window in a Cluster run (the request's viewport), with the panel it came from. */
 export interface ClusterWindow {
   dataset_id: string; result_key: string; chrom: string; start: number; end: number;
-  read_ids?: string[]; strand?: 'CT' | 'GA'; lift_hap?: string; panel: PanelConfig;
+  read_ids?: string[]; exclude_read_ids?: string[]; strand?: 'CT' | 'GA'; lift_hap?: string; panel: PanelConfig;
 }
 
 /**
@@ -60,26 +60,37 @@ export function clusterWindows(st: PlanState, datasetIds: string[]): ClusterWind
     // A folded member analyses the window its host shows (its sub-band is in the host's graph).
     const shownBy = panel.collapsed ? foldedInShownGraph(panel, st.panels) : null;
     const viewport = (shownBy ?? panel).viewportOverride ?? { chrom, start, end };
+    // The reads the panel shows (its read filter, split, notebook filter, branch and focus; Codex round 3 #8), within
+    // the clusters picked in it (a selection narrows what is shown; it never replaces the focus).
+    const scope = panelDisplayScope(st as DisplayScopeState, {}, sk, { viewport });
     const assignments = st.clusterAssignments?.[sk];
-    const selected = st.selectedClusters?.[sk], focus = st.clusterFocus?.[sk];
-    const subset = selected?.size ? selected : focus?.size ? focus : null;
-    // No filter is null; an applied filter that matched nothing is an empty set (that panel has nothing to cluster).
-    const filter = st.filteredReadIds[sk];
-    // Inside a cluster subset, only its reads that pass the filter.
-    // (Identity-aware: a graph run's labels are record keys, a kept read is its QNAME; idSetHas matches either.)
-    let ids = subset && assignments ? Object.keys(assignments).filter(id => subset.has(assignments[id]) && (!filter || idSetHas(filter, [id, qnameOfId(id)], recordKey(id))))
-      : filter ? Array.from(filter) : undefined;
-    // A split panel (Split into panels) clusters only its own reads; all targeted split panels cluster together.
-    const split = panel.readSubset ? useSplitPanelStore.getState().reads[sk] : undefined;
-    // (Away from its locus showing every read here, utils/splitLocus.ts: those reads.)
-    // (A panel on a contig of its own, e.g. an insert-expanded Carriers panel, shows its own dataset: with no split
-    // reads under its key it clusters as it is; restricting it to none left it nothing to cluster.)
-    if (panel.readSubset && !panel.readSubset.rule.liftHap && !panel.liftHap && !(panelTraits(panel).ownContig && !split) && !splitShowsAll(panel.readSubset, viewport, panel)) {
-      const own = split && (split.state === 'ready' || split.state === 'frozen') ? split.ids : new Set<string>();
-      ids = ids ? ids.filter(id => idSetHas(own, [id, qnameOfId(id)], recordKey(id))) : Array.from(own);
+    const selected = st.selectedClusters?.[sk];
+    let ids = scope.read_ids;
+    if (selected?.size && assignments) {
+      const picked = Object.keys(assignments).filter(id => selected.has(assignments[id]));
+      const shown = ids ? new Set(ids) : null;
+      // (By the display scope's identity: a picked sibling placement outside the focus stays out; Codex round 5.)
+      ids = shown ? picked.filter(id => scopeShows(shown, id)) : picked;
     }
     return { dataset_id: panel.datasetId!, result_key: sk, ...viewport, read_ids: ids, ...(panel.strand ? { strand: panel.strand } : {}), ...(panel.liftHap || panel.readSubset?.rule.liftHap ? { lift_hap: panel.liftHap ?? panel.readSubset?.rule.liftHap } : {}), panel };
   }).filter((view, index, all) => all.findIndex(other => other.result_key === view.result_key) === index);
+}
+
+/**
+ * The windows a dynamic (pan) reassignment sends (Codex round 3 #5): one per panel the model's fit numbered
+ * (`allowed`: stores/sharedClusterOrder.ts modelReassignmentKeys), each with the reads the panel shows apart from its
+ * cluster focus (a pan labels reads newly in view; the focus then shows the focused ones) and the reads hidden in it.
+ */
+export function dynamicReassignWindows(st: PlanState, hidden: HiddenReads, datasetIds: string[], allowed: ReadonlySet<string>) {
+  return clusterWindows(st, datasetIds).filter(w => allowed.has(w.result_key)).map(({ panel: _panel, ...w }) => {
+    const scope = panelDisplayScope(st as DisplayScopeState, hidden, w.result_key, { viewport: w, withFocus: false });
+    return { ...w, read_ids: scope.read_ids, ...(scope.exclude_read_ids ? { exclude_read_ids: scope.exclude_read_ids } : {}) };
+  });
+}
+
+/** The panels a dynamic reassignment's result goes to: the window's own (a result key), never a panel left out. */
+export function dynamicResultKeys(resultKey: string, keyMap: Record<string, string[]>, allowed: ReadonlySet<string>): string[] {
+  return allowed.has(resultKey) ? [resultKey] : (keyMap[resultKey] ?? []).filter(k => allowed.has(k));
 }
 
 /** What a Cluster run clusters on, decided as the run decides it (components/Browser.tsx handleCluster branches on it). */

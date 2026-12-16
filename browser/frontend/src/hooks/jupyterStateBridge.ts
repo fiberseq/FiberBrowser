@@ -149,11 +149,20 @@ export function applySettingsUpdate(update: SettingsUpdate): void {
     if (update.cluster_k != null) {
       store.setClusterK(update.cluster_k);
     }
+    if (update.cluster_order_scope != null) {
+      store.setClusterOrderScope(update.cluster_order_scope);
+    }
     if (update.small_footprint_threshold_bp != null) {
       store.setSubnucleosomalThreshold(update.small_footprint_threshold_bp);
     }
     if (update.accessibility_threshold != null) {
       store.setAccessibilityThreshold(update.accessibility_threshold);
+    }
+    if (update.cluster_refill != null) {
+      store.setClusterRefill(update.cluster_refill);
+    }
+    if (update.cluster_refill_max_distance != null) {
+      store.setClusterRefillMaxDistance(update.cluster_refill_max_distance);
     }
     if (Array.isArray(update.capture_regions)) {
       store.setCaptureRegions(update.capture_regions);

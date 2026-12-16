@@ -141,7 +141,7 @@ def test_guard_finds_nested_dataset_maps(carrier):
 
 
 @pytest.mark.parametrize('extra_only', [False, True])
-def test_stats_selected_ids_are_served_for_lifted_datasets(lift_env, extra_only):
+def test_stats_selected_ids_are_served_for_lifted_datasets(lift_env, extra_only, analyses_at_min_footprints_0):
     """Read Stats takes lifted datasets (graph features): the service and the route answer, in the main region and in
     an extra region alike (tests/test_lift_sort_filter_stats.py checks the statistics)."""
     from models.requests import ReadStatsRequest

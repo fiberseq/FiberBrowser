@@ -192,6 +192,12 @@ def browser_feature_states(state, source, feature):
                     provenance = signal_header(bam.header)
                     hidden = lift_hidden_predicate(bam.header)
                     occurrences = {}
+                    # Hide terminal gaps / Max gap, decided by the read loader over the window (audit 63 B-3).
+                    from services.compact_read_loader import gap_record_key
+                    from services.signal_bam_input import terminal_gap_rejected
+                    from services.signal_evidence import request_max_terminal_gap, request_min_fp_quality
+                    gap_gone = terminal_gap_rejected(path, name, max(0, start - 1), max(end, start + 1) + 1,
+                                                     request_max_terminal_gap(), min_fp_quality=request_min_fp_quality())
                     for read in bam.fetch(name, max(0, start - 1), max(end, start + 1) + 1):
                         digest = hashlib.sha256(read.to_string().encode()).hexdigest()
                         occ = occurrences.get(digest, 0)
@@ -201,7 +207,8 @@ def browser_feature_states(state, source, feature):
                         # The read track's read policy (duplicates / QC-fail unless shown) and Min footprints.
                         if (read.is_unmapped or read.is_secondary or not record_passes_read_policy(read)
                                 or (hidden is not None and hidden(read)) or not record_keeps_signal(read, provenance)
-                                or not record_passes_call_rule(read)):
+                                or not record_passes_call_rule(read)
+                                or (gap_gone and gap_record_key(read) in gap_gone)):
                             continue
                         key = keyer.key(i, read.query_name, f'{digest}:{occ}')
                         decoded = read

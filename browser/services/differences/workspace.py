@@ -203,7 +203,7 @@ def _query_annotations(read, bam, path, q0, q1, layers, layer_options=None):
         raise ValueError("invalid alternate annotation option")
     rows = _build_compact_reads_from_bam_region(path, read.reference_name, q0, q1,
         bam_handle_getter=lambda _: _OneReadHandle(bam, source), spanning_only=False,
-        include_supplementary=True, include_duplicates=True, hide_terminal_gaps=False,
+        include_supplementary=True, include_duplicates=True, hide_terminal_gaps=False, terminal_gap_rule=0,
         include_layers=True, requested_layers=layers, include_layer_qualities=True,
         include_methylation=True, **options)
     from services.insertion_lens import _IDENTITY_FIELDS

@@ -21,7 +21,8 @@ import { currentMatchedRun } from '../utils/clusterMatchedRun';
  */
 /** A graph run's cluster state (kept by keepGraphRun; peaks still follow the linear rules, so a new window's peaks
  * are scanned as usual). */
-const GRAPH_RUN_KEYS = ['clusterAssignments', 'clusterOrder', 'clusterPatterns', 'clusterCentroids', 'clusterPeakWidths',
+const GRAPH_RUN_KEYS = ['clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids', 'clusterPeakWidths',
+  'clusterModelLabelSpace', 'clusterModelSignature', 'clusterModelFitKeys',
   'clusterMetricCohort', 'clusterPeakRegions', 'dynamicClustering', 'clusterTreeNodes', 'clusterTreeRootIds', 'activeClusterTreeNodeId'] as const;
 
 /** A move's state change, with a surviving graph run's cluster state left as it is. */
@@ -409,6 +410,9 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         clusterPatterns: EMPTY_OBJ,
         clusterCentroids: EMPTY_OBJ,
         clusterPeakWidths: EMPTY_ARR,
+        clusterModelLabelSpace: null,
+        clusterModelSignature: null,
+        clusterModelFitKeys: null,
         clusterMetricCohort: EMPTY_OBJ,
         clusterPeakRegions: EMPTY_ARR,
         dynamicClustering: false,
@@ -497,6 +501,9 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         clusterPatterns: EMPTY_OBJ,
         clusterCentroids: EMPTY_OBJ,
         clusterPeakWidths: EMPTY_ARR,
+        clusterModelLabelSpace: null,
+        clusterModelSignature: null,
+        clusterModelFitKeys: null,
         clusterMetricCohort: EMPTY_OBJ,
         clusterPeakRegions: EMPTY_ARR,
         dynamicClustering: false,
@@ -602,6 +609,9 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         clusterPatterns: EMPTY_OBJ,
         clusterCentroids: EMPTY_OBJ,
         clusterPeakWidths: EMPTY_ARR,
+        clusterModelLabelSpace: null,
+        clusterModelSignature: null,
+        clusterModelFitKeys: null,
         clusterMetricCohort: EMPTY_OBJ,
         clusterPeakRegions: EMPTY_ARR,
         dynamicClustering: false,
@@ -728,11 +738,15 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
       // Clear clustering
       clusterAssignments: {},
       clusterOrder: {},
+      clusterLabelSpace: {},
       selectedClusters: {},
       readSortOrder: {},
       clusterPatterns: {},
       clusterCentroids: {},
       clusterPeakWidths: [],
+      clusterModelLabelSpace: null,
+      clusterModelSignature: null,
+      clusterModelFitKeys: null,
       clusterMetricCohort: {},
       clusterPeakRegions: [],
       dynamicClustering: false,

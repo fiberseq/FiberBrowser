@@ -55,7 +55,7 @@ const API_BASE = '/api';
 
 export const SESSION_PRE_VIEWPORT_KEYS = [
   'viewMode', 'sortMode', 'sortSelection', 'filterMode', 'spanningOnly', 'downsampleCount', 'readDisplayMode', 'allReadsDisplayCap', 'backgroundReadCap', 'clusterPreparationCount', 'clusterPreparationSamples', 'analysisSampleCount', 'analysisSampleSeed', 'classRegionMode',
-  'clusterK', 'clusterResolution', 'clusterMethod', 'clusterPeakMode', 'clusterFeatureRules', 'analysisSortRules', 'analysisFilterRules', 'subnucleosomalThreshold', 'accessibilityThreshold',
+  'clusterK', 'clusterResolution', 'clusterMethod', 'clusterOrderScope', 'clusterPeakMode', 'clusterFeatureRules', 'analysisSortRules', 'analysisFilterRules', 'subnucleosomalThreshold', 'accessibilityThreshold',
   'mergeMinFraction', 'mergeMaxSimilarity', 'mergeStrategy', 'mergeThresholds', 'clusterViewSettings',
   'enabledModTypes', 'cachedLayerTypes', 'legacyLayerInference', 'legacyNucMinSize', 'clickTargetLayer', 'footprintAnalysisLayer',
   'fillSmallGaps', 'fillGapSize', 'hideTerminalGaps', 'terminalGapThreshold', 'hideShortEndFootprints', 'minFpQuality', 'minFootprints', 'minFootprintsAuto', 'minFootprintsBeforeAllReads', 'showDuplicateReads', 'showQcFailReads', 'signalFilters',
@@ -75,10 +75,10 @@ export const SESSION_PRE_VIEWPORT_KEYS = [
 ] as const;
 
 export const SESSION_POST_VIEWPORT_KEYS = [
-  'clusterAssignments', 'clusterOrder', 'clusterPatterns', 'clusterCentroids',
-  'clusterPeakWidths', 'clusterMetricCohort', 'clusterPeakRegions', 'clusterWindowPeaks', 'clusterMatchedRun',
+  'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
+  'clusterPeakWidths', 'clusterModelLabelSpace', 'clusterModelSignature', 'clusterModelFitKeys', 'clusterMetricCohort', 'clusterPeakRegions', 'clusterWindowPeaks', 'clusterMatchedRun',
   'clusterTreeNodes', 'clusterTreeRootIds', 'activeClusterTreeNodeId',
-  'dynamicClustering', 'dynamicOverlapMode', 'readSortOrder', 'readStateDetails',
+  'dynamicClustering', 'dynamicOverlapMode', 'clusterRefill', 'clusterRefillMaxDistance', 'readSortOrder', 'readStateDetails',
   'peaksByRule', 'selectedPeaks', 'peakModes', 'peaksLocked',
   'clusterFocus', 'selectedClusters', 'filteredReadIds', 'readFilterSources', 'selectedReadIds', 'selectedDatasets',
   // Navigating to another chromosome clears these too.
@@ -96,8 +96,8 @@ export const SESSION_POST_VIEWPORT_KEYS = [
 
 /** Analysis state that belongs to a session: reset on import before the session's own is applied. */
 const SESSION_OWNED_ANALYSIS_KEYS = [
-  'clusterAssignments', 'clusterOrder', 'clusterPatterns', 'clusterCentroids',
-  'clusterPeakWidths', 'clusterMetricCohort', 'clusterPeakRegions', 'clusterWindowPeaks', 'clusterMatchedRun',
+  'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
+  'clusterPeakWidths', 'clusterModelLabelSpace', 'clusterModelSignature', 'clusterModelFitKeys', 'clusterMetricCohort', 'clusterPeakRegions', 'clusterWindowPeaks', 'clusterMatchedRun',
   'clusterTreeNodes', 'clusterTreeRootIds', 'activeClusterTreeNodeId',
   'dynamicClustering', 'readSortOrder', 'readStateDetails',
   'clusterFocus', 'selectedClusters', 'filteredReadIds', 'readFilterSources', 'selectedReadIds',
@@ -452,6 +452,9 @@ export function applyImportedState(result: Record<string, unknown>): void {
       }
     }
     batch.signalFilters = normalizeSignalFilters(batch.signalFilters);
+    // The cluster order alternative is the session's: one saved before it existed (3.1.3 and older) had one shared
+    // order in mind, so it opens with the default, not the setting left from the session before.
+    batch.clusterOrderScope = frontend.clusterOrderScope === 'per-panel' ? 'per-panel' : 'shared';
     if ('highlights' in batch) batch.highlights = normalizeHighlights(batch.highlights);
     // Motif scoring: the session's; a session from before the p / % toggle restores in relative mode (its threshold).
     if ('motifScoreMode' in frontend) batch.motifScoreMode = normalizeScoreMode(frontend.motifScoreMode);

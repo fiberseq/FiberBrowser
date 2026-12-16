@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { useBrowserStore } from '../stores/browserStore';
 import { getCoverage } from '../api/coverage';
+import { maxTerminalGapOf } from '../utils/readPolicyKey';
 import { logFrontendDiagnostic } from '../utils/diagnostics';
 import { findChromInfo, sameChrom } from '../utils/chromAliases';
 import { categoryShown, useRegionCatalogStore } from '../stores/regionCatalogStore';
@@ -35,6 +36,8 @@ export function GenomeOverview() {
   const showQcFailReads = useBrowserStore(s => s.showQcFailReads);
   // Min footprints hides uncalled reads at every choice but "All reads, including uncalled" (-1).
   const hideUncalledReads = useBrowserStore(s => s.minFootprints !== -1);
+  // Hide terminal gaps' Max gap: the overview counts the reads it shows (3.1.4).
+  const maxTerminalGap = useBrowserStore(s => maxTerminalGapOf(s));
   const showDuplicateReads = useBrowserStore(s => s.showDuplicateReads);
 
   const chromInfo = findChromInfo(chroms, chrom);
@@ -54,7 +57,7 @@ export function GenomeOverview() {
     return catalog.entries.filter(e => shown.has(e.category) && sameChrom(e.chrom, chrom)).slice(0, 5000);
   }, [catalog, fingerprints, chrom]);
   const [hoverLabel, setHoverLabel] = useState<string | null>(null);
-  const datasetKey = datasets.map(d => d.id).join(',') + (showDuplicateReads ? '|dup' : '') + (showQcFailReads ? '|qc' : '') + (hideUncalledReads ? '' : '|uncalled');
+  const datasetKey = datasets.map(d => d.id).join(',') + (showDuplicateReads ? '|dup' : '') + (showQcFailReads ? '|qc' : '') + (hideUncalledReads ? '' : '|uncalled') + `|gap${maxTerminalGap}`;
 
   // Observe container width. The container only exists once chromosomes are
   // known (render returns null before), so re-attach when it appears.
@@ -79,6 +82,7 @@ export function GenomeOverview() {
     if (cached && cached.chrom === chrom && cached.datasetKey === datasetKey) {
       setCoverageData(cached.data);
       setCoverageMax(cached.max);
+      setIsLoading(false);   // an aborted newer request never clears it (Codex r12 L1)
       return;
     }
 

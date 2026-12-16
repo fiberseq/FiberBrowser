@@ -197,6 +197,17 @@ def load_reads_from_bam(
             signal_provenance = signal_header(bam.header)
             from services.graph_lift import lift_hidden_predicate
             lift_hidden = lift_hidden_predicate(bam.header)
+            # The footprint- and layer-quality filters drop the calls the read track hides before the decode (audit
+            # 63 B-M9: a hidden call was reconstructed); None when neither is set.
+            from services.read_policy import ReadPolicy
+            from services.signal_bam_input import quality_record_gate
+            _policy = ReadPolicy.capture()
+            quality_gate = quality_record_gate(_policy, [str(bam_path)])
+            # Hide terminal gaps / Max gap, decided by the read loader over the window (audit 63 B-3).
+            from services.compact_read_loader import gap_record_key
+            from services.signal_bam_input import terminal_gap_rejected
+            gap_gone = terminal_gap_rejected(str(bam_path), actual_chrom, start, end, _policy.max_terminal_gap,
+                                             min_fp_quality=_policy.min_fp_quality)
             records_seen = 0
             for read in bam.fetch(actual_chrom, start, end):
                 records_seen += 1
@@ -213,11 +224,15 @@ def load_reads_from_bam(
                     continue
                 if not record_passes_call_rule(read, hide_uncalled):
                     continue
+                if gap_gone and gap_record_key(read) in gap_gone:
+                    continue
                 ref_start = read.reference_start
                 ref_end = read.reference_end
 
                 if spanning_only and (ref_start > start or ref_end < end):
                     continue
+                if quality_gate is not None:
+                    quality_gate.transform(read, str(bam_path))
 
                 ns_tag = None
                 nl_tag = None

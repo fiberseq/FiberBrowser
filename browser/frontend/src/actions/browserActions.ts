@@ -1,3 +1,4 @@
+import { panelDisplayScope } from '../utils/panelDisplayScope';
 import { autoCullClusters, clusterAllReads, dissolveCluster, type PeakRegionWithMode } from '../api/clustering';
 import { performanceSamplingNote } from '../utils/performanceProfile';
 import { clusteringBeforeMerge, recordAppliedMerge, storedMergeSettings } from '../utils/clusterMergeActions';
@@ -6,7 +7,9 @@ import { fetchApiResponse } from '../api/sharedFetch';
 import { downloadSession } from '../api/session';
 import { getTrackAnnotations } from '../api/tracks';
 import { searchGene } from '../api/reference';
-import { getStateKeyMap, getTargetDatasetIds, isLinkedGroup, useBrowserStore } from '../stores/browserStore';
+import { getStateKeyMap, getTargetDatasetIds, useBrowserStore } from '../stores/browserStore';
+import { oneLabelSpace, pooledClusterOrders } from '../utils/clusterOrder';
+import { labelSpaceOf, newLabelSpace } from '../stores/sharedClusterOrder';
 import { seedHistoryBaseline } from '../stores/historySlice';
 import { clusterRunLabel } from '../stores/clusterSlice';
 import { MIN_FOOTPRINTS_ALL_READS } from '../stores/uiSlice';
@@ -39,13 +42,16 @@ import { findTopLocus, isTopLocusStep } from '../utils/topLoci';
 import { runUiCluster, runUiScan } from '../utils/clusterRunner';
 import { invalidateFilterRequests, isCurrentFilterRequest, nextFilterRequest } from '../utils/filterRequests';
 import { isCurrentSortRequest, nextSortRequest } from '../utils/sortRequests';
-import { liftHapsForRound, resolveSortRequestScope, sortRounds } from '../utils/sortScope';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { fitSignature } from '../utils/referenceFitMatch';
+import { displayedSortScope, liftHapsForRound, resolveSortRequestScope, sortRounds } from '../utils/sortScope';
 import { registerBackendMotifTrack, registerTrack, removeTrackAtIndex, setTrackNameFilter } from '../utils/trackLoader';
 import { CLUSTER_RULE_MODE_PREFIX } from '../types';
 import { sameChrom } from '../utils/chromAliases';
 import { ruleTermPayload } from './ruleTermPayload';
 import { openSidebarSection } from '../utils/tutorialAnchors';
 import { conditionById, conditionHolds } from '../utils/tutorialMilestones';
+import { REFILL_MERGE_REFUSAL, refillHoldsAssignments } from '../features/clusterRefill/clusterRefill';
 
 export interface BrowserAction {
   type: string;
@@ -757,18 +763,11 @@ async function clusterPeakRegions(
   const runIds = datasetIds.filter(id => (mainKeys[id]?.length ?? 0) > 0);
   if (runIds.length === 0) return 'No target panel shows the main view, so nothing was clustered.';
 
-  // A panel's read scope: its cluster focus, else its read filter (an empty
-  // filter is an applied one that matched nothing), else every read.
+  // A panel's read scope: the reads it shows (utils/panelDisplayScope.ts: its read filter, split, notebook filter,
+  // branch and focus; Codex round 3 #9); none left: 'none' (nothing to cluster), no restriction: null.
   const scopeOf = (sk: string): string[] | null | 'none' => {
-    const focus = state.clusterFocus[sk];
-    const assignments = state.clusterAssignments[sk];
-    if (focus && focus.size > 0 && assignments) {
-      const ids = Object.entries(assignments).filter(([, c]) => focus.has(c)).map(([id]) => id);
-      if (ids.length > 0) return ids;
-    }
-    const filter = state.filteredReadIds[sk];
-    if (filter) return filter.size > 0 ? Array.from(filter) : 'none';
-    return null;
+    const ids = panelDisplayScope(state, useReadActionsStore.getState().excludedReadIds, sk).read_ids;
+    return ids === undefined ? null : ids.length ? ids : 'none';
   };
 
   // The rules rule-mode regions refer to: the caller's, plus the saved ones
@@ -790,9 +789,15 @@ async function clusterPeakRegions(
   let filteredOut = 0;
   let skipped = 0;
   let lastPatterns: Record<string, unknown> | undefined;
+  let lastCentroids: Record<number, number[]> | undefined;
+  let lastPeakWidths: number[] | undefined;
   let lastMetricCohort: import('../types').ClusterMetricCohort | undefined;
   let seeded = false;
+  let lastLabelSpace: string | null = null;
   for (const round of sortRounds(runIds, mainKeys)) {
+    // Each request is a fit of its own: its panels are one label space (one shared order); another round's numbers
+    // are another model's, so they are not forced into that order.
+    const runLabelSpace = newLabelSpace('fit');
     const readIdsMap: Record<string, string[]> = {};
     const roundIds: string[] = [];
     for (const [dsId, sk] of Object.entries(round)) {
@@ -802,25 +807,23 @@ async function clusterPeakRegions(
       if (scope) readIdsMap[dsId] = scope;
     }
     if (roundIds.length === 0) continue;
-    // With a one-strand panel in the round, every panel goes as its own
-    // window (the backend restricts strands only there); results then come
-    // back under each panel's key.
-    const windows = roundIds.some(dsId => strandOf(round[dsId]))
-      ? roundIds.map(dsId => {
-        const strand = strandOf(round[dsId]);
-        return {
-          dataset_id: dsId, result_key: round[dsId], chrom, start, end,
-          ...(readIdsMap[dsId] ? { read_ids: readIdsMap[dsId] } : {}),
-          ...(strand ? { strand } : {}),
-        };
-      })
-      : undefined;
+    // Every panel goes as its own window (Codex round 3 #9): the backend restricts strands, and drops each panel's
+    // hidden reads (exclude_read_ids_by_view, by the panel's key: a copy's hidden reads are its own), only there;
+    // results then come back under each panel's key.
+    const windows = roundIds.map(dsId => {
+      const strand = strandOf(round[dsId]);
+      return {
+        dataset_id: dsId, result_key: round[dsId], chrom, start, end,
+        ...(readIdsMap[dsId] ? { read_ids: readIdsMap[dsId] } : {}),
+        ...(strand ? { strand } : {}),
+      };
+    });
     const res = await clusterAllReads(
       chrom, start, end, peakRegions, clusterK, spanningOnly, roundIds, clusterMethod,
       Object.keys(readIdsMap).length > 0 ? readIdsMap : undefined,
       analysisSampleCount ?? undefined, subnucleosomalThreshold, accessibilityThreshold,
       undefined, analysisSampleSeed, featureRules, windows,
-      { preparationSampleCount: useBrowserStore.getState().clusterPreparationCount },
+      { preparationSampleCount: useBrowserStore.getState().clusterPreparationCount, labelSpace: runLabelSpace },
     );
     const now = useBrowserStore.getState();
     if (seq !== clusterRequestSeq) return `Clustering on the ${label} was superseded by a newer clustering; not applied.`;
@@ -848,14 +851,17 @@ async function clusterPeakRegions(
       else delete preparationSamples[sk];
       useBrowserStore.setState({ clusterPreparationSamples: preparationSamples });
       if (preparationSamples[sk]) useBrowserStore.getState().setDynamicClustering(false);
-      useBrowserStore.getState().setClusterAssignments(sk, assignments);
+      useBrowserStore.getState().setClusterAssignments(sk, assignments, { labelSpace: runLabelSpace });
       sources[sk] = useBrowserStore.getState().clusterAssignments[sk];
       clusteredReads += Object.keys(assignments).length;
       appliedPanels += 1;
       appliedHere = true;
     }
     if (appliedHere) {
+      lastLabelSpace = runLabelSpace;
       lastPatterns = res.cluster_patterns as Record<string, unknown> | undefined;
+      lastCentroids = res.cluster_centroids;
+      lastPeakWidths = res.cluster_peak_widths;
       lastMetricCohort = res.cluster_metric_cohort;
       const note = performanceSamplingNote(res.results);
       if (note) performanceNotes.add(note);
@@ -866,12 +872,18 @@ async function clusterPeakRegions(
     if (filteredOut > 0 && skipped === 0) return 'No reads pass the read filter, so there is nothing to cluster. Clear the filter first.';
     return `Clustering on the ${label} changed nothing${skipped ? ` (${skipped} panel(s) changed while it ran)` : ''}.`;
   }
+  // The model is the last round's fit, with its centroids (or none) and its features: never another fit's centroids
+  // under this fit's label space (Codex round 2 #5).
+  useBrowserStore.getState().setClusterModelIdentity(lastLabelSpace, fitSignature({ chrom, peaks: peakRegions,
+    rules: featureRules ?? [], method: clusterMethod, subnucleosomalThreshold, accessibilityThreshold }));
   if (lastPatterns && clusterMethod === 'combinatorial') {
     useBrowserStore.getState().setClusterPatterns(lastPatterns as never, lastMetricCohort);
+    useBrowserStore.getState().setClusterCentroids({}, []);
     useBrowserStore.getState().setClusterPeakRegions(peakRegions);
     useBrowserStore.getState().setDynamicClustering(true);
   } else {
     useBrowserStore.getState().setClusterPatterns({});
+    useBrowserStore.getState().setClusterCentroids(lastCentroids ?? {}, lastPeakWidths ?? [], lastMetricCohort);
     adoptFitMetricCohort(lastMetricCohort);
     useBrowserStore.getState().setClusterPeakRegions(peakRegions);
     useBrowserStore.getState().setDynamicClustering(false);
@@ -1637,7 +1649,7 @@ export async function executeBrowserAction(
       const rounds = sortRounds(datasetIds, keyMap);
       const results: Array<{
         stateKey: string; sentAssignments: Record<string, number> | undefined;
-        result: { cluster_order?: number[]; read_sort_order?: string[] };
+        result: { cluster_order?: number[]; read_sort_order?: string[]; cluster_stats?: Record<string, { sum: number; n: number }> };
       }> = [];
       for (const round of rounds) {
         const roundIds = Object.keys(round);
@@ -1652,13 +1664,31 @@ export async function executeBrowserAction(
           filteredReadIds: now.filteredReadIds,
           activeClusterTreeNodeId: now.activeClusterTreeNodeId,
           clusterTreeNodes: now.clusterTreeNodes,
+          // The reads each panel shows (its split too: Codex round 3 #9).
+          panelReadIds: Object.fromEntries(roundIds.flatMap(id => {
+            const shown = panelDisplayScope(now, useReadActionsStore.getState().excludedReadIds, round[id]).read_ids;
+            return shown ? [[round[id], shown]] : [];
+          })),
         });
+        // Only the reads each panel shows: its notebook read filter, without its hidden reads (Hide read).
+        const hiddenByPanel = useReadActionsStore.getState().excludedReadIds;
+        const excludeReadIds: Record<string, string[]> = {};
+        for (const id of roundIds) {
+          const hidden = hiddenByPanel[round[id]];
+          const narrowed = displayedSortScope(scope.readIds[id], now.jupyterReadFilter[id], hidden);
+          if (narrowed !== undefined) scope.readIds[id] = narrowed;
+          if (hidden?.size) excludeReadIds[id] = [...hidden].sort();
+        }
         const res = await sortReads(chrom, start, end, store.spanningOnly, roundIds, backendSortBy, {
+          ...(Object.keys(excludeReadIds).length ? { excludeReadIds } : {}),
           rule: !transcriptionState && !layerFree && countSort ? rulePayloadFromAnalysisTerm(term) : undefined,
           ...(layerFree?.sortBy === 'value' ? { moleculeMetric: layerFree.moleculeMetric } : {}),
           ...(layerFree?.sortBy === 'feature_hub' ? { featureHub: layerFree.featureHub } : {}),
           descending: sortRule.descending !== false,
-          linked: isLinkedGroup(roundIds, store.panels),
+          // The shared cluster order pools a request's datasets when one fit labelled them, whatever the navigation links
+          // (per-panel order: navigation-linked panels only).
+          linked: store.clusterOrderScope !== 'per-panel'
+            && oneLabelSpace(roundIds.map(id => round[id]), key => labelSpaceOf(now, key), key => Object.keys(now.clusterAssignments[key] ?? {}).length > 0),
           peakRegions: peakRegions.length > 0 ? peakRegions : undefined,
           selectedPeakWindows: scopeWindows,
           layer: transcriptionState || layerFree ? undefined : layerFromAnalysisTerm(term),
@@ -1681,13 +1711,27 @@ export async function executeBrowserAction(
       // Panels closed or moved elsewhere while the request ran don't take it.
       const liveKeys = new Set(Object.values(mainViewKeyMap(keyMap, useBrowserStore.getState())).flat());
       seedHistoryBaseline(store, 'Before sorting', 'sorting');
+      // One order pooled over every request (split panels sort in requests of their own): the shared cluster order.
+      const afterSort = useBrowserStore.getState();
+      const sharedSorted = afterSort.clusterOrderScope !== 'per-panel'
+        ? pooledClusterOrders(results, sortRule.descending !== false, key => labelSpaceOf(afterSort, key)) : null;
+      const orders: Record<string, number[]> = {};
       for (const { stateKey, sentAssignments, result } of results) {
         if (!liveKeys.has(stateKey)) continue;
         // Reclustered, merged or restored meanwhile: the order is for other clusters.
         if (useBrowserStore.getState().clusterAssignments[stateKey] !== sentAssignments) continue;
-        if (result.cluster_order && result.cluster_order.length > 0) store.setClusterOrder(stateKey, result.cluster_order);
-        if (result.read_sort_order) store.setReadSortOrder(stateKey, result.read_sort_order);
+        if (result.cluster_order && result.cluster_order.length > 0) {
+          const pooled = sharedSorted?.get(labelSpaceOf(afterSort, stateKey) ?? `own:${stateKey}`);
+          orders[stateKey] = pooled ? pooled.filter(c => result.cluster_order!.includes(c)) : result.cluster_order;
+        }
+        if (result.read_sort_order?.length && !(result as { no_op_reason?: string }).no_op_reason) {
+          store.setReadSortOrder(stateKey, result.read_sort_order);
+          // An explicit sort takes over from a notebook's read order, as the toolbar's does (Codex round 4 #23).
+          useBrowserStore.setState(s => ({ jupyterReadOrder: { ...s.jupyterReadOrder, [stateKey]: [] } }));
+        }
       }
+      // In one update: the shared order is harmonised once, over every panel sorted.
+      useBrowserStore.getState().setClusterOrders(orders);
       return `Applied sort rule "${sortRule.name}".`;
     }
 
@@ -2185,6 +2229,7 @@ export async function executeBrowserAction(
       const keyMap = getStateKeyMap(st.selectedDatasets, st.panels, st.datasets);
       keys = [...new Set(datasetIds.flatMap(id => keyMap[id]?.length ? keyMap[id] : [id]))];
     }
+    if (refillHoldsAssignments(useBrowserStore.getState())) return `merge_clusters: ${REFILL_MERGE_REFUSAL}`;
     const merged = store.mergeSelectedClusters(keys);
     if (!merged) return 'merge_clusters: nothing merged (select at least two clusters in a panel first).';
     return `Merged the selected clusters in ${merged} panel${merged === 1 ? '' : 's'}.`;

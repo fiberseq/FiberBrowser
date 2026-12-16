@@ -72,7 +72,7 @@ registerAnalysisPanel({
   group: 'analysis',
   stripOrder: 1,
   settingsTargets: ['Clustering', 'Peak Detection', 'Labeling & Quality'],
-  sessionKeys: ['clusterAssignments', 'clusterOrder', 'clusterPeakRegions', 'clusterMatchedRun', 'savedClusters'],
+  sessionKeys: ['clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'clusterPeakRegions', 'clusterMatchedRun', 'savedClusters'],
   apiEndpoints: ['/api/cluster_all', '/api/cluster/vplot', '/api/cluster_projection', '/api/cluster_molecules'],
 });
 

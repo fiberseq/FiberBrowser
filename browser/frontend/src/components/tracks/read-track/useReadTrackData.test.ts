@@ -86,6 +86,9 @@ describe('coverageRequestKey', () => {
     expect(coverageRequestKey('ds', 'chr1', 0, 1_000_000, 500, false)).toBe(key);
     expect(coverageRequestKey('ds', 'chr1', 0, 1_000_000, 500, true)).not.toBe(key);
     expect(coverageRequestKey('ds', 'chr1', 0, 1_000_000, 400)).not.toBe(key);
+    // Min footprints, footprint quality and Spanning reads only change what coverage counts (Codex r8 M2)
+    const at = (p: string) => coverageRequestKey('ds', 'chr1', 0, 1_000_000, 500, false, undefined, false, true, p);
+    expect(new Set([at('0/0/'), at('5/0/'), at('5/30/'), at('5/0/s')]).size).toBe(4);
   });
 });
 

@@ -1094,6 +1094,8 @@ class BrowserState:
         """Clear all read caches."""
         self._broad_cache.clear()
         self._working_set_cache.clear()
+        self.__dict__.pop('_named_rows_cache', None)
+        self.__dict__.pop('_named_sv_memo', None)
         if hasattr(self, '_track_data_cache'):
             self._track_data_cache.clear()
         if hasattr(self, '_track_region_cache'):
@@ -1286,12 +1288,16 @@ class BrowserState:
         best = None
         try:
             from services.random_window import random_covered_window
+            from services.signal_evidence import max_terminal_gap_for_request
 
-            for seed in range(self.INITIAL_DATA_SAMPLES):
-                window = random_covered_window(self, span=self.INITIAL_DATA_WINDOW_BP, seed=seed, max_attempts=10,
-                                               dataset_ids=list(ids))
-                if window.get('success') and (best is None or window['max_coverage'] > best['max_coverage']):
-                    best = window
+            # Where the first view opens is no analysis: raw read density, without the Max gap pass (a loader pass per
+            # window that tripled the first /api/status and kept the Welcome card's launch cap from holding).
+            with max_terminal_gap_for_request(0):
+                for seed in range(self.INITIAL_DATA_SAMPLES):
+                    window = random_covered_window(self, span=self.INITIAL_DATA_WINDOW_BP, seed=seed, max_attempts=10,
+                                                   dataset_ids=list(ids))
+                    if window.get('success') and (best is None or window['max_coverage'] > best['max_coverage']):
+                        best = window
         except Exception as exc:  # never block startup on this
             print(f"  Warning: could not pick a read-covered start position: {exc}")
         position = None

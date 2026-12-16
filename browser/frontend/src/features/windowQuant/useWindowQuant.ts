@@ -11,12 +11,13 @@ import type { EnrichmentBaseline } from '../../utils/plotSetYScale';
 import { baselineFor, buildGroups, cellReads, computeQuant, type QuantGroupDef, type QuantResult } from './engine';
 import { hubProviders, onHubProvidersChanged } from '../hub/hubState';
 import { listMeasures, measureSources, onMeasureSourcesChanged, unitParts, type MeasureContext, type MeasureData, type MeasureDef } from './measures';
-import { activeLayerMeasureIds, layerMeasureId } from './sources';
+import { activeLayerMeasureIds, layerMeasureId, panelScopesKey } from './sources';
+import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import { defaultMetaprofileTogglesKey } from '../../utils/defaultMetaprofile';
 import { useAxisAnchor } from './AxisControls';
 import { onProfileReadPool, profileReadPoolVersion } from '../../utils/profileReadPool';
 import { effectiveBounds, isMetaChrom, type QuantSpec, type QuantWindow } from './spec';
-import { hiddenReadsKey, quantReadFilters, readFiltersKey, UNFILTERED_SOURCE_WORDS, type QuantReadFilters } from './readBasis';
+import { FAMILY_SOURCES, hiddenReadsKey, quantReadFilters, readFiltersKey, UNFILTERED_SOURCE_WORDS, type QuantReadFilters } from './readBasis';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 
 export interface WindowQuantState {
@@ -74,10 +75,16 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
   const signalKey = useBrowserStore(s => JSON.stringify(s.signalFilters ?? null));
   const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
   const excluded = useReadActionsStore(s => s.excludedReadIds);
+  // The panels' saved read filters and strands: a fresh sample takes each panel's membership (Codex r8 H4).
+  const filteredIds = useBrowserStore(s => s.filteredReadIds);
+  const splitReads = useSplitPanelStore(s => s.reads);
+  const panelStrands = useBrowserStore(s => JSON.stringify(((s.panels ?? []) as Array<{ stateKey?: string; datasetId?: string; strand?: string | null }>)
+    .map(p => [p.stateKey ?? p.datasetId, p.strand ?? null])));
   const readFilters = useMemo(() => quantReadFilters(useBrowserStore.getState()), [filtersKey]);   // eslint-disable-line react-hooks/exhaustive-deps
   // The panels' profile pools (the curves' reads): a new pool for this view reloads the layers.
   const [poolTick, setPoolTick] = useState(profileReadPoolVersion());
   useEffect(() => onProfileReadPool(() => setPoolTick(profileReadPoolVersion())), []);
+  useBrowserStore(s => s.activeReadIds);   // the panels' drawn reads are in the family signature (Codex r4 H6)
   // "Active layers" follows the layer switches live (the default metaprofile's toggles), or the plots' own channels.
   const togglesKey = useBrowserStore(s => defaultMetaprofileTogglesKey(s));
   const activeKey = o.activeLayers ? o.activeLayers.join(',') : `default:${togglesKey}`;
@@ -101,7 +108,7 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
   const ctx = useMemo<MeasureContext | null>(() => (bounds ? {
     state: useBrowserStore.getState(), view: { chrom: view.chrom, start: view.start, end: view.end, genome: view.genome }, bounds: { from: bounds.from, to: bounds.to },
     allReads: targets.allReads, clusters: targets.clusters, extras,
-  } : null), [bounds, targets.allReads, targets.clusters, extras, hubTick, providerTick, assignments, activeKey]);   // eslint-disable-line react-hooks/exhaustive-deps
+  } : null), [bounds, targets.allReads, targets.clusters, extras, hubTick, providerTick, assignments, activeKey, filteredIds, panelStrands, splitReads]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const catalog = useMemo(() => (ctx ? listMeasures(ctx).map(({ source, measures }) => ({ source: source.id, label: source.label, measures })) : []), [ctx]);
   const measures = useMemo(() => {
@@ -129,8 +136,8 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
   const usedSources = new Set(catalog.filter(c => c.measures.some(x => measures.includes(x))).map(c => c.source));
   const sigs = ctx ? measureSources().filter(s => usedSources.has(s.id)).map(s => s.signature?.(ctx) ?? '').join('|') : '';
   const loadKey = JSON.stringify({ v: [view.genome, view.chrom, view.start, view.end], b: bounds ? [bounds.from, bounds.to] : null, m: measures.map(m => m.id),
-    p: view.panels.map(p => `${p.key}:${p.datasetId}`), cap: spec.readCap, seed: spec.seed, ff: spec.flankFraction, band: measures.some(m => m.id === 'size:band') ? [spec.sizeFrom, spec.sizeTo] : null, lu: spec.layerUnits, rs: spec.readSource, vb: viewBins, pool: poolTick, sigs, rf: filtersKey, sf: signalKey, rg: refreshGeneration,
-    hr: excluded ? hiddenReadsKey(view.panels.map(p => p.key)) : '' });
+    p: view.panels.map(p => `${p.key}:${p.datasetId}`), cap: spec.readCap, seed: spec.seed, ff: spec.flankFraction, band: measures.some(m => m.id === 'size:band') ? [spec.sizeFrom, spec.sizeTo] : null, lu: spec.layerUnits, rs: spec.readSource, fr: spec.familyReads, vb: viewBins, pool: poolTick, sigs, rf: filtersKey, sf: signalKey, rg: refreshGeneration,
+    hr: excluded ? hiddenReadsKey(view.panels.map(p => p.key)) : '', ps: panelScopesKey(filteredIds, panelStrands, view.panels.map(p => p.key), splitReads) });
   const [loaded, setLoaded] = useState<{ key: string; data: Record<string, MeasureData> | null; error: string | null }>({ key: '', data: null, error: null });
 
   useEffect(() => {
@@ -147,7 +154,7 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
           if (src) bySource.set(src, [...(bySource.get(src) ?? []), m]);
         }
         const parts = await Promise.all([...bySource].map(([id, ms]) => measureSources().find(s => s.id === id)!.load(ms, {
-          ...ctx, readCap: spec.readCap, seed: spec.seed, flankFraction: spec.flankFraction, sizeBand: [spec.sizeFrom, spec.sizeTo], layerUnits: spec.layerUnits, readSource: spec.readSource, readFilters, viewBins, signal: ac.signal })));
+          ...ctx, readCap: spec.readCap, seed: spec.seed, flankFraction: spec.flankFraction, sizeBand: [spec.sizeFrom, spec.sizeTo], layerUnits: spec.layerUnits, readSource: spec.readSource, familyReads: spec.familyReads, readFilters, viewBins, signal: ac.signal })));
         if (ac.signal.aborted) return;
         const data = Object.assign({}, ...parts) as Record<string, MeasureData>;
         LOADS.set(loadKey, data);
@@ -177,16 +184,18 @@ export function useWindowQuant(o0: { enabled: boolean; spec: QuantSpec; window: 
     return out;
   }, [data]);
 
-  const unfilteredSources = [...usedSources].filter(id => id in UNFILTERED_SOURCE_WORDS).sort();
+  // Family shares over the current reads follow the read track's filters (owner decision 6): not "their own run".
+  const ownRun = (id: string) => id in UNFILTERED_SOURCE_WORDS && !(spec.familyReads !== 'run' && FAMILY_SOURCES.has(id));
+  const unfilteredSources = [...usedSources].filter(ownRun).sort();
   const basisSampled = useMemo(() => {
     const srcOf = new Map(catalog.flatMap(c => c.measures.map(x => [x.id, c.source] as const)));
     const out: Record<string, { used: number }> = {};
     for (const [id, d] of Object.entries(data ?? {})) {
-      if ((srcOf.get(id) ?? '') in UNFILTERED_SOURCE_WORDS) continue;
+      if (ownRun(srcOf.get(id) ?? '')) continue;
       for (const [ds, s] of Object.entries(d.sampled ?? {})) out[ds] = { used: Math.max(out[ds]?.used ?? 0, s.used) };
     }
     return out;
-  }, [data, catalog]);
+  }, [data, catalog, spec.familyReads]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const readsFor = (measure: string, group: string): Record<string, string[]> => {
     const g = groups.find(x => x.id === group);

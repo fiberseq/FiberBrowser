@@ -229,16 +229,78 @@ def _digest(value, n=16) -> str:
 def build_plan(state, request: dict) -> dict:
     """Everything a live scan needs: datasets, read policy, modules and settings, units, cache directories,
     coverage by open scans, and the equivalent command line. ``request``: {datasets, scope, chrom/start/end |
-    bed | genes (+flank) | regions, modules, parameters?, caps?, include_duplicates?, workers?}."""
+    bed | genes (+flank) | regions, modules, parameters?, caps?, include_duplicates?, workers?}.
+
+    The read policy is captured once and planning runs under it (Codex r2 M6: a server quality-filter change while
+    coverage was computed left the key at the old value and the provenance at the new one)."""
+    from services.read_policy import ReadPolicy
+    with ReadPolicy.capture(state).applied(state):
+        try:
+            return _build_plan(state, request)
+        except ScanPlanError:
+            raise
+        except (TypeError, AttributeError, ValueError, OverflowError) as error:
+            # A malformed setting that reached a module's own conversion is still a plan error in words, never a
+            # server error (Codex r4 M5).
+            raise ScanPlanError(f'Settings: a value has the wrong type ({error})') from None
+
+
+def _build_plan(state, request: dict) -> dict:
     scan_engine()
     from fiberhmm.scan import identity as I
     from fiberhmm.scan.reads import resolve_read_policy
     from fiberhmm.scan.runner import base_key, resolve_modules
     from fiberhmm.scan.units import plan as fh_plan
-    datasets = _dataset_inputs(state, request.get('datasets') or [])
+    if request.get('parameters') is not None and not isinstance(request.get('parameters'), dict):
+        raise ScanPlanError('Settings must be a JSON object of module groups')   # ([] too: Codex r5 M6)
     params = copy.deepcopy(request.get('parameters') or {})
-    if not isinstance(params, dict):
-        raise ScanPlanError('Settings must be a JSON object of module groups')
+    # Malformed nested settings are a plan error in words, before anything merges or converts them (Codex r3 M12).
+    for group, value in params.items():
+        if group == 'read_policy':
+            continue
+        if not isinstance(value, dict):
+            raise ScanPlanError(f'Settings: the {group} group must be an object')
+        for sub, inner in value.items():
+            if sub in ('input', 'params') and not isinstance(inner, dict):
+                raise ScanPlanError(f'Settings: {group}.{sub} must be an object')
+    # read_policy and its nested objects (Codex r4 M5: [] was silently discarded, caps errors escaped as plain ones).
+    raw_file_policy = params.get('read_policy')
+    if raw_file_policy is not None and not isinstance(raw_file_policy, dict):
+        raise ScanPlanError('Settings: read_policy must be an object')
+    for sub in ('filters', 'caps'):
+        inner = (raw_file_policy or {}).get(sub)
+        if inner is not None and not isinstance(inner, dict):
+            raise ScanPlanError(f'Settings: read_policy.{sub} must be an object')
+    import re as _re
+    from fiberhmm.scan.reads import DEFAULT_READ_POLICY as _FH_POLICY
+
+    def whole(value) -> bool:
+        # ASCII digits with ASCII spaces, under Python's int conversion limit (a 16-digit seed is valid: Codex r7 M3)
+        return (isinstance(value, int) and not isinstance(value, bool) and value >= 0) or \
+            (isinstance(value, str) and _re.fullmatch(r'[ \t]*[0-9]{1,4000}[ \t]*', value) is not None)
+    if 'caps' in request and request.get('caps') is not None and not isinstance(request.get('caps'), dict):
+        raise ScanPlanError('Settings: the dialog caps must be an object')   # ([] too: Codex r6 M4)
+    file_filters = (raw_file_policy or {}).get('filters') or {}
+    if 'min_mapq' in file_filters and not whole(file_filters['min_mapq']):
+        raise ScanPlanError(f"Settings: read_policy.filters.min_mapq must be a whole number "
+                            f"(got {file_filters['min_mapq']!r})")
+    known_caps = set(_FH_POLICY.get('caps') or {})
+    for source, caps in (('read_policy.caps', (raw_file_policy or {}).get('caps') or {}),
+                         ('the dialog caps', request.get('caps') or {})):
+        if not isinstance(caps, dict):
+            raise ScanPlanError(f'Settings: {source} must be an object')
+        for name, value in caps.items():
+            if known_caps and name not in known_caps:
+                # A misspelt cap would be dropped with the caps object below: refused, not an unlimited scan.
+                raise ScanPlanError(f'Settings: {source}: unknown cap {name!r} (known: {", ".join(sorted(known_caps))})')
+            if value in (None, ''):
+                continue
+            if not whole(value):
+                raise ScanPlanError(f'Settings: {source}.{name} must be a whole number (got {value!r})')
+    for name in ('callable_min_molecules',):
+        if raw_file_policy and name in raw_file_policy and not whole(raw_file_policy[name]):
+            raise ScanPlanError(f'Settings: read_policy.{name} must be a whole number (got {raw_file_policy[name]!r})')
+    datasets = _dataset_inputs(state, request.get('datasets') or [])
     # As fiberhmm-scan: the parameter file's read_policy, with the browser's own controls (the dialog's caps, shown
     # duplicates, the Low-memory cap) on top, as the CLI's cap flags override the file.
     file_policy = params.pop('read_policy', None) or {}
@@ -248,25 +310,28 @@ def build_plan(state, request: dict) -> dict:
     # over them (it never raises a smaller explicit cap).
     explicit_caps = {**(file_policy.get('caps') or {}),
                      **{k: v for k, v in (request.get('caps') or {}).items() if v not in (None, '')}}
-    browser_policy = read_policy(state, caps=explicit_caps, include_duplicates=bool(request.get('include_duplicates')),
-                                 include_qcfail=bool(request.get('include_qcfail')))
+    # (duplicates and QC-fail reads: the browser's filters below)
+    browser_policy = read_policy(state, caps=explicit_caps)
     raw_policy = copy.deepcopy(file_policy)
     raw_policy.pop('caps', None)
     for key, value in browser_policy.items():
         raw_policy[key] = {**(raw_policy.get(key) or {}), **value} if isinstance(value, dict) else value
     # The read track's read filters (the request's), each where this FiberHMM's read policy has it (feature-detected);
     # part of the scan key and the manifest. Only the ones that differ from FiberHMM's default are written, so a view
-    # at FiberHMM's defaults (All reads) keeps the key of a CLI scan and reuses it. The parameter file's own values
-    # stand. The ones this FiberHMM lacks are named.
-    f = dict(raw_policy.get('filters') or {})
-    missing = []
-    for key, label, value, active in browser_scan_filters(state):
-        if scan_filter_supported(key):
-            if active:
-                f.setdefault(key, value)
-        elif active:
-            missing.append(label)
-    raw_policy['filters'] = f
+    # at FiberHMM's defaults (All reads) keeps the key of a CLI scan and reuses it. The browser's filters win over a
+    # parameter file's (owner, 13 Dec 2026): a file value that disagrees is reported (``read_filter_conflicts``), not
+    # used, unless the request opts in with ``parameter_file_filters_win``. A filter this FiberHMM cannot apply refuses
+    # the scan unless the request opts in with ``allow_unapplied_filters`` (then the plan names it).
+    if not isinstance(raw_policy.get('filters', {}) or {}, dict):
+        raise ScanPlanError('Settings: read_policy.filters must be an object')
+    try:
+        raw_policy, conflicts, missing = _browser_filters_over(state, raw_policy, request)
+        params, module_conflicts = _browser_module_membership(state, params, request, raw_policy.get('filters') or {})
+    except (TypeError, ValueError) as error:
+        if isinstance(error, ScanPlanError):
+            raise
+        raise ScanPlanError(f'Settings: {error}') from None
+    conflicts = conflicts + module_conflicts
     min_footprints_note = scan_filters_note(missing)
     try:
         policy = resolve_read_policy(raw_policy)
@@ -365,10 +430,268 @@ def build_plan(state, request: dict) -> dict:
     plan['cli'] = command_line(plan, cli_where)
     plan['signal_filters_note'] = _signal_note(state)
     plan['min_footprints_note'] = min_footprints_note
+    plan['read_filter_conflicts'] = conflicts
+    plan['browser_read_policy'] = _provenance(state, request, conflicts, missing)
     return plan
 
 
+#: The read-policy filters the browser decides (its toolbar, and the alignments the read track shows): a parameter
+#: file's value for one of these is replaced.
+BROWSER_FILTER_KEYS = ('duplicates', 'chimeras', 'min_footprints', 'uncalled', 'min_fp_quality', 'signal', 'quality',
+                       'secondary', 'min_mapq', 'supplementary', 'max_terminal_gap')
+#: Request body switches (JSON booleans; absent: the request context's).
+SCAN_BODY_SWITCHES = ('include_duplicates', 'include_qcfail')
+#: The opt-ins a scan request may give (top-level booleans; default False).
+SCAN_OPT_INS = ('allow_overlapping_reads', 'parameter_file_filters_win', 'allow_unapplied_filters')
+
+
+def opt_in(request: dict, key: str) -> bool:
+    """A scan opt-in: True or False (absent: False). Anything else is refused (Codex r1 M7: the string "false"
+    read as yes)."""
+    value = request.get(key)
+    if value is None or value is False:
+        return False
+    if value is True:
+        return True
+    raise ScanPlanError(f'"{key}" must be true or false')
+
+
+def body_switch(request: dict, key: str):
+    """A body switch (include_duplicates, include_qcfail): True, False, or None when absent. A string or number is
+    refused (Codex r2 M9: "false" read as true)."""
+    value = request.get(key)
+    if value is None or isinstance(value, bool):
+        return value
+    raise ScanPlanError(f'"{key}" must be true or false')
+SPANNING_SCAN_REFUSAL = ('Spanning reads only is on, and scans read every read overlapping a unit (FiberHMM has no '
+                         'spanning filter). Turn Spanning reads only off to scan, or scan anyway with '
+                         '"allow_overlapping_reads"')
+
+
+def _browser_filter_values(state, request: dict) -> list:
+    """(key, label, value, active) for every browser-decided filter: duplicates and QC-fail from the request (the
+    dialog's toggles), the rest from the read track (``browser_scan_filters``)."""
+    from services.signal_evidence import request_include_duplicates, request_include_qcfail
+    dups = body_switch(request, 'include_duplicates')
+    qcfail = body_switch(request, 'include_qcfail')
+    dups = request_include_duplicates() if dups is None else dups
+    qcfail = request_include_qcfail() if qcfail is None else qcfail
+    # The read track shows reads at any MAPQ, never secondary alignments, and supplementary ones (a local
+    # supplementary can stand for its molecule): FiberHMM's defaults, so a file's other value is a conflict (Codex r1
+    # H4, r2 H3), never active.
+    shown = [('secondary', 'secondary alignments', 'exclude', False), ('min_mapq', 'MAPQ', 0, False),
+             ('supplementary', 'supplementary alignments', 'include', False)]
+    return [('duplicates', 'duplicates', 'include' if dups else 'exclude', dups),
+            ('chimeras', 'QC-fail reads', 'include' if qcfail else 'exclude', qcfail)] + shown + browser_scan_filters(state)
+
+
+def _canonical(key: str, value):
+    """A filter value in FiberHMM's canonical form (so equal filters compare equal), else the value."""
+    try:
+        from fiberhmm.scan.read_filters import FILTER_DEFAULTS, normalize_filters
+        if key in FILTER_DEFAULTS:
+            return normalize_filters({key: value})[key]
+    except Exception:   # an older FiberHMM, or a value it refuses (resolve_read_policy reports it)
+        pass
+    return value
+
+
+def _browser_filters_over(state, raw_policy: dict, request: dict):
+    """``raw_policy`` with the browser's filters in force; (policy, conflicts, filters this FiberHMM lacks)."""
+    from services.signal_evidence import request_spanning
+    file_wins = opt_in(request, 'parameter_file_filters_win')
+    allow_missing = opt_in(request, 'allow_unapplied_filters')
+    if request_spanning() and not scan_filter_supported('spanning') and not opt_in(request, 'allow_overlapping_reads'):
+        raise ScanPlanError(SPANNING_SCAN_REFUSAL)
+    filters = dict(raw_policy.get('filters') or {})
+    conflicts, missing = [], []
+    for key, label, value, active in _browser_filter_values(state, request):
+        supported = key in ('duplicates', 'chimeras', 'secondary', 'min_mapq', 'supplementary') or scan_filter_supported(key)
+        if key in filters:
+            theirs = filters[key]
+            ours = value if supported else None
+            if not supported or _canonical(key, theirs) != _canonical(key, value):
+                conflicts.append(dict(key=key, label=label, file=theirs, browser=ours,
+                                      used='file' if file_wins else 'browser'))
+            if file_wins:
+                continue
+            filters.pop(key)
+        if not supported:
+            if active:
+                missing.append(label)
+            continue
+        if active:
+            filters[key] = value
+    if missing and not allow_missing:
+        if missing == [MAX_GAP_LABEL]:
+            raise ScanPlanError(MAX_GAP_SCAN_REFUSAL)
+        raise ScanPlanError(f"This FiberHMM cannot apply the read filters {', '.join(missing)} to a scan (needs "
+                            f'FiberHMM {_needs(missing)} or later): update FiberHMM, set the filters to their '
+                            'defaults, or scan anyway with "allow_unapplied_filters"')
+    out = {k: v for k, v in raw_policy.items() if k != 'filters'}
+    if filters:
+        out['filters'] = filters
+    return out, conflicts, missing
+
+
+#: Module settings that decide which records a module reads (fiberhmm.scan.modules.peaks: its own row loader; fp and
+#: nfr: the consensus loader's input MAPQ), each with the shared read-policy filter it must agree with, that
+#: filter's FiberHMM default, and how the filter's value reads as the setting's.
+MODULE_MEMBERSHIP = {
+    'peaks': ((('include_duplicates',), 'duplicates', 'exclude', lambda v: v == 'include'),
+              (('include_chimeras',), 'chimeras', 'exclude', lambda v: v == 'include')),
+    'fp': ((('input', 'minimum_mapq'), 'min_mapq', 0, int),),
+    'nfr': ((('input', 'minimum_mapq'), 'min_mapq', 0, int),),
+}
+
+
+def _get_path(group: dict, path: tuple):
+    for k in path[:-1]:
+        group = group.get(k) if isinstance(group, dict) else None
+    return group.get(path[-1], _ABSENT) if isinstance(group, dict) else _ABSENT
+
+
+def _set_path(group: dict, path: tuple, value) -> dict:
+    out = dict(group)
+    if len(path) == 1:
+        if value is _ABSENT:
+            out.pop(path[0], None)
+        else:
+            out[path[0]] = value
+        return out
+    inner = _set_path(dict(out.get(path[0]) or {}), path[1:], value)
+    if inner:
+        out[path[0]] = inner
+    else:
+        out.pop(path[0], None)
+    return out
+
+
+_ABSENT = object()
+
+
+def _browser_module_membership(state, params: dict, request: dict, effective_filters: dict):
+    """``params`` with each selected module's record-membership settings following the scan's one effective read
+    policy (``effective_filters``: the shared filters after the browser-or-file decision), so the shared policy and
+    the module's loader never disagree (Codex r2 H3, H4). A module's own file value that disagrees with the browser
+    is a conflict: the browser's wins, the file's only with ``parameter_file_filters_win`` (then an explicit module
+    value that contradicts an explicit shared file value is refused). A setting at its default is not written, so a
+    default scan keeps its key. Returns (params, conflicts)."""
+    file_wins = opt_in(request, 'parameter_file_filters_win')
+    browser = {key: value for key, _label, value, _active in _browser_filter_values(state, request)}
+    out, conflicts = dict(params), []
+    selected = set(request.get('modules') or [])
+    for module, settings in MODULE_MEMBERSHIP.items():
+        if module not in selected:
+            continue
+        group = out.get(module) or {}
+        if not isinstance(group, dict):
+            raise ScanPlanError(f'"{module}" settings must be an object')
+        for path, key, default, as_setting in settings:
+            effective = as_setting(effective_filters.get(key, default))
+            ours = as_setting(browser.get(key, default))
+            theirs = _get_path(group, path)
+            name = '.'.join(path)
+            if theirs is not _ABSENT:
+                valid = isinstance(theirs, bool) if isinstance(effective, bool) else (
+                    isinstance(theirs, int) and not isinstance(theirs, bool))
+                if not valid:
+                    raise ScanPlanError(f'"{module}.{name}" must be {"true or false" if isinstance(effective, bool) else "a whole number"}')
+                if theirs != ours:
+                    conflicts.append(dict(key=f'{module}.{name}', label=f'{module} {name}', file=theirs, browser=ours,
+                                          used='file' if file_wins else 'browser'))
+                if file_wins:
+                    if key in effective_filters and theirs != effective:
+                        raise ScanPlanError(f'The parameter file sets {module}.{name} = {theirs!r} but its read policy '
+                                            f'sets {key} = {effective_filters[key]!r}: make them agree')
+                    continue
+            # The module reads what the effective policy reads: written only when it is not the module's default.
+            group = _set_path(group, path, _ABSENT if effective == as_setting(default) else effective)
+        if group:
+            out[module] = group
+        else:
+            out.pop(module, None)
+    if 'peaks' in selected:
+        out, gap_conflicts = _peaks_terminal_gap(out, effective_filters, file_wins)
+        conflicts = conflicts + gap_conflicts
+    return out, conflicts
+
+
+#: The peaks module's own terminal-gap cutoff (fiberhmm.scan.modules.peaks READ_OPTIONS: on, 500 bp).
+PEAKS_TERMINAL_GAP_DEFAULTS = (True, 500)
+
+
+def _peaks_terminal_gap(params: dict, effective_filters: dict, file_wins: bool):
+    """``params`` with the peaks module's own row loader following Max gap (Codex r11 H1: its default 500 bp cutoff
+    left out reads a wider Max gap shows): Hide terminal gaps off is ``hide_terminal_gaps`` false, a Max gap its
+    ``terminal_gap_threshold``. Max gap comes from the effective policy, else the request (a FiberHMM without the
+    filter scans only with allow_unapplied_filters). Written only off the module's default; a parameter file's other
+    value is a conflict as for the shared filters."""
+    gap = effective_filters.get('max_terminal_gap')
+    if gap is None and 'max_terminal_gap' not in effective_filters:
+        gap = scan_max_terminal_gap()
+    gap = max(0, int(gap or 0))
+    want = {('hide_terminal_gaps',): gap > 0, ('terminal_gap_threshold',): gap if gap > 0 else None}
+    defaults = dict(zip((('hide_terminal_gaps',), ('terminal_gap_threshold',)), PEAKS_TERMINAL_GAP_DEFAULTS))
+    out, conflicts = dict(params), []
+    group = out.get('peaks') or {}
+    for path, ours in want.items():
+        theirs = _get_path(group, path)
+        name = '.'.join(path)
+        if theirs is not _ABSENT and ours is not None and theirs != ours:
+            if file_wins and 'max_terminal_gap' in effective_filters:
+                # The file's own shared Max gap and its peaks setting disagree (Codex r12 M1), as for the others.
+                raise ScanPlanError(f'The parameter file sets peaks.{name} = {theirs!r} but its read policy sets '
+                                    f'max_terminal_gap = {effective_filters["max_terminal_gap"]!r}: make them agree')
+            conflicts.append(dict(key=f'peaks.{name}', label=f'peaks {name}', file=theirs, browser=ours,
+                                  used='file' if file_wins else 'browser'))
+            if file_wins:
+                continue
+        if ours is None:        # Hide terminal gaps off: the threshold is not used
+            continue
+        group = _set_path(group, path, _ABSENT if ours == defaults[path] else ours)
+    if group:
+        out['peaks'] = group
+    else:
+        out.pop('peaks', None)
+    return out, conflicts
+
+
+def _provenance(state, request: dict, conflicts: list, missing: list) -> dict:
+    """The browser's read policy for this scan, as provenance (the plan, the job and the scan directory)."""
+    from services.read_policy import ReadPolicy
+    from services.signal_evidence import request_spanning
+    policy = ReadPolicy.capture(state).as_dict()
+    # The effective toggles: the request body's shown duplicates / QC-fail win over the request context's (Codex r1
+    # M8: provenance said hidden for a body-only include_duplicates).
+    for body_key, key in (('include_duplicates', 'include_duplicates'), ('include_qcfail', 'include_qcfail')):
+        if body_switch(request, body_key) is not None:
+            policy[key] = body_switch(request, body_key)
+    return dict(policy=policy, filters_source='file' if opt_in(request, 'parameter_file_filters_win') else 'browser',
+                opt_ins={k: opt_in(request, k) for k in SCAN_OPT_INS},
+                conflicts=conflicts, not_applied=missing,
+                spanning_not_applied=bool(request_spanning() and not scan_filter_supported('spanning')))
+
+
 MIN_FOOTPRINTS_SCAN_NOTE = 'Min footprints not applied to this scan: needs FiberHMM 3.3.1 or later'
+
+
+MAX_GAP_LABEL = 'Max gap (Hide terminal gaps)'
+MAX_GAP_SCAN_REFUSAL = ('Hide terminal gaps is on (Max gap), and this FiberHMM cannot leave out the reads it hides from a '
+                        'scan (needs FiberHMM 3.3.2 or later): update FiberHMM, turn Hide terminal gaps off, or scan '
+                        'anyway with "allow_unapplied_filters"')
+
+
+def _needs(missing: list) -> str:
+    """The FiberHMM release that applies every filter in ``missing`` to a scan."""
+    return '3.3.2' if MAX_GAP_LABEL in missing else '3.3.1'
+
+
+def scan_max_terminal_gap() -> int:
+    """The request's terminal-gap rule as a scan filter: Max gap in bp while Hide terminal gaps is on, else 0 (off,
+    FiberHMM 3.3.2's default for its opt-in ``filters.max_terminal_gap``)."""
+    from services.signal_evidence import request_max_terminal_gap
+    return max(0, int(request_max_terminal_gap()))
 
 
 def scan_filter_supported(key: str) -> bool:
@@ -392,13 +715,19 @@ def browser_scan_filters(state) -> list:
     from services.read_quality_filters import active_quality_filters
     hide, mf, mfq = request_hide_uncalled(), request_min_footprints(), request_min_fp_quality()
     signal = {k: v for k, v in active_signal_filters(state).items() if v}
+    from services.read_policy import fiberhmm_effective_quality_filters
+    effective = fiberhmm_effective_quality_filters(active_quality_filters(state))
     quality = [dict(layer=q.get('layer'), quality_name=q.get('quality_name'), min_value=q.get('min_value'))
-               for q in active_quality_filters(state)]
+               for q in effective]
+    gap = scan_max_terminal_gap()
     return [('min_footprints', 'Min footprints', mf if hide else 0, bool(hide and mf)),
             ('uncalled', 'reads without footprint calls', 'exclude' if hide else 'include', bool(hide)),
             ('min_fp_quality', 'footprint quality', mfq, mfq > 0),
             ('signal', 'signal filters', signal, bool(signal)),
-            ('quality', 'quality filters', quality, bool(quality))]
+            ('quality', 'quality filters', quality, bool(quality)),
+            # FiberHMM 3.3.2's opt-in filter, matching the read loader's rule (compact_read_loader); the read track
+            # hides these reads by default, so a scan without the filter reads other reads (refused, as above).
+            ('max_terminal_gap', MAX_GAP_LABEL, gap, gap > 0)]
 
 
 def scan_filters_note(missing: list) -> Optional[str]:
@@ -407,12 +736,20 @@ def scan_filters_note(missing: list) -> Optional[str]:
         return None
     if missing == ['Min footprints'] or missing == ['Min footprints', 'reads without footprint calls']:
         return MIN_FOOTPRINTS_SCAN_NOTE
-    return f"Not applied to this scan: {', '.join(missing)} (needs FiberHMM 3.3.1 or later)"
+    return f"Not applied to this scan: {', '.join(missing)} (needs FiberHMM {_needs(missing)} or later)"
 
 
 def plan_note(plan: dict) -> Optional[str]:
     """The plan's notes on read filters a scan does not apply, in one line."""
     notes = [n for n in (plan.get('signal_filters_note'), plan.get('min_footprints_note')) if n]
+    conflicts = plan.get('read_filter_conflicts') or []
+    if conflicts:
+        labels = ', '.join(c['label'] for c in conflicts)
+        notes.append(f"The settings' read filters ({labels}) differ from the browser's: the settings' are used"
+                     if conflicts[0].get('used') == 'file' else
+                     f"The settings' read filters ({labels}) differ from the browser's: the browser's are used")
+    if (plan.get('browser_read_policy') or {}).get('spanning_not_applied'):
+        notes.append('Spanning reads only not applied to this scan')
     return '; '.join(notes) or None
 
 
@@ -490,15 +827,92 @@ def command_line(plan: dict, where: List[str]) -> dict:
 
 
 # ------------------------------------------------------------------ coverage by open scans
-def _scan_matches(scan, plan: dict, module: dict) -> bool:
+#: FiberHMM's per-unit record of the largest terminal gap among the records a scan kept (bp; owner, 15 Dec: CLI scan
+#: reuse, option A), and the Min footprint quality it was measured at: the manifest's ``units`` block
+#: ({unit_id: bp | null}, FiberHMM 3.3.2 finalize._record_gap_seen). Each value folds in the unit's two planned
+#: neighbours. Absent: a FiberHMM before the record. null: not reusable (a record every Max gap rejects, one an active
+#: read filter would read otherwise, one two files of a dataset share, or a unit not measured).
+GAP_SEEN_FIELD = 'max_terminal_gap_seen'
+GAP_SEEN_FLOOR_FIELD = 'max_terminal_gap_seen_min_fp_quality'
+#: {module: bp | null}: the same measure over the records a module's own calibration regions read (nuc, data-wide).
+GAP_SEEN_CALIBRATION_FIELD = 'max_terminal_gap_seen_calibration'
+
+
+#: FiberHMM 3.3.2's ``fiberhmm-scan --parameters`` preset that scans with the browser's default read filters: a scan
+#: made with it has the read policy of a view at the browser's defaults, so that view reuses it (owner, 15 Dec).
+BROWSER_DEFAULTS_PRESET = 'browser_defaults'
+
+
+def browser_default_scan_filters() -> dict:
+    """The read track's filters at the browser's defaults, as scan read-policy filters: Min footprints, uncalled reads
+    hidden, Max gap (Hide terminal gaps on). FiberHMM's ``browser_defaults`` preset must hold exactly these (drift
+    test: test_scan_reuse_max_gap)."""
+    from services.signal_evidence import DEFAULT_MAX_TERMINAL_GAP, DEFAULT_MIN_FOOTPRINTS
+    return dict(min_footprints=DEFAULT_MIN_FOOTPRINTS, uncalled='exclude', max_terminal_gap=DEFAULT_MAX_TERMINAL_GAP)
+
+
+def _is_browser_default_policy(policy: Optional[dict]) -> bool:
+    """Whether a resolved read policy is the one a view at the browser's defaults scans with."""
+    try:
+        from fiberhmm.scan.reads import resolve_read_policy
+        return resolve_read_policy({'filters': browser_default_scan_filters()}) == policy
+    except Exception:
+        return False
+
+
+def _rescan_hint(plan: dict) -> str:
+    """How to make a CLI scan this view reuses."""
+    if _is_browser_default_policy(plan['read_policy']):
+        return (f'to reuse a CLI scan at the browser\'s defaults, run it with '
+                f'"fiberhmm-scan --parameters {BROWSER_DEFAULTS_PRESET}"')
+    return ("to reuse a CLI scan here, run it as the command line below does (its scan_parameters.json holds this "
+            "view's read policy)")
+
+
+def _gap_rule(policy: Optional[dict]) -> Optional[int]:
+    """A read policy's Max gap (bp), None when off (FiberHMM's None and 0 both mean off)."""
+    gap = ((policy or {}).get('filters') or {}).get('max_terminal_gap')
+    return int(gap) if isinstance(gap, int) and not isinstance(gap, bool) and gap > 0 else None
+
+
+def _without_gap(policy: Optional[dict]) -> dict:
+    p = copy.deepcopy(policy or {})
+    if isinstance(p.get('filters'), dict):
+        p['filters'].pop('max_terminal_gap', None)
+    return p
+
+
+def _policy_match(scan, plan: dict):
+    """'exact' when the read policies are the same; 'max_gap' when they differ only in Max gap, the plan's is on and
+    the scan's is off (it kept every record, and its record of their gaps can show that Max gap leaves none out);
+    ('other_gap', bp) when the scan was made at another Max gap; None otherwise."""
+    theirs, ours = scan.manifest.get('read_policy'), plan['read_policy']
+    if theirs == ours:
+        return 'exact'
+    want, had = _gap_rule(ours), _gap_rule(theirs)
+    if want is None or _without_gap(theirs) != _without_gap(ours):
+        return None
+    if had is not None:
+        # Made at another Max gap: never reused. A narrower one left out reads this view keeps; a wider one still
+        # set the peaks rows' own terminal-gap rule (Codex sr-r1 H1: a supplementary exempt from the record rule is
+        # tiled differently at 1000 and 500).
+        return ('other_gap', had)
+    return 'max_gap'
+
+
+def _scan_matches(scan, plan: dict, module: dict):
+    """Whether an open scan computed this module with the plan's key: 'exact', 'max_gap' (the same but for Max gap,
+    see _policy_match; reusable unit by unit, _gap_reuse), or a tuple naming why it is never reused (the reason is
+    reported): ('other_gap', bp), ('nuc_fdr',), ('not_grid',), ('live_lift',), ('policy', [settings]); False: another scan."""
     m = scan.manifest
     if (m.get('reference') or {}).get('contigs_sha256') != plan['contigs_sha256']:
         return False
     theirs = [(d.get('ordinal'), d.get('dataset_id'), d.get('chemistry'), [f.get('content_id') for f in d.get('files') or []])
               for d in sorted(m.get('datasets') or [], key=lambda d: d.get('ordinal', 0))]
     ours = [(i, d['dataset_id'], d['chemistry'], d['content_ids']) for i, d in enumerate(plan['datasets'])]
-    if theirs != ours or m.get('read_policy') != plan['read_policy']:
+    if theirs != ours:
         return False
+    policy = _policy_match(scan, plan)
     block = (m.get('modules') or {}).get(module['name']) or {}
     if block.get('version') != module['version'] or block.get('settings_hash') != module['settings_hash']:
         return False
@@ -516,7 +930,104 @@ def _scan_matches(scan, plan: dict, module: dict) -> bool:
         same = {k: v for k, v in info.items() if k != 'count'} == {k: v for k, v in units.items() if k != 'count'}
         if not same or int(info.get('count') or -1) != len(plan['units']):
             return False
-    return True
+    if policy is None:
+        # The same inputs, units and settings but another read policy: never reused; the plan says which filters
+        # differ (a scan at FiberHMM's defaults beside the browser's Min footprints, for example).
+        return ('policy', _policy_differences(m.get('read_policy'), plan['read_policy']))
+    if policy == 'max_gap' and module['name'] == 'nuc':
+        # nuc's recurrence calls are corrected over every window the scan tested (FDR): reads Max gap would leave out
+        # elsewhere in the scan change the test population, so its calls may differ even where no read here is
+        # left out. Reused on the same read policy only, as in 3.1.3 (final audit #4).
+        return ('nuc_fdr',)
+    if policy == 'max_gap' and any((u.get('mode') if isinstance(u, dict) else getattr(u, 'mode', None)) != 'grid'
+                                   for u in plan['units']):
+        # FiberHMM 3.3.2 measures a unit's gaps over the unit's span; nuc reads up to reach past a BED unit's end
+        # (Codex sr-r1 H4). A grid unit's span runs half a zone past its zone, which covers that; a BED unit (or a
+        # short --regions interval) ends at its zone.
+        return ('not_grid',)
+    if policy == 'max_gap' and any(d.get('live_lift') for d in plan['datasets']):
+        # The browser judges a live-lift row's terminal gap on its source record; a scan's record of the gaps it kept
+        # describes the records it read, so it cannot vouch for that judgement.
+        return ('live_lift',)
+    return policy
+
+
+def _policy_differences(theirs: Optional[dict], ours: Optional[dict]) -> List[str]:
+    """The read-policy settings two policies set differently ('filters.min_footprints', 'caps', ...)."""
+    out = []
+    theirs, ours = theirs or {}, ours or {}
+    for key in sorted(set(theirs) | set(ours)):
+        a, b = theirs.get(key), ours.get(key)
+        if isinstance(a, dict) and isinstance(b, dict) and key == 'filters':
+            out += [f'{key}.{k}' for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+        elif a != b:
+            out.append(key)
+    return out
+
+
+def _unit_gap(scan, uid: str):
+    """(recorded, bp): a unit's ``max_terminal_gap_seen``; recorded False when the manifest has no such record (a
+    FiberHMM before 3.3.2), bp None when the unit is null (not reusable) or absent."""
+    block = (scan.manifest.get('units') or {}).get(GAP_SEEN_FIELD)
+    if not isinstance(block, dict):
+        return False, None
+    value = block.get(uid)
+    return True, value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _gap_floor(scan) -> Optional[int]:
+    """The Min footprint quality the scan measured its terminal gaps at (None: not recorded)."""
+    floor = (scan.manifest.get('units') or {}).get(GAP_SEEN_FLOOR_FIELD)
+    return floor if isinstance(floor, int) and not isinstance(floor, bool) else None
+
+
+def _gap_reuse(scan, plan: dict, unit_ids: Sequence[str], module: Optional[str] = None):
+    """(reuse, reason): whether a scan made without Max gap gives the plan's rows for these units
+    at its Max gap. It does when every unit's largest kept terminal gap is <= Max gap, measured at the plan's Min
+    footprint quality: then the plan keeps exactly the records the scan kept (owner, 15 Dec: option A)."""
+    want = _gap_rule(plan['read_policy'])
+    quality = int(((plan['read_policy'] or {}).get('filters') or {}).get('min_fp_quality') or 0)
+    label = getattr(scan, 'label', None) or scan.scan_id
+    largest, unknown = 0, []
+    for uid in unit_ids:
+        recorded, gap = _unit_gap(scan, uid)
+        if not recorded:
+            return None, (f'{label} was made without Max gap and records no terminal gaps (FiberHMM before 3.3.2): '
+                          f'scanned again at Max gap {want} bp')
+        if gap is None:
+            unknown.append(uid)
+            continue
+        if gap > want:
+            return None, (f'{label}: a read in {uid} has a terminal gap of {gap} bp, above Max gap {want} bp: '
+                          'scanned again')
+        largest = max(largest, gap)
+    if unknown:
+        return None, f'{label} records no terminal gap for {", ".join(unknown[:3])}: scanned again at Max gap {want} bp'
+    # A module whose calibration reads records over its own regions (nuc, data-wide) has its own value: Max gap must
+    # keep those records too. Such a calibration without a value was not measured: not reusable.
+    calibration = (scan.manifest.get('units') or {}).get(GAP_SEEN_CALIBRATION_FIELD)
+    block = (scan.manifest.get('modules') or {}).get(module) or {} if module else {}
+    if isinstance(calibration, dict) and module in calibration:
+        cal = calibration.get(module)
+        if cal is None or isinstance(cal, bool) or not isinstance(cal, int):
+            return None, f'{label} records no terminal gap for {module}\'s calibration: scanned again at Max gap {want} bp'
+        if cal > want:
+            return None, (f'{label}: a read {module}\'s calibration uses has a terminal gap of {cal} bp, above Max gap '
+                          f'{want} bp: scanned again')
+        largest = max(largest, cal)
+    elif module and module != 'peaks' and block.get('calibration') and _calibration_scope(scan, module) == 'data':
+        return None, f'{label} records no terminal gap for {module}\'s calibration: scanned again at Max gap {want} bp'
+    floor = _gap_floor(scan)
+    if floor != quality:
+        return None, (f'{label} measured its terminal gaps at Min footprint quality {floor}, not {quality}: '
+                      'scanned again')
+    had = _gap_rule(scan.manifest.get('read_policy'))
+    made = 'without Max gap' if had is None else f'at Max gap {had} bp'
+    text = (f'Opened scan {label} reused: it was made {made}, and no read it kept in these {len(unit_ids)} '
+            f'units has a terminal gap above Max gap {want} bp (largest {largest} bp, at Min footprint quality '
+            f'{quality}), so Max gap leaves out no read here')
+    return dict(scan_id=scan.scan_id, rule='max_terminal_gap', max_gap=want, largest_gap=largest,
+                min_fp_quality=quality, units=len(unit_ids), text=text), None
 
 
 def _calibration_scope(scan, module: str) -> Optional[str]:
@@ -566,8 +1077,35 @@ def coverage(state, plan: dict) -> dict:
     for module in plan['module_names']:
         mplan = next(m for m in plan['modules'] if m['name'] == module)
         covered: Dict[str, str] = {}
-        for scan in list_scans(state):
-            if str(scan.path) == mplan['cache_dir'] or not _scan_matches(scan, plan, mplan):
+        reuse, not_reused = None, []
+        # Exact matches first: a scan made without Max gap is considered only when no exact one covers the view
+        # (Codex sr-r1 M1).
+        candidates = [(scan, _scan_matches(scan, plan, mplan)) for scan in list_scans(state)
+                      if str(scan.path) != mplan['cache_dir']]
+        candidates.sort(key=lambda c: 0 if c[1] == 'exact' else 1)
+        for scan, match in candidates:
+            if not match:
+                continue
+            if isinstance(match, tuple):
+                label = getattr(scan, 'label', None) or scan.scan_id
+                if match[0] == 'nuc_fdr':
+                    reason = (f'{label} differs from this view only in Max gap; nucleosome calls are corrected over '
+                              'every window a scan tests, so nuc is reused only from a scan with the same read policy: '
+                              'scanned again')
+                elif match[0] == 'not_grid':
+                    reason = (f'{label} differs from this view only in Max gap, but its record of terminal gaps covers '
+                              'grid units only (view and genome scans), not BED, gene or region units: scanned again')
+                elif match[0] == 'live_lift':
+                    reason = (f'{label} differs from this view only in Max gap, but a live-lift dataset judges Max gap '
+                              "on its source records, which the scan's record of terminal gaps does not describe: "
+                              'scanned again')
+                elif match[0] == 'policy':
+                    reason = (f'{label} was made with another read policy ({", ".join(match[1][:6])} differ from '
+                              f"this view's): scanned again; {_rescan_hint(plan)}")
+                else:
+                    reason = (f'{label} was made at Max gap {match[1]} bp, not {_gap_rule(plan["read_policy"])} bp; only '
+                              'a scan made without Max gap is reused at another one: scanned again')
+                not_reused.append(dict(scan_id=scan.scan_id, reason=reason))
                 continue
             done: Dict[str, dict] = {}
             for chrom in {u['chrom'] for u in want.values()}:
@@ -583,6 +1121,15 @@ def coverage(state, plan: dict) -> dict:
             # each seam as a full run does. Otherwise the cache computes the whole plan (no seam between sources).
             if all(same(uid, u) for uid, u in want.items()) and \
                     all(same(n['unit_id'], n) for uid in want for n in neighbours.get(uid, ()) if n):
+                if match == 'max_gap':
+                    # Each view unit's value already folds in its two planned neighbours (whose results the seams and
+                    # the peaks stitch read; FiberHMM 3.3.2 finalize._record_gap_seen), and the neighbours were
+                    # computed by this scan (above), so the view's units are the scope.
+                    found, reason = _gap_reuse(scan, plan, list(want), mplan['name'])
+                    if found is None:
+                        not_reused.append(dict(scan_id=scan.scan_id, reason=reason))
+                        continue
+                    reuse = found
                 covered = {uid: scan.scan_id for uid in want}
                 break
         cached = set()
@@ -596,4 +1143,8 @@ def coverage(state, plan: dict) -> dict:
                 pass
         out[module] = dict(total=len(want), precomputed=covered, cached=sorted(cached - set(covered)),
                            to_compute=sorted(set(want) - set(covered) - cached))
+        if reuse is not None:
+            out[module]['reuse'] = reuse
+        if not_reused and not covered:
+            out[module]['not_reused'] = not_reused
     return out

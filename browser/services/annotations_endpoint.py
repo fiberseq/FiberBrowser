@@ -342,18 +342,28 @@ def _dataset_read_names(state, chrom, start, end, dataset_ids, sample_seed=None)
     return query.dataset_ids, names
 
 
-def _per_dataset_read_names(state, chrom, start, end, dataset_ids, sample_seed=None, *, context="annotation"):
+def _per_dataset_read_names(state, chrom, start, end, dataset_ids, sample_seed=None, *, context="annotation",
+                            request=None):
     """(query, {dataset id: names of its reads in the region}). Datasets are kept
-    apart: a read name in two datasets is two molecules."""
+    apart: a read name in two datasets is two molecules. With a ``request`` carrying
+    the panels' shown and hidden reads, only the reads they show (a notebook's read
+    filter too)."""
+    scope = {}
+    if request is not None:
+        scope = dict(read_ids_by_dataset=getattr(request, "read_ids", None) or None,
+                     exclude_read_ids_by_dataset=getattr(request, "exclude_read_ids", None) or None,
+                     notebook_scope=True)
     query = AnalysisReadQuery.from_request(
         state, chrom=chrom, start=start, end=end, dataset_ids=list(dataset_ids or []),
-        sample_seed=sample_seed, include_methylation=False, include_layers=False,
+        sample_seed=sample_seed, include_methylation=False, include_layers=False, **scope,
     )
     names_by_dataset: dict[str, set[str]] = {}
     for did in query.dataset_ids:
         try:
             ws = query.build_working_set(state, did)
-            names_by_dataset[did] = set(ws.get_read_ids()) if ws and ws.reads else set()
+            # Without the reads hidden in the panels (the working set keeps them; Codex round 4 #7).
+            kept = query.without_excluded(did, list(ws.reads)) if ws and ws.reads else []
+            names_by_dataset[did] = {r['id'] for r in kept}
         except Exception as exc:
             log_annotation_diagnostic(f"  Warning: {context} working set failed for dataset {did}: {exc}")
             names_by_dataset[did] = set()
@@ -426,7 +436,7 @@ def cluster_by_annotations_payload(state, req, *, load_annotations=load_annotati
         # (keyed dataset + name) so a shared read name is two rows, not one.
         _query, names_by_dataset = _per_dataset_read_names(
             state, req.chrom, req.start, req.end, requested,
-            getattr(req, "sample_seed", None), context="annotation cluster")
+            getattr(req, "sample_seed", None), context="annotation cluster", request=req)
         if not any(names_by_dataset.values()):
             return _error(400, "The selected datasets have no reads in this region")
         for did, names in names_by_dataset.items():

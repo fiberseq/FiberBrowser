@@ -128,6 +128,13 @@ export interface UiSlice {
   /** Min footprints is still the untouched default: data whose reads in view all
    *  fall below it (short reads, amplicons) turn it off (relaxDefaultMinFootprints). */
   minFootprintsAuto: boolean;
+  /** How many hidden reads it takes for the untouched default to relax itself (owner decision 5, audit 63 B-M5;
+   *  default AUTO_RELAX_MIN_HIDDEN = 10). 0: never relax automatically. */
+  minFootprintsAutoRelaxMin: number;
+  /** The threshold is 0 because the automatic relax set it (not the user): kept apart from the notice, so dismissing
+   *  the notice does not stop the second step to All reads (audit 63 B-M5). */
+  minFootprintsAutoRelaxed: boolean;
+  setMinFootprintsAutoRelaxMin: (count: number) => void;
   /** Shown on that dataset's reads after the default was turned off for it. */
   minFootprintsNotice: MinFootprintsNotice | null;
   signalFilters: SignalFilters;
@@ -319,6 +326,8 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
   minFootprints: DEFAULT_MIN_FOOTPRINTS,
   minFootprintsBeforeAllReads: DEFAULT_MIN_FOOTPRINTS,
   minFootprintsAuto: true,
+  minFootprintsAutoRelaxMin: 10,
+  minFootprintsAutoRelaxed: false,
   minFootprintsNotice: null,
   signalFilters: { ...DEFAULT_SIGNAL_FILTERS },
   setSignalFilters: filters => set(state => ({ signalFilters: { ...state.signalFilters, ...filters },
@@ -568,29 +577,30 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
   setMinFpQuality: (quality) => set({ minFpQuality: quality }),
   // Any explicit choice (sidebar, Copilot, the notice's buttons) is the user's: no more auto.
   setMinFootprints: (count) => set(state => ({
-    minFootprints: count, minFootprintsAuto: false, minFootprintsNotice: null,
+    minFootprints: count, minFootprintsAuto: false, minFootprintsAutoRelaxed: false, minFootprintsNotice: null,
     ...(count === MIN_FOOTPRINTS_ALL_READS && state.minFootprints !== MIN_FOOTPRINTS_ALL_READS
       ? { minFootprintsBeforeAllReads: minFootprintsThreshold(state.minFootprints) } : {}),
   })),
   leaveAllReadsMinFootprints: () => set(state => (state.minFootprints === MIN_FOOTPRINTS_ALL_READS
-    ? { minFootprints: minFootprintsThreshold(state.minFootprintsBeforeAllReads), minFootprintsAuto: false, minFootprintsNotice: null }
+    ? { minFootprints: minFootprintsThreshold(state.minFootprintsBeforeAllReads), minFootprintsAuto: false, minFootprintsAutoRelaxed: false, minFootprintsNotice: null }
     : {})),
   relaxDefaultMinFootprints: (notice) => {
     const s = get();
     if (!s.minFootprintsAuto || s.minFootprints !== DEFAULT_MIN_FOOTPRINTS) return false;
-    set({ minFootprints: 0, minFootprintsAuto: false, minFootprintsNotice: notice });
+    set({ minFootprints: 0, minFootprintsAuto: false, minFootprintsAutoRelaxed: true, minFootprintsNotice: notice });
     return true;
   },
   relaxToAllReadsMinFootprints: (notice) => {
     const s = get();
     const untouched = s.minFootprintsAuto && s.minFootprints === DEFAULT_MIN_FOOTPRINTS;
-    const autoRelaxed = s.minFootprints === 0 && !!s.minFootprintsNotice && !s.minFootprintsNotice.allReads;
+    const autoRelaxed = s.minFootprints === 0 && s.minFootprintsAutoRelaxed;
     if (!untouched && !autoRelaxed) return false;
-    set({ minFootprints: MIN_FOOTPRINTS_ALL_READS, minFootprintsBeforeAllReads: DEFAULT_MIN_FOOTPRINTS, minFootprintsAuto: false,
+    set({ minFootprints: MIN_FOOTPRINTS_ALL_READS, minFootprintsBeforeAllReads: DEFAULT_MIN_FOOTPRINTS, minFootprintsAuto: false, minFootprintsAutoRelaxed: false,
       minFootprintsNotice: { ...notice, allReads: true } });
     return true;
   },
   dismissMinFootprintsNotice: () => set({ minFootprintsNotice: null }),
+  setMinFootprintsAutoRelaxMin: (count) => set({ minFootprintsAutoRelaxMin: Math.max(0, Math.floor(Number(count) || 0)) }),
   setFillReadHeight: (fill) => set({ fillReadHeight: fill }),
   setReadSeparatorMode: (mode) => set({
     readSeparatorMode: mode === 'fixed' || mode === 'off' ? mode : 'auto',

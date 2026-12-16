@@ -178,15 +178,16 @@ def compute_regions(source: NucSource, regions: Sequence[Tuple[str, int, int]], 
     if isinstance(cals, CalibrationRef):
         cals = {p: cals for p in source.paths}
     n = _Counter()
+    from .inputs import output_config
     for path in source.paths:
-        STORE.configure(path, (cals[path].settings_hash, cals[path].digest))
+        STORE.configure(path, output_config(cals[path], policy))
     regions = _merge(regions)
     total_bp = sum(b - a for _c, a, b in regions) or 1
     done_bp = 0
     if pool is not None and getattr(pool, 'workers', 1) <= 1:
         pool = None
     for i, path in enumerate(source.paths):
-        config = (cals[path].settings_hash, cals[path].digest)
+        config = output_config(cals[path], policy)   # the call transforms too (Codex r1 H7)
         calibration = cals[path].calibration
         # One serialization of the calibration per compute, not one per record.
         cal_digest = calibration.digest()
@@ -390,7 +391,7 @@ def iter_view_records(source, bam, chrom, start, end, policy):
     reads the full grid units, including patches extending outside the analysed viewport: scoring those
     patches must not reopen the BAM and regenerate every SAM digest again.
     """
-    from fiberhmm.scan.reads import iter_records
+    from services.nuc.inputs import iter_records
     if source.kind != 'native' or len(source.paths) != 1:
         yield from iter_records(bam, chrom, start, end, policy['filters'])
         return
@@ -434,7 +435,7 @@ def _extend_view(source, policy, cache_key, chrom, start, b, end, geometries):
     starting at or after b, in the file's order (any record starting before b and reaching b overlaps the
     remembered span, and identical records share a start, so occurrences are file-wide as in one fetch)."""
     import pysam
-    from fiberhmm.scan.reads import iter_records
+    from services.nuc.inputs import iter_records
     path = source.paths[0]
     extra = []
     with pysam.AlignmentFile(path, 'rb') as bam:
@@ -456,7 +457,7 @@ def view_records(source: NucSource, regions: Sequence[Tuple[str, int, int]], pol
     """Every record over ``regions`` passing the read filters (no decoding), with its molecular spans of ``windows``
     (default: the regions)."""
     import pysam
-    from fiberhmm.scan.reads import iter_records
+    from services.nuc.inputs import iter_records
     from services.read_strand import record_strand_fields
     from .scalars import record_without_calls
     windows = list(windows if windows is not None else regions)

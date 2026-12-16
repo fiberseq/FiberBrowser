@@ -608,7 +608,7 @@ def lifted_decode():
 # terminal_gap_threshold=0: the source decode keeps every record; compose applies the terminal-gap filter
 # to each lifted record (compose._run_filter), whose ends and call distances are the lifted record's.
 _FIXED_LOADER_OPTIONS = dict(spanning_only=False, infer_legacy_layers=False, include_lift_meta=True,
-                             circular=False, terminal_gap_threshold=0)
+                             circular=False, terminal_gap_threshold=0, terminal_gap_rule=0)
 
 
 @dataclasses.dataclass

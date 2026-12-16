@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { accumulateChannels, finishChannels } from '../plots/profileEngine';
 import { layerChannelRead } from '../../utils/metaprofileReads';
-import { setProfileReadPool } from '../../utils/profileReadPool';
+import { setProfileReadPool } from './testPool';
 import type { CompactRead } from '../../components/tracks/read-track/types';
 import { buildGroups, computeQuant } from './engine';
 import { poolLayerData } from './sources';

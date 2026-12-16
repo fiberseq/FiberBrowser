@@ -63,10 +63,14 @@ def select_names(names, target, seed, *, with_status=False):
     return (result, sampled) if with_status else result
 
 
-def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *, read_ids=None):
-    """Return an early BAM sample, or None for full/explicit/circular cohorts."""
-    if not target or read_ids is not None:
+def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *, read_ids=None, exclude_ids=None,
+                           strand=None):
+    """Return an early BAM sample, or None for full/explicit/circular cohorts. ``exclude_ids``: the panel's hidden
+    reads (Hide read), left out before ranking so they never take a slot (audit 63 B-M1). A one-strand panel (``strand``)
+    takes the full cohort: a record's strand can come from its marks, decided only after loading."""
+    if not target or read_ids is not None or strand:
         return None
+    excluded = frozenset(str(i) for i in (exclude_ids or ()) if i)
     if getattr(state, 'performance', {}).get('effective') == 'low' and getattr(state, 'max_working_reads', 0):
         target = min(target, state.max_working_reads)
     dataset = state.get_dataset(dataset_id)
@@ -96,9 +100,19 @@ def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *
     min_footprints = request_min_footprints()
     min_fp_quality = request_min_fp_quality()
     spanning = request_spanning()   # Spanning reads only: a read that doesn't span the view takes no slot
+    # The whole read policy, layer-quality rules included (Codex r3 M3), in the key.
+    from services.read_policy import ReadPolicy
+    _policy = ReadPolicy.capture(state)
+    if any(layer not in ('fire', 'msp') for layer, _name, _value in _policy.quality):
+        # Footprint layer-quality rules change what each window draws (a read whose only calls in the view they
+        # remove is not drawn there): the early per-record sample cannot tell, so the full cohort decides (Codex r4
+        # H1). A FIRE/MSP rule (the default colormap's FIRE aq rule) removes accessible intervals only, never a read's
+        # footprints, so the sample stays in use at the defaults.
+        return None
     key = ('cluster_names_v1', dataset_id, generation, sources, chrom, start, end, target, seed,
            json.dumps([chrom_map, links], sort_keys=True), hide_uncalled, min_footprints, read_policy_key(),
-           signal_filter_key(state), spanning)
+           signal_filter_key(state), spanning, _policy.key(),
+           hashlib.sha256('\0'.join(sorted(excluded)).encode()).hexdigest() if excluded else '')
     cached = _selections.get(key)
     if cached is not None:
         _selections.move_to_end(key)
@@ -111,7 +125,16 @@ def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *
     total = 0
     circular = False
 
-    def names():
+    # Hide terminal gaps (Max gap): a read the read track hides takes no slot (Codex r10 M2). Decided by the read
+    # loader on the sampled names only (signal_bam_input.terminal_gap_rejected(records=)), then the sample is drawn
+    # again without the rejected records until it holds none: a deep window never pays for its every read.
+    gap = max(0, int(_policy.max_terminal_gap or 0))
+    gap_gone: dict = {}            # path -> gap_record_keys the rule rejects (decided so far)
+    from services.compact_read_loader import gap_record_key
+
+    def names(collect=None):
+        """The candidate names; with ``collect`` (path -> [records]), the records of those names are gathered
+        (only names in ``collect['__names__']``)."""
         nonlocal total, circular
         for path, path_links in zip(paths, links):
             checkpoint()
@@ -143,6 +166,14 @@ def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *
                             continue  # hidden by the signal filters
                         if spanning and not (read.reference_start <= start and (read.reference_end or 0) >= end):
                             continue  # Spanning reads only
+                        if excluded and read.query_name in excluded:
+                            continue  # hidden in the panel (Hide read)
+                        if gap_gone.get(path) and gap_record_key(read) in gap_gone[path]:
+                            continue  # Hide terminal gaps (Max gap)
+                        if collect is not None:
+                            if read.query_name in collect['__names__']:
+                                collect.setdefault(path, []).append(read)
+                            continue
                         total += 1
                         yield read.query_name
                 finally:
@@ -150,7 +181,33 @@ def prepare_cluster_sample(state, dataset_id, chrom, start, end, target, seed, *
                     # iterator before its explicitly owned reader is closed.
                     records = None
 
-    selected, sampled = select_names(names(), int(target), seed, with_status=True)
+    checked: set = set()
+    for _round in range(8):
+        total = 0
+        selected, sampled = select_names(names(), int(target), seed, with_status=True)
+        if circular or gap <= 0:
+            break
+        unchecked = set(selected) - checked
+        if not unchecked:
+            break
+        collect = {'__names__': unchecked}
+        for _ in names(collect):
+            pass
+        from services.signal_bam_input import terminal_gap_rejected
+        rejected = 0
+        for path, records in collect.items():
+            if path == '__names__' or not records:
+                continue
+            gone = terminal_gap_rejected(path, records[0].reference_name, 0, 0, gap, records=records,
+                                         min_fp_quality=min_fp_quality)
+            if gone:
+                gap_gone.setdefault(path, set()).update(gone)
+                rejected += len(gone)
+        checked |= unchecked
+        if not rejected:
+            break
+    else:
+        return None      # (a window where nearly every read has a terminal gap: the full cohort decides)
     if circular:
         return None
     if dataset_generation(state, dataset_id) != generation or state.get_dataset(dataset_id) is not dataset:

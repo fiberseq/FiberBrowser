@@ -1,3 +1,5 @@
+import { assignmentsInScope, type PanelScope } from '../../../utils/panelDisplayScope';
+import { keysInOneLabelSpace, mergeChains } from '../../../stores/sharedClusterOrder';
 import { sameChrom } from '../../../utils/chromAliases';
 import {
   activePanelView,
@@ -198,7 +200,9 @@ export function clusterMergeInputs(
   clusteredKeys: string[],
   stateKeyToDs: Record<string, string>,
 ): ClusterMergeInputs {
-  const scope = clusterChartScope(s, clusteredKeys);
+  // One fit's panels (Codex round 3 #10): another fit's C0 is another pattern; it is never pooled into this merge.
+  const oneFit = keysInOneLabelSpace(s as Parameters<typeof keysInOneLabelSpace>[0], clusteredKeys);
+  const scope = clusterChartScope(s, oneFit);
   return {
     ...scope,
     peakRegions: clusterMergePeaks(s, scope.keys, scope.view),
@@ -231,24 +235,31 @@ export function scopedClusters(
     clusterFocus: Record<string, Set<number> | null | undefined>;
     selectedClusters: Record<string, Set<number> | undefined>;
   },
+  /** Each panel's displayed reads without its focus (utils/panelDisplayScope.ts; absent: every assigned read). */
+  scopes?: Record<string, PanelScope>,
 ): ScopedClusters {
+  // Counts of the reads each panel shows (Codex round 3 #10): hidden, filtered or split-away reads are not counted.
   const countsPerKey = keys.map(key => {
     const counts = new Map<number, number>();
-    for (const cluster of Object.values(s.clusterAssignments[key] ?? {})) counts.set(cluster, (counts.get(cluster) || 0) + 1);
+    const shown = scopes?.[key] ? assignmentsInScope(s.clusterAssignments[key], scopes[key]) : s.clusterAssignments[key] ?? {};
+    for (const cluster of Object.values(shown)) counts.set(cluster, (counts.get(cluster) || 0) + 1);
     return counts;
   });
   const all = new Set<number>();
   for (const counts of countsPerKey) for (const cluster of counts.keys()) all.add(cluster);
-  const preferred = keys[0] ? s.clusterOrder[keys[0]] ?? [] : [];
+  // Every panel's order (a cluster only a later panel has takes the place it gives it), then the rest by number.
+  const merged = mergeChains(keys.map(key => s.clusterOrder[key] ?? []));
   const order = [
-    ...preferred.filter((cluster, index) => all.has(cluster) && preferred.indexOf(cluster) === index),
-    ...[...all].filter(cluster => !preferred.includes(cluster)).sort((a, b) => a - b),
+    ...merged.filter(cluster => all.has(cluster)),
+    ...[...all].filter(cluster => !merged.includes(cluster)).sort((a, b) => a - b),
   ];
   const clusters = order.map(cluster => {
     const counts = countsPerKey.map(c => c.get(cluster) || 0);
     return { cluster, color: getClusterColor(cluster), counts, totalCount: counts.reduce((a, b) => a + b, 0) };
   });
-  const focus = keys[0] ? s.clusterFocus[keys[0]] ?? null : null;
+  // Each panel's own focus: a cluster is shown when some panel shows it (a panel without a focus shows all of its).
+  const focusSets = keys.map(key => s.clusterFocus[key]);
+  const focus = keys.length && focusSets.every(f => f?.size) ? new Set(focusSets.flatMap(f => [...f!])) : null;
   const selected = new Set<number>();
   for (const key of keys) for (const cluster of s.selectedClusters[key] ?? []) selected.add(cluster);
   return {

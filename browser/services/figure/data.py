@@ -51,6 +51,14 @@ class DataCache:
             key += ("spanning", spanning)
 
         def load():
+            # The figure's own terminal-gap rule (Hide terminal gaps + Max gap), whatever request runs it.
+            from services.signal_evidence import max_terminal_gap_for_request
+            threshold = fe.get("terminalGapThreshold")
+            with max_terminal_gap_for_request((500 if threshold is None else int(threshold))
+                                              if fe.get("hideTerminalGaps", True) else 0):
+                return _load()
+
+        def _load():
             return compact_reads_payload_for_request(
                 self.state, chrom=chrom, start=start, end=end,
                 max_reads=cap, spanning=spanning, dataset_id=dataset_id,
@@ -63,7 +71,8 @@ class DataCache:
                 min_footprints=int(fe["minFootprints"]) if fe.get("minFootprints") is not None else 5,
                 filter_ids=",".join(filter_ids) if filter_ids else None,
                 hide_terminal_gaps=bool(fe.get("hideTerminalGaps", True)),
-                terminal_gap_threshold=int(fe.get("terminalGapThreshold") or 500),
+                terminal_gap_threshold=500 if fe.get("terminalGapThreshold") is None
+                else int(fe.get("terminalGapThreshold")),
                 include_duplicates=bool(fe.get("showDuplicateReads")), include_qcfail=bool(fe.get("showQcFailReads")),
                 include_metaprofile=include_metaprofile,
                 profile_max_reads=int(fe.get("backgroundReadCap") or 0),

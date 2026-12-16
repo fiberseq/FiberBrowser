@@ -127,3 +127,46 @@ describe('step progress: the panels\' own progress components and job state', ()
     expect(html(<PrereqProgress kind="classes" />)).toBe('');
   });
 });
+
+describe('Find classes: an empty result answers only the job this click submitted (Codex r3 M11, r4 M4)', () => {
+  it('a restored historical job is not taken; the submitted job\'s empty result is', async () => {
+    useLiveJobs.setState({ consensus: null, submitted: 'earlier' });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => { root.render(<PrereqButton kind="classes" />); });
+    await act(async () => { (container.querySelector('[data-testid="plots-prereq-run-classes"]') as HTMLButtonElement).click(); await Promise.resolve(); await Promise.resolve(); });
+    const state = () => container.querySelector('[data-testid="plots-prereq-classes"]')!.getAttribute('data-state');
+    expect(state()).toBe('running');
+    // The panel restores a historical empty job X while the new submission is pending.
+    await act(async () => { useLiveJobs.setState({ consensus: { job_id: 'X', status: 'empty', message: 'No reads pass the current filters', created_at: 0 } as never }); });
+    expect(state()).toBe('running');
+    // The submission Y is made, then its empty result arrives.
+    await act(async () => { useLiveJobs.setState({ submitted: 'Y' }); });
+    expect(state()).toBe('running');
+    await act(async () => { useLiveJobs.setState({ consensus: { job_id: 'Y', status: 'empty', message: 'No reads pass the current filters', created_at: 0 } as never }); });
+    expect(state()).toBe('empty');
+    act(() => root.unmount());
+    container.remove();
+    useLiveJobs.setState({ consensus: null, submitted: null });
+  });
+});
+
+describe('Find classes: a failed submission ends the wait (Codex r5 M5)', () => {
+  it('the step says it did not start when its POST fails', async () => {
+    useLiveJobs.setState({ consensus: null, submitted: null, submitFailures: 0, submitError: null });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => { root.render(<PrereqButton kind="classes" />); });
+    await act(async () => { (container.querySelector('[data-testid="plots-prereq-run-classes"]') as HTMLButtonElement).click(); await Promise.resolve(); await Promise.resolve(); });
+    const state = () => container.querySelector('[data-testid="plots-prereq-classes"]')!.getAttribute('data-state');
+    expect(state()).toBe('running');
+    await act(async () => { useLiveJobs.setState({ submitFailures: 1, submitError: 'HTTP 500' }); });
+    expect(state()).toBe('error');
+    expect(container.textContent).toContain('HTTP 500');
+    act(() => root.unmount());
+    container.remove();
+    useLiveJobs.setState({ submitFailures: 0, submitError: null });
+  });
+});

@@ -225,6 +225,7 @@ async def plots_region_reads(request: Request, body: dict = Body(...), state=Dep
         requested_layers=layers or None, include_layer_qualities=False,
     )
     seed = query.sample_seed
+    span_windows = bool(getattr(query, "spanning", False))   # the read track's Spanning reads only, per logical window
 
     windows = [region_window(sets[si]["regions"][ri], anchor, mode, flank, scale_flank) for si, ri in jobs]
     blocks = region_blocks(windows)
@@ -235,7 +236,9 @@ async def plots_region_reads(request: Request, body: dict = Body(...), state=Dep
         per_ds = {}
         fetched = {}
         for ds in query.dataset_ids:
-            ws = query.build_working_set(state, ds, chrom=chrom, start=max(0, bstart - pad), end=bend + pad)
+            # Overlapping reads over the merged block; Spanning reads only is decided per window below (audit 63
+            # B-H13: a read spanning one window of a block need not span the block).
+            ws = query.build_working_set(state, ds, chrom=chrom, start=max(0, bstart - pad), end=bend + pad, spanning=False)
             # (Where the loader clipped: the working set's own span when it says, within the asked one.)
             fetched[ds] = (max(max(0, bstart - pad), int(getattr(ws, "start", 0) or 0)),
                            min(bend + pad, int(getattr(ws, "end", None) or bend + pad)))
@@ -259,6 +262,8 @@ async def plots_region_reads(request: Request, body: dict = Body(...), state=Dep
             by_ds = {}
             for ds, (rows, starts, (lo, hi)) in per_ds.items():
                 hits = [row for row in rows[:bisect_left(starts, we_)] if row[1] > ws_]
+                if span_windows:
+                    hits = [row for row in hits if row[0] <= ws_ and row[1] >= we_]
                 hits = sample_reads(hits, per_region, plot_seed, ds)
                 # Coordinates relative to the window's start (shorter answers); "offset" puts them back; the read name last.
                 rows_out = []
@@ -348,7 +353,16 @@ async def plots_random_reads(request: Request, body: dict = Body(...), state=Dep
     datasets = [str(d) for d in (body.get("dataset_ids") or [])] or list(getattr(state, "datasets", {}) or {})
     n = max(1, min(1_000_000, int(body.get("n") or 10_000)))
     seed = int(body.get("seed") if body.get("seed") is not None else 1)
-    include_qcfail = bool(body.get("include_qcfail"))
+    from services.signal_evidence import request_include_qcfail
+    include_qcfail = bool(body["include_qcfail"]) if body.get("include_qcfail") is not None else request_include_qcfail()
+    # One policy for both phases (audit 63 B-M2): the request's, with the body's QC-fail choice.
+    from dataclasses import replace as _replace
+    from services.read_policy import ReadPolicy
+    policy = _replace(ReadPolicy.capture(state), include_qcfail=include_qcfail)
+    if policy.spanning:
+        # Whole random reads have no window to span (Codex r3 M4): a stated refusal, not a silent waiver.
+        raise HTTPException(status_code=422, detail="Spanning reads only needs a window: random reads are whole reads "
+                                                    "from the whole file. Turn Spanning reads only off to sample random reads.")
     paths = {}
     for ds in datasets:
         d = (getattr(state, "datasets", None) or {}).get(ds)
@@ -369,7 +383,7 @@ async def plots_random_reads(request: Request, body: dict = Body(...), state=Dep
             if await request.is_disconnected():
                 return {"success": False, "cancelled": True, "jobs_total": len(jobs), "seed": seed}
             cands = await run_in_threadpool(scan_segment, paths[job["dataset"]], job["dataset"], job["contig"], job["start"], job["end"], job["frac"], seed, include_qcfail,
-                                            request_hide_uncalled())
+                                            request_hide_uncalled(), policy)
             out.append(dict(dataset=job["dataset"], contig=job["contig"], share=job["share"], mapped=job["mapped"],
                             candidates=[[name, str(k), start] for name, k, start in cands]))
         return {"success": True, "jobs_total": len(jobs), "jobs": out, "seed": seed, "n": n}
@@ -389,8 +403,10 @@ async def plots_random_reads(request: Request, body: dict = Body(...), state=Dep
         for g in groups:
             if await request.is_disconnected():
                 return {"success": False, "cancelled": True, "groups": out, "seed": seed}
-            rows = await run_in_threadpool(read_rows, state, query, str(g["dataset"]), str(g["contig"]), [str(x) for x in g["names"]],
-                                           [int(x) for x in (g.get("starts") or [0])], source, occluders)
+            from services.signal_evidence import read_policy_for_request
+            with read_policy_for_request(policy.include_duplicates, include_qcfail):   # phase one's policy (Codex r3 H7)
+                rows = await run_in_threadpool(read_rows, state, query, str(g["dataset"]), str(g["contig"]), [str(x) for x in g["names"]],
+                                               [int(x) for x in (g.get("starts") or [0])], source, occluders)
             out.append(dict(dataset=g["dataset"], contig=g["contig"], reads=rows))
         return {"success": True, "groups": out, "seed": seed}
     raise HTTPException(status_code=422, detail="phase must be scan or reads")

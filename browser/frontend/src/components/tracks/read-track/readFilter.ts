@@ -1,4 +1,4 @@
-import { recordKey } from '../../../utils/recordKeys';
+import { orderIndex, recordKey } from '../../../utils/recordKeys';
 
 /** A read's place in a sort order (`orderIndex` of it): its cohort identity (lifted rows; the server's sort names
  * them so), else its id, else its record key (an order written in the graph view); unsorted reads last. */
@@ -86,4 +86,27 @@ export function readIdKeys(read: ReadWithId): string[] {
   // And by its record key (DESIGN_GRAPH_PRIMARY §3.1): an id set written in the graph view names the record.
   for (const id of keys.slice(1)) { const rk = recordKey(id); if (rk && !keys.includes(rk)) keys.push(rk); }
   return keys;
+}
+
+/**
+ * The order a read track draws its displayed reads in. With clusters, the cluster order first (every panel of a fit
+ * draws its clusters in the shared order, stores/sharedClusterOrder.ts), then within each cluster a notebook's read
+ * order (set_read_order) if any, else the sort's read order; without clusters, the notebook's order, else the sort's.
+ */
+export function orderDisplayedReads<R extends ReadWithId>(reads: R[], o: {
+  jupyterOrder: string[]; readSortOrder: string[]; clusterOrder: number[]; assignments: Record<string, number>; hasCluster: boolean;
+}): R[] {
+  const within = o.jupyterOrder.length ? new Map(o.jupyterOrder.map((id, i) => [id, i]))
+    : o.readSortOrder.length ? orderIndex(o.readSortOrder) : null;
+  const rank = (r: R) => (within ? (o.jupyterOrder.length ? (within.get(r.id) ?? 999999) : sortRankOf(within, r)) : 0);
+  if (o.hasCluster && (o.clusterOrder.length || !within)) {
+    const clusterRank = o.clusterOrder.length ? new Map(o.clusterOrder.map((c, i) => [c, i])) : null;
+    const cRank = (r: R) => {
+      const c = clusterAssignmentForRead(o.assignments, r) ?? 999;
+      return clusterRank ? (clusterRank.get(c) ?? 999) : c;
+    };
+    if (!clusterRank && !within) return [...reads].sort((a, b) => cRank(a) - cRank(b));
+    return [...reads].sort((a, b) => (cRank(a) - cRank(b)) || (rank(a) - rank(b)));
+  }
+  return within ? [...reads].sort((a, b) => rank(a) - rank(b)) : reads;
 }

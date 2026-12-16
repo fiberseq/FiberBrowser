@@ -259,6 +259,136 @@ def apply_quality_filters_to_reads(reads: list[dict], filters) -> list[dict]:
     return out
 
 
+NAMED_DECODE_MIN_IDS = 1
+NAMED_ROWS_MAX_VIEWS = 4
+NAMED_ROWS_MAX_ROWS = 120_000
+
+
+def named_rows_key(state, dataset_id, chrom, start, end, **options) -> tuple:
+    """The identity of a view's named rows: the view, every load option and read filter (the request's read policy:
+    Min footprints, Max gap, quality, duplicates, QC-fail, spanning, signal filters), the source's generation and
+    layer epochs, the read-end footprint cutoff and the scan overlay."""
+    from services.read_policy import current_read_policy
+    from services.working_sets import layer_epoch
+    from services.compact_read_loader import short_terminal_footprint_bp_for
+    overlay = ()
+    if state.__dict__.get('scan_registry'):
+        from services.scan.overlay import overlay_signature
+        overlay = overlay_signature(state, dataset_id)
+    return ('named-rows:v1', dataset_id, chrom, int(start), int(end), dataset_generation(state, dataset_id),
+            layer_epoch(state, dataset_id, options.get('layer_key')), current_read_policy(state).key(),
+            short_terminal_footprint_bp_for(state), int(getattr(state, 'max_working_reads', 0) or 0), overlay,
+            repr(sorted(options.items(), key=lambda kv: kv[0])))
+
+
+def _row_identity(read) -> tuple:
+    """One row of a molecule (a molecule's alignments share its id)."""
+    return (str(read.get('id')), read.get('reference_start'), read.get('reference_end'), read.get('strand'),
+            read.get('segment'), read.get('flag'), read.get('is_supplementary'))
+
+
+def named_rows_working_set(state, key, ids: set, build, chrom, start, end):
+    """The working set of the named reads: rows decoded for this view and options before are reused, only the ids
+    not decoded yet are decoded (``build(ids)``: the scoped build). Its totals are the named reads' (overlapping: the
+    rows; spanning: those whose alignment spans the view), whichever reads were cached. Returns (working set, ids
+    decoded now). Low memory keeps nothing (a capped build would lose reads for good)."""
+    from collections import OrderedDict
+    if getattr(state, 'performance', {}).get('effective') == 'low':
+        rows = list(build(sorted(ids)).reads)
+        missing = ids
+    else:
+        cache_lock, _inflight = _broad_cache_sync(state)
+        with cache_lock:
+            store = state.__dict__.setdefault('_named_rows_cache', OrderedDict())
+            entry = store.get(key)
+            if entry is not None:
+                store.move_to_end(key)
+            missing = set(ids) - entry['decoded'] if entry is not None else set(ids)
+            rows = None if missing else list(entry['rows'].values())
+        if missing:
+            fresh = build(sorted(missing))
+            with cache_lock:
+                entry = store.get(key) or {'decoded': set(), 'rows': {}}
+                for read in fresh.reads:
+                    entry['rows'].setdefault(_row_identity(read), read)
+                entry['decoded'] |= missing
+                rows = list(entry['rows'].values())
+                if len(entry['rows']) <= NAMED_ROWS_MAX_ROWS:
+                    store[key] = entry
+                    store.move_to_end(key)
+                    while len(store) > NAMED_ROWS_MAX_VIEWS or sum(len(e['rows']) for e in store.values()) > NAMED_ROWS_MAX_ROWS:
+                        if len(store) == 1:
+                            break
+                        store.popitem(last=False)
+                else:
+                    store.pop(key, None)
+        rows.sort(key=lambda r: (r.get('reference_start') or 0, str(r.get('id'))))
+    reads = filter_reads_by_id_set(rows, set(ids))
+    spanning = sum(1 for r in reads if ((int(r['reference_start']) <= start and int(r['reference_end']) >= end)
+                                        if _has_alignment_bounds(r) else is_read_spanning(r, end - start)))
+    return WorkingSet(reads, len(reads), spanning, chrom, start, end), len(missing)
+
+
+NAMED_SV_MEMO_MAX = 32
+
+
+def named_sv_summary(state, key, reads, compute):
+    """A named load's SV summary, kept per view key and the reads it counts (a hide/show back to clusters shown
+    before counts the same reads again)."""
+    import hashlib
+    from collections import OrderedDict
+    h = hashlib.blake2b(digest_size=16)
+    for rid in sorted(str(r.get('id')) for r in reads):
+        h.update(rid.encode()); h.update(b'\0')
+    memo_key = (key, len(reads), h.hexdigest())
+    cache_lock, _inflight = _broad_cache_sync(state)
+    with cache_lock:
+        memo = state.__dict__.setdefault('_named_sv_memo', OrderedDict())
+        if memo_key in memo:
+            memo.move_to_end(memo_key)
+            return memo[memo_key], True
+    summary = compute()
+    with cache_lock:
+        memo[memo_key] = summary
+        while len(memo) > NAMED_SV_MEMO_MAX:
+            memo.popitem(last=False)
+    return summary, False
+
+
+def named_display_order(reads) -> list:
+    """A load naming its reads on a BAM orders them by position, then name (as rows of one molecule keep theirs):
+    the display sample and the drawn order do not then depend on how the rows were decoded (a full decode keeps the
+    file's order of reads at one position; a named decode gathers them from several decodes)."""
+    return sorted(reads, key=lambda r: (r.get('reference_start') if isinstance(r.get('reference_start'), int) else -1,
+                                        str(r.get('id')), r.get('alignment_occurrence') or 0,
+                                        r.get('reference_end') if isinstance(r.get('reference_end'), int) else -1))
+
+
+def named_order_applies(dataset, filter_ids) -> bool:
+    return bool(filter_ids) and getattr(dataset, "data_type", None) == "bam" and not any(
+        i.startswith("lift-") for i in parse_csv_set(filter_ids))
+
+
+def named_decode_scope(dataset, filter_ids) -> Optional[dict]:
+    """The decode scope of a request naming its reads on a BAM (None: decode the view): the named records (and the
+    record names of named segments / placements, as the id cut below matches them), with a digest for the cache key."""
+    if not filter_ids or getattr(dataset, "data_type", None) != "bam":
+        return None
+    ids = parse_csv_set(filter_ids)
+    if len(ids) < NAMED_DECODE_MIN_IDS:
+        return None
+    # A plain BAM's rows are keyed by QNAME (segments with a numeric suffix); a lift / graph identity names a record
+    # another way: decode the view.
+    if any(i.startswith("lift-") for i in ids):
+        return None
+    import hashlib
+    import re
+    from services.read_selection import base_read_id
+    names = set(ids) | {base_read_id(i) for i in ids} | {re.sub(r'_\d+$', '', i) for i in ids}
+    digest = hashlib.blake2b('\n'.join(sorted(ids)).encode('utf-8', 'surrogateescape'), digest_size=12).hexdigest()
+    return {"scope": dict(only_ids=frozenset(names), raw_aliases=frozenset(names)), "digest": f"{len(ids)}:{digest}"}
+
+
 def load_direct_reads_for_dataset(
     state,
     dataset,
@@ -287,8 +417,10 @@ def load_direct_reads_for_dataset(
     include_mismatches: bool = True,
     detail_view=None,
     hide_uncalled: bool = True,
+    sample: bool = True,
 ) -> list[dict]:
-    """Load compact reads directly from BAM/BigBed for non-cacheable options.
+    """Load compact reads directly from BAM/BigBed for non-cacheable options. ``sample=False``: no low-memory
+    sampling (a request naming its reads: the sample would drop named reads before filter_ids; Codex r9 H2).
 
     ``short_terminal_footprint_bp``: the read-end footprint cutoff, captured
     once by the caller (default: the workspace's current one)."""
@@ -322,7 +454,7 @@ def load_direct_reads_for_dataset(
                 short_terminal_footprint_bp=short_terminal_footprint_bp,
                 sv_min_len=sv_min_len,
                 include_sv_seq=include_sv_seq,
-                hide_uncalled=hide_uncalled,
+                hide_uncalled=hide_uncalled, sample=sample,
             )
             segment_reads = scan_overlay_before_filters(state, getattr(dataset, 'id', '') or '', chrom, segment.ref_start,
                                                        segment.ref_end, segment_reads)
@@ -363,7 +495,7 @@ def load_direct_reads_for_dataset(
         ml_threshold=ml_threshold,
         short_terminal_footprint_bp=short_terminal_footprint_bp,
         sample_level=(sample_level(state, dataset, chrom, start, end)
-                      if getattr(state, 'performance', {}).get('effective') == 'low' or display_sampling(dataset) else 0),
+                      if sample and (getattr(state, 'performance', {}).get('effective') == 'low' or display_sampling(dataset)) else 0),
         # Spanning is judged by the loaders on the alignment's extent: with
         # terminal gaps hidden, a read's intervals start at its first footprint.
         bam_read_options=dict(
@@ -683,8 +815,9 @@ def _compact_reads_payload(
         # the pinned reads outside the sample that load parses, are part of its identity.
         from services.read_sampling import sample_level as _sample_level
         from services.lift.reads import display_sampling, lift_identity
+        direct_sample = not filter_ids   # named reads load unsampled (Codex r9 H2)
         direct_level = (_sample_level(state, dataset, chrom, start, end)
-                        if getattr(state, 'performance', {}).get('effective') == 'low' or display_sampling(dataset) else 0)
+                        if direct_sample and (getattr(state, 'performance', {}).get('effective') == 'low' or display_sampling(dataset)) else 0)
         from services.sv_alleles import reference_identity
         methyl_cache_key = (
             dataset_id,
@@ -716,6 +849,17 @@ def _compact_reads_payload(
 
         if not hasattr(state, "_methylation_cache"):
             state._methylation_cache = {}
+        # A request naming its reads (a cluster cohort, a read filter's ids) on a BAM decodes only those records
+        # (services/read_sampling.py: the others cost their decompression only) unless the whole view is cached
+        # already. The rows are the full load's own (the read filters, Max gap and the id cut below run on them as
+        # they do on a full load); the totals are then the request scope's (the named reads in view). Cached under
+        # the view key plus the ids' digest.
+        named_scope = named_decode_scope(dataset, filter_ids) if direct_sample is False else None
+        full_cache_key = methyl_cache_key
+        named_request = named_scope is not None   # its totals are the named reads', from a full decode or not
+        if named_scope is not None:
+            methyl_cache_key = methyl_cache_key + (('named', named_scope['digest']),)
+            server_timings["direct_named_ids"] = float(len(named_scope['scope']['only_ids']))
 
         def load_current_span():
             return load_direct_reads_for_dataset(
@@ -730,7 +874,20 @@ def _compact_reads_payload(
                 legacy_nuc_min_size=legacy_nuc_min_size, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
                 min_footprints=direct_min_footprints, short_terminal_footprint_bp=direct_terminal_bp,
                 sv_min_len=min_sv_len, include_sv_seq=include_sv_seq, hide_uncalled=hide_uncalled,
+                sample=direct_sample,
             )
+        if named_scope is not None:
+            inner_load = load_current_span
+
+            def load_current_span():
+                from services.read_sampling import decode_read_scope, named_decode
+                token = decode_read_scope.set(named_scope['scope'])
+                named_token = named_decode.set(True)
+                try:
+                    return list(inner_load())   # a plain list: these are not a sample of the view
+                finally:
+                    named_decode.reset(named_token)
+                    decode_read_scope.reset(token)
 
         generation = dataset_generation(state, dataset_id)
         # Looked up under the lock that pruning and invalidation hold: another
@@ -738,6 +895,12 @@ def _compact_reads_payload(
         cache_lock, _inflight = _broad_cache_sync(state)
         with cache_lock:
             cached_direct = state._methylation_cache.get(methyl_cache_key)
+            if named_scope is not None:
+                # The whole view decoded already (same options and filters): its rows, and its exact totals.
+                full_hit = state._methylation_cache.get(full_cache_key)
+                if full_hit is not None:
+                    cached_direct, methyl_cache_key, named_scope = full_hit, full_cache_key, None
+                    server_timings["direct_named_full_hit"] = 1.0
             containing = None
             edge_candidate = None
             if (cached_direct is None and not include_cigar and not active_consensus
@@ -913,6 +1076,15 @@ def _compact_reads_payload(
             filter_id_set = parse_csv_set(filter_ids)
             reads_to_sample = filter_reads_by_id_set(reads_to_sample, filter_id_set)
             log_read_diagnostic(f"  Filter IDs (special path): {len(filter_id_set)} -> {len(reads_to_sample)} reads")
+            if named_order_applies(dataset, filter_ids):
+                reads_to_sample = named_display_order(reads_to_sample)
+            if named_request:
+                # A load naming its reads counts those reads (as the working-set path's named load does), whether
+                # the whole view was decoded already or only the named records.
+                named_rows = filter_reads_by_id_set(all_reads, filter_id_set)
+                total_overlapping = len(named_rows)
+                total_spanning = sum(1 for read in named_rows if spans(read))
+                total_in_scope = total_spanning if spanning else total_overlapping
 
         if focus_clusters and cluster_assignments:
             # A focused cluster shows (and profiles) its own reads only, as on the working-set path.
@@ -1010,6 +1182,7 @@ def _compact_reads_payload(
     if filter_ids:
         filter_id_set = parse_csv_set(filter_ids)
         log_read_diagnostic(f"  Filter IDs: {len(filter_id_set)} base IDs provided")
+    named_key = None   # a named load's view key (named_rows_key): its SV summary is kept with it
 
     effective_min_footprints = (
         int(min_footprints or 0)
@@ -1055,15 +1228,42 @@ def _compact_reads_payload(
             log_read_diagnostic("  No broad cache available, using working set")
             phase_t0 = time.perf_counter()
             from services.lift.reads import lift_display_hap
-            # A lifted panel's haplotype rule applies inside the build, before its working-read cap.
-            with lift_display_hap(lift_hap):
-                working_set = query.build_working_set(
-                    state,
-                    dataset_id,
-                    read_ids=list(filter_id_set) if filter_id_set is not None else None,
-                    include_layer_qualities=include_layer_qualities,
-                    quality_filters=display_quality_filters,
-                )
+            # A request naming its reads on a BAM decodes only those records (named_decode_scope; the build's
+            # scoped-analysis path: the others are passed over on their names), and keeps them per view and options
+            # (NamedRows) so a later request naming reads decoded already (a hide/show of clusters) decodes nothing.
+            named = filter_id_set is not None and named_decode_scope(dataset, filter_ids) is not None
+
+            def build(ids):
+                from services.scoped_read_analysis import selected_analysis
+                from services.read_sampling import named_decode
+                tokens = (selected_analysis.set(True), named_decode.set(True)) if named else None
+                # A lifted panel's haplotype rule applies inside the build, before its working-read cap.
+                try:
+                    with lift_display_hap(lift_hap):
+                        return query.build_working_set(
+                            state,
+                            dataset_id,
+                            read_ids=ids,
+                            include_layer_qualities=include_layer_qualities,
+                            quality_filters=display_quality_filters,
+                        )
+                finally:
+                    if tokens is not None:
+                        named_decode.reset(tokens[1])
+                        selected_analysis.reset(tokens[0])
+
+            if named:
+                named_key = named_rows_key(state, dataset_id, chrom, start, end, spanning=spanning,
+                    layer_key=layer_key, include_methylation=include_methylation,
+                    include_layer_qualities=include_layer_qualities, infer_legacy_layers=infer_legacy_layers,
+                    legacy_nuc_min_size=legacy_nuc_min_size, min_footprints=effective_min_footprints,
+                    hide_uncalled=hide_uncalled, quality_filters=display_quality_filters)
+                working_set, decoded_now = named_rows_working_set(state, named_key, filter_id_set, build,
+                                                                  chrom, start, end)
+                server_timings["named_ids"] = float(len(filter_id_set))
+                server_timings["named_decoded_ids"] = float(decoded_now)
+            else:
+                working_set = build(list(filter_id_set) if filter_id_set is not None else None)
             server_timings["working_set_ms"] = phase_ms(phase_t0)
             # BrowserState.build_working_set projects an active run; the filtered
             # subsets below keep its rows (and so its projection).
@@ -1091,6 +1291,8 @@ def _compact_reads_payload(
                     cluster_assignments,
                     focus_clusters,
                 )
+            if named_order_applies(dataset, filter_ids):
+                reads_to_sample = named_display_order(reads_to_sample)
             sampling_metadata = getattr(working_set, "sampling", None)
             working_set = WorkingSet(
                 reads_to_sample,
@@ -1110,6 +1312,7 @@ def _compact_reads_payload(
                 return cluster_assignments.get(cohort_read_id(read)) in focus_clusters
 
             reads_to_sample = []
+            named_counts = named_order_applies(dataset, filter_ids)
             total_overlapping_in_viewport = 0
             total_in_viewport = 0
             total_spanning_in_viewport = 0
@@ -1140,6 +1343,9 @@ def _compact_reads_payload(
                 if strand and cached_read_strand(read, calls) != strand:
                     continue
                 if lifted_dataset and not filter_lift_hap([read], lift_hap):
+                    continue
+                # A load naming its reads counts those reads (as a named decode does).
+                if named_counts and not read_matches_id_filter(read, filter_id_set):
                     continue
 
                 total_overlapping_in_viewport += 1
@@ -1177,6 +1383,8 @@ def _compact_reads_payload(
                 f"{total_in_viewport} in-scope -> {len(reads_to_sample)} reads"
             )
 
+            if named_counts:
+                reads_to_sample = named_display_order(reads_to_sample)
             working_set = WorkingSet(
                 reads_to_sample,
                 total_overlapping_in_viewport,
@@ -1334,6 +1542,16 @@ def _compact_reads_payload(
     if sampling:
         log_read_request(f"  /api/reads/compact: sampled {sampling['kept']:,} of {sampling['total']:,} reads "
                          f"(level {sampling['level']})", elapsed)
+    if named_key is not None and sv_summary_reads is not None and include_sv_summary:
+        sv_scope = _sv_summary_scope(state, working_count)
+        precomputed_sv, sv_memo_hit = named_sv_summary(
+            state, (named_key, int(min_sv_len), repr(sv_conflict_options), sv_scope, strand, lift_hap,
+                    tuple(sorted(map(str, focus_clusters or ())))), sv_summary_reads,
+            lambda: sv_summary_for_reads(sv_summary_reads, start, end, min_sv_len, scope=sv_scope, chrom=chrom,
+                                         conflict_options=sv_conflict_options))
+        if sv_memo_hit:
+            server_timings["named_sv_memo_hit"] = 1.0
+        sv_summary_reads = None
     payload = _attach_sv(compact_reads_response_payload(
         multi_library=len(getattr(dataset, "paths", None) or ()) > 1,
         display_reads=display_reads,

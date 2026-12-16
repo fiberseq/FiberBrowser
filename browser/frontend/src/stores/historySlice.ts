@@ -1,4 +1,5 @@
 import { serializeSplitReads } from './splitPanelStore';
+import { clampRefillDistance, DEFAULT_CLUSTER_REFILL_MAX_DISTANCE, fitAssignments } from '../features/clusterRefill/clusterRefill';
 import { normalizeClusterViewSettings, type ClusterViewSettings } from '../utils/clusterViewSettings';
 import { dualWriteFrontend, restoreHubOnly } from '../features/hub/migration';
 import { normalizeSvConflictOptions, type SvConflictOptions } from '../utils/svConflicts';
@@ -298,6 +299,8 @@ export interface SerializedState {
   clusterK: number;
   clusterResolution?: number;
   clusterMethod: string;
+  /** One cluster order in every panel ('shared', the default) or each panel its own (stores/sharedClusterOrder.ts). */
+  clusterOrderScope?: 'shared' | 'per-panel';
   clusterPeakMode?: string;
   clusterFeatureRules?: unknown[];
   analysisSortRules?: unknown[];
@@ -317,9 +320,15 @@ export interface SerializedState {
   /** Retired (fb-n11-tracks): the SV summary is a track row; a true here restores it at its smallest height. */
   svTrackCollapsed?: boolean;
   clusterOrder: Record<string, number[]>;
+  /** The fit each panel's cluster numbers come from (stores/sharedClusterOrder.ts); absent before 3.1.4. */
+  clusterLabelSpace?: Record<string, string>;
   clusterPatterns: Record<number, number[]>;
   clusterCentroids?: Record<number, number[]>;
   clusterPeakWidths?: number[];
+  /** The model's fit (label space) and the features it was fitted on (3.1.4+; older snapshots: none). */
+  clusterModelLabelSpace?: string | null;
+  clusterModelSignature?: string | null;
+  clusterModelFitKeys?: string[] | null;
   /** The fit's molecule metric cohort, with its patterns or centroids (older snapshots: none). */
   clusterMetricCohort?: ClusterMetricCohort;
   clusterPeakRegions: Array<{ start: number; end: number; mode?: string }>;
@@ -328,6 +337,8 @@ export interface SerializedState {
   clusterWindowPeaks?: ClusterWindowPeaks | null;
   dynamicClustering: boolean;
   dynamicOverlapMode?: 'conservative' | 'aggressive';
+  clusterRefill?: boolean;
+  clusterRefillMaxDistance?: number;
   clusterTreeNodes?: Record<string, unknown>;
   clusterTreeRootIds?: string[];
   activeClusterTreeNodeId?: string | null;
@@ -402,6 +413,10 @@ export interface SerializedState {
   minFootprints: number;
   /** Min footprints is the untouched default (it may turn itself off); older saves: false. */
   minFootprintsAuto?: boolean;
+  /** The auto-relax cutoff (hidden reads); older saves: 10. */
+  minFootprintsAutoRelaxMin?: number;
+  /** 0 was set by the automatic relax; older saves: whether their notice was a relax to 0. */
+  minFootprintsAutoRelaxed?: boolean;
   /** The threshold "All reads, including uncalled" returns to; older saves: the saved threshold (or the default). */
   minFootprintsBeforeAllReads?: number;
   signalFilters?: import('../utils/signalFilters').SignalFilters;
@@ -625,12 +640,12 @@ const CONTIGS_KEY = 'contigs:';
 const DATASET_ID_FIELDS = new Set(['datasetId', 'sourceDatasetId', 'datasetIds', 'stateKey', 'stateKeys', 'dataset_id']);
 // Top-level records keyed by a dataset's state key (its id, or `<id>:…`).
 const DATASET_KEYED_RECORDS = new Set([
-  'selectedClusters', 'clusterAssignments', 'clusterOrder', 'readSortOrder', 'filteredReadIds',
+  'selectedClusters', 'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'readSortOrder', 'filteredReadIds',
   'readFilterSources', 'clusterFocus', 'readStateDetails', 'readScrollOffsets', 'selectedReadIds',
   'excludedReadIds', 'svSplits', 'clusterGroupLabels', 'svCarrierEvidence',
 ]);
 // The same, inside each cluster-tree branch (ClusterTreeNode).
-const CLUSTER_TREE_NODE_KEYED_RECORDS = ['assignments', 'order', 'focus', 'readScope', 'groupLabels', 'graphProvenance', 'graphLabelsReplaced'];
+const CLUSTER_TREE_NODE_KEYED_RECORDS = ['assignments', 'order', 'labelSpaces', 'focus', 'readScope', 'groupLabels', 'graphProvenance', 'graphLabelsReplaced'];
 
 /**
  * A tree node's graph-run provenance, keyed by state key. A node saved while it held one run's provenance whole
@@ -752,7 +767,7 @@ export function remapDatasetIds<T>(value: T, idMap: Record<string, string>): T {
       out[field] = x.map(saved => {
         if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return saved;
         const w = walk(saved) as Record<string, unknown>;
-        for (const f of ['assignments', 'order']) if (f in w) w[f] = mapKeys(w[f]);
+        for (const f of ['assignments', 'order', 'labelSpaces']) if (f in w) w[f] = mapKeys(w[f]);
         if (w.windowPeaks && typeof w.windowPeaks === 'object') w.windowPeaks = mapWindowPeaks(w.windowPeaks);
         // ...and the merges behind it (fb-n6-integ; walk renamed its stateKeys already).
         if (w.mergeLog && typeof w.mergeLog === 'object' && !Array.isArray(w.mergeLog)) w.mergeLog = mapMergeLogKeys(w.mergeLog as Record<string, unknown>);
@@ -841,25 +856,33 @@ export function serializeState(state: BrowserState): SerializedState {
     clusterK: state.clusterK,
     clusterResolution: state.clusterResolution,
     clusterMethod: state.clusterMethod,
+    clusterOrderScope: state.clusterOrderScope,
     clusterPeakMode: state.clusterPeakMode,
     clusterFeatureRules: normalizeClusterFeatureRules(state.clusterFeatureRules),
     analysisSortRules: normalizeAnalysisSortRules(state.analysisSortRules),
     analysisFilterRules: normalizeAnalysisFilterRules(state.analysisFilterRules),
-    clusterAssignments: state.clusterAssignments,
+    // A cluster refill's labels are live state: the session and snapshots keep the fit's (a reload refills again).
+    clusterAssignments: fitAssignments(state.clusterAssignments, state.clusterRefillInfo),
     svSplits: state.svSplits ?? {},
     differencesSession: state.differencesSession,
     svCarrierEvidence: state.svCarrierEvidence ?? {},
     clusterGroupLabels: state.clusterGroupLabels ?? {},
     clusterOrder: state.clusterOrder,
+    clusterLabelSpace: state.clusterLabelSpace ?? {},
     clusterPatterns: state.clusterPatterns,
     clusterCentroids: state.clusterCentroids,
     clusterPeakWidths: state.clusterPeakWidths,
+    clusterModelLabelSpace: state.clusterModelLabelSpace ?? null,
+    clusterModelSignature: state.clusterModelSignature ?? null,
+    clusterModelFitKeys: state.clusterModelFitKeys ?? null,
     clusterMetricCohort: state.clusterMetricCohort,
     clusterPeakRegions: state.clusterPeakRegions,
     clusterMatchedRun: state.clusterMatchedRun ?? null,
     clusterWindowPeaks: state.clusterWindowPeaks ?? null,
     dynamicClustering: state.dynamicClustering,
     dynamicOverlapMode: state.dynamicOverlapMode,
+    clusterRefill: state.clusterRefill,
+    clusterRefillMaxDistance: state.clusterRefillMaxDistance,
     clusterTreeNodes: state.clusterTreeNodes,
     clusterTreeRootIds: state.clusterTreeRootIds,
     activeClusterTreeNodeId: state.activeClusterTreeNodeId,
@@ -929,6 +952,8 @@ export function serializeState(state: BrowserState): SerializedState {
     minFpQuality: state.minFpQuality,
     minFootprints: state.minFootprints,
     minFootprintsAuto: state.minFootprintsAuto,
+    minFootprintsAutoRelaxMin: state.minFootprintsAutoRelaxMin,
+    minFootprintsAutoRelaxed: state.minFootprintsAutoRelaxed,
     minFootprintsBeforeAllReads: state.minFootprintsBeforeAllReads,
     signalFilters: { ...state.signalFilters },
     showDuplicateReads: state.showDuplicateReads,
@@ -1110,6 +1135,7 @@ function deserializeState(
     clusterK: s.clusterK,
     clusterResolution: s.clusterResolution ?? 1,
     clusterMethod: s.clusterMethod,
+    clusterOrderScope: s.clusterOrderScope === 'per-panel' ? 'per-panel' : 'shared',
     clusterPeakMode: (s.clusterPeakMode ?? 'accessibility') as any,
     clusterFeatureRules: normalizeClusterFeatureRules(s.clusterFeatureRules),
     analysisSortRules: normalizeAnalysisSortRules(s.analysisSortRules),
@@ -1120,15 +1146,23 @@ function deserializeState(
     svCarrierEvidence: normalizeSvCarrierEvidence(s.svCarrierEvidence),
     clusterGroupLabels: normalizeClusterGroupLabels(s.clusterGroupLabels),
     clusterOrder: s.clusterOrder,
+    // Before 3.1.4 none: every clustered panel is in the default space (one shared order).
+    clusterLabelSpace: s.clusterLabelSpace && typeof s.clusterLabelSpace === 'object' ? { ...s.clusterLabelSpace } : {},
     clusterPatterns: s.clusterPatterns,
     clusterCentroids: s.clusterCentroids ?? {},
     clusterPeakWidths: s.clusterPeakWidths ?? [],
+    clusterModelLabelSpace: typeof s.clusterModelLabelSpace === 'string' ? s.clusterModelLabelSpace : null,
+    clusterModelSignature: typeof s.clusterModelSignature === 'string' ? s.clusterModelSignature : null,
+    clusterModelFitKeys: Array.isArray(s.clusterModelFitKeys) ? s.clusterModelFitKeys.map(String) : null,
     clusterMetricCohort: s.clusterMetricCohort ?? {},
     clusterPeakRegions: s.clusterPeakRegions,
     clusterMatchedRun: s.clusterMatchedRun ?? null,
     clusterWindowPeaks: normalizeClusterWindowPeaks(s.clusterWindowPeaks),
     dynamicClustering: s.dynamicClustering,
     dynamicOverlapMode: s.dynamicOverlapMode ?? 'aggressive',
+    // Older snapshots: the 3.1.4 default (on, 0.5).
+    clusterRefill: s.clusterRefill ?? true,
+    clusterRefillMaxDistance: clampRefillDistance(s.clusterRefillMaxDistance ?? DEFAULT_CLUSTER_REFILL_MAX_DISTANCE),
     clusterTreeNodes: withKeyedGraphProvenance(s.clusterTreeNodes) as any,
     clusterTreeRootIds: s.clusterTreeRootIds ?? [],
     activeClusterTreeNodeId: s.activeClusterTreeNodeId ?? null,
@@ -1187,9 +1221,13 @@ function deserializeState(
     minFootprints: s.minFootprints,
     // A restored value is the user's unless the save says it was the untouched default.
     minFootprintsAuto: s.minFootprintsAuto ?? false,
+    minFootprintsAutoRelaxMin: typeof s.minFootprintsAutoRelaxMin === 'number' && s.minFootprintsAutoRelaxMin >= 0 ? s.minFootprintsAutoRelaxMin : 10,
     minFootprintsBeforeAllReads: s.minFootprintsBeforeAllReads ?? (s.minFootprints >= 0 ? s.minFootprints : DEFAULT_MIN_FOOTPRINTS),
     // "Min footprints is off" is about the live setting: gone once a restore turns it back on.
     ...(s.minFootprints !== 0 ? { minFootprintsNotice: null } : {}),
+    // Who set 0: the save says; an older save without the field restores as the user's own value (Codex r3 M13: the
+    // live view's automatic origin must not carry over into a restored explicit 0).
+    minFootprintsAutoRelaxed: typeof s.minFootprintsAutoRelaxed === 'boolean' ? s.minFootprints === 0 && s.minFootprintsAutoRelaxed : false,
     signalFilters: normalizeSignalFilters(s.signalFilters),
     showDuplicateReads: s.showDuplicateReads ?? false,
     showQcFailReads: s.showQcFailReads ?? false,

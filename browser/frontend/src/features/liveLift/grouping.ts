@@ -48,7 +48,8 @@ export function followLiftGroupingRows() {
       const dataset = state.datasets.find(d => d.id === panel.datasetId);
       if (!dataset?.live_lift) continue;
       const grouping = liftHaplotypeGrouping(dataset.id, dataset.live_lift, feed.reads, feed);
-      state.setClusterAssignments(key, grouping.assignments, { mirror: false, svSplit: true });
+      // (Haplotype groups are the panel's own: a label space of its own.)
+      state.setClusterAssignments(key, grouping.assignments, { mirror: false, svSplit: true, labelSpace: `lift-groups:${key}` });
     }
   });
 }

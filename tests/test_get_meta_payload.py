@@ -215,3 +215,31 @@ def test_get_meta_payload_handles_id_column_fallback():
     # density than the average across both (b dilutes the denominator).
     assert sum(subset["subnuc_profile"]) > 0
     assert sum(subset["subnuc_profile"]) >= sum(full["subnuc_profile"])
+
+
+def test_get_meta_payload_loads_spanning_reads_only_when_asked():
+    """Audit 63 B-M9: /api/meta loaded spanning reads for every request; it follows Spanning reads only now (the
+    toggle was already in its cache key)."""
+    from services.signal_evidence import read_filters_for_request
+    asked = []
+    reads_df = _make_reads_df(["r1"], [10, 20, 30])
+    state = _make_state(reads_df)
+    inner = state.get_reads
+    state.get_reads = lambda chrom, start, end, spanning, dataset_id: asked.append(spanning) or inner(chrom, start, end, spanning, dataset_id)
+    get_meta_payload(state, chrom="chr1", start=0, end=100, dataset_id="ds1")
+    with read_filters_for_request(None, True):
+        get_meta_payload(state, chrom="chr1", start=0, end=100, dataset_id="ds1")
+    assert asked == [False, True]
+
+
+def test_get_meta_payload_decodes_under_the_states_layer_quality_rules():
+    """Codex r8 H7: the key took the state's layer-quality rules (a quality-filter POST) but the dense decode read
+    the request's (none): the profile was unfiltered under the filtered key. The decode runs under the key's policy."""
+    from services.read_quality_filters import active_quality_filters
+    seen = []
+    state = _make_state(_make_reads_df(["r1"], [10, 20]))
+    state.quality_filters = [{"layer": "nuc", "quality_name": "nq", "min_value": 230}]
+    inner = state.get_reads
+    state.get_reads = lambda *a: seen.append(active_quality_filters(None)) or inner(*a)
+    get_meta_payload(state, chrom="chr1", start=0, end=100, dataset_id="ds1")
+    assert seen == [[{"layer": "nuc", "quality_name": "nq", "min_value": 230.0}]]

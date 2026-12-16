@@ -7,25 +7,30 @@
 export interface ClusterOperationRound {
   /** datasetId -> the panel state key this round sends for it. */
   keyByDataset: Record<string, string>;
-  /** datasetId -> that panel's assignments (the request payload). */
+  /** datasetId -> that panel's assignments (the request payload): the reads it shows when `shown` was given. */
   assignments: Record<string, Record<string, number>>;
+  /** datasetId -> the panel's whole assignment map the payload came from (a round is current while it is). */
+  sources?: Record<string, Record<string, number>>;
 }
 
 export function clusterOperationRounds(
   stateKeys: string[],
   stateKeyToDs: Record<string, string>,
   clusterAssignments: Record<string, Record<string, number> | undefined>,
+  /** Each panel's assignments limited to the reads it shows (Codex round 3 #10); absent: the whole maps. */
+  shown?: Record<string, Record<string, number> | undefined>,
 ): ClusterOperationRound[] {
   const rounds: ClusterOperationRound[] = [];
   for (const sk of stateKeys) {
     const dsId = stateKeyToDs[sk] || sk;
     let round = rounds.find(r => !(dsId in r.keyByDataset));
     if (!round) {
-      round = { keyByDataset: {}, assignments: {} };
+      round = { keyByDataset: {}, assignments: {}, ...(shown ? { sources: {} } : {}) };
       rounds.push(round);
     }
     round.keyByDataset[dsId] = sk;
-    round.assignments[dsId] = clusterAssignments[sk] || {};
+    round.assignments[dsId] = (shown?.[sk] ?? clusterAssignments[sk]) || {};
+    if (round.sources) round.sources[dsId] = clusterAssignments[sk] || {};
   }
   return rounds;
 }
@@ -44,5 +49,6 @@ export function roundStillCurrent(
   },
 ): boolean {
   if (now.chrom !== sentView.chrom || now.start !== sentView.start || now.end !== sentView.end) return false;
-  return Object.entries(round.keyByDataset).every(([dsId, sk]) => now.clusterAssignments[sk] === round.assignments[dsId]);
+  return Object.entries(round.keyByDataset).every(([dsId, sk]) =>
+    now.clusterAssignments[sk] === (round.sources?.[dsId] ?? round.assignments[dsId]));
 }

@@ -185,12 +185,13 @@ def get_reads_payload(
     chrom: Optional[str] = None,
     start: Optional[int] = None,
     end: Optional[int] = None,
-    spanning: bool = True,
-    min_footprints: int = 0,
+    spanning: Optional[bool] = None,
+    min_footprints: Optional[int] = None,
     sample_seed: Optional[str] = None,
     hide_uncalled: Optional[bool] = None,
 ) -> dict:
-    """Get compact reads for notebook analysis from the working set."""
+    """Get compact reads for notebook analysis from the working set. ``spanning`` / ``min_footprints`` None: the
+    request's read filters (the browser's)."""
     if chrom is None:
         chrom = getattr(state, "_current_chrom", state.chroms[0].name if state.chroms else "chr1")
     if start is None:

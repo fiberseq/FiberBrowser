@@ -1,9 +1,11 @@
+import { newLabelSpace } from '../stores/sharedClusterOrder';
 import type { BrowserState } from '../stores/browserStore';
 import { useBrowserStore } from '../stores/browserStore';
 import { clusterBasis, clusterWindows, matchedClusterWindows, type ClusterBasis, type RegionClusterWindow } from './clusterTargets';
 import { registerClusterBasisRunner } from './clusterRunExtensions';
 import { captureRunViews, runViewsStillCurrent } from './panelRunScope';
 import { fetchJson } from '../api/sharedFetch';
+import { excludedReadIdsFor } from '../api/clustering';
 import { useRunResultStore } from '../stores/runResultStore';
 import { seedHistoryBaseline } from '../stores/historySlice';
 import { getDatasetDisplayLabel } from './datasetLabels';
@@ -34,6 +36,10 @@ export async function executeRegionWindows(s: BrowserState, basis: ClusterBasis,
   const originalPeaks = s.peaksByRule;
   const runNumber = useRunResultStore.getState().runs.cluster;
   const views = captureRunViews(s, windows.map(w => w.stateKey));
+  // (A window's result key can name a region copy of its panel: its panel's hidden reads, by the panel's state key.)
+  const hiddenByPanel = excludedReadIdsFor([...new Set(windows.map(w => w.stateKey))]);
+  const hiddenEntries = windows.flatMap(w => hiddenByPanel?.[w.stateKey] ? [[w.result_key, hiddenByPanel[w.stateKey]] as const] : []);
+  const hiddenByView = hiddenEntries.length ? Object.fromEntries(hiddenEntries) : undefined;
   const response = await fetchJson<Response>('/api/cluster-regions', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ frame_id: groups.join('+'), digest,
@@ -43,12 +49,17 @@ export async function executeRegionWindows(s: BrowserState, basis: ClusterBasis,
       k: s.clusterK, method: s.clusterMethod, dataset_ids: [...new Set(windows.map(w => w.dataset_id))],
       max_reads: s.analysisSampleCount, sample_seed: s.analysisSampleSeed, cluster_feature_rules: s.clusterFeatureRules,
       subnucleosomal_threshold: s.subnucleosomalThreshold, accessibility_threshold: s.accessibilityThreshold,
-      resolution: s.clusterResolution, balance_windows: true, feature_geometry: 'crop' }),
+      resolution: s.clusterResolution, balance_windows: true, feature_geometry: 'crop',
+      // Reads hidden in each window's panel (Hide read) are never clustered (audit 63 B-H10).
+      ...(hiddenByView ? { exclude_read_ids_by_view: hiddenByView } : {}) }),
   });
   const now = useBrowserStore.getState();
   const current = clusterBasis(now).regions;
   if (runNumber !== useRunResultStore.getState().runs.cluster) return;
-  if (windows.some(w => !sortStateStillCurrent(s, now, w.stateKey)) || now.activeClusterTreeNodeId !== s.activeClusterTreeNodeId || !runViewsStillCurrent(views, now) || (basis.kind === 'ordered' ? now.peaksByRule !== originalPeaks : JSON.stringify(current) !== digest))
+  // A read hidden while the request ran would be in its assignments (Codex r8 M8).
+  const hiddenNow = excludedReadIdsFor([...new Set(windows.map(w => w.stateKey))]);
+  const hiddenChanged = JSON.stringify(hiddenNow ?? null) !== JSON.stringify(hiddenByPanel ?? null);
+  if (hiddenChanged || windows.some(w => !sortStateStillCurrent(s, now, w.stateKey)) || now.activeClusterTreeNodeId !== s.activeClusterTreeNodeId || !runViewsStillCurrent(views, now) || (basis.kind === 'ordered' ? now.peaksByRule !== originalPeaks : JSON.stringify(current) !== digest))
     throw new Error('The regions, filters, branch or panel views changed while clustering. Cluster again here.');
   seedHistoryBaseline(now, 'Before clustering', 'clustering');
   const assignments = Object.fromEntries(Object.entries(response.results).map(([key, value]) => [key, value.assignments]));
@@ -62,7 +73,8 @@ export async function executeRegionWindows(s: BrowserState, basis: ClusterBasis,
       name: 'Subcluster regions', readScope: Object.fromEntries(Object.keys(panelAssignments).map(key => [key, Object.keys(panelAssignments[key])])) });
     for (const key of Object.keys(panelAssignments)) panelAssignments[key] = useBrowserStore.getState().clusterAssignments[key];
   } else {
-    for (const [key, value] of Object.entries(panelAssignments)) now.setClusterAssignments(key, value);
+    const labelSpace = newLabelSpace('fit');
+    for (const [key, value] of Object.entries(panelAssignments)) now.setClusterAssignments(key, value, { labelSpace });
   }
   now.setDynamicClustering(false);
   now.setClusterPatterns({}); now.setClusterCentroids({}, []); now.setClusterWindowPeaks(null); now.setClusterPeakRegions([]);

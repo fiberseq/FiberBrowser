@@ -5,9 +5,11 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { pickFile } from '../../api/files';
 import { planScan, scanAvailable, submitScan, type ScanPlanSummary, type ScanRequest } from './api';
 import { useHubJob } from './hubJob';
+import { useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
 
 const input = 'w-full rounded border border-line px-2 py-1 text-[12px] dark:border-white/15 dark:bg-white/5';
 const MODULE_LABELS: Record<string, string> = { fp: 'Footprint classes (fp)', nfr: 'NFRs (nfr)', peaks: 'Accessibility peaks (peaks)', nuc: 'Nucleosome arrays (nuc)' };
@@ -21,6 +23,8 @@ export function ScanDialog({ onClose }: { onClose: () => void }) {
   const showDuplicates = useBrowserStore(s => Boolean(s.showDuplicateReads));
   // ... and so is the toolbar's Show QC-fail reads (FiberHMM's marked chimeras are scanned too).
   const showQcFail = useBrowserStore(s => Boolean(s.showQcFailReads));
+  // The whole read policy (audit 63 B-M7): the plan, its command line and coverage follow any filter change.
+  const policyKey = useBrowserStore(readPolicyKeyOf);
   const start = useBrowserStore(s => s.start);
   const end = useBrowserStore(s => s.end);
   const scannable = useMemo(() => datasets.filter(d => d.data_type === 'bam' || d.data_type === 'bam_livelift'), [datasets]);
@@ -70,20 +74,35 @@ export function ScanDialog({ onClose }: { onClose: () => void }) {
     return names.length ? { ...base, scope: 'genes', genes: names } : 'Give gene names.';
   }, [chosen, modules, paramsText, capDiscovery, capQuant, workers, scope, chrom, start, end, bed, genes, showDuplicates, showQcFail]);
 
+  // The layer-quality filters live on the server: a plan waits until the server has confirmed the ones shown
+  // (useQualityFilterSync), and each plan is for one request, policy and confirmed quality revision. A plan for
+  // another identity is stale: not copied or submitted (Codex r1 M9).
+  const confirmed = useConfirmedQualityFilters();
+  const wantedQuality = useBrowserStore(s => JSON.stringify((s.activeColormap?.qualityFilters ?? [])
+    .filter(f => f.enabled && f.minValue > 0)
+    .map(f => ({ layer: f.layer, quality_name: f.qualityName, min_value: f.minValue }))));
+  // Not ready while any settings write is unanswered, after a failed one, or before the server confirmed the shown
+  // filters at all (Codex r2 M7: A → B → A and an unconfirmed first write let a stale plan act).
+  const qualityPending = confirmed.pending > 0 || confirmed.failed !== null || confirmed.key !== wantedQuality;   // nothing confirmed yet is not "no filters" (Codex r3 M8)
+  const identity = `${JSON.stringify(request)}|${policyKey}|${confirmed.revision}`;
+  const [planIdentity, setPlanIdentity] = useState('');
+  const planCurrent = !!plan && planIdentity === identity && !qualityPending;
   useEffect(() => {
     if (typeof request === 'string' || !available?.available) { setPlan(null); setError(typeof request === 'string' ? request : ''); return; }
+    if (qualityPending) return;
     let live = true;
+    const asked = identity;
     const t = setTimeout(() => {
-      planScan(request).then(p => { if (live) { setPlan(p); setError(''); } })
+      planScan(request).then(p => { if (live) { setPlan(p); setPlanIdentity(asked); setError(''); } })
         .catch(e => { if (live) { setPlan(null); setError(String(e.message ?? e).replace(/^API error \d+: /, '')); } });
     }, 250);
     return () => { live = false; clearTimeout(t); };
-  }, [request, available?.available]);
+  }, [request, available?.available, identity, qualityPending]);
 
   const toCompute = plan ? Math.max(0, ...Object.values(plan.coverage).map(c => c.toCompute)) : 0;
   const unitsTotal = plan ? Math.max(...Object.values(plan.coverage).map(c => c.total)) : 0;
   const submit = async () => {
-    if (typeof request === 'string') return;
+    if (typeof request === 'string' || !planCurrent) return;
     setBusy(true);
     try {
       const job = await submitScan(request);
@@ -96,7 +115,7 @@ export function ScanDialog({ onClose }: { onClose: () => void }) {
     }
   };
   const copy = () => {
-    if (!plan) return;
+    if (!plan || !planCurrent) return;
     void navigator.clipboard?.writeText(plan.cli.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined);
   };
 
@@ -155,28 +174,32 @@ export function ScanDialog({ onClose }: { onClose: () => void }) {
           <label className="mt-1 block">Module settings (JSON, as fiberhmm-scan --parameters; empty: defaults)
             <textarea className={`${input} font-mono`} rows={3} value={paramsText} placeholder='{"nfr": {"nfr": {"bootstrap": 200}}}' onChange={e => setParamsText(e.target.value)} data-testid="hub-scan-params" /></label>
         </details>
-        {plan && <div className="mb-2 space-y-1" data-testid="hub-scan-plan">
+        {plan && planCurrent && <div className="mb-2 space-y-1" data-testid="hub-scan-plan">
           <div className="font-medium">{plan.where}</div>
           {Object.entries(plan.coverage).map(([m, c]) => (
             <div key={m} className="text-ink-secondary" data-testid={`hub-scan-coverage-${m}`}>
               {m}: already computed {c.precomputed + c.cached} of {c.total}{c.precomputed ? ` (${c.precomputed} by an opened scan)` : ''}{c.cached ? ` (${c.cached} by earlier scans here)` : ''} · {c.toCompute} to compute
+              {c.reuse && <div className="text-[11px] text-ink-muted" data-testid={`hub-scan-reuse-${m}`}>{c.reuse}</div>}
+              {(c.notReused ?? []).map((r, i) => <div key={i} className="text-[11px] text-ink-muted" data-testid={`hub-scan-not-reused-${m}`}>{r}</div>)}
             </div>
           ))}
           {plan.note && <div className="text-amber-700 dark:text-amber-300">{plan.note}</div>}
           <div className="mt-1 font-medium">Command line equivalent</div>
           <div className="flex items-start gap-1">
             <code className="block min-w-0 flex-1 break-all rounded bg-gray-50 px-2 py-1 font-mono text-[11px] dark:bg-white/5" data-testid="hub-scan-cli">{plan.cli.text}</code>
-            <button type="button" className="fb-btn" onClick={copy} data-testid="hub-scan-cli-copy">{copied ? 'Copied' : 'Copy'}</button>
+            <button type="button" className="fb-btn" onClick={copy} disabled={!planCurrent} data-testid="hub-scan-cli-copy">{copied ? 'Copied' : 'Copy'}</button>
           </div>
           {plan.cli.datasets && <div className="text-[11px] text-ink-muted">scan_datasets.json: <code className="break-all font-mono">{JSON.stringify(plan.cli.datasets)}</code></div>}
           {plan.cli.parameters && <div className="text-[11px] text-ink-muted">scan_parameters.json: <code className="break-all font-mono">{JSON.stringify(plan.cli.parameters)}</code></div>}
           {plan.cli.notes.map((n, i) => <div key={i} className="text-[11px] text-ink-muted">{n}</div>)}
         </div>}
         {error && <p role="alert" className="mb-2 text-red-700 dark:text-red-300" data-testid="hub-scan-error">{error}</p>}
+        {confirmed.failed && <p role="status" className="mb-2 text-amber-700 dark:text-amber-300" data-testid="hub-scan-quality-unconfirmed">
+          The server has not confirmed the quality filters ({confirmed.failed}): change them again to retry before scanning.</p>}
         <div className="mt-2 flex justify-end gap-2">
           <button type="button" className="fb-btn" onClick={onClose}>Cancel</button>
-          <button type="button" className="fb-btn fb-btn-primary" disabled={busy || !plan || typeof request === 'string'} onClick={() => { void submit(); }} data-testid="hub-scan-submit">
-            {busy ? 'Starting…' : !plan ? 'Scan' : toCompute ? `Scan ${toCompute} unit${toCompute === 1 ? '' : 's'}` : `Use ${unitsTotal} computed unit${unitsTotal === 1 ? '' : 's'}`}
+          <button type="button" className="fb-btn fb-btn-primary" disabled={busy || !planCurrent || typeof request === 'string'} onClick={() => { void submit(); }} data-testid="hub-scan-submit">
+            {busy ? 'Starting…' : !plan || !planCurrent ? 'Scan' : toCompute ? `Scan ${toCompute} unit${toCompute === 1 ? '' : 's'}` : `Use ${unitsTotal} computed unit${unitsTotal === 1 ? '' : 's'}`}
           </button>
         </div>
       </div>

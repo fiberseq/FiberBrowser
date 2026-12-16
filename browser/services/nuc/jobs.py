@@ -16,6 +16,7 @@ Progress uses ``consensus_progress.update_progress``; cancellation is checked wh
 from __future__ import annotations
 
 import contextvars
+import json
 import threading
 import time
 import uuid
@@ -46,8 +47,9 @@ class ActiveConfig:
 
     def config_for(self, path: str):
         from .inputs import real
+        from .inputs import output_config
         cal = self.calibrations.get(path) or self.calibrations.get(real(path))
-        return (cal.settings_hash, cal.digest) if cal is not None else None
+        return output_config(cal, self.policy) if cal is not None else None
 
     def summary(self) -> dict:
         digests = {c.digest for c in self.calibrations.values()}
@@ -192,6 +194,9 @@ def plan_request(state, request: dict) -> dict:
                 raise ValueError(f'The view is {b - a:,} bp; the nucleosome panel computes up to {MAX_VIEW_BP:,} bp '
                                  'live (scan larger regions with fiberhmm-scan and open the scan)')
     settings, sh = resolve_settings(request.get('parameters') or None)
+    gap = _request_max_terminal_gap()
+    from .calibration import require_calibration_filters
+    require_calibration_filters(dict(max_terminal_gap=gap))   # refused up front, before any job starts
     regions: Dict[str, list] = {}
     for r in extra:
         try:
@@ -199,12 +204,29 @@ def plan_request(state, request: dict) -> dict:
         except (KeyError, TypeError, ValueError):
             raise ValueError('sourceRegions: {datasetId, contig, start, end} each') from None
     return dict(sources=sources, chrom=chrom, start=start, end=end, views=views, settings=settings, settings_hash=sh,
-                source_regions=regions, include_duplicates=bool(request.get('include_duplicates')),
-                include_qcfail=bool(request.get('include_qcfail')),
+                source_regions=regions, include_duplicates=request_toggle(request, 'include_duplicates'),
+                include_qcfail=request_toggle(request, 'include_qcfail'),
                 hide_uncalled=_request_hides_uncalled(),
                 min_footprints=_request_min_footprints(),
                 min_fp_quality=_request_min_fp_quality(),
-                cores=_cores(request))
+                max_terminal_gap=gap,
+                signal=_request_signal(state), quality=_request_quality(state),
+                spanning=_request_spanning(), cores=_cores(request))
+
+
+NO_READS_PASS = 'No reads pass the current filters'
+
+
+def filtered_empty(error: BaseException) -> bool:
+    """Whether FiberHMM's nucleosome calibration found no record passing the read policy (its ValueError), as
+    opposed to an invalid input or a broken calibration."""
+    return 'no records passing the read policy' in str(error)
+
+
+def _request_spanning() -> bool:
+    """Spanning reads only (the toolbar's); captured in the plan and its key (Codex r1 H6)."""
+    from services.signal_evidence import request_spanning
+    return request_spanning()
 
 
 def _request_hides_uncalled() -> bool:
@@ -220,9 +242,27 @@ def _request_min_footprints() -> int:
     return request_min_footprints()
 
 
+def _request_max_terminal_gap() -> int:
+    from services.signal_evidence import request_max_terminal_gap
+    return request_max_terminal_gap()
+
+
 def _request_min_fp_quality() -> int:
     from services.signal_evidence import request_min_fp_quality
     return request_min_fp_quality()
+
+
+def _request_signal(state) -> dict:
+    """The request's signal filters (only the set ones); captured in the plan (audit 63 B-H6)."""
+    from services.signal_evidence import active_signal_filters
+    return {k: True for k, v in active_signal_filters(state).items() if v}
+
+
+def _request_quality(state) -> list:
+    """The layer-quality filters in force (only those with a minimum); captured in the plan."""
+    from services.read_policy import ReadPolicy, _quality_tuple
+    from services.read_quality_filters import active_quality_filters
+    return ReadPolicy(quality=_quality_tuple(active_quality_filters(state))).quality_filters
 
 
 def _plan_key(plan: dict) -> tuple:
@@ -232,7 +272,10 @@ def _plan_key(plan: dict) -> tuple:
                           tuple(sorted(set(plan['source_regions'].get(s.browser_id, [])))))
                          for s in plan['sources'])),
             plan['settings_hash'], plan['include_duplicates'], plan.get('include_qcfail', False),
-            plan.get('hide_uncalled', True), plan.get('min_footprints', 0), plan.get('min_fp_quality', 0))
+            plan.get('hide_uncalled', True), plan.get('min_footprints', 0), plan.get('min_fp_quality', 0),
+            json.dumps(plan.get('signal') or {}, sort_keys=True), json.dumps(plan.get('quality') or [], sort_keys=True),
+            bool(plan.get('spanning'))) + ((('max_terminal_gap', int(plan['max_terminal_gap'])),)
+                                           if plan.get('max_terminal_gap', 500) != 500 else ())
 
 
 def submit(state, request: dict) -> dict:
@@ -279,7 +322,9 @@ def submit(state, request: dict) -> dict:
                                              include_qcfail=plan.get('include_qcfail', False),
                                              hide_uncalled=plan.get('hide_uncalled', True),
                                              min_footprints=plan.get('min_footprints', 0),
-                                             min_fp_quality=plan.get('min_fp_quality', 0))
+                                             min_fp_quality=plan.get('min_fp_quality', 0),
+                                             signal=plan.get('signal') or {}, quality_filters=plan.get('quality') or [],
+                                             max_terminal_gap=plan.get('max_terminal_gap', 500))
 
                 def cal_progress(message, _label=source.label, _i=i):
                     with lock:
@@ -290,9 +335,21 @@ def submit(state, request: dict) -> dict:
                     checkpoint()
                     update_progress(job, f'calibrating ({i + 1}/{n})', f'{source.label}: calibration', task='calibration')
                 cal_started = time.perf_counter()
-                cfg = ensure_config(state, source, plan['settings'], plan['settings_hash'], policy,
-                                    cores=plan['cores'], progress=cal_progress, cancel=cancel,
-                                    generation=generation)
+                try:
+                    cfg = ensure_config(state, source, plan['settings'], plan['settings_hash'], policy,
+                                        cores=plan['cores'], progress=cal_progress, cancel=cancel,
+                                        generation=generation)
+                except ValueError as error:
+                    if not filtered_empty(error):
+                        raise
+                    # The read filters leave this dataset no record to calibrate on: an empty result for it, in
+                    # neutral words; the other datasets still run (owner decision 2, Codex r1 M5).
+                    with lock:
+                        job['timings']['calibration'] += time.perf_counter()-cal_started
+                        job['results'][source.browser_id] = dict(empty=True, complete=True, records=0, computed=0,
+                                                                 cached=0, undecodable={}, withoutCalls=0,
+                                                                 datasets=[], message=NO_READS_PASS)
+                    continue
                 with lock:
                     job['timings']['calibration'] += time.perf_counter()-cal_started
                 # the dataset's regularity reference (its calibration population's decode) beside the molecules
@@ -336,7 +393,8 @@ def submit(state, request: dict) -> dict:
             with lock:
                 checkpoint()
                 job['status'] = 'complete'
-                job['message'] = 'Done'
+                results = list(job['results'].values())
+                job['message'] = (NO_READS_PASS if results and all(r.get('empty') for r in results) else 'Done')
                 finish_progress(job)
         except (InterruptedError, KeyboardInterrupt):
             with lock:
@@ -449,3 +507,14 @@ def wait(state, job_id: str, timeout: Optional[float] = None) -> dict:
     if thread.is_alive():
         raise TimeoutError(job_id)
     return get_job(state, job_id)
+
+def request_toggle(request: dict, name: str) -> bool:
+    """A body switch (include_duplicates / include_qcfail), else the request's captured read policy (query
+    parameters), as scan planning resolves them (Codex r6 M2: an absent body switch read as False)."""
+    value = (request or {}).get(name)
+    if isinstance(value, str):
+        return value.strip().lower() not in ('', '0', 'false', 'no', 'off')
+    if value is not None:
+        return bool(value)
+    from services.signal_evidence import request_include_duplicates, request_include_qcfail
+    return bool(request_include_duplicates() if name == 'include_duplicates' else request_include_qcfail())

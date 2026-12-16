@@ -158,6 +158,13 @@ def write_read_subset_bam(state, dataset_id: str, chrom: str, start: int, end: i
     chain_end: Optional[str] = None
     records = []
     found: set = set()
+    filtered: dict = {}
+    hidden_names: set = set()
+    # The read track's whole read policy, captured once (Codex r2 H9: spanning, the footprint quality floor with the
+    # layer nq rule, the signal filters): record_exclusion decides each record, as Find classes' inputs.
+    from services.read_policy import ReadPolicy
+    from services.signal_bam_input import record_exclusion, terminal_gap_rejected
+    policy = ReadPolicy.capture(state)
     # (contig, windows): the region's, or a lifted dataset's source windows by contig.
     if source_windows is not None:
         by_contig: dict = {}
@@ -166,11 +173,22 @@ def write_read_subset_bam(state, dataset_id: str, chrom: str, start: int, end: i
         targets = sorted(by_contig.items())
     else:
         targets = [(chrom, _query_windows(state, chrom, start, end))]
+    # A lifted dataset: Hide terminal gaps (Max gap) is judged per lifted record (lift/compose), so the names the lifted
+    # rows of the target window keep under it decide (coordinator, 14 Dec: lifted exports follow Max gap too).
+    lifted_gap_kept = (_lifted_names_kept_by_gap(dataset, chrom, start, end, policy)
+                       if source_windows is not None and policy.max_terminal_gap > 0 else None)
     for path in dataset.paths:
         with open_alignment_file(path, "rb") as bam:
             data = bam.header.to_dict()
-            from services.signal_evidence import signal_header, record_keeps_signal
+            from services.signal_evidence import signal_header
+            from services.graph_lift import lift_hidden_predicate
+            from services.legacy_frame import bam_legacy_frame_for
             signal_provenance = signal_header(data)
+            # The read track's read policy on every record of a selected name (audit 63 B-H14): a hidden duplicate,
+            # QC-fail, secondary, lift-hidden or too-few-calls record sharing the name of a shown read is not
+            # written (another library of a merged dataset can hold one).
+            lift_hidden = lift_hidden_predicate(bam.header)
+            legacy_frame = bam_legacy_frame_for(path, bam.header)
             if header is None:
                 header = data
                 references = _references(bam)
@@ -190,11 +208,30 @@ def write_read_subset_bam(state, dataset_id: str, chrom: str, start: int, end: i
                     else resolve_reference_name(want_chrom, bam.references, links=contig_links)
                 if bam_chrom is None:
                     continue
+                # Spanning reads only over the view (display coordinates): a plain region's one window. A lifted
+                # dataset's source windows and a circular contig's two have no single window to span: not applied
+                # there (the lifted export's exact-record identity is open, FIX63 report).
+                region = (dict(chrom=want_chrom, start=windows[0][0], end=windows[0][1])
+                          if source_windows is None and len(windows) == 1 else None)
                 for k, (lo, hi) in enumerate(windows):
+                    # Hide terminal gaps / Max gap, decided by the read loader over the window (a plain dataset; a
+                    # lifted one's rule is per lifted record, not its source window's: not applied there).
+                    gap_rejected = (terminal_gap_rejected(path, bam_chrom, lo, hi, policy.max_terminal_gap,
+                                                          min_fp_quality=policy.min_fp_quality)
+                                    if source_windows is None else None)
                     for read in bam.fetch(bam_chrom, lo, hi):
                         if read.is_unmapped or read.query_name not in wanted:
                             continue
-                        if not record_keeps_signal(read, signal_provenance):
+                        if read.is_secondary or (lift_hidden is not None and lift_hidden(read)):
+                            continue
+                        why = record_exclusion(read, signal_provenance, region, policy, legacy_frame=legacy_frame,
+                                               gap_rejected=gap_rejected)
+                        if why is None and lifted_gap_kept is not None and (path, read.query_name, int(read.reference_start),
+                                                                            bool(read.is_supplementary)) not in lifted_gap_kept:
+                            why = 'terminal_gap'
+                        if why is not None:
+                            filtered[why] = filtered.get(why, 0) + 1
+                            hidden_names.add(read.query_name)
                             continue
                         # A record across the seam overlaps an earlier window too: written from that one.
                         if any(read.reference_start < p_hi and (read.reference_end or read.reference_start + 1) > p_lo
@@ -217,7 +254,39 @@ def write_read_subset_bam(state, dataset_id: str, chrom: str, start: int, end: i
     with pysam.AlignmentFile(out_path, "wb", header=out_header) as out:
         for read in records:
             out.write(read)
-    return {"records": len(records), "reads": len(found), "missing": sorted(wanted - found)}
+    hidden = hidden_names - found
+    return {"records": len(records), "reads": len(found), "missing": sorted(wanted - found - hidden),
+            "filtered": filtered, "hidden": len(hidden)}
+
+
+def _lifted_names_kept_by_gap(dataset, chrom: str, start: int, end: int, policy) -> set:
+    """(source BAM path, QNAME, source start, supplementary) of the records with a lifted row over target ``[start,
+    end)`` that the terminal-gap rule (``policy``'s Max gap) keeps: the lifted rows' own membership (lift/compose),
+    every other read filter off. Per record (Codex r11 H4, r12 H1: a rejected record sharing a kept record's name, in
+    another library or the same molecule's other segment, is not written)."""
+    from services.lift.cohort import raw_qnames
+    from services.lift.reads import lifted_reads_for_region
+    rows = lifted_reads_for_region(dataset, chrom, int(start), int(end), dict(
+        include_layers=False, include_methylation=False, hide_terminal_gaps=False, terminal_gap_threshold=0,
+        terminal_gap_rule=int(policy.max_terminal_gap), include_duplicates=True, include_qcfail=True,
+        hide_uncalled=False, min_footprints=0, min_fp_quality=int(policy.min_fp_quality)))
+    paths = list(dataset.paths)
+    out = set()
+    for r in rows:
+        ll = r.get("live_lift") or {}
+        lib, src = int(ll.get("library") or 0), ll.get("source") or {}
+        if r.get("id") and 0 <= lib < len(paths) and src.get("start") is not None:
+            out.update((paths[lib], q, int(src["start"]), bool(src.get("supplementary")))
+                       for q in raw_qnames([str(r["id"])], dataset))
+    return out
+
+
+def filtered_empty_response(result: dict):
+    """The export of reads the filters all hide: a neutral empty result (owner decision 2), not an error."""
+    from fastapi.responses import JSONResponse
+    from services.signal_bam_input import empty_cohort_message
+    return JSONResponse({"success": True, "empty": True, "hidden": result.get("hidden", 0),
+                         "message": empty_cohort_message(result.get("filtered") or {})})
 
 
 def lifted_source_windows(dataset, chrom: str, start: int, end: int) -> list:

@@ -1,3 +1,5 @@
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { assignmentsInScope, panelDisplayScope } from './panelDisplayScope';
 /**
  * Put read groups (a feature pattern split, a plugin pack's groupings) into the read panels through the cluster store,
  * the plumbing every clustering uses, so profiles, the cluster detail views, Footprints focus and read exports work
@@ -7,6 +9,7 @@
  * ("Before …" baseline + the step), and the user's cluster tree is left alone (mirror: false), so the clustering a
  * split replaced is still the active tree node.
  */
+import { DEFAULT_LABEL_SPACE, newLabelSpace } from '../stores/sharedClusterOrder';
 import { useBrowserStore } from '../stores/browserStore';
 import { seedHistoryBaseline } from '../stores/historySlice';
 import type { SvSplitDef } from '../stores/svSlice';
@@ -27,6 +30,8 @@ interface KeyStash {
   assignments: Record<string, number> | undefined;
   order: number[] | undefined;
   focus: Set<number> | null | undefined;
+  /** The replaced grouping's label space (its fit), put back by Clear. */
+  labelSpace?: string;
   /** An SV allele split the groups replaced (its definition), put back by Clear. */
   svSplit?: SvSplitDef;
   svEvidenceLevels?: import('../stores/svSlice').SvCarrierEvidence;
@@ -39,6 +44,10 @@ export interface GroupingStash {
   patterns: Record<number, number[]>;
   centroids: Record<number, number[]>;
   peakWidths: number[];
+  /** The replaced model's fit and features (older stashes: none). */
+  modelLabelSpace?: string | null;
+  modelSignature?: string | null;
+  modelFitKeys?: string[] | null;
   /** The replaced model's molecule metric cohort (older stashes: none). */
   metricCohort?: import('../types').ClusterMetricCohort;
   peakRegions: { start: number; end: number; mode?: string; chrom?: string; genome?: string }[];
@@ -82,23 +91,33 @@ function setFocus(focus: Record<string, Set<number> | null>) {
 
 export function applyReadGroups(input: ReadGroupsInput, stateKeyMap: Record<string, string[]>, label: string): AppliedGrouping {
   const before = useBrowserStore.getState();
-  const pairs = targets(input.byDataset, stateKeyMap);
+  // Each panel takes the groups of the reads it shows (Codex round 3 #9, round 4 #9: its filter, split, notebook
+  // filter, branch and focus, never its hidden reads).
+  const hidden = useReadActionsStore.getState().excludedReadIds;
+  const pairs = targets(input.byDataset, stateKeyMap).map(([key, assignments]) =>
+    [key, assignmentsInScope(assignments, panelDisplayScope(before, hidden, key))] as [string, Record<string, number>]);
   const stash: GroupingStash = {
     keys: Object.fromEntries(pairs.map(([key]) => [key, {
       assignments: before.clusterAssignments[key], order: before.clusterOrder[key], focus: before.clusterFocus[key],
+      // (A panel from before 3.1.4 records none: it was in the default space, and goes back to it.)
+      labelSpace: before.clusterLabelSpace?.[key] ?? DEFAULT_LABEL_SPACE,
       svSplit: before.svSplits?.[key], svEvidenceLevels: before.svCarrierEvidence?.[key], svLabels: before.clusterGroupLabels?.[key],
     }])),
     patterns: before.clusterPatterns,
     centroids: before.clusterCentroids,
     peakWidths: before.clusterPeakWidths,
+    modelLabelSpace: before.clusterModelLabelSpace ?? null,
+    modelSignature: before.clusterModelSignature ?? null,
+    modelFitKeys: before.clusterModelFitKeys ?? null,
     metricCohort: before.clusterMetricCohort,
     peakRegions: before.clusterPeakRegions,
     dynamicClustering: before.dynamicClustering,
   };
   seedHistoryBaseline(before, `Before ${label.charAt(0).toLowerCase()}${label.slice(1)}`, 'clustering');
   const store = useBrowserStore.getState();
+  const labelSpace = newLabelSpace('groups');
   for (const [key, assignments] of pairs) {
-    store.setClusterAssignments(key, { ...assignments }, { mirror: false });
+    store.setClusterAssignments(key, { ...assignments }, { mirror: false, labelSpace });
     store.setClusterOrder(key, input.order, { mirror: false });
     store.clearClusterSelection(key);
     store.setSvCarrierEvidence(key, input.svEvidenceLevels);
@@ -109,7 +128,7 @@ export function applyReadGroups(input: ReadGroupsInput, stateKeyMap: Record<stri
   // These groups are not peak patterns: never re-derive them on pan. The live fields only: the setters would
   // also write them into the active cluster-tree node (the user's clustering, kept as it was).
   useBrowserStore.setState({ dynamicClustering: false, clusterPatterns: input.patterns, clusterCentroids: {}, clusterPeakWidths: [],
-    clusterMetricCohort: {}, clusterPeakRegions: input.regions });
+    clusterModelLabelSpace: null, clusterModelSignature: null, clusterModelFitKeys: null, clusterMetricCohort: {}, clusterPeakRegions: input.regions });
   store.pushSnapshot(label, { kind: 'clustering' });
   const after = useBrowserStore.getState();
   return { label, written: Object.fromEntries(pairs.map(([key]) => [key, after.clusterAssignments[key]])), stash };
@@ -147,7 +166,8 @@ export function restoreReadGroups(applied: AppliedGrouping, label = 'Clear read 
     // The very object it replaced (assignment maps are never mutated): a split applied before this one is then
     // current again, and its Clear works in turn.
     // An SV allele split comes back as a split (its names, and its re-classification on pan), not as bare clusters.
-    store.setClusterAssignments(key, prev.assignments ?? {}, { mirror: false, svSplit: Boolean(prev.svSplit) });
+    store.setClusterAssignments(key, prev.assignments ?? {}, { mirror: false, svSplit: Boolean(prev.svSplit),
+      ...(prev.labelSpace ? { labelSpace: prev.labelSpace } : {}) });
     store.setClusterOrder(key, prev.order ?? [], { mirror: false });
     store.clearClusterSelection(key);
     if (prev.svSplit) store.setSvSplit(key, prev.svSplit, prev.svLabels ?? null);
@@ -156,6 +176,7 @@ export function restoreReadGroups(applied: AppliedGrouping, label = 'Clear read 
   }
   setFocus(Object.fromEntries(Object.entries(stash.keys).map(([key, prev]) => [key, prev.focus ?? null])));
   useBrowserStore.setState({ clusterPatterns: stash.patterns, clusterCentroids: stash.centroids, clusterPeakWidths: stash.peakWidths,
+    clusterModelLabelSpace: stash.modelLabelSpace ?? null, clusterModelSignature: stash.modelSignature ?? null, clusterModelFitKeys: stash.modelFitKeys ?? null,
     clusterMetricCohort: stash.metricCohort ?? {}, clusterPeakRegions: stash.peakRegions, dynamicClustering: stash.dynamicClustering });
   store.pushSnapshot(label, { kind: 'clustering' });
 }

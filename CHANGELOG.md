@@ -1,5 +1,92 @@
 # Changelog
 
+## 3.1.4 — 2026-12-16
+
+- **Hidden clusters refill the display.** With a cluster hidden, the visible
+  clusters are now drawn from every read in the panel's working set (after the
+  read filters), up to the display limit, for any number of hidden clusters.
+  Before, only the reads of the displayed sample that the preview fit had
+  labelled stayed on screen, so hiding all clusters but one could leave a few
+  dozen reads of thousands. Reads the fit labelled keep their labels; the others
+  are assigned to the nearest cluster, or stay Unassigned when farther than the
+  cutoff. Cluster counts and the status line count the whole working set, for
+  example "Clusters 1, 3: showing 2,000 of 5,310 (24,112 reads)". The Clusters
+  panel's **Fill from all reads** (default on) and its distance cutoff (default
+  0.5) control it; in Python, `refill_cluster_assignments()` and
+  `set_cluster_settings(cluster_refill=, cluster_refill_max_distance=)`. A
+  matched fit refills only the panels its own fit labelled. Merging clusters is
+  off while refilled labels are shown (show all clusters or turn Fill from all
+  reads off first), and headless `recluster_session` refuses a session saved
+  with hidden clusters and Fill from all reads on. Showing and hiding clusters
+  is also faster: a hide/show decodes only the named reads.
+- **One cluster order in every panel.** With two or more samples open, a
+  cluster is now drawn in the same place, number and colour in every panel
+  that shares a fit, after a sort, a drag, a re-cluster, a new or duplicated
+  panel, a pan or a session restore. Re-clustering some panels on the same
+  features reuses the other panels' numbers, and comparison views fitted
+  separately are numbered after the first view. The Clusters toolbar's **Same
+  order in all panels** button switches to **Order per panel**; in Python,
+  `render(cluster_order_scope=)` and `set_cluster_settings(cluster_order_scope=)`.
+  A 3.1.3 session opens with the shared order.
+- **Max gap applies to every analysis.** Hide terminal gaps (**Max gap**, on,
+  500 bp by default) now leaves out the same reads in every analysis, scan,
+  export, coverage track and Read Stats as in the read track. Before, only the
+  read track applied it. Read Stats gives the reason (*Max gap: N with a
+  terminal gap > M bp hidden*), and Quantify's read basis names it. Scans and
+  the nucleosome calibration hand Max gap to FiberHMM 3.3.2; with an older
+  FiberHMM they are refused while Hide terminal gaps is on (turn it off, update
+  FiberHMM, or scan with `allow_unapplied_filters`). A peaks scan's own
+  terminal-gap setting follows Max gap too.
+- **Command-line scans are reused at the browser's defaults.** A scan made with
+  `fiberhmm-scan --parameters browser_defaults` (FiberHMM 3.3.2: Min footprints
+  5, uncalled reads hidden, Max gap 500 bp) is reused by a view at the default
+  read filters. A scan made without Max gap is reused at Max gap G when
+  FiberHMM recorded that no read it kept in those units has a terminal gap
+  above G. Otherwise the view scans as before, and the Scan dialog, the plan
+  and the Python client (`plan_scan`, `start_scan`, `get_scan_job`) say why a
+  scan was or was not reused. This cross-Max-gap reuse applies to view and
+  genome scans; nucleosome results are reused only at the same read filters,
+  because their calls are corrected over every window the scan tested.
+- **Analyses follow the read filters in more places.** Following the 3.1.3
+  read-filter fix, an audit closed the remaining paths:
+  - Scans: the browser's read filters now replace a scan settings file's
+    values (`parameter_file_filters_win` lets the file win), and a disagreement
+    is reported in the plan, the job and the scan's receipt. A filter the
+    FiberHMM in use cannot apply refuses the scan (`allow_unapplied_filters`
+    scans anyway); **Spanning reads only** refuses a scan
+    (`allow_overlapping_reads`).
+  - Find classes, the Nucleosomes panel and its calibration, co-accessibility,
+    Read Stats, BAM export, coverage, metaprofiles, Autozoom, DAF-C and SV
+    splits use the displayed reads, including hidden reads, the saved read
+    filter, the strand and the QC-fail and duplicate switches.
+  - Region clustering and headless reclustering leave out hidden reads;
+    `recluster_session(saved_read_filters='auto'|'apply'|'ignore')` scopes
+    each panel to its saved read filter.
+  - Quantify's family measures use the current view's reads by default
+    (`QuantSpec.familyReads`: `'current'` or `'run'`), and fresh Quantify
+    samples follow each panel's strand, saved read filter and split.
+  - The Python client sends the same read policy as the browser.
+  - Live lift counts Min footprints on the whole source record, so a lifted
+    read is shown or hidden the same way in every window.
+- **A region the filters leave empty gives an empty result**, in plain words,
+  instead of an error: Find classes, the nucleosome calibration, BAM export,
+  Autozoom, Plots and headless peaks.
+- **Auto-relax cutoff is a setting.** The untouched Min footprints default
+  relaxes itself only when it hides every read in view and at least **Relax the
+  default when it hides at least** reads (advanced read filters; default 10,
+  0 = never), saved in sessions.
+- **Nucleosome outputs and the FIRE rule.** The default FIRE quality rule
+  counts toward the Nucleosomes panel only on files with FIRE scores, so a
+  file's own nucleosome outputs show again at the defaults on files without
+  them. On a FIRE-scored file the panel says when the file's calls were made
+  without the current FIRE filter.
+- **FiberHMM 3.3.2 in the apps.** The Mac and Windows apps bundle FiberHMM
+  3.3.2, which applies Max gap and the browser's other read filters in its
+  scans and writes what scan reuse needs. Default FiberHMM scans are
+  unchanged from 3.3.1. An installed FiberHMM update at or below 3.3.2 gives
+  way to the bundled 3.3.2, with a notice. Pip installs still accept
+  `fiberhmm[consensus]>=3.2.2,<4`.
+
 ## 3.1.3 — 2026-12-08
 
 - **Analyses use the reads you see.** Every analysis now follows the read

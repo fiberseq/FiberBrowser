@@ -1,4 +1,5 @@
 import { capturePeakSelection, peakTransaction, projectPeakSelection } from '../features/hub/peakMigration';
+import { DEFAULT_CLUSTER_REFILL_MAX_DISTANCE, clampRefillDistance, refillHoldsAssignments, type ClusterRefillInfo } from '../features/clusterRefill/clusterRefill';
 import { clusterSelectionKeys, type ClusterMatchedRun, type GraphRunObservation } from '../utils/clusterMatchedRun';
 import { matchedModeIndices, keepMatched } from '../utils/matchedRegions';
 import { loadPinnedMotifs, normalizePinnedMotifs, type PinnedMotifs } from '../utils/pinnedMotifs';
@@ -13,6 +14,7 @@ import { sameChrom } from '../utils/chromAliases';
 import { autoNameSuffix, sizeRangeName } from '../utils/footprintGroupNames';
 import type { BrowserState } from './browserStore';
 import { seedHistoryBaseline } from './historySlice';
+import { chainsConsistent, mergeChains, DEFAULT_CLUSTER_ORDER_SCOPE, labelSpaceKey, labelSpaceOf, newLabelSpace, otherOrdersInSpace, overlayOrder, sharedOrderFor, type ClusterOrderScope } from './sharedClusterOrder';
 import { useTrackFeedStore } from './trackFeedStore';
 import { useGraphReadsStore } from '../features/graphPanel/graphReadsStore';
 import { isMoleculeRecordKey, recordKey } from '../utils/recordKeys';
@@ -424,10 +426,14 @@ function buildClusterTreeNodeFromState(
     patterns: { ...state.clusterPatterns },
     centroids: { ...state.clusterCentroids },
     peakWidths: [...state.clusterPeakWidths],
+    modelLabelSpace: state.clusterModelLabelSpace ?? null,
+    modelSignature: state.clusterModelSignature ?? null,
+    modelFitKeys: state.clusterModelFitKeys ?? null,
     metricCohort: { ...state.clusterMetricCohort },
     dynamicClustering: state.dynamicClustering,
     assignments: cloneAssignments(state.clusterAssignments),
     order: normalizeClusterOrderRecord(state.clusterAssignments, state.clusterOrder),
+    labelSpaces: { ...(state.clusterLabelSpace ?? {}) },
     focus: serializeClusterFocus(state.clusterFocus),
   };
 }
@@ -498,6 +504,10 @@ export interface ClusterSlice {
   peakModes: Record<number, PeakMode>;  // Per-peak clustering mode (default: accessibility)
   clusterK: number;
   clusterMethod: string;  // combinatorial, hdbscan, agglom, minibatch, kmeans, graph
+  /** 'shared' (default): every panel draws its clusters in one shared order (stores/sharedClusterOrder.ts);
+   * 'per-panel': each panel keeps its own order (sorts, drags and re-clusters change only the panels they ran on). */
+  clusterOrderScope: ClusterOrderScope;
+  setClusterOrderScope: (scope: ClusterOrderScope) => void;
   /** Cluster method 'graph': community resolution (higher gives more, smaller clusters). */
   clusterResolution: number;
   /** The latest Clusters > Projection map (coordinates by dataset and read), for the exports. */
@@ -506,6 +516,15 @@ export interface ClusterSlice {
   accessibilityThreshold: number;  // Fraction of bases that must be accessible to call peak "open" (default 0.5)
   clusterAssignments: Record<string, Record<string, number>>;  // datasetId -> readId -> cluster
   clusterOrder: Record<string, number[]>;  // datasetId -> ordered array of cluster IDs
+  /** state key -> the fit its cluster numbers come from (stores/sharedClusterOrder.ts). Panels of one fit share one
+   * cluster order; a panel without an entry (older sessions) is in the default space. */
+  clusterLabelSpace: Record<string, string>;
+  /** The label space of the fit whose model dynamic reassignment applies (null: none recorded; the panels' own). */
+  clusterModelLabelSpace: string | null;
+  /** The features the model was fitted on (chromosome, reference, peaks and modes, feature rules, method, thresholds):
+   * a fit is matched to the model's numbers only on the same features (utils/referenceFitMatch.ts). */
+  clusterModelSignature: string | null;
+  clusterModelFitKeys: string[] | null;
   selectedClusters: Record<string, Set<number>>;  // datasetId/stateKey -> selected cluster IDs for manual merge/grouping
   clusterPatterns: Record<number, number[]>;  // clusterId -> binary pattern (for combinatorial clustering)
   clusterCentroids: Record<number, number[]>;  // clusterId -> feature centroid (non-combinatorial dynamic reassignment)
@@ -528,6 +547,14 @@ export interface ClusterSlice {
   /** Set by a restore: its clusters belong to this view, so don't re-derive them here. */
   restoredClusterViewport: { chrom: string; start: number; end: number } | null;
   dynamicOverlapMode: 'conservative' | 'aggressive';  // Partial-overlap handling for centroid reassignment
+  /** Cluster refill (features/clusterRefill): while clusters are hidden, every working-set read is assigned to the
+   * stored fit, so the display fills from all of the visible clusters' reads. Default on. */
+  clusterRefill: boolean;
+  /** Refill's distance cutoff (0-1, mean squared difference to the nearest cluster; 1: none): farther reads stay
+   * Unassigned. Default 0.5 (services/dynamic_clustering.DEFAULT_REFILL_MAX_DISTANCE). */
+  clusterRefillMaxDistance: number;
+  /** The last refill per state key: its request identity, the working set's size and each cluster's reads in it. */
+  clusterRefillInfo: Record<string, ClusterRefillInfo>;
   /** Cluster views: the metaprofile channels, the map's colour and its input features (utils/clusterViewChannels). */
   clusterViewSettings: ClusterViewSettings;
   setClusterViewSettings: (patch: Partial<ClusterViewSettings>) => void;
@@ -614,10 +641,20 @@ export interface ClusterSlice {
   setClusterAssignments: (
     datasetId: string,
     assignments: Record<string, number>,
-    /** `svSplit`: the SV allele split's own write (keeps its definition and group labels). */
-    options?: { mirror?: boolean; merge?: boolean; svSplit?: boolean },
+    /** `svSplit`: the SV allele split's own write (keeps its definition and group labels).
+     * `labelSpace`: the fit these labels come from (one id for every panel one fit labels; stores/sharedClusterOrder.ts).
+     * Without it a write keeps the panel's space; a panel labelled for the first time gets one of its own. */
+    options?: { mirror?: boolean; merge?: boolean; svSplit?: boolean; labelSpace?: string },
   ) => void;
   setClusterOrder: (datasetId: string, order: number[], options?: { mirror?: boolean }) => void;
+  /**
+   * Several panels' cluster orders in one update: the shared order is harmonised once, over all of them (written one
+   * at a time, an early write is harmonised against panels not yet written and can undo a pooled sort).
+   */
+  setClusterOrders: (orders: Record<string, number[]>) => void;
+  /** The model's fit and features, mirrored into the active branch like its centroids (Codex round 3 #6). */
+  /** ``fitKeys``: the panels (state keys) the model's fit labelled; only they are refilled with it. */
+  setClusterModelIdentity: (labelSpace: string | null, signature: string | null, fitKeys?: string[] | null) => void;
   resetClusterState: () => void;
   setClusterSelection: (datasetId: string, clusterIds: Set<number> | number[]) => void;
   /** Drop clusters that no longer exist (dissolved or merged away) from a panel's selection. */
@@ -654,6 +691,8 @@ export interface ClusterSlice {
   /** Split one merged-away cluster back out, keeping the other merges (one undo step). */
   splitBackMergedCluster: (stepId: string, cluster: number) => boolean;
   setDynamicOverlapMode: (mode: 'conservative' | 'aggressive') => void;
+  setClusterRefill: (enabled: boolean) => void;
+  setClusterRefillMaxDistance: (value: number) => void;
   setReadSortOrder: (datasetId: string, order: string[]) => void;
   clearReadSortOrder: () => void;
   setFilteredReadIds: (datasetId: string, ids: Set<string> | null, source?: ReadFilterSource | null) => void;
@@ -673,7 +712,8 @@ export interface ClusterSlice {
   // Unassigned (-1) bucket (hidden by default). The parent node is never
   // mutated, so going back up the tree restores it intact. resultsByKey maps
   // stateKey -> { readId -> new sub-cluster id } from the backend.
-  commitSubcluster: (resultsByKey: Record<string, Record<string, number>>, options?: { sourceClusterIds?: number[]; sourceLabel?: string; name?: string; readScope?: Record<string, string[]> }) => string | null;
+  /** `labelSpace`: the subclustering fit's (stores/sharedClusterOrder.ts); default a new one for all its panels. */
+  commitSubcluster: (resultsByKey: Record<string, Record<string, number>>, options?: { sourceClusterIds?: number[]; sourceLabel?: string; name?: string; readScope?: Record<string, string[]>; labelSpace?: string }) => string | null;
   /** Graph primary §2.6 `refineWithinCarriers`: one child node of the active node in which the given reads take
    * their refined labels and every other read keeps its parent label (shown, never sent to Unassigned). */
   refineWithinCarriers: (resultsByKey: Record<string, Record<string, number>>, options: { name: string; sourceLabel: string; groupLabels?: Record<string, Record<number, string>> }) => string | null;
@@ -912,11 +952,16 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   clusterK: 10,
   clusterResolution: 1,
   readProjection: null,
+  clusterOrderScope: DEFAULT_CLUSTER_ORDER_SCOPE,
   clusterMethod: 'kmeans',  // KMeans is more usable as a default — produces a meaningful K-cluster grouping out of the box
   subnucleosomalThreshold: 90,  // Default: footprints <90bp are accessible
   accessibilityThreshold: 0.5,  // Default: >50% of bases must be accessible
   clusterAssignments: {},
   clusterOrder: {},
+  clusterLabelSpace: {},
+  clusterModelLabelSpace: null,
+  clusterModelSignature: null,
+  clusterModelFitKeys: null,
   selectedClusters: {},
   clusterPatterns: {},  // clusterId -> binary pattern for combinatorial clustering
   clusterCentroids: {},  // clusterId -> feature centroid for non-combinatorial dynamic reassignment
@@ -932,6 +977,9 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   mergeThresholds: {},
   clusterMergeLog: null,
   restoredClusterViewport: null,
+  clusterRefill: true,
+  clusterRefillMaxDistance: DEFAULT_CLUSTER_REFILL_MAX_DISTANCE,
+  clusterRefillInfo: {},
   dynamicOverlapMode: 'aggressive',  // Default: a read is Unassigned only if it overlaps NO clustering peak; partial overlaps still get reassigned
   clusterViewSettings: DEFAULT_CLUSTER_VIEW_SETTINGS,
   readSortOrder: {},
@@ -1011,10 +1059,14 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     peakModes: {},  // Clear peak modes when clearing selection
     clusterAssignments: {},
     clusterOrder: {},
+    clusterLabelSpace: {},
     selectedClusters: {},
     clusterPatterns: {},
     clusterCentroids: {},
     clusterPeakWidths: [],
+    clusterModelLabelSpace: null,
+    clusterModelSignature: null,
+    clusterModelFitKeys: null,
     clusterMetricCohort: {},
     clusterPeakRegions: [],
     dynamicClustering: false,
@@ -1181,6 +1233,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   
   setClusterK: (k) => set({ clusterK: k }),
   setClusterMethod: (method: string) => set({ clusterMethod: method }),
+  setClusterOrderScope: (scope) => set({ clusterOrderScope: scope === 'per-panel' ? 'per-panel' : 'shared' }),
   setClusterResolution: (resolution) => set({ clusterResolution: resolution }),
   setReadProjection: (projection) => set({ readProjection: projection }),
   setSubnucleosomalThreshold: (threshold) => set({ subnucleosomalThreshold: threshold }),
@@ -1204,7 +1257,26 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       : assignments;
     // Auto-initialize cluster order if not set
     const clusterIds = [...new Set(Object.values(nextAssignments))].sort((a, b) => a - b);
-    const existingOrder = state.clusterOrder[datasetId];
+    // One order for every panel (stores/sharedClusterOrder.ts): a panel joining the clusters takes the shared order
+    // (the other panels'), not its own old one or ascending ids. Its own old order only adds clusters the others lack.
+    const ownOrder = state.clusterOrder[datasetId];
+    // The fit these labels belong to: the caller's; else the panel's own (kept while it has labels: a merge or dissolve
+    // renumbers within its fit); else (first labels) a space of its own.
+    const hadLabels = Object.keys(state.clusterAssignments[datasetId] ?? {}).length > 0;
+    const labelSpace = options?.labelSpace
+      ?? (hadLabels ? state.clusterLabelSpace?.[datasetId] : undefined)
+      ?? (hadLabels ? undefined : `own:${datasetId}`);
+    const clusterLabelSpace = labelSpace && labelSpace !== state.clusterLabelSpace?.[datasetId]
+      ? { ...state.clusterLabelSpace, [datasetId]: labelSpace } : state.clusterLabelSpace;
+    const spaceState = { ...state, clusterLabelSpace };
+    const space = labelSpaceKey(labelSpace, null);
+    const others = options?.svSplit ? [] : otherOrdersInSpace(spaceState, datasetId, space);
+    // The panel's own order stands while one shared order still holds it and the others (re-applied labels never
+    // reorder a sparse panel by rebuilding the order from the others' partial orders; a cluster new to it takes its
+    // shared slot); else the shared order leads.
+    const ownStands = !!ownOrder?.length && chainsConsistent([ownOrder, ...others]);
+    const existingOrder = !others.length ? ownOrder
+      : ownStands ? mergeChains([ownOrder!, ...others]) : mergeChains([...others, ownOrder ?? []]);
     const newOrder = normalizeClusterOrder(clusterIds, existingOrder);
     const clusterAssignments = { ...state.clusterAssignments, [datasetId]: nextAssignments };
     const clusterOrder = { ...state.clusterOrder, [datasetId]: newOrder };
@@ -1227,6 +1299,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     return {
       clusterAssignments,
       clusterOrder,
+      clusterLabelSpace,
       ...svReset,
       ...(activeNode ? {
         clusterTreeNodes: {
@@ -1235,9 +1308,31 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
             ...(options?.merge ? activeNode : withDrawnRowHaps(withGraphLabelsReplaced(activeNode, datasetId), datasetId, nextAssignments, state.clusterTreeNodes, state.panels)),
             assignments: cloneAssignments(clusterAssignments),
             order: cloneOrder(clusterOrder),
+            labelSpaces: { ...(clusterLabelSpace ?? {}) },
           },
         },
       } : {}),
+    };
+  }),
+  setClusterModelIdentity: (labelSpace, signature, fitKeys) => set(state => {
+    const node = state.activeClusterTreeNodeId ? state.clusterTreeNodes[state.activeClusterTreeNodeId] : undefined;
+    const modelFitKeys = fitKeys ? [...fitKeys] : null;
+    return {
+      clusterModelLabelSpace: labelSpace,
+      clusterModelSignature: signature,
+      clusterModelFitKeys: modelFitKeys,
+      ...(node ? { clusterTreeNodes: { ...state.clusterTreeNodes,
+        [node.id]: { ...node, modelLabelSpace: labelSpace, modelSignature: signature, modelFitKeys } } } : {}),
+    };
+  }),
+  setClusterOrders: (orders) => set(state => {
+    if (!Object.keys(orders).length) return {};
+    const clusterOrder = { ...state.clusterOrder, ...orders };
+    const node = state.activeClusterTreeNodeId ? state.clusterTreeNodes[state.activeClusterTreeNodeId] : undefined;
+    return {
+      clusterOrder,
+      ...(node ? { clusterTreeNodes: { ...state.clusterTreeNodes,
+        [state.activeClusterTreeNodeId!]: { ...node, order: cloneOrder(clusterOrder) } } } : {}),
     };
   }),
   setClusterOrder: (datasetId, order, options) => set(state => ({
@@ -1268,10 +1363,14 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       clusterAssignments: {},
       clusterPreparationSamples: {},
       clusterOrder: {},
+      clusterLabelSpace: {},
       selectedClusters: {},
       clusterPatterns: {},
       clusterCentroids: {},
       clusterPeakWidths: [],
+      clusterModelLabelSpace: null,
+      clusterModelSignature: null,
+      clusterModelFitKeys: null,
       clusterMetricCohort: {},
       clusterPeakRegions: [],
       dynamicClustering: false,
@@ -1329,6 +1428,9 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     const before = get();
     const targetKeys = datasetIds?.length ? datasetIds : Object.keys(before.selectedClusters);
     if (targetKeys.length === 0) return 0;
+    // While a refill's labels are live the fit's own assignments are elsewhere (clusterRefillInfo.base): refused
+    // (final audit #3; REFILL_MERGE_REFUSAL says why).
+    if (refillHoldsAssignments(before)) return 0;
 
     const clusterAssignments = { ...before.clusterAssignments };
     const clusterOrder = { ...before.clusterOrder };
@@ -1336,47 +1438,87 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     let mergedKeys = 0;
     const changedKeys: string[] = [];
     const mergedIds = new Set<number>();
-
+    // Panels of one fit (label space) merge the same clusters into the same number, so the merged pattern keeps one
+    // label and colour in all of them (a panel lacking that cluster still gets its number). The merges are the groups
+    // of clusters selected together in some panel of the fit (joined across panels); each takes its first cluster in
+    // the fit's shared order.
+    // A merge that would fold a cluster a panel holds but did not pick into the merged one (the panels picked
+    // different clusters of one group), or leave a picked group's member apart in one panel while another merges it,
+    // is not made: those clusters are left as they are (Codex round 2 #7).
+    const spaceTarget = new Map<string, Map<number, number>>();
+    const spaceBlocked = new Map<string, Set<number>>();
+    const spaceKey = (key: string) => labelSpaceOf(before, key) ?? `own:${key}`;
     for (const key of targetKeys) {
-      const selected = before.selectedClusters[key];
+      const space = spaceKey(key);
+      if (spaceTarget.has(space)) continue;
+      const parent = new Map<number, number>();
+      const find = (c: number): number => { while (parent.get(c) !== c) c = parent.get(c)!; return c; };
+      const members = targetKeys.filter(m => spaceKey(m) === space);
+      // (Joined by what was picked, held here or not: picking C0-C3 where one panel holds C0/C1 and another C2/C3
+      // is one merge.)
+      for (const k of members) {
+        const sel = [...(before.selectedClusters[k] ?? [])];
+        for (const c of sel) if (!parent.has(c)) parent.set(c, c);
+        for (const c of sel.slice(1)) parent.set(find(c), find(sel[0]));
+      }
+      const blocked = new Set<number>();
+      for (const k of members) {
+        const sel = before.selectedClusters[k] ?? new Set<number>();
+        const held = new Set(Object.values(before.clusterAssignments[k] ?? {}));
+        const roots = new Set([...sel].filter(c => held.has(c)).map(find));
+        for (const c of held) {
+          if (!parent.has(c) || sel.has(c) || !roots.has(find(c))) continue;
+          for (const m of parent.keys()) if (find(m) === find(c)) blocked.add(m);
+        }
+      }
+      spaceBlocked.set(space, blocked);
+      const order = mergeChains([before.clusterOrder[key] ?? [], ...otherOrdersInSpace(before, key)]);
+      const groups = new Map<number, number[]>();
+      for (const c of parent.keys()) groups.set(find(c), [...(groups.get(find(c)) ?? []), c]);
+      const targets = new Map<number, number>();
+      for (const members of groups.values()) {
+        if (members.length < 2 || members.some(c => blocked.has(c))) continue;
+        const ranked = [...order, ...[...members].sort((a, b) => a - b)];
+        const target = ranked.find(c => members.includes(c) && c !== UNASSIGNED_CLUSTER_ID) ?? ranked.find(c => members.includes(c))!;
+        for (const c of members) targets.set(c, target);
+      }
+      spaceTarget.set(space, targets);
+    }
+
+    // Each merge applies to every targeted panel of the fit holding its clusters (picked there or not: one number,
+    // one meaning in all of them; Codex round 3 #7), each merged cluster set in the slot of its first member.
+    for (const key of targetKeys) {
       const assignments = before.clusterAssignments[key];
-      if (!selected || selected.size < 2 || !assignments) continue;
-
+      if (!assignments) continue;
+      const targets = spaceTarget.get(spaceKey(key)) ?? new Map<number, number>();
       const assignedClusters = new Set(Object.values(assignments));
-      const selectedExisting = [...selected].filter(cluster => assignedClusters.has(cluster));
-      if (selectedExisting.length < 2) continue;
-
-      const selectedSet = new Set(selectedExisting);
+      const merging = [...assignedClusters].filter(cluster => targets.has(cluster));
+      if (!merging.some(cluster => targets.get(cluster) !== cluster)) continue;
+      const to = (cluster: number) => targets.get(cluster) ?? cluster;
       const order = before.clusterOrder[key]?.length
         ? before.clusterOrder[key]
         : [...assignedClusters].sort((a, b) => a - b);
-      const targetCluster = order.find(cluster => selectedSet.has(cluster) && cluster !== UNASSIGNED_CLUSTER_ID)
-        ?? order.find(cluster => selectedSet.has(cluster))
-        ?? Math.min(...selectedExisting);
-      const removedClusters = new Set(selectedExisting.filter(cluster => cluster !== targetCluster));
-
       const nextAssignments = Object.fromEntries(
-        Object.entries(assignments).map(([readId, cluster]) => [
-          readId,
-          selectedSet.has(cluster) ? targetCluster : cluster,
-        ]),
+        Object.entries(assignments).map(([readId, cluster]) => [readId, to(cluster)]),
       );
       const remainingClusters = new Set(Object.values(nextAssignments));
-      const nextOrder = order
-        .filter(cluster => remainingClusters.has(cluster) && !removedClusters.has(cluster))
-        .filter((cluster, idx, arr) => arr.indexOf(cluster) === idx);
+      const nextOrder: number[] = [];
+      for (const cluster of order) {
+        const kept = assignedClusters.has(cluster) ? to(cluster) : cluster;
+        if (remainingClusters.has(kept) && !nextOrder.includes(kept)) nextOrder.push(kept);
+      }
       for (const cluster of [...remainingClusters].sort((a, b) => a - b)) {
         if (!nextOrder.includes(cluster)) nextOrder.push(cluster);
       }
 
       clusterAssignments[key] = nextAssignments;
       clusterOrder[key] = nextOrder;
-      if (clusterFocus[key] && selectedExisting.some(cluster => clusterFocus[key]?.has(cluster))) {
+      if (clusterFocus[key] && merging.some(cluster => clusterFocus[key]?.has(cluster))) {
         clusterFocus[key] = null;
       }
       mergedKeys += 1;
       changedKeys.push(key);
-      for (const cluster of selectedExisting) mergedIds.add(cluster);
+      for (const cluster of merging) mergedIds.add(cluster);
     }
 
     if (mergedKeys === 0) return 0;
@@ -1390,8 +1532,11 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       clusterFocus,
       selectedClusters: {},
       // Reassignment's patterns/centroids still describe the clusters before
-      // the merge; left on, the next pan would split the merged cluster again.
+      // the merge; left on, the next pan would split the merged cluster again. Nor is it a reference a later fit is
+      // matched to (it would bring the merged clusters back; Codex round 3 #7).
       dynamicClustering: false,
+      clusterModelSignature: null,
+      clusterModelFitKeys: null,
       ...(state.activeClusterTreeNodeId && state.clusterTreeNodes[state.activeClusterTreeNodeId] ? {
         clusterTreeNodes: {
           ...state.clusterTreeNodes,
@@ -1401,6 +1546,8 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
             order: cloneOrder(clusterOrder),
             focus: serializeClusterFocus(clusterFocus),
             dynamicClustering: false,
+            modelSignature: null,
+            modelFitKeys: null,
           },
         },
       } : {}),
@@ -1452,6 +1599,18 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     };
   }),
   setDynamicOverlapMode: (mode) => set({ dynamicOverlapMode: mode }),
+  setClusterRefill: (enabled) => {
+    if (enabled) { set({ clusterRefill: true }); return; }
+    // Off: each panel the refill still holds gets the fit's assignments back.
+    const s = get();
+    for (const [key, info] of Object.entries(s.clusterRefillInfo)) {
+      if (info.base && info.written && info.written === s.clusterAssignments[key]) {
+        get().setClusterAssignments(key, info.base, { mirror: false, ...(info.labelSpace ? { labelSpace: info.labelSpace } : {}) });
+      }
+    }
+    set({ clusterRefill: false, clusterRefillInfo: {} });
+  },
+  setClusterRefillMaxDistance: (value) => set({ clusterRefillMaxDistance: clampRefillDistance(value) }),
   // Display only: never re-clusters or reloads reads (a map feature mode refetches the map alone).
   setClusterViewSettings: (patch) => set(state => ({
     clusterViewSettings: normalizeClusterViewSettings({ ...state.clusterViewSettings, ...patch }),
@@ -1747,10 +1906,15 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     if (Object.keys(childAssignments).length === 0) return null;
 
     const id = crypto.randomUUID();
+    // One subclustering fit numbers every panel of the child: one label space (one shared order), whatever fits the
+    // parent's panels came from.
+    const childSpace = options?.labelSpace ?? newLabelSpace('subcluster');
+    const labelSpaces = { ...(state.clusterLabelSpace ?? {}), ...Object.fromEntries(Object.keys(childAssignments).map(k => [k, childSpace])) };
     let node: ClusterTreeNode = {
       ...buildClusterTreeNodeFromState(state, { id, parentId, name, sourceClusterIds, sourceLabel, readScope: options?.readScope }),
       assignments: cloneAssignments(childAssignments),
       order: normalizeClusterOrderRecord(childAssignments, {}),
+      labelSpaces,
       focus: childFocus,
     };
     // The rows drawn now route its molecule-level records against its parents' graph runs, stored on this node, as a
@@ -1769,6 +1933,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       selectedClusters: {},
       clusterAssignments: cloneAssignments(childAssignments),
       clusterOrder: normalizeClusterOrderRecord(childAssignments, {}),
+      clusterLabelSpace: labelSpaces,
       clusterFocus: deserializeClusterFocus(childFocus),
     }));
     return id;
@@ -1837,10 +2002,16 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       clusterGroupLabels: node.groupLabels ? { ...kept.clusterGroupLabels, ...node.groupLabels } : kept.clusterGroupLabels,
       clusterAssignments: cloneAssignments(node.assignments),
       clusterOrder: normalizeClusterOrderRecord(node.assignments, node.order),
+      // (A branch saved before 3.1.4 has none: its panels share the default space.)
+      clusterLabelSpace: { ...(node.labelSpaces ?? {}) },
       clusterFocus: deserializeClusterFocus(node.focus),
       clusterPatterns: { ...node.patterns },
       clusterCentroids: { ...(node.centroids ?? {}) },
       clusterPeakWidths: [...(node.peakWidths ?? [])],
+      // The branch's model with its fit and features (a branch saved before 3.1.4: none recorded).
+      clusterModelLabelSpace: node.modelLabelSpace ?? null,
+      clusterModelSignature: node.modelSignature ?? null,
+      clusterModelFitKeys: node.modelFitKeys ?? null,
       clusterMetricCohort: { ...(node.metricCohort ?? {}) },
       clusterPeakRegions: node.peakRegions.map(region => ({ ...region })),
       clusterWindowPeaks: node.windowPeaks ?? null,
@@ -2319,6 +2490,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     const panels = (state as BrowserState).panels || [];
     const assignments: Record<string, Record<string, number>> = {};
     const order: Record<string, number[]> = {};
+    const labelSpaces: Record<string, string> = {};
     const panelResults: NonNullable<SavedCluster['panelResults']> = [];
     const atMainView = (p: PanelConfig) => {
       const v = p.viewportOverride;
@@ -2339,10 +2511,12 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
         ...(p.genome ? { genome: p.genome } : {}),
         assignments: own,
         ...(state.clusterOrder[sk] ? { order: state.clusterOrder[sk] } : {}),
+        ...(state.clusterLabelSpace?.[sk] ? { labelSpace: state.clusterLabelSpace[sk] } : {}),
       });
       if (!assignments[p.datasetId] && atMainView(p)) {
         assignments[p.datasetId] = own;
         if (state.clusterOrder[sk]) order[p.datasetId] = state.clusterOrder[sk];
+        if (state.clusterLabelSpace?.[sk]) labelSpaces[p.datasetId] = state.clusterLabelSpace[sk];
       }
     }
     // Fallback: include any entries not matched by panels (a panel's own
@@ -2351,6 +2525,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       if (!assignments[key] && !seenKeys.has(key) && Object.keys(val).length > 0) {
         assignments[key] = val;
         if (state.clusterOrder[key]) order[key] = state.clusterOrder[key];
+        if (state.clusterLabelSpace?.[key]) labelSpaces[key] = state.clusterLabelSpace[key];
       }
     }
 
@@ -2378,6 +2553,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       peakModes: { ...state.peakModes },
       assignments,
       order,
+      ...(Object.keys(labelSpaces).length ? { labelSpaces } : {}),
       patterns: { ...state.clusterPatterns },
       ...(Object.keys(state.clusterPatterns).length && Object.keys(state.clusterMetricCohort ?? {}).length
         ? { metricCohort: { ...state.clusterMetricCohort } } : {}),
@@ -2435,7 +2611,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
 
     if (sameViewport) {
       // Apply directly — remap datasetId → stateKey(s)
-      const { assignments: newAssignments, order: newOrder } = savedClusterStateForPanels(saved, now as BrowserState);
+      const { assignments: newAssignments, order: newOrder, labelSpace: newLabelSpaces } = savedClusterStateForPanels(saved, now as BrowserState);
 
       // Restore custom peaks into the custom rule
       const customRuleId = now.getCustomRuleId();
@@ -2452,6 +2628,8 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
         ...restoredClusteringState(saved, now, newAssignments),
         clusterAssignments: newAssignments,
         clusterOrder: newOrder,
+        // Each panel back in the fit it was saved with (older saves: one, so one shared cluster order).
+        clusterLabelSpace: newLabelSpaces,
         clusterPatterns: saved.patterns,
         clusterPeakRegions: saved.peakRegions,
         clusterWindowPeaks: saved.windowPeaks ?? null,
@@ -2547,7 +2725,7 @@ export function restoredClusteringState(
   saved: Pick<SavedCluster, 'chrom' | 'start' | 'end' | 'mergeLog' | 'metricCohort'>,
   state: Pick<BrowserState, 'clusterAssignments' | 'clusterFocus' | 'selectedClusters' | 'clusterMergeLog' | 'clusterOrder' | 'svSplits' | 'clusterGroupLabels' | 'svCarrierEvidence'>,
   newAssignments: Record<string, Record<string, number>>,
-): Pick<BrowserState, 'clusterFocus' | 'selectedClusters' | 'activeClusterTreeNodeId' | 'clusterCentroids' | 'clusterPeakWidths' | 'clusterMetricCohort' | 'restoredClusterViewport' | 'clusterMergeLog' | 'svSplits' | 'clusterGroupLabels' | 'svCarrierEvidence'> {
+): Pick<BrowserState, 'clusterFocus' | 'selectedClusters' | 'activeClusterTreeNodeId' | 'clusterCentroids' | 'clusterPeakWidths' | 'clusterModelLabelSpace' | 'clusterModelSignature' | 'clusterModelFitKeys' | 'clusterMetricCohort' | 'restoredClusterViewport' | 'clusterMergeLog' | 'svSplits' | 'clusterGroupLabels' | 'svCarrierEvidence'> {
   const clusterFocus = { ...state.clusterFocus };
   const selectedClusters = { ...state.selectedClusters };
   const replaced: string[] = [];
@@ -2564,6 +2742,9 @@ export function restoredClusteringState(
     activeClusterTreeNodeId: null,
     clusterCentroids: {},
     clusterPeakWidths: [],
+    clusterModelLabelSpace: null,
+    clusterModelSignature: null,
+    clusterModelFitKeys: null,
     // The saved patterns' metric cohort comes back with them (older saves: none, ranked as before).
     clusterMetricCohort: { ...(saved.metricCohort ?? {}) },
     restoredClusterViewport: { chrom: saved.chrom, start: saved.start, end: saved.end },
@@ -2613,10 +2794,14 @@ export function restoredMergeLog(
  */
 export function savedClusterStateForPanels(
   saved: SavedCluster,
-  state: Pick<BrowserState, 'panels' | 'clusterAssignments' | 'clusterOrder'>,
-): { assignments: Record<string, Record<string, number>>; order: Record<string, number[]> } {
+  state: Pick<BrowserState, 'panels' | 'clusterAssignments' | 'clusterOrder'> & { clusterLabelSpace?: Record<string, string> },
+): { assignments: Record<string, Record<string, number>>; order: Record<string, number[]>; labelSpace: Record<string, string> } {
   const assignments = { ...state.clusterAssignments };
   const order = { ...state.clusterOrder };
+  const labelSpace = { ...(state.clusterLabelSpace ?? {}) };
+  // A save from before 3.1.4 records no fits: its panels come back as one (one shared cluster order).
+  const restoredSpace = newLabelSpace('saved');
+  const spaceOf = (recorded: string | undefined) => recorded ?? restoredSpace;
   const own = new Map((saved.panelResults ?? []).map(r => [r.stateKey, r]));
   const datasetPanels = (state.panels || []).filter(p => p.contentType === 'dataset' && p.datasetId);
   const covered = new Set<string>();
@@ -2631,6 +2816,7 @@ export function savedClusterStateForPanels(
       : atSaved);
     if (mine && mineFits) {
       assignments[sk] = mine.assignments;
+      labelSpace[sk] = spaceOf(mine.labelSpace);
       if (mine.order) order[sk] = mine.order;
       else delete order[sk];
       covered.add(p.datasetId!);
@@ -2640,6 +2826,7 @@ export function savedClusterStateForPanels(
     const shared = saved.assignments[p.datasetId!];
     if (!shared) continue;
     assignments[sk] = shared;
+    labelSpace[sk] = spaceOf(saved.labelSpaces?.[p.datasetId!]);
     if (saved.order[p.datasetId!]) order[sk] = saved.order[p.datasetId!];
     covered.add(p.datasetId!);
   }
@@ -2647,9 +2834,10 @@ export function savedClusterStateForPanels(
     // (Older saves listed a panel's own result here too: a panel's key is never a dataset's.)
     if (covered.has(dsId) || datasetPanels.some(p => p.datasetId === dsId || (p.stateKey ?? p.datasetId) === dsId)) continue;
     assignments[dsId] = assigns;
+    labelSpace[dsId] = spaceOf(saved.labelSpaces?.[dsId]);
     if (saved.order[dsId]) order[dsId] = saved.order[dsId];
   }
-  return { assignments, order };
+  return { assignments, order, labelSpace };
 }
 
 /**

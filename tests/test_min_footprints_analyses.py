@@ -142,7 +142,7 @@ def test_find_classes_inputs_are_the_reads_the_view_shows(bam):
         with min_footprints_for_request(raw), filtered_bam_inputs([dict(dataset_id="ds", paths=[bam])], region) as (inputs, _):
             with pysam.AlignmentFile(inputs[0]["paths"][0]) as f:
                 assert {r.query_name for r in f.fetch(CHROM)} == want
-    with min_footprints_for_request("50"), pytest.raises(ValueError, match="Min footprints hid every read"):
+    with min_footprints_for_request("50"), pytest.raises(ValueError, match="No reads pass the current filters"):
         with filtered_bam_inputs([dict(dataset_id="ds", paths=[bam])], region):
             pass
 
@@ -199,7 +199,7 @@ def test_the_python_client_uses_the_browsers_default():
     """Parity: BrowserClient's analyses send the browser's Min footprints default (5) or leave it to the server's."""
     import inspect
     from browser_client import BrowserClient
-    assert inspect.signature(BrowserClient.cluster).parameters["min_footprints"].default == 5
+    assert inspect.signature(BrowserClient.cluster).parameters["min_footprints"].default is None   # policy, else 5
     assert inspect.signature(BrowserClient.quantify_window).parameters["min_footprints"].default is None   # 5 on the server
     sent = {}
     c = BrowserClient.__new__(BrowserClient)

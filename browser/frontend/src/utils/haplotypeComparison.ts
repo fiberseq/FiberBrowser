@@ -1,3 +1,4 @@
+import { panelDisplayScope, type DisplayScopeState, type HiddenReads, type PanelScope } from './panelDisplayScope';
 import type { PanelConfig, PeakMode } from '../types';
 import type { MatchedClusterResponse } from '../api/clustering';
 import { sameChrom } from './chromAliases';
@@ -124,3 +125,23 @@ export function summarizeComparison(response: Pick<MatchedClusterResponse, 'resu
 
 /** Above this normalized mutual information the states may separate samples or views for technical reasons. */
 export const TECHNICAL_SEPARATION_NMI = 0.3;
+
+/**
+ * The reads a comparison panel shows, as a matched-view request scopes them (every analysis uses exactly the displayed
+ * reads): utils/panelDisplayScope.ts (its read filter, split, notebook filter, branch and focus: `read_ids`; the reads
+ * hidden in it: `exclude_read_ids`; Codex round 3 #11).
+ */
+export function comparisonPanelScope(s: DisplayScopeState, hidden: HiddenReads, stateKey: string, _datasetId?: string,
+  opts: { withFocus?: boolean } = {}): PanelScope {
+  return panelDisplayScope(s, hidden, stateKey, { ...opts, datasetId: _datasetId });
+}
+
+/** A short digest of a panel scope (results computed on other reads are stale). */
+export function scopeDigest(scope: { read_ids?: string[]; exclude_read_ids?: string[] }): string {
+  let h = 2166136261;
+  const add = (str: string) => { for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } };
+  for (const id of [...(scope.read_ids ?? ['*'])].sort()) add(id + '\n');
+  add('|');
+  for (const id of scope.exclude_read_ids ?? []) add(id + '\n');
+  return `${scope.read_ids?.length ?? 'all'}:${scope.exclude_read_ids?.length ?? 0}:${(h >>> 0).toString(16)}`;
+}

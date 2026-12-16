@@ -119,6 +119,24 @@ def view_filters(spec: FigureSpec, state):
     stack = contextlib.ExitStack()
     stack.enter_context(signal_filters_for_request(signal_filters))
     stack.enter_context(quality_filters_for_request(backend_quality_filters(colormap.get("qualityFilters"))))
+    # The rest of the saved read policy (audit 63 B-H10): Min footprints (-1: every read, uncalled ones included),
+    # duplicates, QC-fail, Min footprint quality and Spanning reads only, so reclustering and analyses run inside
+    # see the reads the figure draws. A setting the view did not save keeps the request's.
+    from services.signal_evidence import (hide_uncalled_for_request, min_footprints_for_request,
+                                          read_filters_for_request, read_policy_for_request)
+    fe = spec.fe
+    mf = fe.get("minFootprints")
+    if mf is not None:
+        stack.enter_context(hide_uncalled_for_request(str(mf).strip() != "-1"))
+        stack.enter_context(min_footprints_for_request(mf))
+    stack.enter_context(read_policy_for_request(fe.get("showDuplicateReads"), fe.get("showQcFailReads")))
+    stack.enter_context(read_filters_for_request(fe.get("minFpQuality"), fe.get("spanningOnly")))
+    # Hide terminal gaps / Max gap as saved (audit 63 B-3); unsaved: the request's.
+    if "hideTerminalGaps" in fe or "terminalGapThreshold" in fe:
+        from services.signal_evidence import max_terminal_gap_for_request
+        threshold = fe.get("terminalGapThreshold")
+        stack.enter_context(max_terminal_gap_for_request(
+            0 if fe.get("hideTerminalGaps") is False else (500 if threshold is None else int(threshold))))
     return stack
 
 

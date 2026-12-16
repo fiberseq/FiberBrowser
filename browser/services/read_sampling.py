@@ -31,6 +31,9 @@ import threading
 from contextvars import ContextVar
 
 decode_read_scope = ContextVar('decode_read_scope', default=None)
+# A request naming its reads (services/read_endpoint.named_decode_scope): a record outside the named set is passed
+# over on its name alone, before any tag is read, and the load feeds no shared per-window signal counts.
+named_decode = ContextVar('named_decode', default=False)
 prefetch_sample_level = ContextVar('prefetch_sample_level', default=None)
 from collections import OrderedDict
 from contextlib import contextmanager

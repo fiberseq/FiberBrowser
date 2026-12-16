@@ -106,6 +106,20 @@ describe('G4: canonical observations', () => {
     expect(plan().destinations.find(d => d.stateKey === 'k-mat')!.scope).toEqual(['q1']);
   });
 
+  it('a read hidden in every destination of an observation is not fitted; one still shown is (Codex round 3 #9)', async () => {
+    const { useReadActionsStore } = await import('../../stores/readActionsStore');
+    seed([...split(), panel('mat2', { liftHap: 'MAT', stateKey: 'k-mat2' })]);
+    setPanelViewMode('mat', 'graph');
+    useReadActionsStore.setState({ excludedReadIds: { 'k-mat': new Set(['q1', 'q2']), 'k-mat2': new Set(['q1']) } });
+    try {
+      const mat = plan().observations.find(o => o.binding === 'mat')!;
+      expect(mat.exclude_read_ids).toEqual(['q1']);
+      expect(JSON.parse(body()).observations.find((o: { binding?: string }) => o.binding === 'mat').exclude_read_ids).toEqual(['q1']);
+    } finally {
+      useReadActionsStore.setState({ excludedReadIds: {} });
+    }
+  });
+
   it('observation ids are stable hashes', () => {
     expect(stableId(['d', 'graph', 'mat'])).toBe(stableId(['d', 'graph', 'mat']));
     expect(stableId(['d', 'graph', 'mat'])).not.toBe(stableId(['d', 'graph', 'pat']));

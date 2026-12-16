@@ -61,7 +61,8 @@ def scan_rows(scan, browser_id: str, chrom: str, start: int, end: int):
     from dataclasses import replace
     from fiberhmm.nuc.records import DecodeContext, decode_record
     from fiberhmm.scan.modules.nuc import _ref_envelope
-    from fiberhmm.scan.reads import iter_records, resolve_read_policy
+    from fiberhmm.scan.reads import resolve_read_policy
+    from services.nuc.inputs import iter_records
     from .engine import nuc_params
     from .live import bam_chrom
     params = nuc_params(scan.module('nuc').get('settings') or {})
@@ -190,23 +191,106 @@ def annotated_record_outputs(read, input_index: int, ctx) -> Optional[RecordOutp
         regularity_digest=str((groups.get('nucreg') or {}).get('params_digest') or '') if out_groups['nucreg'] else '')
 
 
-def loaded_rows(state, source, windows, keys) -> Dict[Tuple[str, str, int], RecordOutputs]:
+def loaded_rows(state, source, windows, keys, policy=None, declined: Optional[dict] = None
+                ) -> Dict[Tuple[str, str, int], RecordOutputs]:
     """Rows for ``keys`` ((file, sha, occ)) from what is loaded: the bound tables-mode scans' nuc rows, and the
-    records' own groups when the dataset's files are annotated BAMs. Live outputs are not consulted here."""
+    records' own groups when the dataset's files are annotated BAMs. Live outputs are not consulted here.
+    ``policy`` (the request's read policy): only outputs computed under its call transforms and calibration
+    population answer (Codex r4 H4, r5 H3, r6 H1), judged per file (``file_policy``): a FIRE aq rule counts only on
+    a file with FIRE scores, where it changes the MSPs the segmentation reads. ``declined`` (optional): records of
+    stored outputs left out, by reason ('fire': the FIRE quality rule alone; 'filters': other filters)."""
     from services.scan.registry import list_scans
+    from .inputs import call_transform_tag, file_policy, without_fire_rules
+    from .observations import population_matches
     want = {(real(p), s, int(o)) for p, s, o in keys}
+    paths = sorted({k[0] for k in want})
     out: Dict[Tuple[str, str, int], RecordOutputs] = {}
+    refused: Dict[Tuple[str, str, int], str] = {}
+
+    def answers(made, path) -> bool:
+        req, mine = file_policy(policy, path), file_policy(made, path)
+        return call_transform_tag(mine) == call_transform_tag(req) and population_matches(mine, req)
+
+    def reason(made, path) -> str:
+        req, mine = without_fire_rules(file_policy(policy, path)), without_fire_rules(file_policy(made, path))
+        fire_only = call_transform_tag(mine) == call_transform_tag(req) and population_matches(mine, req)
+        if not fire_only:
+            return 'filters'
+        # The direction (Codex r8 L1): the request's FIRE rule is not in the output's ('fire'), or the output was
+        # made under a FIRE rule now off ('fire_off').
+        def has_fire(p) -> bool:
+            return any(str(g.get('layer') or '*') in ('fire', 'msp') and g.get('quality_name') == 'aq'
+                       for g in (((p or {}).get('filters') or {}).get('quality') or []))
+        return 'fire_off' if has_fire(file_policy(made, path)) and not has_fire(file_policy(policy, path)) else 'fire'
+
     for scan in list_scans(state):
         if 'nuc' not in (scan.manifest.get('modules') or {}) or not scan.datasets_of_browser(source.browser_id):
             continue
+        made = scan.manifest.get('read_policy') or {}
+        ok = {p: policy is None or answers(made, p) for p in paths}
         for chrom, a, b in windows:
             for key, row in scan_rows(scan, source.browser_id, chrom, a, b).items():
                 if key in want and key not in out:
-                    out[key] = row
+                    if ok.get(key[0]):
+                        out[key] = row
+                    else:
+                        refused.setdefault(key, reason(made, key[0]))
     left = want - set(out)
     if left:
-        out.update(_annotated(source, windows, left))
+        # An annotated BAM's own outputs carry no population provenance: they were made by FiberHMM's nucleosome
+        # tool at its default read policy (Codex r6 H1).
+        # When the file's nuc contract names a scan the browser knows, that scan's read policy is the producer's
+        # (Codex r8 H6: an annotation written by a Min 5 scan is not at the default population).
+        from fiberhmm.scan.reads import DEFAULT_READ_POLICY
+        default = {'filters': dict(DEFAULT_READ_POLICY['filters'])}
+        candidates = {k for k in left if is_annotated(k[0])}
+        producers = _annotation_producers(state, {k[0] for k in candidates}) if candidates else {}
+        made_of = {p: producers.get(p) or default for p in paths}
+        usable = {p for p in paths if policy is None or answers(made_of[p], p)}
+        found = _annotated(source, windows, candidates) if candidates else {}
+        for key, row in found.items():
+            if key[0] in usable:
+                out[key] = row
+            else:
+                refused.setdefault(key, reason(made_of[key[0]], key[0]))
+    if declined is not None:
+        for key, why in refused.items():
+            if key not in out:
+                declined[why] = declined.get(why, 0) + 1
     return out
+
+
+def _annotation_producers(state, paths) -> Dict[str, dict]:
+    """{annotated BAM path: the read policy of the registered scan its nuc contract names (scan_id)}, for the paths
+    whose producer the browser knows; the others are left to FiberHMM's default."""
+    out: Dict[str, dict] = {}
+    try:
+        import pysam
+        from fiberhmm.io.scan_ma import scan_contracts
+        from services.scan.registry import list_scans
+        scans = {str(sc.manifest.get('scan_id') or ''): sc for sc in list_scans(state)}
+    except Exception:
+        return out
+    for path in paths:
+        try:
+            with pysam.AlignmentFile(str(path), 'rb', check_sq=False) as bam:
+                contracts = scan_contracts(bam.header)
+        except Exception:
+            continue
+        ids = {str(c.get('scan_id') or '') for c in contracts.values() if c.get('module') == 'nuc'} - {''}
+        hits = [scans[i] for i in ids if i in scans and scans[i].manifest.get('read_policy')]
+        if len(hits) == 1:
+            out[path] = hits[0].manifest['read_policy']
+    return out
+
+
+def _default_population(policy) -> bool:
+    """The request's calibration population is FiberHMM's default read policy's (None: not asked, the old use)."""
+    if policy is None:
+        return True
+    from fiberhmm.scan.reads import DEFAULT_READ_POLICY
+    from .observations import population_matches
+    return population_matches({'filters': DEFAULT_READ_POLICY['filters']}, policy)
 
 
 _ANNOTATED: Dict[tuple, bool] = {}
@@ -244,7 +328,8 @@ def _annotated(source, windows, keys) -> Dict[Tuple[str, str, int], RecordOutput
     import pysam
     from fiberhmm.nuc.params import NucParams
     from fiberhmm.nuc.records import DecodeContext
-    from fiberhmm.scan.reads import iter_records, resolve_read_policy
+    from fiberhmm.scan.reads import resolve_read_policy
+    from services.nuc.inputs import iter_records
     filters = resolve_read_policy({})['filters']
     out: Dict[Tuple[str, str, int], RecordOutputs] = {}
     for i, path in enumerate(source.paths):

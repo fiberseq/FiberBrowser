@@ -48,6 +48,8 @@ describe('round-7 Copilot rule actions', () => {
         panels: [base, { ...base, id: 'copy', stateKey: 'copy' }],
         selectedDatasets: new Set(['copy']),
         clusterAssignments: { ds1: { a: 1, b: 0 }, copy: { a: 0, b: 1 } },
+        // Clustered independently: two fits (their numbers are not the same clusters, so no shared order).
+        clusterLabelSpace: { ds1: 'fit:a', copy: 'fit:b' },
       } as unknown as Partial<BrowserState>);
     });
 

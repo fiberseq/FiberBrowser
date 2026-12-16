@@ -225,6 +225,10 @@ def parse(state, reg, body: dict) -> dict:
         strand = o.get("strand")
         if strand not in (None, "CT", "GA"):
             raise GraphRunError("strand must be CT or GA")
+        # Reads hidden in every panel this observation is drawn in (Hide read): never fitted (Codex round 3 #9).
+        hidden = o.get("exclude_read_ids")
+        if hidden is not None and (not isinstance(hidden, list) or not all(isinstance(x, str) for x in hidden)):
+            raise GraphRunError("exclude_read_ids must list ids")
         if kind == "graph":
             binding = o.get("binding")
             paths = (bound.get(ds) or {}).get("paths") or {}
@@ -233,7 +237,7 @@ def parse(state, reg, body: dict) -> dict:
             if binding not in {m.get("source") for m in reg.maps if m.get("target") == target}:
                 raise GraphRunError(f"{binding!r} is not compared with the target {target!r} in this package")
             out_obs.append({"id": o["id"], "dataset_id": ds, "kind": "graph", "binding": binding,
-                            "contig": paths[binding], "read_ids": read_ids, "strand": strand})
+                            "contig": paths[binding], "read_ids": read_ids, "strand": strand, "exclude_read_ids": hidden})
         elif kind == "linear":
             chrom = str(o.get("chrom") or "")
             if chrom != (tb.get("path") or {}).get("contig"):
@@ -241,7 +245,7 @@ def parse(state, reg, body: dict) -> dict:
                                     f"{(tb.get('path') or {}).get('contig')}, not {chrom!r}")
             out_obs.append({"id": o["id"], "dataset_id": ds, "kind": "linear", "binding": None, "chrom": chrom,
                             "genome": o.get("genome"), "lift_hap": o.get("lift_hap"), "read_ids": read_ids,
-                            "strand": strand})
+                            "strand": strand, "exclude_read_ids": hidden})
         else:
             raise GraphRunError("observation kind must be graph or linear")
     ids = [o["id"] for o in out_obs]
@@ -365,7 +369,9 @@ def _request(spec, features, views, settings: dict):
         accessibility_threshold=settings["accessibility_threshold"],
         cluster_feature_rules=settings.get("cluster_feature_rules") or [], resolution=settings.get("resolution", 1.0),
         balance_windows=settings.get("balance_windows", True), dataset_ids=sorted({v.dataset_id for v in views}),
-        feature_geometry="crop")
+        feature_geometry="crop",
+        exclude_read_ids_by_view={o["id"]: list(o["exclude_read_ids"]) for o in spec["observations"]
+                                  if o.get("exclude_read_ids") and any(v.result_key == o["id"] for v in views)} or None)
 
 
 def _settings_of(body: dict) -> dict:
@@ -569,6 +575,9 @@ def _not_carrier_labels(state, spec, regions, oid: str, cache: dict, labelled: f
         if ob.get("read_ids") is not None:
             wanted = with_graph_record_keys(ob["read_ids"])
             rows = [r for r in rows if read_matches_id_filter(r, wanted)]
+        if ob.get("exclude_read_ids"):
+            gone = with_graph_record_keys(ob["exclude_read_ids"])
+            rows = [r for r in rows if not read_matches_id_filter(r, gone)]
         if ob.get("strand"):
             rows = filter_reads_by_strand(rows, ob["strand"], strand_calls(state, ob["dataset_id"]))
         from services.lift.cohort import record_key

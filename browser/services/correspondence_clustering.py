@@ -210,6 +210,13 @@ def run(state, req, *, sources=None, model=None, row_cache=None, covering_out=No
             # Qualified scopes: QNAMEs, cohort identities and record keys all name their rows (read_id_keys).
             allowed = set(v.read_ids)
             own = [r for r in own if read_matches_id_filter(r, allowed)]
+        hidden_here = (getattr(req, 'exclude_read_ids_by_view', None) or {}).get(v.result_key)
+        if hidden_here:
+            # Reads the user hid in this window's panel (Hide read) are never clustered (audit 63 B-H10), as
+            # /api/cluster-all leaves them out.
+            from services.read_selection import with_graph_record_keys
+            drop = with_graph_record_keys(list(hidden_here))
+            own = [r for r in own if not read_matches_id_filter(r, drop)]
         if v.strand:
             from services.read_strand import filter_reads_by_strand, strand_calls
             own = filter_reads_by_strand(own, v.strand, strand_calls(wstate, v.dataset_id))

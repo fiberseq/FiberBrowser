@@ -1,3 +1,5 @@
+import { sharedClusterOrderMiddleware } from './sharedClusterOrder';
+import { DEFAULT_MAX_TERMINAL_GAP, maxTerminalGapOf } from '../utils/readPolicyKey';
 import { foldedInShownGraph } from './graphMembership';
 import { effectiveSignalFilters, setHideUncalledSource, setMinFootprintsSource, setReadFilterSource, setSignalFilterSource } from '../utils/signalFilters';
 import { setAccessibilityLabelSource, setLayerColorSource } from '../utils/layerColors';
@@ -176,7 +178,7 @@ export function isLinkedGroup(targetIds: string[], panels: PanelConfig[]): boole
 }
 
 
-export const useBrowserStore = create<BrowserState>((set, get) => ({
+export const useBrowserStore = create<BrowserState>()(sharedClusterOrderMiddleware((set, get) => ({
   ...createViewportSlice(set, get),
   ...createDatasetSlice(set, get),
   ...createClusterSlice(set, get),
@@ -196,7 +198,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   ...createNavigationSlice(set as any, get),
   ...createHighlightSlice(set as any, get),
   ...createSvSlice(set as any, get),
-}) as BrowserState);
+}) as BrowserState));
 
 // The default metaprofile follows the active read layers (utils/defaultMetaprofile.ts): one rule, applied here.
 bindDefaultMetaprofileFollow(useBrowserStore as never);
@@ -246,6 +248,9 @@ setReadFilterSource(() => {
   if (s.showQcFailReads) out.include_qcfail = 'true';
   if (s.minFpQuality > 0) out.min_fp_quality = String(Math.round(s.minFpQuality));
   if (s.spanningOnly) out.spanning = 'true';
+  // Hide terminal gaps / Max gap: every analysis, scan and export holds the reads the view shows (sent off the default).
+  const gap = maxTerminalGapOf(s);
+  if (gap !== DEFAULT_MAX_TERMINAL_GAP) out.max_terminal_gap = String(gap);
   return out;
 });
 // The accessibility layer is named "FIRE" when the loaded files carry FIRE scores

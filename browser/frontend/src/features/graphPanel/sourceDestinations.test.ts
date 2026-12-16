@@ -344,7 +344,8 @@ describe('a linked source panel is a destination of graph runs', () => {
     // An ordinary clustering of the source alone (as the Cluster button runs it) that happens to give the same groups.
     useBrowserStore.setState({ clusterMatchedRun: null });
     const s = useBrowserStore.getState();
-    s.setClusterAssignments(key, { q1: 0, q2: 1 });
+    // (The Cluster button's run: a fit of its own, so its numbers are not the member's clusters.)
+    s.setClusterAssignments(key, { q1: 0, q2: 1 }, { labelSpace: 'fit:own' });
     s.syncActiveClusterTreeNode();
     s.setClusterOrder(key, [1, 0]);
     s.setClusterFocus(key, new Set([1]));
@@ -371,12 +372,12 @@ describe('a linked source panel is a destination of graph runs', () => {
       id, parentId, name: id, createdAt: 0, chrom: 'chr3', start: 128_650_000, end: 128_660_000, sourceClusterIds: [], clusterMethod: 'kmeans', clusterK: 2,
       subnucleosomalThreshold: 0, accessibilityThreshold: 0, peakRegions: [], selectedPeakIndices: [], peakModes: {}, patterns: {}, dynamicClustering: false,
       assignments: { 'k-pat': { [aid('q1')]: 0, [aid('q2')]: 1 }, [key]: { q1: 0, q2: 1 } }, order: { 'k-pat': [0, 1], [key]: [1, 0] },
-      focus: { 'k-pat': [0], [key]: [1] }, ...extra });
+      focus: { 'k-pat': [0], [key]: [1] }, labelSpaces: { [key]: 'fit:own' }, ...extra });
     // The root was a graph run's; the child's source labels are a clustering of its own.
     useBrowserStore.setState({ clusterTreeNodes: { r: node('r', null, { graphProvenance: { [key]: { observations: [], owned: {} } } }), c: node('c', 'r', {}) },
       clusterTreeRootIds: ['r'], activeClusterTreeNodeId: 'c',
       clusterAssignments: { 'k-pat': { [aid('q1')]: 0, [aid('q2')]: 1 }, [key]: { q1: 0, q2: 1 } }, clusterOrder: { 'k-pat': [0, 1], [key]: [1, 0] },
-      clusterFocus: { 'k-pat': new Set([0]), [key]: new Set([1]) } } as never);
+      clusterFocus: { 'k-pat': new Set([0]), [key]: new Set([1]) }, clusterLabelSpace: { [key]: 'fit:own' } } as never);
     setPanelViewMode('mat', 'graph');
     setPopOutKind('mat', 'source');
     popOutPaths('mat', ['pat']);
@@ -577,3 +578,12 @@ describe('a linked source panel is a destination of graph runs', () => {
   });
 });
 
+
+describe('Codex round 2 #18: a graph run restored from before 3.1.4', () => {
+  it('its linked source joins the run\'s (default) label space, not one of its own', async () => {
+    const { runLabelSpace } = await import('./graphCluster');
+    expect(runLabelSpace({ clusterLabelSpace: {} }, { panelAssignments: { 'k-mat': {} } })).toEqual({ labelSpace: 'default' });
+    expect(runLabelSpace({ clusterLabelSpace: { 'k-mat': 'graph:1' } }, { panelAssignments: { 'k-mat': {} } })).toEqual({ labelSpace: 'graph:1' });
+    expect(runLabelSpace({}, {})).toEqual({});
+  });
+});

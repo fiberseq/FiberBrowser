@@ -81,6 +81,8 @@ export interface ClusterNumberState {
   clusterOrder: Record<string, number[]>;
   clusterFocus: Record<string, Set<number> | null>;
   selectedClusters: Record<string, Set<number>>;
+  /** 'shared' (default): the order moves by one match pooled over every key (stores/sharedClusterOrder.ts). */
+  clusterOrderScope?: 'shared' | 'per-panel';
 }
 
 /**
@@ -91,18 +93,31 @@ export interface ClusterNumberState {
  */
 export function carryPreviewClusterState(state: ClusterNumberState, keys: string[],
   preview: Assignments, refined: Assignments): Partial<ClusterNumberState> {
-  // Per state key: a key's focus, order and selection follow its own clusters (matched on its own reads), never a
-  // cluster another window's reads point to.
+  // Per state key: a key's focus and selection follow its own clusters (matched on its own reads), never a cluster
+  // another window's reads point to. The order is shared (below).
   const out: Partial<ClusterNumberState> = {};
-  for (const key of keys) {
-    if (!preview[key] || !refined[key]) continue;
-    const refitToPreview = matchRefinedLabels({ [key]: preview[key] }, { [key]: refined[key] });
+  const inverse = (refitToPreview: Map<number, number>) => {
     const toRefit = new Map<number, number>();
     for (const [r, p] of refitToPreview) if (r !== p) toRefit.set(p, r);
+    return toRefit;
+  };
+  // The order is one order for every panel (the shared cluster order): it moves by one match, pooled over every
+  // key's reads, so every panel's order moves alike (per key, a panel with few reads could match otherwise).
+  const shared = (state.clusterOrderScope ?? 'shared') === 'shared';
+  const pooledKeys = keys.filter(key => preview[key] && refined[key]);
+  const pooled = shared ? inverse(matchRefinedLabels(Object.fromEntries(pooledKeys.map(k => [k, preview[k]])),
+    Object.fromEntries(pooledKeys.map(k => [k, refined[k]])))) : null;
+  for (const key of keys) {
+    if (!preview[key] || !refined[key]) continue;
+    const toRefit = inverse(matchRefinedLabels({ [key]: preview[key] }, { [key]: refined[key] }));
+    const orderMap = pooled ?? toRefit;
+    const order = state.clusterOrder[key];
+    if (order && orderMap.size) {
+      const moveOrder = (c: number) => (c >= 0 ? (orderMap.get(c) ?? c) : c);
+      out.clusterOrder = { ...(out.clusterOrder ?? state.clusterOrder), [key]: order.map(moveOrder) };
+    }
     if (!toRefit.size) continue;
     const move = (c: number) => (c >= 0 ? (toRefit.get(c) ?? c) : c);
-    const order = state.clusterOrder[key];
-    if (order) out.clusterOrder = { ...(out.clusterOrder ?? state.clusterOrder), [key]: order.map(move) };
     const focus = state.clusterFocus[key];
     if (focus) out.clusterFocus = { ...(out.clusterFocus ?? state.clusterFocus), [key]: new Set([...focus].map(move)) };
     const selected = state.selectedClusters[key];

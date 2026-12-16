@@ -46,6 +46,9 @@ FIGURE_FIELDS: dict[str, str] = {
     "layer_color_overrides": "layerColorOverrides",  # merged; null forgets one
     "replace_layer_color_overrides": "layerColorOverrides",
     "reversed": "isReversed",
+    # The cluster refill a figure runs while clusters are hidden (tracks/reads.py cluster_refill_state).
+    "cluster_refill": "clusterRefill",
+    "cluster_refill_max_distance": "clusterRefillMaxDistance",
 }
 
 # Notebook settings that do not change a figure (headless or from the browser), with why.
@@ -57,6 +60,7 @@ NOT_FIGURE_FIELDS: dict[str, str] = {
     "analysis_filter_rules": "as cluster_feature_rules",
     "cluster_method": "used when clustering runs, not when drawing",
     "cluster_k": "as cluster_method",
+    "cluster_order_scope": "how the browser lines up panels' cluster orders; the orders it writes are what figures draw",
     "small_footprint_threshold_bp": "a clustering/analysis threshold",
     "accessibility_threshold": "a clustering/analysis threshold",
     "capture_regions": "the Capture panel's list",

@@ -21,7 +21,7 @@ def _json_safe(value):
 
 def build_manifest(spec, state, data, page: dict, *, read_ids: bool = False) -> dict:
     from services.figure.tracks import TrackContext
-    from services.figure.tracks.reads import DEFAULT_SEED, _panel_state, cluster_for
+    from services.figure.tracks.reads import DEFAULT_SEED, cluster_for
 
     fe = spec.fe
     panels = []
@@ -42,7 +42,9 @@ def build_manifest(spec, state, data, page: dict, *, read_ids: bool = False) -> 
             entry["reads_drawn"] = len(reads)
             entry["reads_loaded"] = int(view.get("server_count") or 0)
             entry["zoomed_out"] = bool(view.get("zoomed_out"))
-            assignments = _panel_state(fe, panel.state_key)["assignments"]
+            # The labels the read track drew by (its cluster refill's while clusters are hidden; computed already).
+            from services.figure.tracks.reads import drawn_panel_state
+            assignments = drawn_panel_state(ctx)["assignments"]
             if assignments:
                 counts = Counter(cluster_for(assignments, r["id"]) for r in reads)
                 entry["clusters"] = {("unclustered" if c is None else str(c)): n for c, n in sorted(

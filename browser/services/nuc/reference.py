@@ -113,6 +113,29 @@ def _data_regions(cfg, paths) -> List[Tuple[str, int, int]]:
                                         int(cfg.settings.get('calibration_units', 40)), has_records=probe)
 
 
+def admit_filter(filters, paths=()):
+    """The read filters as a record filter that also applies the quality gates to the record it keeps (FiberHMM's
+    ``iter_records`` does both; audit 63 B-H6: the reference read records without the quality transform)."""
+    from fiberhmm.scan.reads import passes
+    try:
+        from fiberhmm.scan.reads import record_gate
+        gate = record_gate(filters, tuple(paths))
+    except Exception:       # an older FiberHMM without the 3.3.1 gate (Codex r1 M10: the import was outside)
+        if int((filters or {}).get('min_fp_quality') or 0) > 0 or (filters or {}).get('quality'):
+            raise ValueError('This FiberHMM cannot apply the footprint-quality filters to the regularity reference '
+                             '(needs FiberHMM 3.3.1 or later): clear them, or update FiberHMM') from None
+        gate = None         # its passes() is the whole policy
+    transform = gate is not None and getattr(gate, 'transforms', False)
+
+    def admit(read) -> bool:
+        if not passes(read, filters):
+            return False
+        if transform:
+            gate.transform(read)
+        return True
+    return admit
+
+
 def key_of(paths: Sequence[str], cfg, params) -> str:
     cut, min_cut, _m = _defaults()
     cal = cfg.calibrations.get(paths[0]) or cfg.calibrations.get(real(paths[0])) or cfg.calibration
@@ -121,6 +144,7 @@ def key_of(paths: Sequence[str], cfg, params) -> str:
                           calibration=cal.digest if cal is not None else None,
                           regions=((cal.wrapper.get('regions') or {}).get(cal.label)) if cal is not None else None,
                           filters=(cfg.policy or {}).get('filters') or {}, params=params.digest()[:8],
+                          **_gated(cfg),
                           population=int(cfg.settings.get('calibration_population', 2000)),
                           windows=REFERENCE_WINDOWS, seed=REFERENCE_SEED, cut=cut, min_cut=min_cut,
                           **_other_calibrations(paths, cfg)),
@@ -136,9 +160,16 @@ def population_key(paths: Sequence[str], cfg) -> str:
                           regions=((cal.wrapper.get('regions') or {}).get(cal.label)) if cal is not None else None,
                           filters=(cfg.policy or {}).get('filters') or {},
                           population=int(cfg.settings.get('calibration_population', 2000)),
-                          **_other_calibrations(paths, cfg)),
+                          **_gated(cfg), **_other_calibrations(paths, cfg)),
                      sort_keys=True, separators=(',', ':'), default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def _gated(cfg) -> dict:
+    """A reference read with the call transforms (3.1.4: the quality gates apply to the calls it decodes) has a key of
+    its own, so one stored by 3.1.3 under the same filters, untransformed, is not reused (Codex r1 M6)."""
+    from .inputs import call_transform_tag
+    return {'calls': 'gated'} if call_transform_tag(cfg.policy) else {}
 
 
 def _other_calibrations(paths: Sequence[str], cfg) -> dict:
@@ -273,7 +304,7 @@ def compute(paths: Sequence[str], cfg, params, key: str) -> dict:
         regions, scope = _data_regions(cfg, paths), 'data windows'
     population = int(cfg.settings.get('calibration_population', 2000))
     kw = dict(n_population=population, n_windows=REFERENCE_WINDOWS, seed=REFERENCE_SEED,
-              read_filter=lambda r: passes(r, filters))
+              read_filter=admit_filter(filters, list(paths)))
     # fiberhmm-scan's nucreg_reference: load_population, then reference_scores with the scan's windows and seed. The
     # population is decoded once per dataset (``_population``), so new parameters only score it again.
     from fiberhmm.nuc.regularity import reference_scores

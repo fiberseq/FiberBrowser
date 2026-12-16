@@ -1,3 +1,5 @@
+import { unionScope, type PanelScope } from '../../utils/panelDisplayScope';
+import { useReadActionsStore } from '../../stores/readActionsStore';
 /**
  * Cluster on graph columns (DESIGN_GRAPH_PRIMARY §3.4–3.5; graph primary G4/G5).
  *
@@ -19,6 +21,7 @@
  *   assignment (`POST /api/graph/cluster/assign`) labels rows the fit did not (e.g. beyond the sample cap) with
  *   that model; the server refuses a changed geometry or snapshot ("settings or geometry changed: cluster again").
  */
+import { DEFAULT_LABEL_SPACE, newLabelSpace } from '../../stores/sharedClusterOrder';
 import { signalFilterUrl } from '../../utils/signalFilters';
 import { useBrowserStore, getTargetDatasetIds } from '../../stores/browserStore';
 import type { BrowserState } from '../../stores/browserStore';
@@ -126,7 +129,7 @@ export function graphClusterPlan(st: PlanState, basis: Basis): GraphClusterPlan 
   const windows = clusterWindows(planState, datasetIds);
   const bindings = useGraphBindingsStore.getState().byDataset;
   const sources = new Set(registration.maps.filter(m => m.target === target).map(m => m.source));
-  const observations = new Map<string, GraphObservationSpec & { scopes: (string[] | null)[] }>();
+  const observations = new Map<string, GraphObservationSpec & { scopes: PanelScope[] }>();
   const destinations: GraphDestination[] = [];
   const leftOut: { panelId: string; reason: string }[] = [];
   // Linked source panels (P3 source-view pop-outs): destinations of their lifted path's observation, added once every
@@ -146,8 +149,11 @@ export function graphClusterPlan(st: PlanState, basis: Basis): GraphClusterPlan 
       const id = `obs-${stableId([spec.dataset_id, spec.kind, spec.binding ?? null, spec.lift_hap ?? null, spec.strand ?? null,
         bound?.revision ?? null])}`;
       const have = observations.get(id);
-      if (have) have.scopes.push(w.read_ids ?? null);
-      else observations.set(id, { ...spec, id, scopes: [w.read_ids ?? null] });
+      const hiddenSet = useReadActionsStore.getState().excludedReadIds[w.result_key];
+      const scope: PanelScope = { ...(w.read_ids ? { read_ids: w.read_ids } : {}),
+        ...(hiddenSet?.size ? { exclude_read_ids: [...hiddenSet].sort() } : {}) };
+      if (have) have.scopes.push(scope);
+      else observations.set(id, { ...spec, id, scopes: [scope] });
       ids.push(id);
     };
     const onTarget = !panel.genome && !panel.altAllele && !panel.liftLink && sameChrom(w.chrom, targetContig);
@@ -184,9 +190,11 @@ export function graphClusterPlan(st: PlanState, basis: Basis): GraphClusterPlan 
     destinations.push({ stateKey: w.result_key, observations: ids, panelId: w.panel.id, scope: w.read_ids ?? null, keyBy: 'qname' });
   }
   const obs = [...observations.values()].map(({ scopes, ...o }) => {
-    // The union of the destinations' id scopes (one fit per row); any destination with every read: every read.
-    if (scopes.some(s => s === null)) return o;
-    return { ...o, read_ids: [...new Set(scopes.flat() as string[])].sort() };
+    // The reads its destinations show between them (utils/panelDisplayScope.ts unionScope; Codex round 4 #7): each
+    // destination's shown reads less its hidden ones; any destination with every read: every read but those hidden in
+    // every such destination and shown by no other.
+    const u = unionScope(scopes);
+    return { ...o, ...(u.read_ids ? { read_ids: u.read_ids } : {}), ...(u.exclude_read_ids ? { exclude_read_ids: u.exclude_read_ids } : {}) };
   }).sort((a, b) => a.id.localeCompare(b.id));
   const refusal = !obs.length ? 'No panel in this run shows reads on the graph\'s target or paths.'
     : obs.every(o => o.read_ids && !o.read_ids.length) ? 'No reads pass the read filters, so there is nothing to cluster. Clear a filter to cluster.'
@@ -426,7 +434,8 @@ export function commitGraphRun(s: BrowserState, plan: GraphClusterPlan, response
       useBrowserStore.getState().deleteClusterTreeNode(old);
       useBrowserStore.setState({ activeClusterTreeNodeId: active.parentId });
     }
-    for (const [key, value] of Object.entries(stage1By)) now.setClusterAssignments(key, value);
+    const labelSpace = newLabelSpace('graph');
+    for (const [key, value] of Object.entries(stage1By)) now.setClusterAssignments(key, value, { labelSpace });
     if (now.activeClusterTreeNodeId) now.syncActiveClusterTreeNode(); else now.captureActiveClusterTreeNode({ name: 'All reads' });
     if (refined) {
       const changed: Record<string, Record<string, number>> = {};
@@ -605,7 +614,7 @@ export async function assignWithGraphRun(run: ClusterMatchedRun, signal?: AbortS
     // (svSplit: keep the run's C<parent>.<j> names, which an ordinary write would drop. Mirrored into the run's
     // tree node, which is the active one: its labels are model-assigned on fixed regions, not a viewport projection,
     // so leaving the branch and coming back keeps them.)
-    st.setClusterAssignments(d.stateKey, fresh, { mirror: true, merge: true, svSplit: true });
+    st.setClusterAssignments(d.stateKey, fresh, { mirror: true, merge: true, svSplit: true, ...runLabelSpace(st, run) });
   }
   if (added && run.names && Object.keys(run.names).length) mirrorGroupLabels(touched, run.names);
   // Panels joined since the run (a pop-out carrying its host's labels) are kept on the run's tree node too, with the
@@ -701,6 +710,15 @@ function startGraphDynamicAssignment(): void {
  * assignment and selection sync reach it through graphRunStateKeys). Labels it already has are kept. Returns the
  * number of records labelled.
  */
+/** The label space of a graph run's panels (the fit that numbered them), as a setClusterAssignments option. */
+export function runLabelSpace(st: { clusterLabelSpace?: Record<string, string> }, run: { panelAssignments?: Record<string, unknown> }): { labelSpace?: string } {
+  const keys = Object.keys(run.panelAssignments ?? {});
+  const space = keys.map(k => st.clusterLabelSpace?.[k]).find(Boolean);
+  // (A run restored from a session before 3.1.4 records none: its panels are in the default space, which the source
+  // joins too, rather than a space of its own; Codex round 2 #18.)
+  return space ? { labelSpace: space } : keys.length ? { labelSpace: DEFAULT_LABEL_SPACE } : {};
+}
+
 export function labelLinkedSource(panelId: string): number {
   const st = useBrowserStore.getState();
   const run = st.clusterMatchedRun;
@@ -718,7 +736,8 @@ export function labelLinkedSource(panelId: string): number {
   const fresh = Object.fromEntries(Object.entries(sourceLabels(run, obs, filter ? new Set([...filter].map(qnameOfId)) : null))
     .filter(([q, c]) => c !== UNASSIGNED_CLUSTER_ID && live[q] === undefined));
   if (!Object.keys(fresh).length) return 0;
-  st.setClusterAssignments(key, fresh, { mirror: true, merge: true, svSplit: true });
+  // (The run's labels: the run's label space, so the source follows the run's panels' order.)
+  st.setClusterAssignments(key, fresh, { mirror: true, merge: true, svSplit: true, ...runLabelSpace(st, run) });
   if (run.names && Object.keys(run.names).length) mirrorGroupLabels([key], run.names);
   const now = useBrowserStore.getState();
   useBrowserStore.setState({ clusterMatchedRun: { ...run, panelAssignments: { ...run.panelAssignments, [key]: now.clusterAssignments[key] ?? {} },

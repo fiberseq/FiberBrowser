@@ -7,7 +7,7 @@ import { describeStepLocus, panelLociChanged } from '../../utils/historyLabels';
 
 const SNAPSHOT_CHANGE_FIELDS = {
   view: ['chrom', 'start', 'end', 'isReversed', 'showRelativeCoords', 'relativeTSS'],
-  clusters: ['clusterK', 'clusterResolution', 'clusterMethod', 'clusterFeatureRules', 'clusterAssignments', 'clusterOrder', 'clusterPatterns', 'clusterPeakRegions', 'dynamicClustering', 'readSortOrder'],
+  clusters: ['clusterK', 'clusterResolution', 'clusterMethod', 'clusterFeatureRules', 'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterPeakRegions', 'dynamicClustering', 'readSortOrder'],
   peaks: ['selectedPeaks', 'peakModes', 'peakRules', 'peaksByRule', 'peaksLocked'],
   filters: ['filteredReadIds', 'clusterFocus', 'readStateDetails', 'transcriptionStateFilters', 'minFpQuality', 'minFootprints', 'showDuplicateReads', 'showQcFailReads'],
   tracks: ['catalog', 'compositeTracks', 'savedTracks', 'enabledModTypes', 'cachedLayerTypes'],

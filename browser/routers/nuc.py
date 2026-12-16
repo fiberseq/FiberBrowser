@@ -28,6 +28,11 @@ def _body(request) -> dict:
 SUPERSEDED = 'Replaced by a newer analysis'
 
 
+
+def _toggle(request: dict, name: str) -> bool:
+    from services.nuc.jobs import request_toggle
+    return request_toggle(request, name)
+
 @router.get('/api/nuc/available')
 async def nuc_available():
     _not_on_lab_requests()
@@ -60,7 +65,7 @@ async def nuc_status(request: dict, state=Depends(get_state)):
             version = module_version()
         except NucUnavailable as error:
             return dict(available=False, reason=str(error), datasets=[])
-        policy = browser_read_policy(state, include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')))
+        policy = browser_read_policy(state, include_duplicates=_toggle(request, 'include_duplicates'), include_qcfail=_toggle(request, 'include_qcfail'))
         out = []
         for ds_id in dict.fromkeys(request.get('datasets') or []):
             entry = dict(datasetId=ds_id)
@@ -131,7 +136,7 @@ async def nuc_records(request: dict, state=Depends(get_state)):
         return await asyncio.to_thread(record_rows, state, str(request.get('datasetId') or ''),
                                        str(request.get('chrom') or ''), int(request.get('start') or 0),
                                        int(request.get('end') or 0),
-                                       include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')))
+                                       include_duplicates=_toggle(request, 'include_duplicates'), include_qcfail=_toggle(request, 'include_qcfail'))
     except (NucInputError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -145,7 +150,7 @@ async def nuc_summary(request: dict, state=Depends(get_state)):
     if not isinstance(obs, list) or not obs:
         raise HTTPException(status_code=422, detail='Give the observations')
     from services.nuc.observations import summarize
-    return await asyncio.to_thread(summarize, state, obs, include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')))
+    return await asyncio.to_thread(summarize, state, obs, include_duplicates=_toggle(request, 'include_duplicates'), include_qcfail=_toggle(request, 'include_qcfail'))
 
 
 def _dataset_files(state, dataset_id) -> set:
@@ -197,7 +202,7 @@ async def nuc_patches(request: dict, state=Depends(get_state)):
     from services.nuc.patches import patch_scores
     try:
         return await asyncio.to_thread(patch_scores, state, obs, patches, fdr=float(fdr),
-                                       include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')))
+                                       include_duplicates=_toggle(request, 'include_duplicates'), include_qcfail=_toggle(request, 'include_qcfail'))
     except (ObservationError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -279,7 +284,7 @@ async def nuc_regularity(request: dict, http: Request, state=Depends(get_state))
             parse_params(params)
         return await _cancellable(http, state, 'regularity', request.get('requestScope'), obs, regularity_analysis, state,
                                   obs, params=params, spanning=bool(request.get('spanning')), cohort=request.get('cohort'),
-                                  include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')),
+                                  include_duplicates=_toggle(request, 'include_duplicates'), include_qcfail=_toggle(request, 'include_qcfail'),
                                   per_molecule=bool(request.get('per_molecule')),
                                   request_scope=request.get('requestScope'), adopt=request.get('adopt') is not False)
     except ValueError as error:
@@ -315,7 +320,7 @@ async def nuc_geometries(request: dict, http: Request, state=Depends(get_state))
             http, state, 'geometries', request.get('requestScope'), obs, geometry_analysis, state, obs,
             patch_params=request.get('patches'), reg_params=request.get('regularity'),
             ref_override=request.get('reference'), spanning=bool(request.get('spanning')), cohort=request.get('cohort'),
-            include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')), site=int(site) if site is not None else None,
+            include_duplicates=_toggle(request, 'include_duplicates'), include_qcfail=_toggle(request, 'include_qcfail'), site=int(site) if site is not None else None,
             site_state=str(request.get('site_state') or 'nfr'), show=str(request.get('show') or 'patch'),
             request_scope=request.get('requestScope'), adopt=request.get('adopt') is not False)
     except ValueError as error:

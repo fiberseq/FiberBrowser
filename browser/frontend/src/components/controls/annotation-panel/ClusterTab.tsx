@@ -1,3 +1,6 @@
+import { useReadActionsStore } from '../../../stores/readActionsStore';
+import { datasetDisplayScopes, perPanelAssignments } from '../../../utils/panelDisplayScope';
+import { newLabelSpace } from '../../../stores/sharedClusterOrder';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useBrowserStore } from '../../../stores/browserStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -124,9 +127,13 @@ export function ClusterTab() {
       for (const key of keys) assignmentsAtStart[key] = before.clusterAssignments[key];
     }
     try {
+      // Only the reads the panels show (Codex round 3 #9): the fit is the dataset's over the union of its panels'
+      // shown reads; each panel then takes the labels of its own shown reads.
+      const hiddenAtStart = useReadActionsStore.getState().excludedReadIds;
+      const shown = datasetDisplayScopes(before, hiddenAtStart, mainScope.stateKeysByDataset);
       const res = await clusterByAnnotations(
         peakRegions, [...selectedTypes], method, k, datasetIds, chrom, start, end, analysisSampleSeed,
-        { signal: controller.signal },
+        { signal: controller.signal, ...shown },
       );
       if (requestSeqRef.current !== requestSeq || controller.signal.aborted) return;
       const now = useBrowserStore.getState();
@@ -146,10 +153,12 @@ export function ClusterTab() {
 
       // Each dataset's own assignments go to its own panels (a read name two
       // datasets share is two molecules); older servers send one flat map.
-      for (const [dsId, stateKeys] of Object.entries(mainScope.stateKeysByDataset)) {
-        const assignments = res.assignments_by_dataset?.[dsId] ?? res.assignments;
+      const labelSpace = newLabelSpace('annotation');
+      const own = perPanelAssignments(before, hiddenAtStart, mainScope.stateKeysByDataset,
+        dsId => res.assignments_by_dataset?.[dsId] ?? res.assignments);
+      for (const stateKeys of Object.values(mainScope.stateKeysByDataset)) {
         for (const stateKey of stateKeys) {
-          setClusterAssignments(stateKey, assignments);
+          setClusterAssignments(stateKey, own[stateKey], { labelSpace });
           setClusterOrder(stateKey, res.order);
         }
       }
@@ -159,9 +168,11 @@ export function ClusterTab() {
       // Annotation-presence patterns aren't footprint features: dynamic
       // reassignment would read them as accessibility bits and undo these clusters.
       useBrowserStore.getState().setDynamicClustering(false);
+      // (The reads the panels show and their clusters.)
+      const shownLabels = Object.values(own).flatMap(a => Object.entries(a));
       setResult({
-        reads: Object.keys(res.assignments ?? {}).length,
-        clusters: new Set(Object.values(res.assignments ?? {})).size,
+        reads: new Set(shownLabels.map(([id]) => id)).size,
+        clusters: new Set(shownLabels.map(([, c]) => c)).size,
       });
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError' || requestSeqRef.current !== requestSeq) return;

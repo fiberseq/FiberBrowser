@@ -101,6 +101,7 @@ def compute_binned_read_coverage(
     include_duplicates: bool = False,
     include_qcfail: bool = False,
     hide_uncalled: bool = False,
+    max_terminal_gap: Optional[int] = None,
 ) -> dict:
     """Compute binned read counts for BAM and BigBed datasets.
 
@@ -125,8 +126,17 @@ def compute_binned_read_coverage(
     one molecule, as the read panel merges them, and count once per bin.
 
     ``hide_uncalled``: BAM records without footprint calls
-    (``bam_tags.read_has_footprint_calls``) don't count, as the read panel hides them.
+    (``bam_tags.read_has_footprint_calls``) don't count, as the read panel hides them. A BAM record also counts only
+    under the request's Min footprints threshold at its Min footprint quality (``record_passes_call_rule``), and
+    under Spanning reads only only when it spans the view (a plain linear view; a circular or segmented view counts
+    every overlapping record, as before) (audit 63 B-M9).
+
+    ``max_terminal_gap``: Hide terminal gaps' Max gap (bp; 0: off; None: the request's, off outside a request). A
+    BAM record the read panel hides for a terminal gap does not count (signal_bam_input.terminal_gap_rejected, the
+    read loader's own decision; coordinator, 14 Dec).
     """
+    from services.signal_evidence import request_spanning
+    spanning = request_spanning() and not query_segments and not circular
     region_size = end - start
     if bins <= 0 or region_size <= 0:
         return {"coverage": [], "max": 0, "warnings": ["invalid coverage region"]}
@@ -134,6 +144,10 @@ def compute_binned_read_coverage(
     coverage_diff = [0] * (bins + 1)
     warnings = []
     segments = list(query_segments) if query_segments is not None else [(start, end, 0)]
+    if max_terminal_gap is None:
+        from services.signal_evidence import given_max_terminal_gap
+        max_terminal_gap = given_max_terminal_gap()
+    gap = max(0, int(max_terminal_gap or 0))
 
     t0 = time.time()
     total_reads = 0  # molecules counted (the read panel's reads in this window, before its filters)
@@ -155,7 +169,12 @@ def compute_binned_read_coverage(
                     continue
 
                 from services.signal_evidence import signal_header, record_keeps_signal
-                from services.bam_tags import read_has_footprint_calls
+                from services.bam_tags import read_has_footprint_calls, record_passes_call_rule
+                try:
+                    from services.legacy_frame import bam_legacy_frame_for
+                    legacy_frame = bam_legacy_frame_for(bam_path, bam.header)   # this BAM's frame (Codex r8 M1)
+                except Exception:
+                    legacy_frame = None
                 signal_provenance = signal_header(getattr(bam, "header", None))
                 from services.graph_lift import lift_hidden_predicate
                 lift_hidden = lift_hidden_predicate(getattr(bam, "header", None))
@@ -163,6 +182,16 @@ def compute_binned_read_coverage(
                     count = 0
                     wrap_length = bam_wrap_length(bam, bam_chrom, flagged_circular=circular)
                     pieces_by_record: dict[tuple, list[list[int]]] = {}
+                    # Max gap, decided as it walks the records (signal_bam_input.GapJudge: the screen clears most
+                    # without decoding); the records it cannot clear are counted, then taken out if the loader
+                    # rejects them.
+                    judge = None
+                    from services.compact_read_loader import gap_record_key
+                    gap_pending: dict[tuple, object] = {}
+                    if gap > 0:
+                        from services.signal_bam_input import GapJudge
+                        from services.signal_evidence import request_min_fp_quality
+                        judge = GapJudge(bam_path, bam.header, bam_chrom, gap, request_min_fp_quality())
                     for query_start, query_end, coord_shift in segments:
                         passes = [(0, query_start, query_end)] + [
                             (offset, query_start + offset, query_end + offset)
@@ -173,6 +202,13 @@ def compute_binned_read_coverage(
                             # Identical records (exact duplicates) stay apart by
                             # their order, which every pass sees the same.
                             occurrences: dict[tuple, int] = {}
+                            gap_gone = frozenset()
+                            if judge is not None and judge.screen is None:
+                                # No screen here (a remote or circular source, a sampled decode): the loader's
+                                # verdicts over the pass, as before.
+                                from services.signal_bam_input import terminal_gap_rejected
+                                gap_gone = terminal_gap_rejected(bam_path, bam_chrom, max(0, pass_start), pass_end, gap,
+                                                                 min_fp_quality=judge.quality)
                             for read in bam.fetch(bam_chrom, pass_start, pass_end):
                                 if read.is_unmapped or read.is_secondary or read.is_supplementary:
                                     continue
@@ -184,6 +220,14 @@ def compute_binned_read_coverage(
                                 if (not include_duplicates and getattr(read, "is_duplicate", False)) or (not include_qcfail and getattr(read, "is_qcfail", False)):
                                     continue
                                 if hide_uncalled and not getattr(read, "is_qcfail", False) and not read_has_footprint_calls(read):
+                                    continue
+                                if not record_passes_call_rule(read, bool(hide_uncalled), None, None, legacy_frame):
+                                    continue      # Min footprints at Min footprint quality, as the read panel
+                                if gap_gone and gap_record_key(read) in gap_gone:
+                                    continue      # Hide terminal gaps (Max gap), as the read panel
+                                undecided = judge is not None and judge.screen is not None and not judge.clears(read)
+                                if spanning and (read.reference_start > start
+                                                 or (read.reference_end or read.reference_start) < end):
                                     continue
                                 read_start = max(read.reference_start, pass_start)
                                 read_end = min(read.reference_end or read.reference_start + 1, pass_end)
@@ -200,8 +244,16 @@ def compute_binned_read_coverage(
                                 key = key + (occurrence,)
                                 pieces_by_record.setdefault(key, []).append(
                                     [read_start - offset + coord_shift, read_end - offset + coord_shift])
+                                if undecided:
+                                    gap_pending.setdefault(key, read)
                             if offset and not found:
                                 break
+                    if gap_pending:
+                        # Hide terminal gaps (Max gap), as the read panel: the loader's verdict on the rest.
+                        gone = judge.resolve(gap_pending.values())
+                        for key, read in gap_pending.items():
+                            if gap_record_key(read) in gone:
+                                pieces_by_record.pop(key, None)
                     for pieces in pieces_by_record.values():
                         _add_record_coverage(
                             coverage_diff,

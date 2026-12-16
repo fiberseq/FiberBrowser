@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from services.accessibility_tracks import meta_line_plot
+from services.signal_evidence import request_spanning
 from services.bam_handles import get_bam_handle
 from services.bigbed_handles import get_bigbed_handle
 from services.fire_tracks import compute_fire_track
@@ -221,6 +222,10 @@ def get_meta_payload(
         cache_key += meta_load_token(chrom)  # the view changes under the same contig
     if read_policy_key():   # the duplicate / QC-fail toggles (default: hidden, the key unchanged)
         cache_key += (read_policy_key(),)
+    from services.read_policy import ReadPolicy
+    _policy = ReadPolicy.capture(state)
+    if _policy.quality:     # the layer-quality rules the dense decode applies (audit 63 B-M9)
+        cache_key += (_policy.quality,)
     sources = dataset_identity(state, [dataset_id])
     if any(signal_filter_key(state)) or any(source[2] for source in sources):
         cache_key += (signal_filter_key(state), sources)
@@ -238,7 +243,10 @@ def get_meta_payload(
                 return {"nucleosome_profile": cached_nucs, "subnuc_profile": cached_smalls, "dataset_id": dataset_id}
             state._meta_profile_cache.pop(cache_key, None)
 
-    reads_df = state.get_reads(chrom, start, end, True, dataset_id)
+    # Spanning reads only as the request asks (audit 63 B-M9: always spanning; the key already had the toggle).
+    from services.signal_evidence import request_spanning
+    with _policy.applied():   # the key's policy, state's layer-quality rules included, is the decode's (Codex r8 H7)
+        reads_df = state.get_reads(chrom, start, end, request_spanning(), dataset_id)
     if reads_df.empty:
         return {"nucleosome_profile": [], "subnuc_profile": [], "dataset_id": dataset_id}
 
@@ -554,12 +562,13 @@ def get_coverage_payload(
     _coverage_cache = _state_cache(state, "_coverage_payload_cache")
     # Topology too: an interior window has the same (no) query segments either
     # way, but a circular contig's coverage counts wrapped tails.
-    from services.signal_evidence import signal_filter_key
+    from services.signal_evidence import read_call_key, signal_filter_key
     cache_key = (signal_filter_key(state), tuple(_source_identity(d) for d in datasets_to_query), lift_hap,
                  chrom, start, end, bins, bool(lift_correspondence_only),
                  tuple(query_segments or ()), circular_topology_token(state, chrom), bool(include_duplicates), bool(include_qcfail),
                  bool(hide_uncalled),
-                 tuple((d_id, tuple(sorted(l.items()))) for d_id, l in links.items() if l))
+                 tuple((d_id, tuple(sorted(l.items()))) for d_id, l in links.items() if l),
+                 read_call_key())   # Min footprints, footprint quality and Spanning reads only (audit 63 B-M9)
 
     now = time.time()
     cached = _coverage_cache.get(cache_key)  # one lookup: another request may evict it meanwhile
@@ -665,7 +674,7 @@ def compile_regions_payload(state, req) -> dict:
         state,
         req.regions,
         req.dataset_ids,
-        req.spanning,
+        request_spanning() if req.spanning is None else bool(req.spanning),
         req.max_reads_per_region,
         req.anchor,
         req.target_width,
@@ -696,7 +705,7 @@ def render_compiled_image_bytes(
         state,
         req.regions,
         req.dataset_ids,
-        req.spanning,
+        request_spanning() if req.spanning is None else bool(req.spanning),
         req.max_reads_per_region,
         req.anchor,
         req.target_width,

@@ -258,14 +258,21 @@ def test_peaks_use_the_local_rare_rule_outside_grid_scans(bams, cache, tmp_path)
     bed = tmp_path / 'units.bed'
     bed.write_text(f'{CONTIG}\t20000\t30000\tlocus\n')
     plan = planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='bed', bed=str(bed), modules=['peaks']))
-    assert plan['parameters']['peaks'] == {'tier_rule': 'local', 'row_rule': 'records'}
+    # (These tests run with Hide terminal gaps off, analyses_with_all_reads: the peaks rows follow it, Codex r11 H1.)
+    assert plan['parameters']['peaks'] == {'tier_rule': 'local', 'row_rule': 'records', 'hide_terminal_gaps': False}
     assert '--parameters scan_parameters.json' in plan['cli']['text'] and plan['cli']['parameters']['peaks']['tier_rule'] == 'local'
     window = planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='bed', bed=str(bed), modules=['peaks'],
                                           parameters={'peaks': {'tier_rule': 'window', 'row_rule': 'view'}}))
-    assert window['parameters']['peaks'] == {'tier_rule': 'window', 'row_rule': 'view'}
+    assert window['parameters']['peaks'] == {'tier_rule': 'window', 'row_rule': 'view', 'hide_terminal_gaps': False}
     grid = planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='view', chrom=CONTIG, start=20000, end=30000,
                                         modules=['peaks']))
-    assert 'peaks' not in grid['parameters']   # 'auto' = local + records on grid units, as the CLI's genome scan
+    # 'auto' = local + records on grid units, as the CLI's genome scan (only the rows' Max gap is the browser's)
+    assert grid['parameters'].get('peaks') == {'hide_terminal_gaps': False}
+    from services.signal_evidence import max_terminal_gap_for_request
+    with max_terminal_gap_for_request(500):
+        grid = planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='view', chrom=CONTIG, start=20000,
+                                            end=30000, modules=['peaks']))
+    assert 'peaks' not in grid['parameters']   # the module's own default (on, 500 bp)
 
 
 def test_plan_read_policy_from_settings_and_grouped_datasets(bams, cache):
@@ -277,10 +284,21 @@ def test_plan_read_policy_from_settings_and_grouped_datasets(bams, cache):
     plan = planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='view', chrom=CONTIG, start=20000, end=30000,
                                         modules=['fp'], caps={'max_discovery_molecules': 9},
                                         parameters={'read_policy': {'filters': {'min_mapq': 60}, 'caps': {'sample_seed': 47, 'max_discovery_molecules': 3}}}))
-    assert plan['read_policy']['filters']['min_mapq'] == 60
+    # The browser's filters win over the file's (owner decision 1, audit 63): MAPQ is the browser's (0), the file's 60
+    # is reported as a conflict; parameter_file_filters_win lets the file's win.
+    assert plan['read_policy']['filters']['min_mapq'] == 0
+    assert any(c.get('used') == 'browser' for c in plan['read_filter_conflicts'])
     assert plan['read_policy']['caps'] == {'max_discovery_molecules': 9, 'max_quantification_molecules': 0, 'sample_seed': 47}
-    assert 'read_policy' not in plan['parameters'] and plan['cli']['parameters']['read_policy'] == {'filters': {'min_mapq': 60}}
+    assert 'read_policy' not in plan['parameters']
+    filed = planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='view', chrom=CONTIG, start=20000, end=30000,
+                                         modules=['fp'], caps={'max_discovery_molecules': 9}, parameter_file_filters_win=True,
+                                         parameters={'read_policy': {'filters': {'min_mapq': 60}}}))
+    assert filed['read_policy']['filters']['min_mapq'] == 60
     assert '--max-discovery-molecules 9' in plan['cli']['text'] and '--sample-seed 47' in plan['cli']['text']
+    # A 16-digit seed is a valid seed (FiberHMM has no maximum): Codex r7 M3.
+    seeded = planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='view', chrom=CONTIG, start=20000, end=30000,
+                                          modules=['fp'], caps={'sample_seed': '1234567890123456'}))
+    assert seeded['read_policy']['caps']['sample_seed'] == 1234567890123456
     st.datasets = {'both': Dataset('both', list(bams), label='Both')}
     grouped = planning.build_plan(st, dict(datasets=['both'], scope='view', chrom=CONTIG, start=20000, end=30000, modules=['fp']))
     assert '--datasets scan_datasets.json' in grouped['cli']['text'] and '--bam' not in grouped['cli']['text']
@@ -334,7 +352,7 @@ def test_bed_scope_peaks_run_with_the_local_rule(bams, cache, tmp_path):
     cal = json.loads((d / 'peaks' / 'extra' / 'calibration.json').read_text())
     assert (cal['tier_rule'], cal['row_rule']) == ('local', 'records')
     cli = _cli(tmp_path / 'cli_bed', bams, modules='peaks', where=('--bed', str(bed)),
-               params={'peaks': {'tier_rule': 'local', 'row_rule': 'records'}})
+               params={'peaks': {'tier_rule': 'local', 'row_rule': 'records', 'hide_terminal_gaps': False}})
     for rel in ('peaks/hits.tsv.bgz', 'peaks/values.tsv.bgz'):
         assert (cli / rel).is_file() == (d / rel).is_file()
         if (cli / rel).is_file():
@@ -353,3 +371,41 @@ def test_genes_scope_plans_tss_units_on_the_bams_contig_names(bams, cache):
     assert '--bed' in plan['cli']['text']
     with pytest.raises(planning.ScanPlanError, match='Not in the loaded gene annotation'):
         planning.build_plan(st, dict(datasets=sorted(st.datasets), scope='genes', genes=['NOPE'], modules=['fp']))
+
+
+@pytest.mark.parametrize("params, words", [
+    ({"peaks": []}, "peaks group must be an object"),
+    ({"fp": {"input": "x"}}, "fp.input must be an object"),
+    ({"read_policy": []}, "read_policy must be an object"),
+    ({"read_policy": {"filters": []}}, "read_policy.filters must be an object"),
+    ({"read_policy": {"caps": "bad"}}, "read_policy.caps must be an object"),
+    ({"read_policy": {"caps": {"max_discovery_molecules": "bad"}}}, "must be a whole number"),
+    ({"read_policy": {"caps": {"max_discovery_molecules": 1.5}}}, "must be a whole number"),
+    ({"nuc": {"params": "x"}}, "nuc.params must be an object"),
+    ({"read_policy": {"caps": {"max_discovery_molecule": 13}}}, "unknown cap"),
+    ({"read_policy": {"caps": {"max_discovery_molecules": "\u00b2"}}}, "must be a whole number"),
+    ({"read_policy": {"callable_min_molecules": 1.5}}, "must be a whole number"),
+    ([], "JSON object of module groups"),
+    ({"read_policy": {"filters": {"min_mapq": 1.9}}}, "min_mapq must be a whole number"),
+    ({"read_policy": {"filters": {"min_mapq": -0.5}}}, "min_mapq must be a whole number"),
+    ({"read_policy": {"filters": {"min_mapq": True}}}, "min_mapq must be a whole number"),
+    ({"read_policy": {"caps": {"max_discovery_molecules": "9" * 5000}}}, "must be a whole number"),
+    ({"read_policy": {"caps": {"max_discovery_molecules": "\u001c2"}}}, "must be a whole number"),
+])
+def test_malformed_nested_settings_are_plan_errors(params, words):
+    """Codex r3 M12: malformed nested scan settings are a ScanPlanError in words, never silently dropped or a bare
+    ValueError the planning route does not catch."""
+    from types import SimpleNamespace
+    from services.scan.planning import ScanPlanError, build_plan
+    pytest.importorskip("fiberhmm.scan")
+    with pytest.raises(ScanPlanError, match=words):
+        build_plan(SimpleNamespace(datasets={}), {"datasets": [], "parameters": params, "modules": ["fp"]})
+
+
+def test_dialog_caps_that_are_not_an_object_are_refused():
+    """Codex r6 M4: top-level caps=[] was read as no caps (unlimited)."""
+    from types import SimpleNamespace
+    from services.scan.planning import ScanPlanError, build_plan
+    pytest.importorskip("fiberhmm.scan")
+    with pytest.raises(ScanPlanError, match="dialog caps must be an object"):
+        build_plan(SimpleNamespace(datasets={}), {"datasets": [], "parameters": {}, "caps": [], "modules": ["fp"]})

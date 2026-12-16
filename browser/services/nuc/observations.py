@@ -174,8 +174,13 @@ def _lifted_records(state, source: NucSource, chrom: str, start: int, end: int, 
     ds = state.datasets[source.browser_id]
     filters = (policy or {}).get('filters') or {}
     # The lifted rows follow the same read policy as the native records (duplicates, QC-fail chimeras).
+    # Max gap is judged on the lifted rows (lift/compose, the policy's value), never again on the source alignments
+    # (Codex r11 H3: a map that drops a record's long terminal stretch shows it).
     rows = lifted_reads_for_region(ds, chrom, int(start), int(end), {
-        'include_duplicates': filters.get('duplicates') == 'include', 'include_qcfail': filters.get('chimeras') == 'include'})
+        'include_duplicates': filters.get('duplicates') == 'include', 'include_qcfail': filters.get('chimeras') == 'include',
+        'terminal_gap_rule': int(filters.get('max_terminal_gap') or 0),
+        'min_fp_quality': int(filters.get('min_fp_quality') or 0)})
+    policy = {**(policy or {}), 'filters': {k: v for k, v in filters.items() if k != 'max_terminal_gap'}}
     from .scalars import WITHOUT_CALLS_KEY
     lifted: Dict[Tuple[str, str, int], Tuple[str, Optional[str], Optional[str], bool]] = {}
     for row in rows:
@@ -194,9 +199,22 @@ def _lifted_records(state, source: NucSource, chrom: str, start: int, end: int, 
                           (str(row.get('id') or ''), st if st in ('CT', 'GA') else None, ll.get('molecule'),
                            bool(row.get(WITHOUT_CALLS_KEY))))
     by_key = {(r.path, r.sha, r.occ): r for r in view_records(source, windows, policy)} if windows else {}
+    # Every record in the windows, whatever the read policy: a lifted row whose record is there but not in by_key
+    # was rejected by the policy and is not reconstructed from geometry (Codex r1 H9); only a row whose record the
+    # windows do not reach (an unavailable mapping) falls back.
+    present = set()
+    if windows:
+        everything = {**((policy or {}).get('filters') or {})}
+        for key in ('min_footprints', 'uncalled', 'min_fp_quality', 'signal', 'quality', 'max_terminal_gap'):
+            everything.pop(key, None)
+        everything.update(duplicates='include', chimeras='include')
+        present = {(r.path, r.sha, r.occ) for r in view_records(source, windows, {**(policy or {}),
+                                                                                 'filters': everything})}
     out = []
     for key, (qname, strand, molecule, without_calls) in lifted.items():
         r = by_key.get(key)
+        if r is None and key in present:
+            continue
         wins = r.molwins if r is not None else tuple((-1, -1) for _w in windows)
         out.append(Rec(*key, qname, strand, bool(r.supplementary) if r is not None else False, wins, molecule,
                        r.blocks if r is not None else (), without_calls or (r.without_calls if r is not None else False)))
@@ -306,7 +324,7 @@ def summarize_rows(items: Sequence[Tuple[RecordOutputs, Tuple[Tuple[int, int], .
     )
 
 
-def _window_metrics(cohort: Sequence[Rec], window, cfg) -> Optional[dict]:
+def _window_metrics(cohort: Sequence[Rec], window, cfg, used: Optional[list] = None) -> Optional[dict]:
     """FiberHMM's window metrics for one record per molecule of the observation (decoded molecules from the store,
     under the active configuration) over one window in their own coordinates."""
     from fiberhmm.nuc.window import window_metrics
@@ -320,6 +338,8 @@ def _window_metrics(cohort: Sequence[Rec], window, cfg) -> Optional[dict]:
         mol, res = hit
         mols.append(mol)
         results[id(mol)] = res
+    if used is not None:
+        used.append(len(mols))   # molecules decoded and used (summarize checks the cohort was complete)
     if not mols:
         return None
     window = (frame_chrom(mols, window[0]), window[1], window[2])
@@ -377,8 +397,9 @@ def _not_analysed(state, source, obs: dict, cfg, policy: Optional[dict] = None):
     resolved cohort counts them) are counted on the helper process (``counts['records']``, all of them ``missing``);
     a view whose records all fail the filters is not "not analysed" (it is resolved: nothing to analyse). None:
     resolve the records."""
-    if source.kind != 'native' or (obs.get('kind') or 'linear') != 'linear' or obs.get('readIds') is not None:
-        return None
+    if source.kind != 'native' or (obs.get('kind') or 'linear') != 'linear' or obs.get('readIds') is not None \
+            or obs.get('strand') in ('CT', 'GA'):
+        return None          # (a strand panel's count would include the other strand: Codex r7 M1)
     chrom, start, end = str(obs.get('chrom') or ''), int(obs.get('start') or 0), int(obs.get('end') or 0)
     if not chrom or end <= start:
         return None
@@ -407,43 +428,84 @@ def _not_analysed(state, source, obs: dict, cfg, policy: Optional[dict] = None):
                                                             notAnalysed=True)
 
 
-def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: bool = True, quick: bool = False):
+def outputs_match_transforms(config, policy) -> bool:
+    """Whether stored outputs (their per-file configuration) were computed under ``policy``'s call transforms (Codex
+    r3 H10): the active configuration may be an earlier computation's, made under another quality policy."""
+    from .inputs import call_transform_tag
+    want = call_transform_tag(policy)
+    head = str((config or ('',))[0])
+    return head.endswith(want) if want else '|q:' not in head
+
+
+def population_matches(made_under: Optional[dict], policy: dict) -> bool:
+    """Whether outputs fitted under the read policy ``made_under`` hold for ``policy``: the calibration's population
+    filters (Min footprints, the uncalled rule, footprint quality, signal and quality filters) agree (Codex r5 H3: the
+    call transforms alone left a fit over another population in use)."""
+    from .calibration import calibration_filters
+    return made_under is not None and calibration_filters((made_under or {}).get('filters')) == \
+        calibration_filters((policy or {}).get('filters'))
+
+
+def config_matches(cfg, policy: dict) -> bool:
+    """The dataset's active configuration answers ``policy``: made under the same population filters."""
+    return cfg is not None and population_matches(getattr(cfg, 'policy', None), policy)
+
+
+def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: bool = True, quick: bool = False,
+                       spanning: Optional[bool] = None):
     """(source, records, windows, active configuration, [(record, outputs)] one per molecule, counts). ``quick``
     (the Regularity view and its patch section): a view nothing was computed over answers at once
-    (``_not_analysed``: no records listed, ``counts['notAnalysed']``) instead of reading its records."""
+    (``_not_analysed``: no records listed, ``counts['notAnalysed']``) instead of reading its records. ``spanning``:
+    the caller's resolved Spanning reads only (Regularity: the panel's or the toolbar's); else the toolbar's."""
     from .jobs import active_config, config_identity
     from services.lift.reads import lift_identity
     from services.background_work import file_identity
+    from services.signal_evidence import request_spanning
+    # The resolved selection filters before the quick path and molecule representatives (Codex r7 H5).
+    spanning = bool(spanning) or request_spanning()
     # Reuse the summary's exact record membership and molecular windows for subsequent value clicks.
     # Only fully live cohorts are retained: loaded scans/annotated rows retain their normal lookup path.
     source = nuc_source(state, str(obs.get('datasetId') or ''))
     cfg = active_config(state, source.browser_id)
     key = (source, config_identity(cfg), STORE.token(source.paths), file_identity(source.paths),
            lift_identity(state.datasets[source.browser_id]),
-           json.dumps([obs, policy, molecular_windows], sort_keys=True, separators=(',', ':')))
+           json.dumps([obs, policy, molecular_windows, spanning], sort_keys=True, separators=(',', ':')))
     with _COHORT_LOCK:
         cache = state.__dict__.setdefault('_nuc_cohorts', OrderedDict())
         cached = cache.get(key)
         if cached is not None:
             cache.move_to_end(key)
             return cached
-    fast = _not_analysed(state, source, obs, cfg, policy) if quick else None
+    # (The quick count of overlapping records cannot represent a Spanning-reads-only cohort: Codex r6 H4.)
+    fast = _not_analysed(state, source, obs, cfg, policy) if quick and not spanning else None
     if fast is not None:
         return fast
     source, recs, windows = resolve(state, obs, policy) if molecular_windows else \
         resolve(state, obs, policy, molecular_windows=False)
     cfg = active_config(state, source.browser_id)
+    if spanning and len({w[0] for w in windows or ()}) == 1:
+        # Spanning reads only, before anything is counted or reduced to one record per molecule (Codex r1 H6): a
+        # record not covering the whole view is not in the cohort, so neither missing nor a molecule's stand-in.
+        # (A lifted view's windows span several haplotype contigs; summarize narrows those per record's contig.)
+        from .regularity import _spanning
+        recs = [r for r in recs if _spanning(r, windows)]
+
+    def transforms_match(config) -> bool:
+        return outputs_match_transforms(config, policy)
 
     def live_row(r: Rec) -> Optional[RecordOutputs]:
         # Live outputs count under the dataset's active configuration only (another dataset may have computed
         # this file with other settings).
-        if cfg is None or STORE.config_of(r.path) != cfg.config_for(r.path):
+        if cfg is None or not config_matches(cfg, policy) or STORE.config_of(r.path) != cfg.config_for(r.path) \
+                or not transforms_match(STORE.config_of(r.path)):
             return None
         return STORE.get(r.path, r.sha, r.occ)
 
     def failed(r: Rec) -> bool:
-        return cfg is not None and STORE.config_of(r.path) == cfg.config_for(r.path) and \
-            STORE.failed(r.path, r.sha, r.occ) is not None
+        # A stored failure answers only under the transforms it was decoded with (Codex r4 H4: a 'no_calls' under a
+        # layer gate is not one without it).
+        return cfg is not None and config_matches(cfg, policy) and STORE.config_of(r.path) == cfg.config_for(r.path) \
+            and transforms_match(STORE.config_of(r.path)) and STORE.failed(r.path, r.sha, r.occ) is not None
 
     without_calls = [r for r in recs if r.without_calls or
                      (failed(r) and STORE.failed(r.path, r.sha, r.occ) == 'no_calls')]
@@ -451,10 +513,11 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
     recs = [r for r in recs if (r.path, r.sha, r.occ) not in excluded]
     absent = [(r.path, r.sha, r.occ) for r in recs if live_row(r) is None and not failed(r)]
     loaded = {}
+    declined: dict = {}
     if absent:
         try:
             from .loaded import loaded_rows
-            loaded = loaded_rows(state, source, windows, absent)
+            loaded = loaded_rows(state, source, windows, absent, policy, declined)
         except Exception:   # noqa: BLE001 - loaded rows are an addition; live rows still summarise
             loaded = {}
     # One record per physical molecule (mol:v1), a primary record first. The molecule's other records with outputs
@@ -475,7 +538,8 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
         if kept[0] is not r:
             aliases.setdefault((kept[0].path, kept[0].sha, kept[0].occ), []).append(r)
     result = source, recs, windows, cfg, list(by_molecule.values()), dict(
-        missing=missing, undecodable=undecodable, withoutCalls=len(without_calls), aliases=aliases)
+        missing=missing, undecodable=undecodable, withoutCalls=len(without_calls), aliases=aliases,
+        loadedDeclined=_declined_note(declined))
     if cfg is not None and not loaded and not missing and len(recs) <= MAX_COHORT_RECORDS:
         with _COHORT_LOCK:
             # Do not publish a cohort assembled while a job changed its outputs.
@@ -485,6 +549,18 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
                 while len(cache) > MAX_COHORTS or sum(len(v[1]) for v in cache.values()) > MAX_COHORT_RECORDS:
                     cache.popitem(last=False)
     return result
+
+
+def _declined_note(declined: dict) -> Optional[dict]:
+    """Stored nucleosome outputs (a scan's, an annotated BAM's) left out for the current filters, in words for the
+    panel: the FIRE quality rule alone ('fire'), else other filters."""
+    if not declined:
+        return None
+    reason = next(iter(declined)) if len(declined) == 1 and set(declined) <= {'fire', 'fire_off'} else 'filters'
+    message = {'fire': "The file's nucleosome calls were made without the current FIRE quality filter.",
+               'fire_off': "The file's nucleosome calls were made with a FIRE quality filter that is now off.",
+               }.get(reason, "The file's nucleosome calls were made under other read filters than the current ones.")
+    return dict(reason=reason, records=int(sum(declined.values())), message=message)
 
 
 def summarize(state, observations: Sequence[dict], *, include_duplicates: bool = False, include_qcfail: bool = False) -> dict:
@@ -500,18 +576,39 @@ def summarize(state, observations: Sequence[dict], *, include_duplicates: bool =
             entry['error'] = str(error)
             out.append(entry)
             continue
+        from services.signal_evidence import request_spanning
+        if request_spanning():
+            # Spanning reads only (the toolbar's): the molecules covering the whole view (audit 63 B-H6)
+            from .regularity import _spanning
+            cohort = [(r, row) for r, row in cohort if _spanning(r, windows, row.chrom)]
+        # The active configuration's calibration and its decoded molecules describe this request only when it was
+        # made under the request's filters and every cohort row is its own live output (Codex r5 H2: a matching
+        # scan row was summarised with an earlier configuration's window metrics and calibration).
+        cfg_ok = config_matches(cfg, policy)
+        live_only = cfg_ok and all(row.source == 'live' for _r, row in cohort)
+        # The calibration describes live outputs only; scan or annotated rows carry their own (Codex r6 H3).
         entry.update(records=counts.get('records', len(recs)), computed=len(cohort), notComputed=counts['missing'],
                      undecodable=counts['undecodable'], withoutCalls=counts['withoutCalls'],
                      windows=[dict(chrom=c, start=a, end=b) for c, a, b in windows],
-                     calibration=cfg.calibration.summary() if cfg is not None else None,
+                     calibration=cfg.calibration.summary() if live_only and cohort else None,
                      sources=sorted({row.source for _r, row in cohort}))
+        if counts.get('loadedDeclined'):
+            entry['loadedDeclined'] = counts['loadedDeclined']
         entry.update(summarize_rows([(row, r.molwins) for r, row in cohort]))
-        if cfg is not None and cohort and windows:
+        if not live_only and cohort and windows:
+            entry['windowMetrics'] = None
+            entry['windowMetricsNote'] = 'Window metrics need this view analysed under the current filters.'
+        elif cfg is not None and cohort and windows:
             # window metrics over the observation's largest window (a lifted view through an insertion is still
             # one source span per haplotype)
             window = max(windows, key=lambda w: w[2] - w[1])
             try:
-                entry['windowMetrics'] = _window_metrics([r for r, _row in cohort], window, cfg)
+                used: list = []
+                entry['windowMetrics'] = _window_metrics([r for r, _row in cohort], window, cfg, used)
+                if entry['windowMetrics'] is not None and used and used[0] < len(cohort):
+                    # Some decoded molecules were evicted: metrics over part of the cohort are not reported (r6 H3).
+                    entry['windowMetrics'] = None
+                    entry['windowMetricsNote'] = 'Window metrics need this view analysed again (decoded molecules expired).'
             except Exception as error:   # noqa: BLE001 - a metrics failure must not hide the summary
                 entry['windowMetrics'] = None
                 entry['windowMetricsError'] = str(error)
@@ -528,11 +625,30 @@ def record_rows(state, dataset_id: str, chrom: str, start: int, end: int, *, inc
     regions = source_regions(state, source, chrom, int(start), int(end))
     rows = []
     without_calls = 0
+    from .jobs import active_config
+    cfg = active_config(state, source.browser_id)
+
+    def compatible(r) -> bool:
+        # As observation_cohort (Codex r5 H1): stored outputs and failures answer only under the dataset's active
+        # configuration and the request's call transforms.
+        config = STORE.config_of(r.path)
+        return cfg is not None and config_matches(cfg, policy) and config == cfg.config_for(r.path) \
+            and outputs_match_transforms(config, policy)
+
+    from services.signal_evidence import request_spanning
+    spanning = request_spanning()
+    windows = [(c, a, b) for c, a, b in regions] if regions else [(chrom, int(start), int(end))]
     for r in view_records(source, regions, policy):
-        if r.without_calls or STORE.failed(r.path, r.sha, r.occ) == 'no_calls':
+        # (Native views only: a live-lift dataset's regions are padded fetch regions, not the view: Codex r7 H4.)
+        if spanning and source.kind == 'native' and len({w[0] for w in windows}) == 1:
+            from .regularity import _spanning
+            if not _spanning(r, windows):
+                continue   # Spanning reads only, as the summary's cohort (Codex r6 H4)
+        if r.without_calls or (compatible(r) and STORE.failed(r.path, r.sha, r.occ) == 'no_calls'):
             without_calls += 1
             continue
-        out = STORE.get(r.path, r.sha, r.occ)
+        out = STORE.get(r.path, r.sha, r.occ) if compatible(r) else None
         rows.append(dict(record=f'{r.sha}:{r.occ}', file=source.paths.index(real(r.path)) if real(r.path) in source.paths else 0,
                          qname=r.qname, outputs=out.to_json() if out is not None else None))
     return dict(datasetId=dataset_id, regions=[list(x) for x in regions], records=rows, withoutCalls=without_calls)
+

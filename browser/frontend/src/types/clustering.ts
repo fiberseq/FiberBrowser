@@ -82,7 +82,11 @@ export interface SavedCluster {
     genome?: string;
     assignments: Record<string, number>;
     order?: number[];
+    /** The fit its numbers come from (stores/sharedClusterOrder.ts); older saves: none. */
+    labelSpace?: string;
   }>;
+  /** Each dataset's fit (keyed as `assignments`); older saves: none (one shared space on restore). */
+  labelSpaces?: Record<string, string>;
   /** A run over panels at several loci: each panel's own matched peaks (as clusterWindowPeaks). */
   windowPeaks?: ClusterWindowPeaks | null;
   /**
@@ -99,6 +103,12 @@ export interface ClusterTreeNode {
   preparationSamples?: Record<string, import('./index').ClusterPreparationSample>;
   preparationCount?: number | null;
   id: string;
+  /** The fit each panel's cluster numbers come from (stores/sharedClusterOrder.ts); absent before 3.1.4. */
+  labelSpaces?: Record<string, string>;
+  /** The model's fit and the features it was fitted on (older branches: none). */
+  modelLabelSpace?: string | null;
+  modelSignature?: string | null;
+  modelFitKeys?: string[] | null;
   parentId: string | null;
   name: string;
   createdAt: number;

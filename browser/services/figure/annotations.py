@@ -321,8 +321,8 @@ def draw_over_reads(surface, ctx, view: dict, geo: dict, painter) -> None:
                 continue
             x0, x1 = painter.span(a, b)
             surface.rect(float(x0), top + i * stride, float(x1 - x0), h, fill=colors[row["class"]], opacity=alpha)
-    from services.figure.tracks.reads import _panel_state, cluster_for
-    assignments = _panel_state(ctx.fe, ctx.panel.state_key)["assignments"]
+    from services.figure.tracks.reads import cluster_for, drawn_panel_state
+    assignments = drawn_panel_state(ctx)["assignments"]
     stats = {"target": {"chrom": ctx.chrom, "start": target[0], "end": target[1], "name": target[2]},
              "patch_layer": ann["patch_layer"], "panel": _summary(table, ann)}
     blocks = []

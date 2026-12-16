@@ -105,3 +105,26 @@ it('keeps SV evidence tiers through group replacement, Clear and snapshots', () 
   restoreReadGroups(first);
   expect(useBrowserStore.getState().svCarrierEvidence.ds1).toBeUndefined();
 });
+
+describe('read groups go to each panel for the reads it shows (Codex round 3 #9)', () => {
+  it('a copy with its own read filter takes only its reads\' groups; a hidden read takes none', async () => {
+    const { useReadActionsStore } = await import('../stores/readActionsStore');
+    reset();
+    useBrowserStore.setState({
+      panels: [{ id: 'p1', contentType: 'dataset', datasetId: 'ds1', stateKey: 'ds1', subTracks: [], collapsed: false },
+        { id: 'p2', contentType: 'dataset', datasetId: 'ds1', stateKey: 'ds1~copy', subTracks: [], collapsed: false }],
+      filteredReadIds: { 'ds1~copy': new Set(['r1', 'r2']) },
+    } as never);
+    useReadActionsStore.setState({ excludedReadIds: { ds1: new Set(['r5']) } });
+    try {
+      applyReadGroups(SPLIT, { ds1: ['ds1', 'ds1~copy'] }, 'Split reads by A × B');
+      const s = useBrowserStore.getState();
+      expect(s.clusterAssignments['ds1~copy']).toEqual({ r1: 0, r2: 1 });
+      expect(s.clusterAssignments.ds1).toEqual({ r1: 0, r2: 1, r3: 2, r4: 3 });
+    } finally {
+      useReadActionsStore.setState({ excludedReadIds: {} });
+      useBrowserStore.setState({ panels: [], filteredReadIds: {} } as never);
+    }
+  });
+});
+

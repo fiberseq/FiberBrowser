@@ -59,15 +59,15 @@ def test_a_record_with_only_dropped_read_end_footprints_keeps_its_neutral_row(tm
     assert _ivs(row) == _ivs(native) == [[10, 20, 0]]
 
 
-def test_a_skipped_read_end_ma_call_keeps_a_rejected_record(tmp_path, monkeypatch):
-    # The footprint lies 1.4 kb from the record's end (the terminal-gap filter rejects it); a requested TF
-    # call at the read's start, dropped as a read-end call, still keeps the record (a neutral row).
+def test_a_rejected_record_is_left_out_whatever_layers_are_named(tmp_path, monkeypatch):
+    # The footprint lies 1.4 kb from the record's end (the terminal-gap filter rejects it). 3.1.3 kept it as a
+    # neutral row for a requested TF call at the read's start; 3.1.4 (coordinator, 14 Dec) leaves it out, native and
+    # lifted alike.
     tags = [("ns", array("I", [500])), ("nl", array("I", [100])), ("MA", "2000;tf.Q:1-5"), ("AQ", array("B", [200]))]
     path = _bam(tmp_path, [("r", 0, "2000M", tags)])
     opts = dict(short_terminal_footprint_bp=20, requested_layers=["tf"])
-    (native,) = _native(path, 2100, **opts)
-    (row,) = _lift(monkeypatch, path, _pieces([(0, 2100, 0)]), 2100, **opts)
-    assert _ivs(row) == _ivs(native) == [[0, 2000, 0]]
+    assert _native(path, 2100, **opts) == []
+    assert _lift(monkeypatch, path, _pieces([(0, 2100, 0)]), 2100, **opts) == []
 
 
 def test_gaps_are_built_before_a_junction_cuts(tmp_path, monkeypatch):
@@ -129,13 +129,12 @@ def test_a_record_ends_at_its_last_aligned_base(tmp_path, monkeypatch):
     assert [s[:2] for s in row["live_lift"]["segments"]] == [[0, 100], [20400, 20500]]
 
 
-def test_a_blanked_record_builds_no_gap_from_a_cut_call(tmp_path, monkeypatch):
-    # Codex review (group A, round 2): the terminal-gap filter rejects the lifted record (a requested MA TF
-    # call keeps it as a neutral row); the footprint inside the cut insertion builds no gap there.
+def test_a_lifted_record_the_gap_rule_rejects_is_left_out_with_a_named_layer(tmp_path, monkeypatch):
+    # Codex review (group A, round 2) kept this rejected lifted record as a neutral row for its requested MA TF
+    # call; 3.1.4 (coordinator, 14 Dec) leaves it out whatever layers are named.
     tags = [("ns", array("I", [500, 1000])), ("nl", array("I", [100, 100]))] + _ma("2000;tf.Q:21-10", [200])
     path = _bam(tmp_path, [("r", 0, "2000M", tags)])
-    (row,) = _lift(monkeypatch, path, _pieces([(0, 50, 0), (900, 2000, 650)]), 2000, requested_layers=["tf"])
-    assert _ivs(row) == [[0, 50, 0], [650, 1750, 0]]
+    assert _lift(monkeypatch, path, _pieces([(0, 50, 0), (900, 2000, 650)]), 2000, requested_layers=["tf"]) == []
 
 
 def test_an_ma_group_with_no_call_on_the_lifted_record_leaves_legacy_inference_on(tmp_path, monkeypatch):
@@ -147,12 +146,13 @@ def test_an_ma_group_with_no_call_on_the_lifted_record_leaves_legacy_inference_o
     assert [list(iv) for iv in row["layers"]["tf"]["intervals"]] == [[10, 40, 30], [100, 130, 30]]
 
 
-def test_min_footprints_counts_each_lifted_record(tmp_path, monkeypatch):
-    # Codex review (group A, round 2): each half of the record lifts as its own record with one footprint.
+def test_min_footprints_counts_the_whole_record(tmp_path, monkeypatch):
+    # Audit 63 B-3 (supersedes group A round 2's per-lifted-record count): Min footprints counts the source record's
+    # calls, whole, however the map splits it: each half holds one footprint, the record two.
     path = _bam(tmp_path, [("r", 0, "1000M", [("ns", array("I", [50, 650])), ("nl", array("I", [100, 100]))])])
-    rows = _lift(monkeypatch, path, _pieces([(0, 500, 0), (500, 1000, 20000)]), 21000, min_footprints=2)
+    rows = _lift(monkeypatch, path, _pieces([(0, 500, 0), (500, 1000, 20000)]), 21000, min_footprints=3)
     assert rows == []
-    rows = _lift(monkeypatch, path, _pieces([(0, 500, 0), (500, 1000, 20000)]), 21000, min_footprints=1)
+    rows = _lift(monkeypatch, path, _pieces([(0, 500, 0), (500, 1000, 20000)]), 21000, min_footprints=2)
     assert len(rows) == 1 and len(rows[0]["live_lift"]["segments"]) == 2
 
 
@@ -231,3 +231,19 @@ def test_source_deletion_cuts_are_reapplied_after_insertion_end_rules(tmp_path, 
     (native,) = _native(native_path, 400)
     assert _ivs(row) == _ivs(native)
     assert [list(iv) for iv in row["layers"]["tf"]["intervals"]] == _ivs(native["layers"]["tf"])
+
+
+def test_a_record_min_fp_quality_empties_is_left_out_under_max_gap_whatever_layers(tmp_path, monkeypatch):
+    # Codex r12 H2, red before: every footprint under Min footprint quality, a named TF layer kept the lifted record
+    # as a neutral row where the native display (r11 M3) leaves it out under Max gap.
+    tags = [("ns", array("I", [500, 1000])), ("nl", array("I", [100, 100])), ("nq", array("B", [10, 10]))] \
+        + _ma("2000;tf.Q:21-10,1951-10", [200, 200])     # TF calls near both ends: no terminal gap of its own
+    path = _bam(tmp_path, [("r", 0, "2000M", tags)])
+    for gap, want in ((200, 0), (0, None)):
+        opts = dict(requested_layers=["tf"], min_fp_quality=120, terminal_gap_rule=gap, hide_terminal_gaps=gap > 0,
+                    terminal_gap_threshold=gap or 500)
+        native = _native(path, 2100, **opts)
+        lifted = _lift(monkeypatch, path, _pieces([(0, 2000, 0)]), 2100, **opts)
+        assert len(lifted) == len(native), (gap, native, lifted)
+        if want is not None:
+            assert native == [] and lifted == []

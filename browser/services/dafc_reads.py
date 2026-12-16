@@ -91,13 +91,14 @@ def _ma_has_nuc_group(ma) -> bool:
 
 
 def query_bam_for_dafc(bam_path: str, chrom: str, start: int, end: int, hide_uncalled=None,
-                       include_duplicates=None, include_qcfail=None) -> List[Dict]:
+                       include_duplicates=None, include_qcfail=None, max_terminal_gap=None) -> List[Dict]:
     """Query BAM file for DAF-C entries, returning all reads overlapping region.
 
     ``hide_uncalled``: Min footprints' uncalled-read rule, as the read track (None: as the request asked,
     default hide; bam_tags.record_passes_call_rule). ``include_duplicates`` / ``include_qcfail``: the read
     track's toggles (None: as the request asked, default hidden; bam_tags.record_passes_read_policy).
-    Linked-read views and DAF-C selections show the reads the read panel would."""
+    Linked-read views and DAF-C selections show the reads the read panel would. ``max_terminal_gap``: Hide terminal
+    gaps' Max gap (None: the request's; signal_bam_input.window_gap_rejected)."""
     import pysam
     from services.bam_tags import record_passes_call_rule, record_passes_read_policy
     if hide_uncalled is None:
@@ -140,6 +141,12 @@ def query_bam_for_dafc(bam_path: str, chrom: str, start: int, end: int, hide_unc
                 ma_frame, family_contracts = False, {}
             # An unrepaired graph lift's ex-supplementaries, as the read track hides them.
             lift_hidden = lift_hidden_predicate(bam.header)
+            # The signal filters on each record, with this BAM's provenance (audit 63 B-M8).
+            from services.signal_evidence import record_keeps_signal, signal_header
+            provenance = signal_header(bam.header)
+            from services.signal_bam_input import window_gap_rejected
+            from services.compact_read_loader import gap_record_key
+            gap_gone = window_gap_rejected(bam_path, actual_chrom, start, end, max_terminal_gap)
 
             for read in bam.fetch(actual_chrom, start, end):
                 if read.is_unmapped or read.is_secondary or read.is_supplementary:
@@ -150,6 +157,10 @@ def query_bam_for_dafc(bam_path: str, chrom: str, start: int, end: int, hide_unc
                     continue
                 if not record_passes_call_rule(read, hide_uncalled):
                     continue
+                if not record_keeps_signal(read, provenance):
+                    continue
+                if gap_gone and gap_record_key(read) in gap_gone:
+                    continue   # Hide terminal gaps (Max gap), as the read panel
 
                 ref_start = read.reference_start
 

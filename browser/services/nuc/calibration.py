@@ -78,22 +78,48 @@ def cache_dir() -> Path:
     return cache_root() / 'nuc_calibration'
 
 
+class CalibrationFilterError(ValueError):
+    """A read filter the installed FiberHMM's calibration cannot apply."""
+
+
+CALIBRATION_MAX_GAP_REFUSAL = ('Hide terminal gaps is on (Max gap), and this FiberHMM cannot leave out the reads it '
+                               'hides from the nucleosome calibration (needs FiberHMM 3.3.2 or later): update FiberHMM '
+                               'or turn Hide terminal gaps off')
+
+
+def require_calibration_filters(filters: Optional[dict]) -> None:
+    """Refuse a calibration under read filters this FiberHMM's engine cannot apply: Max gap (Hide terminal gaps) on
+    with a FiberHMM before 3.3.2. FiberHMM's engine reads the calibration's records itself, so without the filter it
+    would calibrate reads the read track hides (coordinator, 14 Dec: calibration goes the scans' way)."""
+    from services.scan.planning import scan_filter_supported
+    if int((filters or {}).get('max_terminal_gap') or 0) > 0 and not scan_filter_supported('max_terminal_gap'):
+        raise CalibrationFilterError(CALIBRATION_MAX_GAP_REFUSAL)
+
+
 def calibration_filters(filters: Optional[dict]) -> dict:
     """The read filters a calibration depends on: the ones FiberHMM's engine applies (with FiberHMM 3.3.1 or later,
-    which takes them, Min footprints' threshold and footprint quality too: they change the calibrated population),
-    never the uncalled-read rule (a read without footprint calls adds nothing to a nucleosome size calibration), so
-    scans and panels share fits read under the same filters."""
+    which takes them, the uncalled-read rule, Min footprints' threshold, footprint quality and the signal and quality
+    filters too: they change the calibrated population; an uncalled read takes a capped calibration slot, audit 63
+    B-H6), so scans and panels share fits read under the same filters."""
     from services.scan.planning import scan_filter_supported
-    drop = {'uncalled'} | {k for k in ('min_footprints', 'min_fp_quality') if not scan_filter_supported(k)}
-    # At FiberHMM's default (0) they are left out, as a scan's manifest may leave them: the same reads, the same key.
+    browser = ('uncalled', 'min_footprints', 'min_fp_quality', 'signal', 'quality', 'max_terminal_gap')
+    drop = {k for k in browser if not scan_filter_supported(k)}
+    # At FiberHMM's default they are left out, as a scan's manifest leaves them: the same reads, the same key. So are
+    # FiberHMM 3.3.2's opt-in keys at their defaults (a policy resolved by an older FiberHMM, or a browser policy
+    # that never sets them, lacks them: absent and default are the same reads).
+    defaults = dict(uncalled='include', min_footprints=0, min_fp_quality=0, signal={}, quality=[], max_terminal_gap=0,
+                    qcfail='include', consensus_duplicates='include', consensus_nonspanning='include')
     return {k: v for k, v in (filters or {}).items()
-            if k not in drop and not (k in ('min_footprints', 'min_fp_quality') and not v)}
+            if k not in drop and not (k in defaults and (v or defaults[k]) == defaults[k])}
 
 
 def cache_key(source: NucSource, filters: dict, settings_hash: str, version: str) -> str:
     filters = calibration_filters(filters)
+    # cache 2 (3.1.4): the uncalled-read rule is part of the identity now; a 3.1.3 entry (which left it out at any
+    # value) is not reused under either rule (Codex r1 M6).
     raw = json.dumps(dict(content_ids=list(source.content_ids), chemistry=source.chemistry, filters=filters,
-                          version=version, settings=settings_hash, scope='data'), sort_keys=True, separators=(',', ':'))
+                          version=version, settings=settings_hash, scope='data', cache=2),
+                     sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -164,6 +190,7 @@ def compute_calibration(source: NucSource, settings: dict, settings_hash: str, v
     from fiberhmm.scan.types import Dataset, ScanInputs
     from .engine import nuc_module
     from .inputs import reference_of
+    require_calibration_filters(policy.get('filters'))
     mod = nuc_module()
     if settings.get('calibration_scope', 'data') != 'data':
         raise ValueError("The browser calibrates nuc with calibration_scope 'data' (independent of the view)")

@@ -544,6 +544,14 @@ footprints threshold, unless Min footprints is "All reads, including uncalled"
   uncalled). The read methods (`get_reads`, `get_compact_reads`, …) return
   unfiltered reads unless you pass it. FiberHMM scans apply it only with
   FiberHMM 3.3.1 or later; the scan plan says so otherwise.
+- **Analyses follow Max gap.** Hide terminal gaps (**Max gap**, 500 bp by
+  default; `max_terminal_gap=0` turns it off) leaves out the same reads in every
+  analysis, scan, export and Read Stats (*Max gap: N with a terminal gap > M bp
+  hidden*). Scans and the nucleosome calibration need FiberHMM 3.3.2 or later
+  for it. With an older FiberHMM they are refused while Hide terminal gaps is
+  on: update FiberHMM, turn it off, or scan with `allow_unapplied_filters`.
+  A peaks scan's own terminal-gap setting follows Max gap too, so a scan with
+  Hide terminal gaps off no longer reuses a CLI peaks scan run at its defaults.
 
 ```python
 client.set_read_policy(include_qcfail=True, hide_uncalled=False)
@@ -638,6 +646,7 @@ client.set_read_policy(reset=True)             # back to the browser's defaults
 | `scan_and_cluster(k=5, method='kmeans', signal_source='accessibility', min_layer=0, max_layer=None, …, **kwargs)` | Convenience: scan peaks + cluster in one call. |
 | `cluster_all(peak_regions=None, k=5, method='combinatorial', dataset_ids=None, chrom=None, start=None, …, **kwargs)` | Cluster reads across multiple datasets. |
 | `cluster_all_reads(chrom, start, end, peak_regions, k, spanning, dataset_ids, method='kmeans', …)` | Alias matching the frontend `clusterAllReads` helper. |
+| `cluster_matched_views(views, mode='joint', k=5, method='kmeans', match_labels=True, …)` | Cluster two comparison views on matched features. In separate mode, `match_labels=True` (default) numbers View 2's states after View 1's nearest state, so numbers, colours and order agree. |
 | `cluster_synced_peaks(chrom=None, start=None, end=None, dataset_ids=None, method=None, k=None, …)` | Run `cluster_all` using the browser-synced locked/selected peaks. |
 | `cluster_selected_peaks_in_browser(label='Python')` | Ask the live browser to run its normal Cluster button workflow. |
 | `cluster_peak_at_gene_tss_in_browser(gene_name, padding=5000, tolerance_bp=500, label='Python')` | Ask the live browser to cluster on the peak overlapping a gene TSS. |
@@ -654,7 +663,8 @@ client.set_read_policy(reset=True)             # back to the browser's defaults
 | `get_reads_for_element(element_idx, dataset_id=None)` | Get read IDs where a specific element is accessible. |
 | `auto_cull_clusters(chrom=None, start=None, end=None, assignments=None, peak_regions=None, …)` | Auto-cull low-abundance and similar clusters. |
 | `dissolve_cluster(cluster_id, assignments, peak_regions, dataset_ids=None, chrom=None, start=None, …, **kwargs)` | Dissolve a cluster by reassigning its reads to the nearest remaining clusters. |
-| `assign_to_clusters(cluster_patterns, peak_regions, dataset_ids=None, chrom=None, start=None, end=None, …, **kwargs)` | Assign reads to existing cluster patterns (for dynamic clustering). |
+| `assign_to_clusters(cluster_patterns, peak_regions, dataset_ids=None, chrom=None, start=None, end=None, …, **kwargs)` | Assign reads to existing cluster patterns (for dynamic clustering). `max_distance=` (0–1) leaves reads farther than that from every cluster Unassigned. |
+| `refill_cluster_assignments(fit, dataset_id, chrom=None, start=None, end=None, spanning=None, max_distance=0.5, …, min_footprints=None, max_terminal_gap=None, min_fp_quality=None, …, read_ids=None, exclude_read_ids=None)` | The browser's cluster refill ("Fill from all reads"): every read in view, after the read filters, assigned to a `cluster_all` fit, the fitted reads keeping their labels. `read_ids` (default: the notebook's read filter, :meth:`get_read_filter`) and `exclude_read_ids` (hidden reads) scope the pass as the panel's displayed reads do; the fit's thresholds (a `cluster_all` response carries `subnucleosomal_threshold` and `accessibility_threshold`) and metric cohort go with it. Returns `assignments`, `added`, `counts` (each cluster's reads in the working set) and `working_count`; the workspace's stored clustering is left as it is. |
 | `expand_cluster(cluster_ids, chrom=None, start=None, end=None, spanning=False, max_reads=500, …)` | Expand clusters to get reads from all datasets matching the pattern. |
 | `get_cluster_vplot(chrom=None, start=None, end=None, spanning=False, size_bin=10, pos_bin=10, size_min=10, …)` | Get V-plot data (footprint size vs. |
 | `get_footprint_size_enrichment(chrom=None, start=None, end=None, group_by='all', normalization='row', mode='span', …)` | Footprint size enrichment matrices, no clustering needed: all footprints by default, Gaussian sigma per axis in bp, raw values with reads and footprints per matrix. |
@@ -751,7 +761,7 @@ client.set_read_policy(reset=True)             # back to the browser's defaults
 | Method | Description |
 |--------|-------------|
 | `set_reproducibility(seed=None, analysis_cap=None, display_cap=None, spanning=None, display_mode=None, …)` | Push global browser reproducibility/display controls from a notebook. |
-| `set_cluster_settings(method=None, k=None, small_footprint_threshold_bp=None, …)` | Push browser clustering controls from a notebook. |
+| `set_cluster_settings(method=None, k=None, small_footprint_threshold_bp=None, …, cluster_order_scope=None, *, cluster_refill=None, cluster_refill_max_distance=None)` | Push browser clustering controls from a notebook. `cluster_order_scope='shared'` (the default) draws clusters in one order in every panel; `'per-panel'` lets each panel keep its own. `cluster_refill` (default on) is the Clusters panel's "Fill from all reads", `cluster_refill_max_distance` its distance cutoff (default 0.5). |
 | `set_display_settings(enabled_mod_types=None, enabled_meta_profiles=None, cached_layer_types=None, …)` | Push browser display/layer controls from a notebook. |
 | `set_legacy_layer_inference(enabled=True, nuc_min_size=90)` | Configure inferred TF/nuc/FIRE layers for legacy footprint-only files. |
 | `set_visible_layers(layers=None, **layer_states)` | Toggle read-level layer visibility from Python/Jupyter. |
@@ -924,6 +934,22 @@ with the server's own limits.
 | `run_fiberhmm(samples, reference, …, min_mapq=None, …, nuc_recall_policy=None)` | Start one job per sample. Every new run passes `--min-mapq` explicitly (default 0). `nuc_recall_policy="topology"` (Hia5 and DddB) keeps fragment structure in nucleosome recall; the default is conservative. |
 | `get_pipeline_jobs()` / `get_pipeline_job(job_id)` / `get_pipeline_job_log(job_id)` / `cancel_pipeline_job(job_id)` | Follow or stop runs. |
 | `recall_library_entry(entry_id, dry_run=True, plan_id=None, cores=None, outdir=None, input=None, keep_old=None)` | Re-call a library dataset with the current FiberHMM, keeping its run's settings, recorded MAPQ included. `dry_run` returns the plan and its `plan_id`; start exactly that plan with `dry_run=False, plan_id=...`. |
+
+### Feature hub live scans
+
+The Scan dialog's routes: the same engine as `fiberhmm-scan`. Each request reads
+with the client's read policy (`set_read_policy`, Max gap included). Local or
+lab-server only.
+
+| Method | Description |
+|--------|-------------|
+| `plan_scan(datasets, modules, chrom=None, start=None, end=None, scope='view', parameters=None, **extra)` | What a scan would compute: its units, the command line and, per module, what open scans already cover. `coverage[module]['reuse']` says why an opened scan made without Max gap is reused: no read it kept in these units has a terminal gap above Max gap. `notReused` says why a scan that differs only in Max gap or read policy is not reused. |
+| `start_scan(datasets, modules, chrom=None, start=None, end=None, scope='view', parameters=None, **extra)` | Start that scan. The job's `coverage` carries the same reasons. |
+| `get_scan_job(job_id)` | One scan job: its status, progress, coverage and the scans it opened. |
+
+To make a CLI scan that a view at the browser's default read filters reuses,
+run `fiberhmm-scan --parameters browser_defaults …`: it scans with the browser's
+default read policy (Min footprints 5, uncalled reads hidden, Max gap 500 bp).
 
 ### Co-accessibility
 

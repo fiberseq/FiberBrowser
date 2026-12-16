@@ -28,6 +28,10 @@ _min_footprints = ContextVar("min_footprints", default=None)
 # Spanning reads only (``spanning``). None: not given (0, off).
 _min_fp_quality = ContextVar("min_fp_quality", default=None)
 _spanning = ContextVar("spanning", default=None)
+# Max terminal gap (the read track's "Hide terminal gaps" + "Max gap"): a read whose first or last call lies further
+# than this from its alignment end is hidden (0: off; None: not given, the browser's default).
+_max_terminal_gap = ContextVar("max_terminal_gap", default=None)
+DEFAULT_MAX_TERMINAL_GAP = 500   # the browser's (frontend stores terminalGapThreshold, Hide terminal gaps on)
 DEFAULT_MIN_FOOTPRINTS = 5  # the browser's (frontend stores/uiSlice.ts DEFAULT_MIN_FOOTPRINTS)
 _include_qcfail = ContextVar("include_qcfail", default=None)
 _ABSENT = object()
@@ -199,12 +203,42 @@ def request_spanning(default: bool = False) -> bool:
     return default if value is None else bool(value)
 
 
+def given_max_terminal_gap():
+    """The terminal-gap rule a request (or a re-entered ReadPolicy) set, None outside one: the read loaders' membership
+    rule when their caller names none (``compact_read_loader.effective_terminal_gap_rule``)."""
+    value = _max_terminal_gap.get()
+    return None if value is None else max(0, int(value))
+
+
+def request_max_terminal_gap() -> int:
+    """The read track's terminal-gap rule for this request (bp; 0: off): "Hide terminal gaps" with its "Max gap";
+    the browser's default (on, 500 bp) when the request gave none."""
+    value = _max_terminal_gap.get()
+    return DEFAULT_MAX_TERMINAL_GAP if value is None else max(0, int(value))
+
+
+@contextmanager
+def max_terminal_gap_for_request(value):
+    """Set the terminal-gap rule (a request value; None or unparsable: not given) for code run inside."""
+    try:
+        parsed = int(str(value).strip()) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        parsed = None
+    token = _max_terminal_gap.set(parsed if parsed is None or parsed >= 0 else None)
+    try:
+        yield
+    finally:
+        _max_terminal_gap.reset(token)
+
+
 def read_policy_key() -> tuple:
     """The request's read policy for cache and job keys: () at the default (duplicates and QC-fail hidden, no
-    footprint quality gate)."""
+    footprint quality gate, the default terminal-gap rule)."""
     dups, qcfail, quality = request_include_duplicates(), request_include_qcfail(), request_min_fp_quality()
+    gap = request_max_terminal_gap()
     return ((("duplicates", "shown") if dups else ()) + (("qcfail", "shown") if qcfail else ())
-            + (("min_fp_quality", quality) if quality else ()))
+            + (("min_fp_quality", quality) if quality else ())
+            + (("max_terminal_gap", gap) if gap != DEFAULT_MAX_TERMINAL_GAP else ()))
 
 
 @contextmanager
@@ -262,7 +296,9 @@ class SignalFilterMiddleware:
                 min_footprints_for_request(query.get("min_footprints", [None])[0]), \
                 read_filters_for_request(query.get("min_fp_quality", [None])[0], query.get("spanning", [None])[0]), \
                 read_policy_for_request(query.get("include_duplicates", [None])[0],
-                                        query.get("include_qcfail", [None])[0]):
+                                        query.get("include_qcfail", [None])[0]), \
+                max_terminal_gap_for_request(query.get("max_terminal_gap", [DEFAULT_MAX_TERMINAL_GAP])[0]
+                                             or DEFAULT_MAX_TERMINAL_GAP):
             await self.app(scope, receive, send)
 
 

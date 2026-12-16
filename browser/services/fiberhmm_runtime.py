@@ -360,7 +360,8 @@ def fiberhmm_selection() -> dict:
         choice = {"source": stored.get("source"), "custom_path": stored.get("custom_path") or "",
                   "overlay_version": stored.get("overlay_version") or "",
                   "restart_needed": (str(stored.get("source")), str(stored.get("custom_path") or ""),
-                                     str(stored.get("overlay_version") or "")) != _app_choice()}
+                                     str(stored.get("overlay_version") or "")) != _app_choice()
+                  or _installed_since_start(stored)}
     return {
         "packaged": packaged,
         "requested": {"source": requested[0], "path": requested[1] or None},
@@ -403,7 +404,10 @@ def fiberhmm_install_help(source: Optional[str] = None) -> str:
 
 def _release(version: str) -> Optional[tuple]:
     """The numeric release of ``version`` (3.2.0 for "3.2.0.dev1+g..."), padded to three parts; None if unparsable."""
-    match = re.match(r"\s*v?([0-9]+(?:\.[0-9]+)*)", str(version or ""))
+    # A whole PEP 440 version without an epoch (audit 63 B-L1): "3.3garbage" and "1!3.2.2" are unparsable.
+    match = re.fullmatch(r"\s*v?([0-9]+(?:\.[0-9]+)*)(?:[-_.]?(?:a|b|rc|alpha|beta|c|pre|preview)[-_.]?[0-9]*)?"
+                         r"(?:(?:-[0-9]+)|(?:[-_.]?(?:post|rev|r)[-_.]?[0-9]*))?(?:[-_.]?dev[-_.]?[0-9]*)?"
+                         r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?\s*", str(version or ""), re.I)
     if not match:
         return None
     parts = tuple(int(p) for p in match.group(1).split("."))
@@ -413,7 +417,13 @@ def _release(version: str) -> Optional[tuple]:
 def fiberhmm_version_supported(version: str) -> bool:
     """Is ``version`` inside FIBERHMM_REQUIREMENT's range (>= MIN_FIBERHMM_VERSION, < MAX_FIBERHMM_MAJOR)?"""
     release = _release(version)
-    return release is not None and _release(MIN_FIBERHMM_VERSION) <= release and release[0] < MAX_FIBERHMM_MAJOR
+    if release is None or not (_release(MIN_FIBERHMM_VERSION) <= release and release[0] < MAX_FIBERHMM_MAJOR):
+        return False
+    try:   # a pre- or dev-release of the floor release sorts below the floor (PEP 440; Codex r3 L2)
+        from packaging.version import Version
+        return Version(version.strip().lstrip("v")) >= Version(MIN_FIBERHMM_VERSION)
+    except Exception:
+        return True
 
 
 def fiberhmm_version_tested(version: str) -> bool:
@@ -476,6 +486,17 @@ def log_fiberhmm_runtime(printer=print) -> dict:
     return info
 
 
+def _installed_since_start(stored: dict) -> bool:
+    """Whether the selected overlay was installed or repaired by this process (audit 63 B-M13): it needs a restart even
+    when the saved choice equals the one the process started with (a damaged overlay repaired in place)."""
+    try:
+        from services.fiberhmm_update import _INSTALLED_THIS_PROCESS
+    except Exception:
+        return False
+    overlay = stored.get("overlay_version")
+    return stored.get("source") == "updated" and isinstance(overlay, str) and overlay in _INSTALLED_THIS_PROCESS
+
+
 def configure_fiberhmm_runtime(*, strict: bool = False) -> Optional[str]:
     """Prefer paired source; inference may require a non-shadowed runtime.
 
@@ -497,6 +518,14 @@ def configure_fiberhmm_runtime(*, strict: bool = False) -> Optional[str]:
             if _CONFIGURED_ROOT and Path(_CONFIGURED_ROOT).is_relative_to(overlays):
                 _CONFIGURED_ROOT = None
             importlib.invalidate_caches()
+            # A superseded overlay imported before this call is still the loaded package (audit 63 B-M13): strict
+            # callers (inference) refuse it rather than run it.
+            loaded = sys.modules.get("fiberhmm")
+            loaded_file = getattr(loaded, "__file__", None) if loaded else None
+            if strict and loaded_file and Path(loaded_file).resolve().is_relative_to(overlays):
+                raise ValueError(
+                    f"FiberHMM runtime mismatch: loaded {str(Path(loaded_file).resolve())!r} from an overlay this app "
+                    "no longer uses. Restart FiberBrowser to load the bundled FiberHMM.")
         return _CONFIGURED_ROOT
     root_text = str(root)
 

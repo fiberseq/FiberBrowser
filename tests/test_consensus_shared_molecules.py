@@ -13,7 +13,7 @@ from services import consensus_workflow as cw
 
 # Synthetic records without footprint calls (raw evidence for Find classes): this module tests another rule, so
 # its analyses read every record (tests/test_min_footprints_analyses.py tests Find classes' read filters).
-pytestmark = pytest.mark.usefixtures("analyses_with_all_reads")
+pytestmark = pytest.mark.usefixtures("analyses_with_every_record")
 
 SHARED = [f"movieA/{i}/ccs" for i in range(3)]
 

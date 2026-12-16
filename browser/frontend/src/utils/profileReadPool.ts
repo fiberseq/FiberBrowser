@@ -9,15 +9,21 @@ import type { CompactRead } from '../components/tracks/read-track/types';
 export interface ProfileReadPool { reads: CompactRead[]; chrom: string; start: number; end: number; resolution: number; version: number;
   /** The extra layers the panel fetched (layer_names) and whether it fetched marks: Quantify reads a fresh sample for
    *  any other layer rather than count zeros. Absent: unknown (every channel the reads carry counts). */
-  layers?: readonly string[]; marks?: boolean }
+  layers?: readonly string[]; marks?: boolean;
+  /** The read policy (readPolicyKeyOf) the reads were drawn under: Quantify uses the pool only under the same one
+   *  (audit 63 C-16: a pool kept by Quantify's link-back filter outlived a filter change). */
+  policy?: string }
 
 const pools = new Map<string, ProfileReadPool>();
 const listeners = new Set<() => void>();
 let version = 0;
 
 export function setProfileReadPool(stateKey: string, p: Omit<ProfileReadPool, 'version'>): void {
+  // The policy is the one the reads were drawn under, from the caller (Codex r4 H5): none means unknown, and
+  // Quantify does not use an unknown pool.
   const cur = pools.get(stateKey);
-  if (cur && cur.reads === p.reads && cur.chrom === p.chrom && cur.start === p.start && cur.end === p.end) return;
+  // A policy-only change (same reads object, e.g. the shared empty array) is a new pool too (Codex r3 M6).
+  if (cur && cur.reads === p.reads && cur.chrom === p.chrom && cur.start === p.start && cur.end === p.end && cur.policy === p.policy) return;
   pools.set(stateKey, { ...p, version: ++version });
   for (const fn of listeners) fn();
 }

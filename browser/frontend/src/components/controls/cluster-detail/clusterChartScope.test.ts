@@ -117,9 +117,12 @@ describe('scopedClusters (fb-n6-integ)', () => {
       selectedClusters: { b: new Set([2]), other: new Set([7]) },
     };
     const scoped = scopedClusters(['a', 'b'], s);
-    expect(scoped.clusters.map(c => [c.cluster, c.counts])).toEqual([[1, [2, 1]], [0, [1, 0]], [2, [0, 1]]]);
-    expect([...scoped.focus!]).toEqual([1]);
-    expect(scoped.visible.map(c => c.cluster)).toEqual([1]);
+    // (Every panel's order: b puts 2 before 1. Each panel's own focus: b has none, so all its clusters show;
+    // Codex round 3 #10.)
+    expect(scoped.clusters.map(c => [c.cluster, c.counts])).toEqual([[2, [0, 1]], [1, [2, 1]], [0, [1, 0]]]);
+    expect(scoped.focus).toBeNull();
+    expect(scoped.visible.map(c => c.cluster)).toEqual([2, 1, 0]);
+    expect([...scopedClusters(['a'], s).focus!]).toEqual([1]);
     expect([...scoped.selected]).toEqual([2]);
     const b = scopedClusters(['b'], s);
     expect(b.clusters.map(c => c.cluster)).toEqual([2, 1]);

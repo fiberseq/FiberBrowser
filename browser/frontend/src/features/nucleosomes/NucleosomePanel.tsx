@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { useFrozenWhileInactive } from '../../hooks/usePanelDisplayStore';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import type { AnalysisPanelProps } from '../../plugins/types';
@@ -111,7 +112,10 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
   // The toolbar's QC-fail toggle (incl. FiberHMM chimeras) changes them too; api.ts sends it with the duplicate policy.
   const includeQcFail = useFrozenWhileInactive(useBrowserStore(s => Boolean(s.showQcFailReads)));
   const contentKey = useBrowserStore(s => s.datasets.map(d => `${d.id}:${d.source_identity ?? ''}`).join(',') + `|${s.refreshGeneration}`);
-  const revision = useFrozenWhileInactive(`${useNucJob(s => s.revision)}|${scansKey}|${contentKey}|${includeDuplicates}|qc${includeQcFail}`);
+  // The whole read policy (audit 63 B-H7: Min footprints, footprint quality, spanning, signal and quality filters):
+  // a change makes every answer of the panel stale at once (status, Regularity, geometries).
+  const policyKey = useFrozenWhileInactive(useBrowserStore(readPolicyKeyOf));
+  const revision = useFrozenWhileInactive(`${useNucJob(s => s.revision)}|${scansKey}|${contentKey}|${includeDuplicates}|qc${includeQcFail}|${policyKey}`);
   const status = useDatasetStatus(datasetIds, revision, settings.parameters, includeDuplicates);
   const view = useFrozenWhileInactive(useBrowserStore(useShallow(s => ({ chrom: s.chrom, start: s.start, end: s.end }))));
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -180,7 +184,7 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
               const label = useBrowserStore.getState().datasets.find(x => x.id === id)?.label ?? id;
               const r = job?.results?.[id];
               return <div key={id} data-testid="nuc-calibration" data-source={cal?.source ?? 'none'}><strong>{label}</strong><p>{d?.error ?? calibrationText(cal)}</p>
-                <p className="whitespace-pre-line text-ink-secondary">{calibrationTitle(cal)}</p>{r && <p>{r.computed} computed · {r.cached} reused</p>}</div>;
+                <p className="whitespace-pre-line text-ink-secondary">{calibrationTitle(cal)}</p>{r && (r.empty ? <p data-testid="nuc-dataset-empty">{r.message ?? 'No reads pass the current filters'}</p> : <p>{r.computed} computed · {r.cached} reused</p>)}</div>;
             })}</div></Info>
           <AnalysisButton theme="emerald" variant="primary" data-testid="nuc-compute" disabled={!shown.length || status.available === false || busy}
             title={status.available === false ? status.reason : busy ? 'An Analyse is running: one runs at a time'

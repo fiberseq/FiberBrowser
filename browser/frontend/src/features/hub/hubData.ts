@@ -13,6 +13,7 @@ import { ensureHubKind, hubProviders, onHubProvidersChanged, type HubOpenedScan,
 import { dsKey, hapKey } from './providers';
 import type { FeatureHit, FeatureSet, GroupDecl, HitValue } from './types';
 import { fetchJson } from '../../api/sharedFetch';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { loadProviderInputs } from './providerInputs';
 import { useGraphStatusStore } from '../graphPanel/statusStore';
 import { clearHubSv } from '../variants/hubProvider';
@@ -294,6 +295,7 @@ export function useProviderSets(view: HubView): FeatureSet[] {
   const state = useBrowserStore(useShallow(s => ({ peaksByRule: s.peaksByRule, peakRules: s.peakRules, datasets: s.datasets, panels: s.panels, footprintGroups: s.footprintGroups, savedNfrVariants: s.savedNfrVariants, graphSelection: s.graphSelection })));
   const inputKey = state.datasets.map(d => `${d.id}:${d.path}:${d.live_lift?.key ?? ''}`).join('|');
   const refresh = useBrowserStore(s => s.refreshGeneration);
+  const policyKey = useBrowserStore(readPolicyKeyOf);   // the hub SV feed reloads on any read-filter change (C-17)
   const epoch = useHubData(s => s.epoch);
   useEffect(() => {
     const controller = new AbortController(), born = generation;
@@ -304,7 +306,7 @@ export function useProviderSets(view: HubView): FeatureSet[] {
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.chrom, view.start, view.end, inputKey, refresh, epoch]);
+  }, [view.chrom, view.start, view.end, inputKey, refresh, epoch, policyKey]);
   useEffect(() => {
     void refreshLegacyRuns();
     const bump = () => setVersion(v => v + 1);
@@ -319,7 +321,7 @@ export function useProviderSets(view: HubView): FeatureSet[] {
     const s = useBrowserStore.getState();
     return mergeProviderSets(hubProviders().flatMap(p => { try { return p.sets(s, view); } catch { return []; } }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, view.chrom, view.start, view.end, state]);
+  }, [version, view.chrom, view.start, view.end, state, policyKey]);   // a filter change recomputes (Codex r3 M7)
   const graphKey = useGraphStatusStore(s => (s.status?.registrations ?? []).map(r => `${r.id}@${r.revisions.package}`).join(','));
   const [enriched, setEnriched] = useState<{ raw: FeatureSet[]; graphKey: string; sets: FeatureSet[] } | null>(null);
   useEffect(() => {

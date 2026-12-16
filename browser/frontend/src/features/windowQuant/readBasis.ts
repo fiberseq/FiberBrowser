@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_TERMINAL_GAP, maxTerminalGapOf } from '../../utils/readPolicyKey';
 /**
  * The read filters Quantify applies: the read track's own (Min footprints, with its auto-relax and "All reads,
  * including uncalled"; spanning reads only; duplicates and QC-fail; Min footprint quality), so its numbers come from
@@ -18,6 +19,13 @@ export function hiddenReadIds(panelKeys: string[]): Set<string> {
   return out;
 }
 
+/** The reads hidden in every one of these panels (audit 63 B-H9): a dataset's reads are the union of what each of its
+ *  panels keeps, so a read hidden in one panel but shown in another stays. */
+export function hiddenInEveryPanel(panelKeys: string[]): Set<string> {
+  const per = panelKeys.map(k => hiddenReadIds([k]));
+  return new Set(per.length ? [...per[0]].filter(id => per.every(h => h.has(id))) : []);
+}
+
 /** A key for the hidden reads of these panels (Quantify reloads when one is hidden or shown again). */
 export function hiddenReadsKey(panelKeys: string[]): string {
   const all = useReadActionsStore.getState().excludedReadIds;
@@ -36,21 +44,28 @@ export interface QuantReadFilters {
   showDuplicateReads: boolean;
   showQcFailReads: boolean;
   minFpQuality: number;
+  /** Hide terminal gaps' Max gap (bp; 0: Hide terminal gaps off; readPolicyKey maxTerminalGapOf). */
+  maxTerminalGap?: number;
 }
 
-type FilterState = Partial<QuantReadFilters> & { datasets?: ReadonlyArray<{ id: string }> };
+type FilterState = Partial<QuantReadFilters> & { datasets?: ReadonlyArray<{ id: string }>;
+  hideTerminalGaps?: boolean; terminalGapThreshold?: number };
 
 export function quantReadFilters(s: FilterState): QuantReadFilters {
   return {
     minFootprints: Number.isFinite(s.minFootprints) ? Math.round(s.minFootprints as number) : 0,
     spanningOnly: !!s.spanningOnly, showDuplicateReads: !!s.showDuplicateReads, showQcFailReads: !!s.showQcFailReads,
     minFpQuality: Math.max(0, Math.round(Number(s.minFpQuality) || 0)),
+    maxTerminalGap: maxTerminalGapOf(s),
   };
 }
 
+const gapOf = (f: QuantReadFilters): number => f.maxTerminalGap ?? DEFAULT_MAX_TERMINAL_GAP;
+
 /** A key for request caches: a filter change reloads the reads. */
 export const readFiltersKey = (f: QuantReadFilters): string =>
-  [f.minFootprints, +f.spanningOnly, +f.showDuplicateReads, +f.showQcFailReads, f.minFpQuality].join(',');
+  [f.minFootprints, +f.spanningOnly, +f.showDuplicateReads, +f.showQcFailReads, f.minFpQuality,
+    ...(gapOf(f) !== DEFAULT_MAX_TERMINAL_GAP ? [`gap${gapOf(f)}`] : [])].join(',');
 
 /** The read track's filter parameters on a /api/reads/compact request (useReadTrackData). */
 export function applyReadFilters(params: URLSearchParams, f: QuantReadFilters, dataset?: Parameters<typeof isBamBacked>[0] | null): URLSearchParams {
@@ -61,6 +76,8 @@ export function applyReadFilters(params: URLSearchParams, f: QuantReadFilters, d
   params.set('include_duplicates', String(f.showDuplicateReads));
   params.set('include_qcfail', String(f.showQcFailReads));
   if (f.minFpQuality > 0 && (!dataset || isBamBacked(dataset))) params.set('min_fp_quality', String(f.minFpQuality));
+  // The terminal-gap rule, whatever geometry the request draws (hide_terminal_gaps=false).
+  params.set('max_terminal_gap', String(gapOf(f)));
   return params;
 }
 
@@ -72,12 +89,15 @@ export function readFiltersText(f: QuantReadFilters): string {
   if (f.minFpQuality > 0) parts.push(`min footprint quality ${f.minFpQuality}`);
   if (f.showDuplicateReads) parts.push('duplicates shown');
   if (f.showQcFailReads) parts.push('QC-fail shown');
+  if (gapOf(f) !== DEFAULT_MAX_TERMINAL_GAP) parts.push(gapOf(f) > 0 ? `Max gap ${gapOf(f)} bp` : 'terminal gaps kept');
   return parts.join(', ');
 }
 
 /** Sources whose reads come from a run of their own (Find classes, a scan, the Nucleosomes panel): they hold the reads
  *  that run read, under the Min footprints it ran with (a FiberHMM scan without the filter reads every record), and
  *  the card says so. */
+/** The family sources: their shares follow the current reads unless QuantSpec.familyReads is 'run'. */
+export const FAMILY_SOURCES = new Set(['fp-families', 'nfr-families', 'nuc-geometries']);   // every familyReads kind (Codex r3 L3)
 export const UNFILTERED_SOURCE_WORDS: Record<string, string> = {
   'fp-families': 'footprint families', 'nfr-families': 'NFR families', 'nuc-geometries': 'nucleosome geometries', 'nuc-regularity': 'the regularity score',
 };

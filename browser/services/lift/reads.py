@@ -19,7 +19,7 @@ from typing import Iterable, Optional
 # Loader options a lifted load takes from the display paths (the rest are fixed by live_lift).
 _PASSED_OPTIONS = ("include_methylation", "ml_threshold", "include_layers", "requested_layers",
                    "include_layer_qualities", "infer_legacy_layers", "legacy_nuc_min_size", "min_footprints",
-                   "short_terminal_footprint_bp", "hide_terminal_gaps", "terminal_gap_threshold",
+                   "short_terminal_footprint_bp", "hide_terminal_gaps", "terminal_gap_threshold", "terminal_gap_rule",
                    "include_duplicates", "include_qcfail", "hide_uncalled", "sv_min_len", "include_sv_seq", "min_fp_quality", "include_cigar",
                    "target_fasta", "include_mismatches", "detail_view", "insertion_ids")
 
@@ -337,6 +337,10 @@ def lifted_coverage(dataset, chrom: str, start: int, end: int, bins: int, *, lif
         options = {"include_methylation": False, "include_layers": False, "hide_terminal_gaps": False,
                    "include_duplicates": include_duplicates, "include_qcfail": include_qcfail,
                    "hide_uncalled": hide_uncalled, "insertion_ids": []}
+        # Min footprint quality decides the lifted rows' membership (a supplementary's evidence row is exempt only at
+        # 0), as on the display (Codex r12 M3).
+        from services.signal_evidence import request_min_fp_quality
+        options["min_fp_quality"] = request_min_fp_quality()
         if rows is None and not correspondence_only:
             rows = lifted_reads_for_region(dataset, chrom, start, end, options)
         origin = start if rows_start is None else rows_start

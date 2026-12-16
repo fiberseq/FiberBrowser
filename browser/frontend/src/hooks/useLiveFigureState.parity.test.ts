@@ -115,19 +115,19 @@ describe('headless figure parity: frontend fields', () => {
  */
 const NOT_DRAWN_IN_FIGURES: Record<string, string> = {
   // Inputs of analyses (clustering, sorting, filtering, scans): figures draw their results (clusters, order, filters).
-  accessibilityThreshold: 'analysis input', subnucleosomalThreshold: 'analysis input', analysisFilterRules: 'analysis input',
-  analysisSortRules: 'analysis input', clusterFeatureRules: 'analysis input', analysisSampleCount: 'analysis working-set cap',
+  analysisFilterRules: 'analysis input', analysisSortRules: 'analysis input', analysisSampleCount: 'analysis working-set cap',
   classRegionMode: 'analysis input', clusterK: 'analysis input', clusterMethod: 'analysis input', clusterPeakMode: 'analysis input',
   clusterResolution: 'analysis input', clusterPreparationCount: 'analysis input', clusterPreparationSamples: 'analysis input',
-  clusterMetricCohort: 'analysis input', clusterCentroids: 'analysis result not drawn', clusterPatterns: 'analysis result not drawn',
-  clusterPeakWidths: 'analysis result not drawn', clusterWindowPeaks: 'analysis result not drawn', clusterMatchedRun: 'analysis result not drawn',
+  clusterWindowPeaks: 'analysis result not drawn', clusterMatchedRun: 'analysis result not drawn',
   clusterTreeRootIds: 'cluster tree (the active node is read)', clusterMergeLog: 'Unmerge history', mergeMaxSimilarity: 'merge settings',
-  mergeMinFraction: 'merge settings', mergeStrategy: 'merge settings', mergeThresholds: 'merge settings', dynamicOverlapMode: 'analysis input',
+  mergeMinFraction: 'merge settings', mergeStrategy: 'merge settings', mergeThresholds: 'merge settings',
   cooccClusterSelections: 'Footprints panel', savedClusters: 'saved-clusters cart', readStateDetails: 'per-read analysis details',
   readFilterSources: 'what made the read filter (the filter itself is read)', transcriptionStateFilters: 'applied as the read filter',
   sortMode: 'applied as readSortOrder', sortSelection: 'applied as readSortOrder', filterMode: 'applied as the read filter',
   viewMode: 'legacy view mode', relativeGene: 'the gene behind relativeTSS (read)',
   minFootprintsAuto: 'whether Min footprints is untouched (minFootprints is read)', minFootprintsBeforeAllReads: 'what leaving All reads returns to',
+  minFootprintsAutoRelaxMin: 'when the browser relaxes Min footprints itself (minFootprints is read)',
+  minFootprintsAutoRelaxed: 'who set Min footprints to 0 (minFootprints is read)',
   // Selections and UI state: not part of a figure.
   selectedClusters: 'selection', selectedFootprints: 'selection', selectedFeatures: 'selection',
   footprintCrossHighlight: 'hover highlight', clickTargetLayer: 'what a click selects', showReadTooltip: 'tooltip',
@@ -151,9 +151,9 @@ const NOT_DRAWN_IN_FIGURES: Record<string, string> = {
 const KNOWN_GAPS: Record<string, string> = {
   highlights: 'highlighted regions are drawn as bands in the browser; the headless engine does not draw them yet',
   enabledCigarTypes: 'mismatch / indel marks: drawn by the legacy numpy compositor (show_cigar), not the headless engine',
-  svSplits: 'SV allele split groups: with the SV strip work on feat/headless-figure-revision',
-  svCarrierEvidence: 'as svSplits', svConflictOptions: 'as svSplits', clusterGroupLabels: 'as svSplits (split group names)',
-  splitPanelReads: 'split panels: membership names a rule cannot rebuild',
+  // (svSplits and clusterGroupLabels are read for the shared cluster order's label spaces; the split groups' own
+  // drawing is still with the SV strip work on feat/headless-figure-revision.)
+  svCarrierEvidence: 'SV allele split evidence: with the SV strip work on feat/headless-figure-revision', svConflictOptions: 'as svCarrierEvidence',
 };
 
 describe('headless figure parity: every saved field is decided on', () => {

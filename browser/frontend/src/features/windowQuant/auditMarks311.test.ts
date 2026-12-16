@@ -5,7 +5,7 @@ const reads = [{ id: 'r0', aligned_blocks: [[1000, 1100]], intervals: [[0, 100, 
 vi.mock('../../api/sharedFetch', () => ({ fetchJson: vi.fn(async () => ({ reads, total_reads: 1 })) }));
 
 import { layerMeasures, loadLayers, poolLayerData } from './sources';
-import { setProfileReadPool } from '../../utils/profileReadPool';
+import { setProfileReadPool } from './testPool';
 import { isMarkLayer, layerChannelRead } from '../../utils/metaprofileReads';
 import { unitKey, type LoadContext, type MeasureDef } from './measures';
 

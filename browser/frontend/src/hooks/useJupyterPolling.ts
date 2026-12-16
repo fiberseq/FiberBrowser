@@ -74,8 +74,11 @@ export function useJupyterPolling() {
     active_colormap: s.activeColormap,
     cluster_method: s.clusterMethod,
     cluster_k: s.clusterK,
+    cluster_order_scope: s.clusterOrderScope,
     small_footprint_threshold_bp: s.subnucleosomalThreshold,
     accessibility_threshold: s.accessibilityThreshold,
+    cluster_refill: s.clusterRefill,
+    cluster_refill_max_distance: s.clusterRefillMaxDistance,
     selected_peak_count: s.selectedPeaks.size,
     selected_read_ids: s.selectedReadIds,
     // 3.1.1 parity settings (reported through paritySnapshot; listed here so a change re-syncs).

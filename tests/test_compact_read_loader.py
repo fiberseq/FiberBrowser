@@ -459,7 +459,9 @@ def test_bam_compact_loader_preserves_explicit_ma_layers_without_qualities():
     }]
 
 
-def test_bam_compact_loader_preserves_ma_layer_when_legacy_terminal_filter_fires():
+def test_bam_compact_loader_drops_a_read_the_terminal_filter_rejects_whatever_layers_are_named():
+    """3.1.4 (coordinator, 14 Dec): which reads count never depends on the layers a request names; 3.1.3 kept this
+    read as a neutral row for its named tf_sr layer."""
     read = FakeBamRead(
         "read1",
         100,
@@ -488,19 +490,7 @@ def test_bam_compact_loader_preserves_ma_layer_when_legacy_terminal_filter_fires
         bam_handle_getter=lambda _path: FakeBam([read]),
     )
 
-    assert result == [{
-        "id": "read1",
-        "library_id": str(Path("https://example.test/read.bam").resolve()),
-        "reference_start": 100, "reference_end": 300, "alignment_orientation": "forward",
-        "intervals": [[0, 80, 0]],
-        "layers": {
-            "tf_sr": {
-                "intervals": [[10, 20, 10]],
-                "qualities": [[240], [180], [200]],
-                "quality_names": ["q0", "q1", "q2"],
-            },
-        },
-    }]
+    assert result == []
 
 
 def test_unrequested_ma_layer_does_not_bypass_legacy_terminal_filter():

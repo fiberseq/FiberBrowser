@@ -71,6 +71,8 @@ export interface LoadContext extends MeasureContext {
   sizeBand: [number, number];
   layerUnits: 'curve' | 'exact';
   readSource: 'panel' | 'fetch';
+  /** Family shares over the current view's reads ('current', the default) or the run's (QuantSpec.familyReads). */
+  familyReads?: 'current' | 'run';
   readCap: number;
   seed: number;
   /** The read track's filters, applied to every read Quantify fetches (readBasis.ts); absent: the store's. */

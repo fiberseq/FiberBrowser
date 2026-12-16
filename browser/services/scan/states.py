@@ -58,6 +58,63 @@ class _Keyer:
         return _encode_record([molecule_key(group, qname), qname, None if self.fold else (record or None)])
 
 
+def hidden_names(state, dataset_id: str, chrom: str, lo: int, hi: int, policy=None) -> Optional[set]:
+    """The read names the read track hides now for a plain BAM dataset over ``[lo, hi)`` (every record of the name
+    there hidden), each record decided by ``record_exclusion`` under the current ReadPolicy (audit 63 C-11: a saved scan's states are reused only for the
+    reads the current filters show). None (no restriction) for a dataset that is not a plain BAM (a live lift: its
+    keys are records; the lifted path is open in the FIX63 report). Spanning reads only is the view's rule and has no
+    view here: not applied."""
+    ds = (getattr(state, 'datasets', None) or {}).get(dataset_id)
+    if ds is None or getattr(ds, 'data_type', None) != 'bam':
+        return None
+    from services.read_policy import ReadPolicy
+    from services.signal_bam_input import record_exclusion
+    from services.signal_evidence import signal_header
+    from services.graph_lift import lift_hidden_predicate
+    from services.legacy_frame import bam_legacy_frame_for
+    from services.remote_sources.opening import open_alignment_file
+    from utils.chrom import resolve_reference_name
+    policy = policy or ReadPolicy.capture(state)
+    seen: set = set()
+    shown: set = set()
+    for path in list(getattr(ds, 'paths', None) or []):
+        with open_alignment_file(path, 'rb') as bam:
+            ref = resolve_reference_name(chrom, bam.references)
+            if ref is None:
+                continue
+            provenance = signal_header(bam.header.to_dict())
+            hidden = lift_hidden_predicate(bam.header)
+            frame = bam_legacy_frame_for(path, bam.header)
+            from services.signal_bam_input import terminal_gap_rejected
+            gap_rejected = terminal_gap_rejected(path, ref, max(0, int(lo)), max(int(hi), int(lo) + 1),
+                                                 policy.max_terminal_gap, min_fp_quality=policy.min_fp_quality)
+            for read in bam.fetch(ref, max(0, int(lo)), max(int(hi), int(lo) + 1)):
+                if read.is_unmapped:
+                    continue
+                seen.add(read.query_name)
+                if read.is_secondary or (hidden is not None and hidden(read)):
+                    continue
+                if record_exclusion(read, provenance, None, policy, legacy_frame=frame, gap_rejected=gap_rejected) is None:
+                    shown.add(read.query_name)
+    # A name without a record here is left alone (its state row names it; nothing here shows it hidden).
+    return seen - shown
+
+
+def restrict_to_shown(state, found: Dict[Tuple[str, str], str], chrom: str, lo: int, hi: int) -> Dict[Tuple[str, str], str]:
+    """``found`` without the reads the current filters hide (audit 63 C-11), per plain-BAM dataset."""
+    from services.read_policy import ReadPolicy
+    policy = ReadPolicy.capture(state)
+    hidden: Dict[str, Optional[set]] = {}
+    out = {}
+    for (bid, key), st in found.items():
+        if bid not in hidden:
+            hidden[bid] = hidden_names(state, bid, chrom, lo, hi, policy)
+        names = hidden[bid]
+        if names is None or key not in names:
+            out[(bid, key)] = st
+    return out
+
+
 def _combine(found: Dict[Tuple[str, str], list]) -> Dict[Tuple[str, str], str]:
     out = {}
     for key, states in found.items():
@@ -320,4 +377,6 @@ def hub_feature_states(state, source: str, feature: dict):
         found = states_from_annotated(state, scan, module, type_id, hit, bound)
     datasets = sorted({bid for bid, _via, _files in bound.values()})
     label = hit.get('label') or feature['id']
-    return _combine(found), datasets, f'{decl.get("label") or type_id} {label}'.strip(), (int(hit['start']), int(hit['end']))
+    # Over the window the states were read from (the table's padded fetch): a state row names a read there.
+    a, b = int(hit['start']), max(int(hit['end']), int(hit['start']) + 1)
+    return restrict_to_shown(state, _combine(found), hit['chrom'], max(0, a - STATE_FETCH_PAD), b + STATE_FETCH_PAD), datasets, f'{decl.get("label") or type_id} {label}'.strip(), (int(hit['start']), int(hit['end']))

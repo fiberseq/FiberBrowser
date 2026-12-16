@@ -183,15 +183,20 @@ def test_a_read_whose_only_calls_are_ma_stubs_stays():
 
 
 def test_dropped_ma_calls_still_count_for_read_membership():
-    # The MA calls keep a read whose ns/nl geometry fails the terminal-gap test;
-    # dropping them as read-end stubs must not remove it (Codex review).
+    # The MA calls keep a read whose ns/nl geometry alone fails the terminal-gap test (ns/nl alone: a 450 bp
+    # leading gap; with the TF calls 410 and 330 bp); dropping them as read-end stubs must not remove it (Codex
+    # review).
     read = FakeBamRead(
         "read1", 100, 1100,
         tags={"ns": [450], "nl": [147], "MA": "1000;tf.QQQ:411-20,651-20", "AQ": [1, 2, 3, 4, 5, 6]},
     )
     read.query_length = 1000
-    assert len(_load(read, 0, terminal_gap_threshold=300)) == 1
-    assert len(_load(read, CUT, terminal_gap_threshold=300)) == 1
+    assert len(_load(read, 0, terminal_gap_threshold=420)) == 1
+    assert len(_load(read, CUT, terminal_gap_threshold=420)) == 1
+    # Past Max gap on all its calls it is left out, whatever layers the request names (3.1.4, coordinator 14 Dec:
+    # 3.1.3 kept it as a neutral row for its named tf layer).
+    assert _load(read, 0, terminal_gap_threshold=300) == []
+    assert _load(read, CUT, terminal_gap_threshold=300) == []
 
 
 def test_a_window_away_from_dropped_stubs_gains_no_read():

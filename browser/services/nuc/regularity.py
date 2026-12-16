@@ -273,7 +273,8 @@ def _decode_missing(path: str, cfg, rows: Dict[Tuple[str, int], RecordOutputs], 
     """Decode records whose molecule is not cached (their ref spans name where to look)."""
     import pysam
     from fiberhmm.nuc.records import decode_record
-    from fiberhmm.scan.reads import iter_records, resolve_read_policy
+    from fiberhmm.scan.reads import resolve_read_policy
+    from services.nuc.inputs import iter_records
     from .engine import nuc_params
     from .live import _decode_context, _merge, _params_key, bam_chrom
     want = set(keys)
@@ -283,6 +284,12 @@ def _decode_missing(path: str, cfg, rows: Dict[Tuple[str, int], RecordOutputs], 
     params = nuc_params(settings)
     regions = _merge([(rows[k].chrom, rows[k].ref_start, max(rows[k].ref_end, rows[k].ref_start + 1)) for k in want])
     filters = {**resolve_read_policy({})['filters'], 'duplicates': 'include', 'supplementary': 'include'}
+    # The configuration's call transforms (Min footprint quality, layer-quality filters), as the compute decoded the
+    # record: a cold decode equals the warm one (Codex r1 H8).
+    applied = ((getattr(cfg, 'policy', None) or {}).get('filters') or {}) if cfg is not None else {}
+    for key in ('min_fp_quality', 'quality'):
+        if applied.get(key):
+            filters[key] = applied[key]
     out = {}
     with pysam.AlignmentFile(path, 'rb') as bam:
         ctx = _decode_context(path, bam.header, params, _params_key(settings))
@@ -784,7 +791,14 @@ DEFAULT_COHORT = 'overlapping'
 
 
 def resolve_cohort(cohort: Optional[str] = None, spanning: bool = False) -> str:
-    """The cohort of a request: ``cohort`` when given, else the older ``spanning`` flag."""
+    """The cohort of a request: ``cohort`` when given, else the older ``spanning`` flag. The toolbar's Spanning reads
+    only (the request's ``spanning`` query parameter) narrows it: the panel's own choice can only narrow the reads the
+    view shows, never widen them (audit 63 B-H6)."""
+    from services.signal_evidence import request_spanning
+    if request_spanning():
+        if cohort not in (None, '') and cohort not in COHORTS:
+            raise ValueError(f'cohort must be one of {", ".join(COHORTS)}')
+        return 'spanning'
     if cohort in (None, ''):
         return 'spanning' if spanning else DEFAULT_COHORT
     if cohort not in COHORTS:
@@ -932,7 +946,7 @@ def observation_regularity(state, obs: dict, policy: dict, params, *, spanning: 
     request's; never re-read from the dataset). ``cancel``: a checkpoint (callable or Event)."""
     from .frames import view_frame
     from .observations import observation_cohort, window_hull
-    source, recs, windows, cfg, cohort, counts = observation_cohort(state, obs, policy, quick=True)
+    source, recs, windows, cfg, cohort, counts = observation_cohort(state, obs, policy, quick=True, spanning=spanning)
     if spanning:
         cohort = [(r, row) for r, row in cohort if _spanning(r, windows, row.chrom)]
     window = window_hull(windows)
@@ -943,6 +957,8 @@ def observation_regularity(state, obs: dict, policy: dict, params, *, spanning: 
                  records=counts.get('records', len(recs)), notComputed=counts['missing'],
                  withoutCalls=counts['withoutCalls'],
                  window=dict(chrom=window[0], start=window[1], end=window[2]) if window else None)
+    if counts.get('loadedDeclined'):
+        entry['loadedDeclined'] = counts['loadedDeclined']   # stored outputs left out for the current filters
     by_path: Dict[str, List[Tuple[Tuple[str, int], RecordOutputs]]] = {}
     for r, row in cohort:
         by_path.setdefault(r.path, []).append(((r.sha, r.occ), row))
@@ -1161,7 +1177,7 @@ MAX_SCAN_RETRIES = 2
 
 
 def bound_scans_identity(state, sources) -> list:
-    """The open scans with nuc outputs bound to any of ``sources`` (their rows and references feed the analysis):
+    """The open scans with nuc outputs (those bound to any of ``sources`` list their bindings; their rows and references feed the analysis):
     scan id, manifest digest, opening time and bindings, so opening, closing or re-binding a scan changes a response
     key."""
     try:
@@ -1179,8 +1195,9 @@ def bound_scans_identity(state, sources) -> list:
                            for sid, bid, via, by_index in scan.bound_pairs() if bid in ids)
         except Exception:      # noqa: BLE001 - a scan that cannot list its bindings binds nothing
             continue
-        if pairs:
-            out.append([scan.scan_id, scan.manifest_digest, scan.opened_at, pairs])
+        # An unbound nuc scan counts too: it can name the producer of an annotated BAM's outputs, which then
+        # decides whether they answer (nuc/loaded._annotation_producers; Codex r9 H6).
+        out.append([scan.scan_id, scan.manifest_digest, scan.opened_at, pairs])
     return out
 
 

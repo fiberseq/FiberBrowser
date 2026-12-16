@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { svLinkage, svsInView, type SnpParams, type SvClusterInView, type SvLinkage } from './api';
 import { useBrowserStore } from '../../stores/browserStore';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import { splitBySv } from '../../utils/svAlleleSplit';
 import { REQUIRE_ALL_SVS_HELP, SV_GROUP_SPLIT_NOTE, groupBySelectedSvs, splitBySelectedSvs, goToSvView, svComboView, svFeatureInView, svFeatureIs, svSelectionPlace, svSelectionTitle, toggleSvFeature } from './svFeatures';
@@ -56,6 +57,8 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
   const svMinLen = useBrowserStore(s => s.svMinLen);
   const qcfail = useBrowserStore(s => Boolean(s.showQcFailReads));
   const uncalled = useBrowserStore(s => s.minFootprints === -1);
+  // The whole read policy (audit 63 B-M7: a threshold 0→5 or footprint-quality change left the listing current).
+  const policyKey = useBrowserStore(readPolicyKeyOf);
   // FiberHMM var / sv layers: SV–SNP linkage needs the BAM for now (the button is disabled, and says why).
   const layered = useBrowserStore(s => hasVariantLayers(s.datasets.find(d => d.id === datasetId)));
   const [clusters, setClusters] = useState<SvClusterInView[] | null>(null);
@@ -75,7 +78,7 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
   // What the listed SVs were found for: while a refresh for another view (or dataset, or setting) is on its way, the
   // rows are of the old view and their actions would act on it under the new one: shown, but greyed and not
   // actionable (round 2, N16).
-  const viewKey = JSON.stringify([targetKey, identity, svMinLen, duplicates, qcfail, uncalled, conflictOptions]);
+  const viewKey = JSON.stringify([targetKey, identity, svMinLen, duplicates, qcfail, uncalled, conflictOptions, policyKey]);
   const currentView = useRef(viewKey);
   currentView.current = viewKey;
   const [loadedFor, setLoadedFor] = useState<string | null>(null);

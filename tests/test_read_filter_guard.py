@@ -25,8 +25,11 @@ RESOLVERS = {
     "read_call_key", "read_policy_key", "AnalysisReadQuery", "resolve_min_footprints", "effective_hide_uncalled",
     "policy_passes", "keeps_uncalled", "iter_policy_records", "filtered_bam_inputs", "browser_read_policy",
     "body_hide_uncalled", "body_min_footprints", "loader_options", "call_rule_keeps", "select_cohort", "_scan_loader",
-    "_request_hide_uncalled", "_request_hides_uncalled", "hide_uncalled", "min_footprints",
+    "_request_hide_uncalled", "_request_hides_uncalled", "hide_uncalled", "min_footprints", "record_exclusion",
 }
+# Resolvers that count only as a value the function uses (a parameter or variable passed on), never as a keyword
+# name or attribute: ``log(min_footprints=0)`` resolves nothing (audit 63 guard finding).
+WEAK_RESOLVERS = {"hide_uncalled", "min_footprints"}
 
 # "module::function" -> why it reads records without the read filters.
 ALLOWED = {
@@ -41,7 +44,6 @@ ALLOWED = {
     "services/random_window.py::_sample_bam_anchor": "a random place to go (navigation; the window search filters)",
     "services/random_window.py::_first_read": "a random place to go (navigation; the window search filters)",
     "services/read_locate.py::_scan_bam_records": "go to a read by name (the user names the read)",
-    "services/read_bam_subset.py::write_read_subset_bam": "exports the reads the caller names",
     "services/read_edge_cache.py::iter_edge_records": "loader internals: the callers pass the filters",
     "services/parallel_reads.py::decode_bam_partition": "loader internals: the callers pass the filters",
     "services/read_route_helpers.py::build_direct_bam_reads": "the display loader: the read routes pass the filters",
@@ -58,6 +60,11 @@ ALLOWED = {
     "services/scan/states.py::_records_in": "a scan's own records (its read policy)",
     "services/scan/states.py::states_from_annotated": "a scan's own records (its read policy)",
     "services/sv_endpoint.py::_bam_records": "SV evidence entries carry the flags; select_cohort filters them",
+    "services/signal_bam_input.py::_loader_gap_rejected": "terminal_gap_rejected's loader pass: the terminal-gap "
+                                                          "decision itself, for record loops that apply the rest "
+                                                          "(record_exclusion's gap_rejected)",
+    "services/signal_bam_input.py::_screened_gap_rejected": "terminal_gap_rejected's screened pass: the same decision "
+                                                            "(services/gap_screen only clears records)",
 }
 
 
@@ -83,7 +90,9 @@ def _reads_records(fn) -> bool:
         f = n.func
         if isinstance(f, ast.Attribute) and f.attr == "fetch":
             v = f.value
-            recv = v.id if isinstance(v, ast.Name) else _name(v.func) if isinstance(v, ast.Call) else None
+            # ``bam.fetch``, ``open_bam(...).fetch`` and ``self.bam.fetch`` (an attribute receiver; audit 63).
+            recv = (v.id if isinstance(v, ast.Name) else _name(v.func) if isinstance(v, ast.Call)
+                    else v.attr if isinstance(v, ast.Attribute) else None)
             if recv and (recv in handles or "bam" in recv.lower() or recv in OPENERS):
                 return True
         elif _name(f) in LOADERS:
@@ -91,16 +100,35 @@ def _reads_records(fn) -> bool:
     return False
 
 
+LOGGING = {"log", "print", "debug", "info", "warning", "error", "exception", "log_read_stats_diagnostic"}
+
+
 def _names(fn) -> set:
+    """The names a function uses. A weak resolver counts only when read (not assigned: ``min_footprints = 0``) and
+    not only inside a logging call (``log(min_footprints)``): Codex r2 M10."""
+    parents = {}
+    for p in ast.walk(fn):
+        for c in ast.iter_child_nodes(p):
+            parents[c] = p
+
+    def logged(node) -> bool:
+        p = parents.get(node)
+        while p is not None and p is not fn:
+            if isinstance(p, ast.Call) and _name(p.func) in LOGGING:
+                return True
+            p = parents.get(p)
+        return False
     out = set()
     for n in ast.walk(fn):
         if isinstance(n, ast.Name):
+            if n.id in WEAK_RESOLVERS and (not isinstance(n.ctx, ast.Load) or logged(n)):
+                continue
             out.add(n.id)
-        elif isinstance(n, ast.Attribute):
+        elif isinstance(n, ast.Attribute) and n.attr not in WEAK_RESOLVERS:
             out.add(n.attr)
         elif isinstance(n, ast.alias):
             out.add(n.asname or n.name)
-        elif isinstance(n, ast.keyword) and n.arg:
+        elif isinstance(n, ast.keyword) and n.arg and n.arg not in WEAK_RESOLVERS:
             out.add(n.arg)
     # A parameter counts only when the body uses it (an ast.Name above), never by being declared.
     return out
@@ -161,3 +189,21 @@ def test_threshold_exemptions_are_explicit():
     for rel, why in THRESHOLD_EXEMPT.items():
         assert why and "min_footprints=0" in (BROWSER / rel).read_text(encoding="utf-8"), rel
 
+
+
+def _flags(source: str) -> bool:
+    """Whether the guard flags the only function in ``source`` (as _unfiltered_record_readers decides)."""
+    fn = ast.parse(source).body[0]
+    return not (_names(fn) & RESOLVERS) and _reads_records(fn)
+
+
+def test_the_guard_flags_its_known_bypasses():
+    """Audit 63: a min_footprints mention is not filtering, and an attribute receiver is a record read."""
+    assert _flags("def reader(bam):\n    log(min_footprints=0)\n    return list(bam.fetch())\n")
+    assert _flags("def reader(self):\n    return list(self.bam.fetch())\n")
+    assert _flags("def reader(state):\n    x = state.min_footprints\n    return list(state.bam.fetch())\n")
+    assert not _flags("def reader(bam, min_footprints):\n    return [r for r in bam.fetch() if keep(r, min_footprints)]\n")
+    assert not _flags("def reader(bam):\n    return [r for r in bam.fetch() if record_passes_call_rule(r)]\n")
+    # Codex r2 M10: an assigned or merely logged threshold applies nothing.
+    assert _flags("def reader(self):\n    min_footprints = 0\n    return list(self.bam.fetch())\n")
+    assert _flags("def reader(bam, min_footprints):\n    log(min_footprints)\n    return list(bam.fetch())\n")

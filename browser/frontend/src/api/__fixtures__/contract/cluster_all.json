@@ -1,4 +1,5 @@
 {
+ "accessibility_threshold": 0.5,
  "cluster_patterns": {
   "0": [
    1,
@@ -58,15 +59,16 @@
   }
  },
  "sample_seed": "fiberbrowser-analysis",
+ "subnucleosomal_threshold": 90,
  "timings": {
   "build_jobs": 0.0,
-  "cluster_compact": 0.0536,
-  "compact_prep": 0.0018,
+  "cluster_compact": 0.0531,
+  "compact_prep": 0.0022,
   "parse_peaks": 0.0,
-  "peak_cover_filter": 0.007,
+  "peak_cover_filter": 0.0072,
   "response_assembly": 0.0011,
   "sample_selection": 0.0,
-  "total": 1.2621,
-  "working_set": 1.1953
+  "total": 1.3155,
+  "working_set": 1.2465
  }
 }

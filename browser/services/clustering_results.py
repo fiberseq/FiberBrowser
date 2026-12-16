@@ -1,6 +1,7 @@
 """Result assembly helpers for clustering endpoints."""
 from __future__ import annotations
 
+import uuid
 from typing import Any, Dict, Iterable, Optional
 
 
@@ -53,11 +54,15 @@ def assemble_cluster_all_results(
     peak_modes: Optional[list] = None,
     start: int = 0,
     feature_settings: Optional[dict] = None,
+    fit_id: Optional[str] = None,
 ) -> dict:
     """Build per-dataset cluster_all results and update base dataset state."""
     dataset_ids = list(dataset_ids)
     dataset_id_set = set(dataset_ids)
     peaks = peaks or []
+    # One fit numbers every dataset of this call: its id lets a render share one cluster order across them only
+    # (datasets clustered by separate calls have unrelated numbers).
+    fit_id = fit_id or uuid.uuid4().hex
     results = {}
 
     for result_key in dataset_read_ids.keys():
@@ -69,6 +74,7 @@ def assemble_cluster_all_results(
         dataset = state.get_dataset(result_key) if state is not None and result_key in dataset_id_set else None
         if dataset:
             dataset.cluster_assignments = ds_assignments
+            dataset.cluster_fit_id = fit_id
 
             if element_info:
                 dataset.cluster_element_info = {

@@ -59,18 +59,21 @@ def make_loader(state, pool, max_sites: int):
         from services.consensus_workflow import load_payload
         if not windows:
             raise ValueError("The meta-locus view has no reads")
-        payloads = []
-        for i, w in enumerate(windows):
+        from services.signal_bam_input import load_windows_skipping_empty
+        order = {id(w): i for i, w in enumerate(windows)}
+
+        def load_one(w):
             if callable(progress):
                 try:
-                    progress("loading", f"Loading site {i + 1} of {len(windows)}")
+                    progress("loading", f"Loading site {order[id(w)] + 1} of {len(windows)}")
                 except TypeError:
                     pass
             req = {**request, "chrom": w["chrom"], "start": w["start"], "end": w["end"]}
             req.pop("region_windows", None)
-            payload = load_payload(state_, req, options, progress)
-            payloads.append(_keep_reads(payload, by_site.get(w["site"], {})))
-        rows = [{k: w[k] for k in ("chrom", "start", "end", "name", "strand")} for w in windows]
+            return _keep_reads(load_payload(state_, req, options, progress), by_site.get(w["site"], {}))
+        # A site the read filters leave empty is skipped; the others pool (Codex r2 H10).
+        kept, payloads = load_windows_skipping_empty(windows, load_one)
+        rows = [{k: w[k] for k in ("chrom", "start", "end", "name", "strand")} for w in kept]
         return pool_payloads(payloads, rows)
 
     return load, windows

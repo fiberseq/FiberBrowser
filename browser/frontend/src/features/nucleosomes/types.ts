@@ -51,7 +51,9 @@ export interface NucJob {
   datasets: Array<{ datasetId: string; label: string; kind: string }>;
   view: { chrom: string; start: number; end: number };
   results: Record<string, { calibration: NucCalibrationSummary; records: number; computed: number; cached: number;
-    undecodable: Record<string, number>; withoutCalls?: number; datasets: string[] }>;
+    undecodable: Record<string, number>; withoutCalls?: number; datasets: string[];
+    /** The read filters leave this dataset no record to calibrate on (owner decision 2): a neutral empty result. */
+    empty?: boolean; message?: string }>;
   progress?: { completed?: number; total?: number; stage?: string } | null;
 }
 
@@ -259,6 +261,9 @@ export interface NucRegularitySummaryRow {
 export interface NucRegularityObservation {
   obsId: string; label?: string; datasetId: string; error?: string; cluster?: number | null;
   molecules?: number; scored?: number; notComputed?: number; records?: number;
+  /** Stored outputs (a scan's, an annotated BAM's) left out for the current filters, with the reason in words
+   *  ('fire': made without the current FIRE quality filter, on a file with FIRE scores). */
+  loadedDeclined?: { reason: 'fire' | 'fire_off' | 'filters'; records: number; message: string } | null;
   window?: { chrom: string; start: number; end: number } | null;
   scores?: { edges: number[]; counts: number[]; n: number };
   /** Counts per period the spectrum can report (round(nfft / k) inside the band). */

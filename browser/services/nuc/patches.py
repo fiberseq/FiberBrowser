@@ -90,6 +90,12 @@ def patch_scores(state, observations: Sequence[dict], patches: Sequence[dict], *
                 entry['patches'][key] = dict(error='Not on this observation (no lift piece of its haplotype covers it)')
                 continue
             contig, w0, w1 = window_hull(windows)
+            from services.signal_evidence import request_spanning
+            if request_spanning() and (obs.get('kind') or 'linear') == 'linear' and obs.get('end') is not None:
+                # Spanning reads only: the molecules covering the whole view, not just this patch (Codex r1 H6).
+                v0, v1 = int(obs.get('start') or 0), int(obs['end'])
+                cohort = [(r, row) for r, row in cohort
+                          if r.blocks and min(a for a, _b in r.blocks) <= v0 and max(b for _a, b in r.blocks) >= v1]
             tracks, covered, measured_bp, entering = [], 0, 0, 0
             for rec, row in cohort:
                 if row.low_information or not same_contig(row.chrom, contig):

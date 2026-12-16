@@ -140,7 +140,7 @@ def test_autozoom_collects_reads_from_every_bam(monkeypatch):
     state.datasets["ds1"] = SimpleNamespace(data_type="bam", paths=["first.bam", "second.bam"])
     asked = []
 
-    def fake_boundaries(path, chrom, start, end, max_reads=10000, chrom_map=None):
+    def fake_boundaries(path, chrom, start, end, max_reads=10000, chrom_map=None, **_kw):
         asked.append(path)
         return [(100, 900)] * 20 if path == "second.bam" else []
 

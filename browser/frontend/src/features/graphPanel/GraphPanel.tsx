@@ -1,6 +1,7 @@
+import { maxTerminalGapOf } from '../../utils/readPolicyKey';
 import { useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
 import { usePanelActive } from '../../hooks/usePanelDisplayStore';
-import { clearPanelReadState, reportPanelReadState } from '../../utils/minFootprintsAutoRelax';
+import { clearPanelReadState, graphRelaxKind, reportPanelReadState } from '../../utils/minFootprintsAutoRelax';
 import { useConfirmedReadSettings } from '../../hooks/useReadSettingsSync';
 import { effectiveSignalFilters } from '../../utils/signalFilters';
 import { datasetHasFireScores } from '../../utils/layerColors';
@@ -319,12 +320,20 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   const [readBindings, setReadBindings] = useState<GraphReadBinding[]>([]);
   // Bumped when a reads request names a dataset revision the server no longer has: the bindings are read again.
   const [bindingsToken, setBindingsToken] = useState(0);
+  // Which binding request has resolved (audit 63 B-M3): until the current one does, the graph's reads are pending
+  // (empty bindings while they load are not "no reads"), whichever of topology and bindings finishes first.
+  const bindingsRequest = reg ? `${reg.id}|${datasetKey}|${serverDatasets}|${bindingsToken}` : '';
+  const [bindingsResolved, setBindingsResolved] = useState('');
   useEffect(() => {
-    if (!reg) { setReadBindings([]); return; }
+    if (!reg) { setReadBindings([]); setBindingsResolved(''); return; }
     const controller = new AbortController();
-    getReadBindings(reg.id, controller.signal).then(setReadBindings).catch(() => { if (!controller.signal.aborted) setReadBindings([]); });
+    const req = bindingsRequest;
+    getReadBindings(reg.id, controller.signal)
+      .then(b => { if (!controller.signal.aborted) { setReadBindings(b); setBindingsResolved(req); } })
+      .catch(() => { if (!controller.signal.aborted) { setReadBindings([]); setBindingsResolved(req); } });
     return () => controller.abort();
   }, [reg?.id, datasetKey, serverDatasets, bindingsToken]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bindingsPending = Boolean(reg) && bindingsResolved !== bindingsRequest;
   // A read binding saved with the view names its dataset revision (files and map): a dataset that changed since is
   // not drawn until it is chosen again in the Reads menu (restore never re-binds another revision silently).
   const changedBindings = useMemo(() => readBindings.filter(b => readSettings.bound?.some(x => x.dataset_id === b.dataset_id && x.revision !== b.revision)),
@@ -388,6 +397,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   // Min footprints (its threshold and "All reads, including uncalled"): the graph rows follow it, as the read track.
   const readMinFootprints = useBrowserStore(s => s.minFootprints);
   const readMinFpQuality = useBrowserStore(s => s.minFpQuality);
+  const readMaxTerminalGap = useBrowserStore(s => maxTerminalGapOf(s));
   // Spanning reads only has no graph-coordinate rule yet: the panel says so rather than differ silently (3.1.3).
   const spanningOnlyNote = useBrowserStore(s => s.spanningOnly);
   // The signal read filters the request carries (inert unless a loaded dataset has bg/me/db tags): another read set.
@@ -402,7 +412,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   // The duplicate / QC-fail toggles (include_duplicates / include_qcfail on the request): another read set.
   const readPolicy = useBrowserStore(s => `${s.showDuplicateReads ? 1 : 0}${s.showQcFailReads ? 1 : 0}`);
   const readsKey = reg && response && readPaths.length
-    ? JSON.stringify([reg.id, reg.revisions.package, readPaths, activeBindings.map(b => [b.dataset_id, b.revision, sourceIdentities[b.dataset_id] ?? '']), pinsKey, scanLayersKey, readMinFootprints, readMinFpQuality, signalKey, readSettingsKey, readPolicy])
+    ? JSON.stringify([reg.id, reg.revisions.package, readPaths, activeBindings.map(b => [b.dataset_id, b.revision, sourceIdentities[b.dataset_id] ?? '']), pinsKey, scanLayersKey, readMinFootprints, readMinFpQuality, signalKey, readSettingsKey, readPolicy, readMaxTerminalGap])
     : null;
   useEffect(() => {
     if (!readsKey || !reg || !panelId) { if (!readsKey) setReads(r => (r.response || r.loading ? { response: null, loading: false, error: null } : r)); return; }
@@ -423,7 +433,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
           if (controller.signal.aborted || generation !== readsGenRef.current) return;
           const error: GraphApiError = err instanceof GraphRequestError ? err.error : { code: 'network', message: String(err?.message ?? err), retryable: true };
           // A failed load leaves no reads of another window on screen.
-          setReads({ response: null, loading: false, error });
+          setReads({ response: null, loading: false, error, key });   // a terminal answer for this request (Codex r4 M3)
           // A dataset revision the server no longer has: read the bindings again. The package itself changed or
           // went missing: the status, so the panel shows it unavailable (shared with every graph route).
           if (error.code === 'unknown_dataset' || error.code === 'stale_dataset_revision') setBindingsToken(n => n + 1);
@@ -642,8 +652,8 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   // Pending through the whole load (topology, bindings, then reads); a graph not shown counts for nothing.
   // (A graph with nothing to load, e.g. no package, is 'none'; one whose topology is in but whose reads are not yet
   // asked for is still pending.)
-  const graphRelaxState = query.loading || reads.loading || (Boolean(readsKey) && !reads.response && !reads.error) ? 'pending'
-    : graphReadCount > 0 ? 'shown' : 'none';
+  const graphRelaxState = graphRelaxKind({ topologyLoading: query.loading, bindingsPending, readsLoading: reads.loading,
+    readsAsked: Boolean(readsKey), readsAnswered: reads.key === readsKey && Boolean(reads.response || reads.error), readCount: graphReadCount });   // the current request's answer (Codex r3 M5)
   const graphPanelActive = usePanelActive();
   useEffect(() => {
     if (graphPanelActive) reportPanelReadState(`graph:${panelId}`, { kind: graphRelaxState });

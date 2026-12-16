@@ -120,6 +120,7 @@ def _coacc_matrix_cache_key(
 ) -> tuple:
     from services.signal_evidence import signal_filter_key
     from services.background_work import dataset_identity
+    from services.read_policy import analysis_policy_key
     query = scope.query
     read_id_parts = tuple(
         (dataset_id, _ids_signature(tuple(ids)))
@@ -130,6 +131,8 @@ def _coacc_matrix_cache_key(
         _dataset_signature(state, query.dataset_ids),
         dataset_identity(state, query.dataset_ids),
         signal_filter_key(state),
+        # The whole read policy (audit 63 B-H5: duplicates, QC-fail and footprint quality change the working set).
+        analysis_policy_key(state),
         int(getattr(state, 'max_working_reads', 0) or 0),
         query.chrom,
         query.start,

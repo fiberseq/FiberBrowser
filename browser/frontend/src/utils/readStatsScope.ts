@@ -211,6 +211,8 @@ export function readStatsFilterParts(aggregate: Partial<ReadStatsAggregate>): st
     aggregate.n_hidden_duplicate ? `Duplicates: ${n(aggregate.n_hidden_duplicate)} hidden` : '',
     aggregate.n_hidden_qcfail ? `QC-fail: ${n(aggregate.n_hidden_qcfail)} hidden` : '',
     minFp ? `Min footprints: ${minFp}` : '',
+    aggregate.n_hidden_terminal_gap
+      ? `Max gap: ${n(aggregate.n_hidden_terminal_gap)} with a terminal gap > ${n(aggregate.max_terminal_gap ?? 0)} bp hidden` : '',
     aggregate.n_hidden_quality ? `Quality filters: ${n(aggregate.n_hidden_quality)} reads with no calls left hidden` : '',
   ].filter(Boolean);
 }

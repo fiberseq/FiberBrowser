@@ -94,10 +94,31 @@ export const PREREQ_ACTIONS: Record<PrereqKind, PrereqAction> = {
 /** The button: runs the step, says it is running until the plot has what it needed (`done`) or the step fails. */
 export function PrereqButton({ kind, done = false, testId }: { kind: PrereqKind; done?: boolean; testId?: string }) {
   const a = PREREQ_ACTIONS[kind];
-  const [state, setState] = useState<'idle' | 'running' | { error: string }>('idle');
+  const [state, setState] = useState<'idle' | 'running' | { error: string } | { empty: string }>('idle');
   const alive = useRef(true);
+  const startedAt = useRef(0);
+  // The last submission when the step was clicked: only the job this click submits answers it (Codex r4 M4: a
+  // restored historical job differs from the one shown before but is not this run).
+  const priorSubmitted = useRef<string | null>(null);
   useEffect(() => () => { alive.current = false; }, []);
   useEffect(() => { if (done && state === 'running') setState('idle'); }, [done, state]);
+  // A Find classes run the filters leave empty is finished: the button comes back, the note stays neutral (owner
+  // decision 2; Codex r2 M8: it stayed 'Waiting' until the 180 s timeout).
+  const consensus = useLiveJobs(s => s.consensus);
+  const submitted = useLiveJobs(s => s.submitted ?? null);
+  const submitFailures = useLiveJobs(s => s.submitFailures ?? 0);
+  const priorFailures = useRef(0);
+  useEffect(() => {
+    // The submission this click started failed (Codex r5 M5): say so now, not after the 180 s timeout.
+    if (kind !== 'classes' || state !== 'running' || submitFailures <= priorFailures.current) return;
+    if ((useLiveJobs.getState().submitted ?? null) !== priorSubmitted.current) return;   // a later one was accepted
+    setState({ error: `Find classes did not start: ${useLiveJobs.getState().submitError ?? 'the request failed'}` });
+  }, [kind, state, submitFailures]);
+  useEffect(() => {
+    if (kind !== 'classes' || state !== 'running' || !consensus || consensus.status !== 'empty') return;
+    if (!submitted || submitted === priorSubmitted.current || consensus.job_id !== submitted) return;   // not this run
+    setState({ empty: consensus.message ?? 'No reads pass the current filters' });
+  }, [kind, state, consensus, submitted]);
   // A step that never produces anything (nothing found) stops saying it is running after a while.
   useEffect(() => {
     if (state !== 'running') return;
@@ -105,6 +126,9 @@ export function PrereqButton({ kind, done = false, testId }: { kind: PrereqKind;
     return () => window.clearTimeout(t);
   }, [state, a.label]);
   const go = async () => {
+    startedAt.current = Date.now();
+    priorSubmitted.current = useLiveJobs.getState().submitted ?? null;
+    priorFailures.current = useLiveJobs.getState().submitFailures ?? 0;
     setState('running');
     try {
       const r = await a.run();
@@ -116,12 +140,12 @@ export function PrereqButton({ kind, done = false, testId }: { kind: PrereqKind;
     }
   };
   return (
-    <span className="inline-flex flex-wrap items-center gap-1.5" data-testid={testId ?? `plots-prereq-${kind}`} data-state={typeof state === 'string' ? state : 'error'}>
+    <span className="inline-flex flex-wrap items-center gap-1.5" data-testid={testId ?? `plots-prereq-${kind}`} data-state={typeof state === 'string' ? state : 'empty' in state ? 'empty' : 'error'}>
       <button type="button" onClick={() => { void go(); }} disabled={state === 'running'} title={a.title} data-testid={`plots-prereq-run-${kind}`}
         className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60">{a.label}</button>
       {state === 'running' && <span className="text-[11px]" role="status" data-testid={`plots-prereq-waiting-${kind}`}>{a.running}</span>}
       {state === 'running' && <PrereqProgress kind={kind} />}
-      {typeof state === 'object' && <span className="text-[11px]" role="status">{state.error}</span>}
+      {typeof state === 'object' && <span className="text-[11px]" role="status" data-testid={'empty' in state ? `plots-prereq-empty-${kind}` : undefined}>{'empty' in state ? state.empty : state.error}</span>}
       {a.opensPanel && state === 'idle' && <span className="text-[10px] opacity-80">(opens the panel: it needs a choice)</span>}
     </span>
   );
@@ -133,7 +157,8 @@ export function PrereqProgress({ kind }: { kind: PrereqKind }) {
   const consensus = useLiveJobs(s => s.consensus);
   const scanning = useLiveJobs(s => s.scanning);
   const nuc = useNucJob(s => s.job);
-  if (kind === 'classes' && consensus && ['queued', 'running', 'cancelling'].includes(consensus.status)) {
+  // 'empty' (no read passes the filters) is a finished result shown in neutral words (owner decision 2).
+  if (kind === 'classes' && consensus && ['queued', 'running', 'cancelling', 'empty'].includes(consensus.status)) {
     return <div className="basis-full" data-testid="plots-prereq-progress-classes">
       <ConsensusProgress job={consensus} onCancel={() => { void cancelConsensus(consensus.job_id).then(j => useLiveJobs.setState({ consensus: j })); }} />
     </div>;

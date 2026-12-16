@@ -1,3 +1,4 @@
+import { maxTerminalGapOf } from '../../../utils/readPolicyKey';
 import { effectiveReadLimit } from '../../../features/metaLocus/metaLocusStore';
 import { orderIndex, qnameOfId } from '../../../utils/recordKeys';
 import { enrichNativeRows } from '../../../features/differences/api';
@@ -26,6 +27,7 @@ import { DEBUG } from '../../../stores/utils';
 import {
   clusterAssignmentForRead,
   sortRankOf,
+  orderDisplayedReads,
   readIdKeys,
   filterReadsByBranchScope,
   filterReadsByReadIdSet,
@@ -40,14 +42,16 @@ import { fullViewHidesOthers, usePanelActive } from '../../../hooks/usePanelDisp
 
 /** The lift identity, haplotype and refresh also identify coverage: the same region can now mean other molecules. Duplicate and QC-fail visibility too. */
 export function coverageRequestKey(datasetId: string, chrom: string, start: number, end: number, bins: number,
-  includeDuplicates = false, lift?: CoverageLiftOptions, includeQcFail = false, hideUncalled = true): string {
-  return `${datasetId}|${chrom}:${start}-${end}|${bins}${includeDuplicates ? '|dup' : ''}${includeQcFail ? '|qc' : ''}${hideUncalled ? '' : '|uncalled'}`
+  includeDuplicates = false, lift?: CoverageLiftOptions, includeQcFail = false, hideUncalled = true, readPolicy = ''): string {
+  // readPolicy: Min footprints, Min footprint quality and Spanning reads only, which coverage counts under (Codex r8 M2).
+  return `${datasetId}|${chrom}:${start}-${end}|${bins}${includeDuplicates ? '|dup' : ''}${includeQcFail ? '|qc' : ''}${hideUncalled ? '' : '|uncalled'}${readPolicy ? `|${readPolicy}` : ''}`
     + (lift ? `|${JSON.stringify([lift.liftHap ?? '', lift.liftKey ?? '', lift.refreshGeneration])}` : '');
 }
 
 const EMPTY_OVERLAY_MARKS: Record<string, Record<string, number[]>> = {};
 import { normalizeAnnotationLayer } from '../../../utils/layerAliases';
 import { minFootprintsHidesUncalled } from '../../../stores/uiSlice';
+import { fetchReadPolicy, type FetchPolicy } from '../../../hooks/useQualityFilterSync';
 
 const SET_KEY_SEPARATOR = '\u0001';
 const DEFAULT_ALL_READS_DISPLAY_CAP = 2_000;
@@ -362,6 +366,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   // Inert unless a loaded dataset carries signal tags (the filters are not offered then).
   const signalFilters = useBrowserStore(effectiveSignalFilters);
   const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
+  // Hide terminal gaps' Max gap: the coverage counts the reads it shows (3.1.4), so it is part of the coverage's identity.
+  const coverageGap = maxTerminalGapOf({ hideTerminalGaps, terminalGapThreshold });
   const liftKey = useBrowserStore(s => s.datasets.find(d => d.id === datasetId)?.live_lift?.key);
   const insertionIds = useBrowserStore(s => {
     const panel = s.panels.find(p => p.datasetId === datasetId && (p.stateKey ?? p.datasetId) === (stateKey ?? datasetId));
@@ -450,11 +456,14 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   // Track the last completed compact-read request. Store/layout updates can
   // re-run this hook without changing the actual API request; avoid logging and
   // recomputing the same backend working set unless refreshGeneration changes.
-  const lastCompletedRequestRef = useRef<{ key: string; refreshGeneration: number } | null>(null);
+  // The completed request's rows: its key and the policy it was answered under (Codex r5 H5: reuse keeps that provenance).
+  const lastCompletedRequestRef = useRef<{ key: string; refreshGeneration: number; policy?: FetchPolicy } | null>(null);
 
   // Track fetch generations to ensure data-viewport alignment
   const fetchSequenceRef = useRef(0);
   const currentDataSequenceRef = useRef(0);
+  /** The read policy the current data was fetched under (undefined: unknown). */
+  const dataPolicyRef = useRef<FetchPolicy | undefined>(undefined);
   // The same, as state: "this request's data is current" is a render signal too (integ/fb35 smoke: a refetch
   // deduplicated after an await, e.g. registerReadSet for a large split panel, made the data current with no
   // render, and the metaprofile effect that had bailed on the stale sequence never ran again).
@@ -488,13 +497,18 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   // A filter too large for filter_ids (a split panel's thousands of reads): a registered read set, filter_set.
   // Only a read filter goes this way (cluster cohorts keep their full-pool path).
   // The same sets as filter_ids (cluster focus and cohort too), so the server samples exactly the reads shown.
-  const largeFilterIds = useMemo(() => (requestFilterIdsParam || !hasFilter ? null : largeRequestFilterIds(
+  // Hidden clusters with cluster refill on (features/clusterRefill): the visible clusters' members from the whole
+  // working set may be more than filter_ids holds; they go as a read set too, so the server samples the display from
+  // all of them (the full-pool fallback is a deep view's display sample).
+  const clusterRefill = useBrowserStore(s => s.clusterRefill);
+  const refillCohort = clusterRefill && hasClusterFocus && !branchReadScopeActive && !!rootClusterFocusReadIds?.size;
+  const largeFilterIds = useMemo(() => (requestFilterIdsParam || !(hasFilter || refillCohort) ? null : largeRequestFilterIds(
     overrideFilteredIds,
     branchReadScopeActive ? branchReadIds ?? new Set<string>() : null,
-    myFilteredReadIds ?? null,
+    hasFilter ? myFilteredReadIds ?? null : null,
     rootClusterFocusReadIds,
     clusteredReadIds,
-  )), [requestFilterIdsParam, hasFilter, overrideFilteredIdsKey, overrideFilteredIds, branchReadIdsKey, branchReadScopeActive, branchReadIds, myFilteredReadIds,
+  )), [requestFilterIdsParam, hasFilter, refillCohort, overrideFilteredIdsKey, overrideFilteredIds, branchReadIdsKey, branchReadScopeActive, branchReadIds, myFilteredReadIds,
     rootClusterFocusReadIdsKey, rootClusterFocusReadIds, clusteredReadIdsKey, clusteredReadIds]);
   const largeFilterKey = useMemo(() => (largeFilterIds ? idsKey(largeFilterIds) : ''), [largeFilterIds]);
   const requestFilterKey = requestFilterIdsParam || (largeFilterKey ? `set:${largeFilterKey}` : '');
@@ -508,6 +522,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     const cancelled = () => controller.signal.aborted;
 
     const thisSequence = ++fetchSequenceRef.current;
+    // The read policy this fetch is sent under (Codex r4 H5); its key once the server is known to have used it.
+    const thisPolicy = fetchReadPolicy();
     if (DEBUG) console.log(`[FETCH ${datasetId}] Effect triggered: seq=${thisSequence}, viewport=${start}-${end}, currentDataSeq=${currentDataSequenceRef.current}`);
 
     let firstPaintShown = false;
@@ -543,7 +559,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         setSvSummary(null);
         setFirstPaint(null);
         setFulfilledReadFetchCount(0);
-        currentDataSequenceRef.current = thisSequence;
+        currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = thisPolicy;
         setDataSequence(thisSequence);
         lastCompletedRequestRef.current = null;
         setLoading(false);
@@ -565,7 +581,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         setSvSummary(null);
         setFirstPaint(null);
         setFulfilledReadFetchCount(Number.MAX_SAFE_INTEGER);
-        currentDataSequenceRef.current = thisSequence;
+        // Pushed rows were not answered under a known read policy (Codex r5 H5).
+        currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = undefined;
         setDataSequence(thisSequence);
         lastCompletedRequestRef.current = null;
         setLoading(false);
@@ -666,6 +683,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           const nextIds = nextReads.map(read => read.id).join('\n');
           if (partial) partialReadIds = nextIds;
           if (partial || nextIds !== partialReadIds) setReads(nextReads);
+          // A first paint replaces the rows: the completed request is no longer what is shown (Codex r6 H5).
+          if (partial) lastCompletedRequestRef.current = null;
           shownViewKeyRef.current = requestViewportKey;
           setFirstPaint(partial ? (data.first_paint ?? null) : null);
           if (!partial) partialRequestKeyRef.current = null;
@@ -721,10 +740,10 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             setWarning(null);
           }
           if (completedRequestKey && !partial) {
-            lastCompletedRequestRef.current = { key: completedRequestKey, refreshGeneration };
+            lastCompletedRequestRef.current = { key: completedRequestKey, refreshGeneration, policy: thisPolicy };
           }
           setFulfilledReadFetchCount(fulfilledRequestCount);
-          currentDataSequenceRef.current = thisSequence;
+          currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = thisPolicy;
           setDataSequence(thisSequence);
           if (DEBUG) console.log(`[FETCH ${datasetId}] Data sequence set: currentDataSeq=${thisSequence}`);
         };
@@ -756,7 +775,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             // bounds: mark them current for this viewport, or the track treats
             // them as stale and never redraws.
             setDataViewportKey(requestViewportKey);
-            currentDataSequenceRef.current = thisSequence;
+            currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = lastCompleted.policy;
             setDataSequence(thisSequence);
             setLoading(false);
             return;
@@ -904,7 +923,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             : compactReadsQueryKey(fetchParams);
           const lastCompleted = lastCompletedRequestRef.current;
           if (lastCompleted?.key === requestKey && lastCompleted.refreshGeneration === refreshGeneration) {
-            currentDataSequenceRef.current = thisSequence;
+            currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = lastCompleted.policy;
             setDataSequence(thisSequence);
             setLoading(false);
             return;
@@ -923,8 +942,9 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
               // The first paint stays as it is (not loading again): only the rest of the view is awaited.
               firstPaintShown = true;
               setLoading(false);
-              // The rows shown are this request's view: current for this run (the profile and other effects).
-              currentDataSequenceRef.current = thisSequence;
+              // The rows shown are this request's view: current for this run (the profile and other effects); their
+              // policy is known once the full set arrives (Codex r5 H5).
+              currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = undefined;
               setDataSequence(thisSequence);
             }
             // The view drawn now asked again (a layer, cohort or setting changed, or the panel re-mounted with its rows
@@ -967,6 +987,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
                   if (cancelled()) return;
                   const limit = Number(fetchParams.get('max_reads') || 0);
                   setReads(hydrateDerivedReadLayers(limit > 0 ? partial.reads.slice(0, limit) : partial.reads));
+                  lastCompletedRequestRef.current = null;   // the rows are no longer the completed request's (Codex r5 H5)
                   setDataViewportKey(requestViewportKey);
                   setServerMetaprofile(null);
                   setSvSummary(null);
@@ -1003,6 +1024,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           // The track keeps no reads from the previous view (see ReadTrack): say why it's empty.
           shownViewKeyRef.current = null;
           setReads([]);
+          lastCompletedRequestRef.current = null;   // nothing of the completed request is shown now (Codex r5 H5)
           setWarning('Could not load reads for this region.');
           setFetchFailed(true);
         }
@@ -1029,9 +1051,11 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     const controller = new AbortController();
     const bins = Math.max(100, Math.min(width, 2000));
     const lift = { liftHap, liftKey, refreshGeneration };
-    const key = coverageRequestKey(datasetId, chrom, start, end, bins, showDuplicateReads, lift, showQcFailReads, hideUncalledReads);
+    const key = coverageRequestKey(datasetId, chrom, start, end, bins, showDuplicateReads, lift, showQcFailReads, hideUncalledReads,
+      `${minFootprints}/${minFpQuality}/${spanningOnly ? 's' : ''}/g${coverageGap}`);
 
-    getCoverage(chrom, start, end, bins, datasetId, { signal: controller.signal }, showDuplicateReads, lift, showQcFailReads, hideUncalledReads)
+    getCoverage(chrom, start, end, bins, datasetId, { signal: controller.signal }, showDuplicateReads, lift, showQcFailReads, hideUncalledReads,
+      { spanning: !!spanningOnly, minFootprints, minFpQuality })
       .then(result => {
         if (controller.signal.aborted) return;
         setCoverage({ key, data: result.coverage, max: result.max,
@@ -1045,7 +1069,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
       });
 
     return () => controller.abort();
-  }, [chrom, start, end, datasetId, width, linkedSessionId, maxRegionForReads, showDuplicateReads, showQcFailReads, hideUncalledReads, liftHap, liftKey, refreshGeneration, coverageRevealTick]);
+  }, [chrom, start, end, datasetId, width, linkedSessionId, maxRegionForReads, showDuplicateReads, showQcFailReads, hideUncalledReads, minFootprints, minFpQuality, spanningOnly, coverageGap, liftHap, liftKey, refreshGeneration, coverageRevealTick]);
 
   // Derive displayReads: apply client-side filters and ordering only
   const { displayReads, profileReads, displaySampleCount } = useMemo(() => {
@@ -1153,43 +1177,9 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         });
       }
 
-      let sorted = filteredReads;
-      if (myJupyterOrder.length > 0) {
-        const orderMap = new Map(myJupyterOrder.map((id, i) => [id, i]));
-        sorted = [...filteredReads].sort((a, b) => {
-          const posA = orderMap.get(a.id) ?? 999999;
-          const posB = orderMap.get(b.id) ?? 999999;
-          return posA - posB;
-        });
-      } else if (myReadSortOrder.length > 0 && hasCluster && myClusterOrder.length > 0) {
-        const clusterOrderMap = new Map(myClusterOrder.map((c, i) => [c, i]));
-        const readOrderMap = orderIndex(myReadSortOrder);
-        sorted = [...filteredReads].sort((a, b) => {
-          const ca = clusterAssignmentForRead(myClusterAssignments, a) ?? 999;
-          const cb = clusterAssignmentForRead(myClusterAssignments, b) ?? 999;
-          const clusterDiff = (clusterOrderMap.get(ca) ?? 999) - (clusterOrderMap.get(cb) ?? 999);
-          if (clusterDiff !== 0) return clusterDiff;
-          return sortRankOf(readOrderMap, a) - sortRankOf(readOrderMap, b);
-        });
-      } else if (myReadSortOrder.length > 0) {
-        const readOrderMap = orderIndex(myReadSortOrder);
-        sorted = [...filteredReads].sort((a, b) => sortRankOf(readOrderMap, a) - sortRankOf(readOrderMap, b));
-      } else if (hasCluster && myClusterOrder.length > 0) {
-        const orderMap = new Map(myClusterOrder.map((c, i) => [c, i]));
-        sorted = [...filteredReads].sort((a, b) => {
-          const ca = clusterAssignmentForRead(myClusterAssignments, a) ?? 999;
-          const cb = clusterAssignmentForRead(myClusterAssignments, b) ?? 999;
-          const posA = orderMap.get(ca) ?? 999;
-          const posB = orderMap.get(cb) ?? 999;
-          return posA - posB;
-        });
-      } else if (hasCluster) {
-        sorted = [...filteredReads].sort((a, b) => {
-          const ca = clusterAssignmentForRead(myClusterAssignments, a) ?? 999;
-          const cb = clusterAssignmentForRead(myClusterAssignments, b) ?? 999;
-          return ca - cb;
-        });
-      }
+      // (Clusters first, in the shared order; a notebook's read order sorts within each cluster: readFilter.ts.)
+      const sorted = orderDisplayedReads(filteredReads, { jupyterOrder: myJupyterOrder, readSortOrder: myReadSortOrder,
+        clusterOrder: myClusterOrder, assignments: myClusterAssignments, hasCluster });
 
       return finish(finalize(sorted), 'standard');
     } catch (err) {
@@ -1235,7 +1225,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   }, [chrom, start, end, modificationOverlays]);
 
   const coverageKey = coverageRequestKey(datasetId, chrom, start, end, Math.max(100, Math.min(width, 2000)), showDuplicateReads,
-    { liftHap, liftKey, refreshGeneration }, showQcFailReads, hideUncalledReads);
+    { liftHap, liftKey, refreshGeneration }, showQcFailReads, hideUncalledReads, `${minFootprints}/${minFpQuality}/${spanningOnly ? 's' : ''}/g${coverageGap}`);
   const currentCoverage = coverage && coverage.key === coverageKey ? coverage : null;
   const coverageData = currentCoverage?.data ?? null;
   const coverageMax = currentCoverage?.max ?? 0;
@@ -1265,6 +1255,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     displaySampleCount,
     fetchSequenceRef,
     currentDataSequenceRef,
+    dataPolicyRef,
     dataSequence,
     coverageData,
     coverageMax,

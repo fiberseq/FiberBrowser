@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_TERMINAL_GAP, maxTerminalGapOf } from '../utils/readPolicyKey';
 import { useMemo } from 'react';
 import { useBrowserStore } from '../stores/browserStore';
 import { DEFAULT_MIN_FOOTPRINTS, MIN_FOOTPRINTS_ALL_READS } from '../stores/uiSlice';
@@ -18,7 +19,7 @@ export function analysisSettingsKey(
   /** Min footprints (a threshold, or -1); a boolean is the older "uncalled shown" flag (true: -1, false: the default). */
   minFootprints: number | boolean = DEFAULT_MIN_FOOTPRINTS,
   /** The other read-set filters an analysis follows: Min footprint quality and Spanning reads only. */
-  readFilters: { minFpQuality?: number; spanningOnly?: boolean } = {},
+  readFilters: { minFpQuality?: number; spanningOnly?: boolean; maxTerminalGap?: number } = {},
 ): string {
   const mf = typeof minFootprints === 'boolean' ? (minFootprints ? MIN_FOOTPRINTS_ALL_READS : DEFAULT_MIN_FOOTPRINTS) : Math.round(minFootprints);
   return JSON.stringify([
@@ -30,6 +31,8 @@ export function analysisSettingsKey(
     ...(mf === MIN_FOOTPRINTS_ALL_READS ? ['uncalled'] : mf !== DEFAULT_MIN_FOOTPRINTS ? [['minfp', mf]] : []),
     ...((readFilters.minFpQuality ?? 0) > 0 ? [['fpq', readFilters.minFpQuality]] : []),
     ...(readFilters.spanningOnly ? ['spanning'] : []),
+    ...(readFilters.maxTerminalGap !== undefined && readFilters.maxTerminalGap !== DEFAULT_MAX_TERMINAL_GAP
+      ? [['gap', readFilters.maxTerminalGap]] : []),
   ]);
 }
 
@@ -41,9 +44,10 @@ export function useAnalysisSettingsKey(): string {
   const minFootprints = useBrowserStore(s => s.minFootprints);
   const minFpQuality = useBrowserStore(s => s.minFpQuality);
   const spanningOnly = useBrowserStore(s => s.spanningOnly);
+  const maxTerminalGap = useBrowserStore(s => maxTerminalGapOf(s));
   return useMemo(
     () => analysisSettingsKey(refreshGeneration, legacyLayerInference, legacyNucMinSize, qualityFilters, minFootprints,
-      { minFpQuality, spanningOnly }),
-    [refreshGeneration, legacyLayerInference, legacyNucMinSize, qualityFilters, minFootprints, minFpQuality, spanningOnly],
+      { minFpQuality, spanningOnly, maxTerminalGap }),
+    [refreshGeneration, legacyLayerInference, legacyNucMinSize, qualityFilters, minFootprints, minFpQuality, spanningOnly, maxTerminalGap],
   );
 }

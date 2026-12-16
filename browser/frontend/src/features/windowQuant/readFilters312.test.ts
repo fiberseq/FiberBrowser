@@ -96,3 +96,19 @@ describe('the read basis line', () => {
       .toBe('10 reads (Min footprints off, spanning reads only); footprint families: the reads of their own run');
   });
 });
+
+describe('Quantify carries Max gap (audit 63 B-3)', () => {
+  it('as a request parameter, in its key off the default, and in words like its Python twin', async () => {
+    const { quantReadFilters, readFiltersKey, readFiltersText, applyReadFilters } = await import('./readBasis');
+    const def = quantReadFilters({ minFootprints: 5 });
+    const tight = quantReadFilters({ minFootprints: 5, hideTerminalGaps: true, terminalGapThreshold: 200 });
+    const off = quantReadFilters({ minFootprints: 5, hideTerminalGaps: false });
+    expect(readFiltersKey(def)).toBe('5,0,0,0,0');
+    expect(new Set([def, tight, off].map(readFiltersKey)).size).toBe(3);
+    expect(applyReadFilters(new URLSearchParams(), tight).get('max_terminal_gap')).toBe('200');
+    expect(applyReadFilters(new URLSearchParams(), def).get('max_terminal_gap')).toBe('500');
+    expect(readFiltersText(def)).toBe('Min footprints 5');
+    expect(readFiltersText(tight)).toBe('Min footprints 5, Max gap 200 bp');
+    expect(readFiltersText(off)).toBe('Min footprints 5, terminal gaps kept');
+  });
+});

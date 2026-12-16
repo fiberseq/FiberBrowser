@@ -1,11 +1,17 @@
 """Regression tests for selected-read statistics."""
 
+import pytest
+
 import asyncio
 
 from models.domain import WorkingSet
 from models.requests import ReadStatsRequest
 from routers.read_stats import get_read_stats
 from services import read_stats as read_stats_service
+
+# Synthetic rows with one or two calls testing other rules: Read Stats applies Min footprints to BigBed and lifted
+# rows too (Codex r2 M4), so these run at Min footprints 0.
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
 
 
 class FakeDataset:
@@ -359,3 +365,12 @@ def test_means_are_none_when_no_read_in_scope_is_called():
         per_read=called, request=None, all_fp_sizes=[], all_acc_pcts=[100.0], all_lengths=[2000] * 3,
         all_mapqs=[60] * 3, all_methyl_pcts=[], strand_counts={"+": 3, "-": 0})
     assert agg["mean_accessibility_pct"] == 100.0 and agg["mean_footprint_size"] is None and agg["n_not_called"] == 2
+
+
+def test_bigbed_read_stats_apply_min_footprints():
+    """Codex r2 M4: a one-call BigBed row at Min footprints 5 is hidden, as the BigBed read loader hides it."""
+    state = FakeState()
+    request = ReadStatsRequest(read_ids_by_dataset={"ds1": ["r2"]}, min_footprints=5)
+    result = asyncio.run(get_read_stats(chrom="chr2L", start=100, end=200, spanning=False, request=request,
+                                        state=state))
+    assert result["found_count"] == 0 and result["aggregate"]["n_hidden_min_footprints"] == 1

@@ -1,3 +1,4 @@
+import { useSplitPanelStore } from '../stores/splitPanelStore';
 import { useEffect } from 'react';
 import { useBrowserStore } from '../stores/browserStore';
 import { useCoaccStore } from '../stores/coaccStore';
@@ -24,15 +25,19 @@ export const LIVE_FIGURE_WATCHED_KEYS = [
   'minFootprints', 'minFpQuality', 'showDuplicateReads', 'showQcFailReads', 'hideShortEndFootprints',
   'fillSmallGaps', 'fillGapSize', 'hideTerminalGaps', 'terminalGapThreshold',
   'legacyLayerInference', 'legacyNucMinSize', 'trackFilters', 'dynamicClustering', 'peakModes',
+  // The cluster refill the figure runs while clusters are hidden (services/figure/tracks/reads.py cluster_refill_state).
+  'clusterRefill', 'clusterRefillMaxDistance', 'clusterModelSignature', 'clusterModelFitKeys', 'dynamicOverlapMode', 'subnucleosomalThreshold', 'accessibilityThreshold',
   'showRelativeCoords', 'relativeTSS', 'showAnalysisDetails',
   // The panel scope headless numbers read (services/panel_scope.py: which panels and view a Quantify of the current
   // view compares) and the y-scale baseline its enrichment follows.
   'currentGenome', 'fastaPath', 'navigationMode', 'lastMovedPanels', 'clusterViewSettings',
+  // A notebook's read filter (set_read_filter): the panels draw only its reads (Codex round 3 #16).
+  'jupyterReadFilter',
 ] as const;
 const WATCHED_KEYS = LIVE_FIGURE_WATCHED_KEYS;
 
 /** Fields the figure engine reads that live in other stores, each with its own subscription below. */
-export const LIVE_FIGURE_OTHER_STORE_KEYS = ['excludedReadIds'] as const;
+export const LIVE_FIGURE_OTHER_STORE_KEYS = ['excludedReadIds', 'splitPanelReads'] as const;
 
 /**
  * Fields the figure engine reads that a session does not keep in its frontend state (the annotation tracks' name
@@ -40,7 +45,7 @@ export const LIVE_FIGURE_OTHER_STORE_KEYS = ['excludedReadIds'] as const;
  * history is not saved): the live push adds them,
  * so `figure()` of the current view draws them as the tab does.
  */
-export const LIVE_ONLY_FIGURE_KEYS = ['trackFilters', 'showAnalysisDetails', 'lastMovedPanels'] as const;
+export const LIVE_ONLY_FIGURE_KEYS = ['trackFilters', 'showAnalysisDetails', 'lastMovedPanels', 'jupyterReadFilter'] as const;
 
 export function liveOnlyFigureFields(state: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(LIVE_ONLY_FIGURE_KEYS.map(key => [key, state[key]]));
@@ -107,6 +112,9 @@ export function useLiveFigureState() {
     const unsubLauncher = usePanelLauncherStore.subscribe((state, prev) => { if (state.mode !== prev.mode) schedule(); });
     // Reads hidden with "Exclude selected" (serialized with the session as excludedReadIds).
     const unsubExcluded = useReadActionsStore.subscribe((state, prev) => { if (state.excludedReadIds !== prev.excludedReadIds) schedule(); });
+    // A split panel's frozen membership (serialized as splitPanelReads): Quantify's fresh sample and headless
+    // reclustering read it (Codex r8 H2).
+    const unsubSplit = useSplitPanelStore.subscribe((state, prev) => { if (state.reads !== prev.reads) schedule(); });
     const onVisible = () => { if (document.visibilityState === 'visible') schedule(); };
     window.addEventListener('resize', schedule);
     window.addEventListener('focus', schedule);
@@ -119,6 +127,7 @@ export function useLiveFigureState() {
       unsubCoacc();
       unsubLauncher();
       unsubExcluded();
+      unsubSplit();
       window.removeEventListener('resize', schedule);
       window.removeEventListener('focus', schedule);
       document.removeEventListener('visibilitychange', onVisible);

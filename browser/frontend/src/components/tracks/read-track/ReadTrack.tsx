@@ -4,7 +4,9 @@ import { isMetaChrom } from '../../../features/metaLocus/metaChrom';
 import { accumulateChannels, finishChannels, type ChannelRead } from '../../../features/plots/profileEngine';
 import { layerChannelRead } from '../../../utils/metaprofileReads';
 import { clearProfileReadPool, setProfileReadPool } from '../../../utils/profileReadPool';
-import { clearPanelReadState, reportPanelReadState, type PanelReadState } from '../../../utils/minFootprintsAutoRelax';
+import { readPolicyKeyOf } from '../../../utils/readPolicyKey';
+import { resolveFetchPolicy, useConfirmedQualityFilters } from '../../../hooks/useQualityFilterSync';
+import { clearPanelReadState, footprintQualityActive, reportPanelReadState, type PanelReadState } from '../../../utils/minFootprintsAutoRelax';
 import { useNucPatchLabels } from '../../../utils/nucPatchLabels';
 import { defaultMetaprofileTogglesKey, togglesFromKey } from '../../../utils/defaultMetaprofile';
 import { useNucGeoFocusStore } from '../../../stores/nucGeoFocusStore';
@@ -360,7 +362,8 @@ export function ReadTrack({
       : readIdSetForClusterRenderScope(myClusterAssignments, myClusterFocus, false)
   ), [branchReadScopeActive, myClusterFocus, myClusterAssignments]);
 
-  const myJupyterOrder = jupyterReadOrder[datasetId] ?? EMPTY_STRING_ARRAY;
+  // A panel's own notebook order (its state key: a toolbar sort clears that one), else its dataset's.
+  const myJupyterOrder = jupyterReadOrder[stateKey] ?? jupyterReadOrder[datasetId] ?? EMPTY_STRING_ARRAY;
   const myReadStateDetails = readStateDetails[stateKey] ?? null;
   const myJupyterFilter = jupyterReadFilter[datasetId] || null;
   const hasJupyterFilter = myJupyterFilter && myJupyterFilter.length > 0;
@@ -615,7 +618,7 @@ export function ReadTrack({
   const {
     reads, totalReads, totalOverlappingReads, totalSpanningReads, loading, hasMethylationData,
     workingReads, hiddenByMinFootprints, workingSampling, inScopeBeforeFilters, firstPaint, readScoped, warning, fetchFailed,
-    displayReads: payloadDisplayReads, profileReads, displaySampleCount, fetchSequenceRef, currentDataSequenceRef, dataSequence,
+    displayReads: payloadDisplayReads, profileReads, displaySampleCount, fetchSequenceRef, currentDataSequenceRef, dataPolicyRef, dataSequence,
     coverageData, coverageMax, coverageReads, coverageLiveLift, dataViewportKey, serverMetaprofile, fulfilledReadFetchCount,
     overlayMarks, svSummary: payloadSvSummary,
   } = useReadTrackData({
@@ -877,16 +880,18 @@ export function ReadTrack({
   // Store active read IDs in the store (for use by analysis operations)
   const setActiveReadIds = useBrowserStore(state => state.setActiveReadIds);
   const prevActiveIdsKeyRef = useRef<string>('');
+  const activeIdsPublished = useBrowserStore(s => Array.isArray(s.activeReadIds?.[stateKey]));
   useEffect(() => {
     if (loading || isDataViewportStale || currentDataSequenceRef.current === 0) return;
     const ids = Array.from(new Set(displayReads.map(r => r.analysis_id ?? r.id)));
     const idsKey = ids.join('\0');
-    if (idsKey !== prevActiveIdsKeyRef.current) {
+    // Republish when the store lost them (Reset view clears activeReadIds; Codex r6 H7).
+    if (idsKey !== prevActiveIdsKeyRef.current || !Array.isArray(useBrowserStore.getState().activeReadIds?.[stateKey])) {
       prevActiveIdsKeyRef.current = idsKey;
       setActiveReadIds(stateKey, ids);
       scheduleBrowserReadOrderSync(datasetId, ids);
     }
-  }, [displayReads, datasetId, stateKey, setActiveReadIds, currentDataSequenceRef, loading, isDataViewportStale]);
+  }, [displayReads, datasetId, stateKey, setActiveReadIds, currentDataSequenceRef, loading, isDataViewportStale, activeIdsPublished]);
 
   // computeMetaprofileFromReads - for metaprofile calculation
   const computeMetaprofileFromReads = useCallback((
@@ -929,6 +934,7 @@ export function ReadTrack({
   // Compute metaprofile from the profile read pool, not the final drawn
   // sample, so profile tracks do not shift when Fit-mode sampling changes.
   const metaprofileIdleRef = useRef<number | null>(null);
+  const qualityConfirmation = useConfirmedQualityFilters(s => `${s.key}|${s.revision}|${s.pending}|${s.failed}`);
   useEffect(() => {
     const cancelScheduledMetaprofile = () => {
       if (metaprofileIdleRef.current === null) return;
@@ -938,6 +944,7 @@ export function ReadTrack({
       metaprofileIdleRef.current = null;
     };
 
+    void qualityConfirmation;   // a confirmation can make the current reads' policy known: republish (Codex r4 H5)
     const fetchSeq = fetchSequenceRef.current;
     const dataSeq = currentDataSequenceRef.current;
     if (DEBUG) console.log(`[META ${datasetId}] Effect: loading=${loading}, fetchSeq=${fetchSeq}, dataSeq=${dataSeq}, reads=${profileReads?.length || 0}`);
@@ -981,7 +988,7 @@ export function ReadTrack({
       if (DEBUG) console.log(`[META ${datasetId}] SKIP: no reads or invalid viewport`);
       // Quantify a window reads the curve's pool: an empty view has an empty pool (no value), never the last reads.
       if (useBrowserStore.getState().readFilterSources?.[stateKey]?.target === 'window-quant') { /* Quantify's own filter: keep its pool */ }
-      else if (end > start) setProfileReadPool(stateKey, { reads: EMPTY_POOL, chrom, start, end, resolution: 500, layers: requestedLayers, marks: needsMethylation });
+      else if (end > start) setProfileReadPool(stateKey, { reads: EMPTY_POOL, chrom, start, end, resolution: 500, layers: requestedLayers, marks: needsMethylation, policy: resolveFetchPolicy(dataPolicyRef.current) });
       else clearProfileReadPool(stateKey);
       // Replace the previous view's curve with an empty (computed) profile so
       // the track reads "No data" instead of a stale curve or "computing…".
@@ -1005,7 +1012,7 @@ export function ReadTrack({
       const profile = computeMetaprofileFromReads(profileReads, viewWidth, ruleCtx);
       // A link-back filter from Quantify (window-quant) narrows the curves to some reads; the card keeps its own pool.
       if (useBrowserStore.getState().readFilterSources?.[stateKey]?.target !== 'window-quant') {
-        setProfileReadPool(stateKey, { reads: profileReads, chrom, start, end, resolution: 500, layers: requestedLayers, marks: needsMethylation });
+        setProfileReadPool(stateKey, { reads: profileReads, chrom, start, end, resolution: 500, layers: requestedLayers, marks: needsMethylation, policy: resolveFetchPolicy(dataPolicyRef.current) });
       }
 
       useBrowserStore.getState().setDatasetProfiles((prev) => ({
@@ -1067,7 +1074,8 @@ export function ReadTrack({
     return cancelScheduledMetaprofile;
   }, [loading, fetchFailed, end, start, datasetId, dataSequence,
       canUseServerMetaprofile, serverMetaprofile, stateKey,
-      profileReads, computeMetaprofileFromReads, genes, getAllPeaks, orthogonalTracksForRules, myClusterAssignments, activeColormap]);
+      profileReads, computeMetaprofileFromReads, genes, getAllPeaks, orthogonalTracksForRules, myClusterAssignments, activeColormap,
+      qualityConfirmation]);
 
   // Build Jupyter highlight lookup
   const jupyterReadHighlights = useMemo(() => {
@@ -1398,11 +1406,16 @@ export function ReadTrack({
   // without footprint calls: it keeps the threshold (counted as showing reads).
   // (Hidden reads count only when they emptied this view: the server sent reads and the panel's own exclusions removed
   // them; an exclusion saved at another locus removes nothing here.)
-  const userScoped = ((effectiveExcludeIds?.size ?? 0) > 0 && workingReads > 0) || hasFilter || hasClusterFocus;
+  // A footprint-quality filter (Min footprint quality, a layer nq rule) can empty a called file: the server's uncalled
+  // count is of original calls, so an emptied view under one is no positive evidence of an uncalled file (audit 63
+  // B-M4): it keeps the threshold.
+  const qualityScoped = footprintQualityActive(minFpQuality, activeColormap?.qualityFilters);
+  const userScoped = ((effectiveExcludeIds?.size ?? 0) > 0 && workingReads > 0) || hasFilter || hasClusterFocus
+    || (qualityScoped && displayReads.length === 0 && !loading);
   const relaxState: PanelReadState = loading || isDataViewportStale ? { kind: 'pending' }
     : displayReads.length > 0 || userScoped ? { kind: 'shown' }
-      : minFootprintsEmptied ? { kind: 'few', hidden: hiddenByMinFootprints, datasetId, label: autoRelaxLabel }
-        : uncalledEmptied ? { kind: 'uncalled', hidden: hiddenUncalled, datasetId, label: autoRelaxLabel }
+      : minFootprintsEmptied ? { kind: 'few', hidden: hiddenByMinFootprints, datasetId, label: autoRelaxLabel, scope: `${chrom}:${start}-${end}` }
+        : uncalledEmptied ? { kind: 'uncalled', hidden: hiddenUncalled, datasetId, label: autoRelaxLabel, scope: `${chrom}:${start}-${end}` }
           : { kind: 'none' };
   const relaxKey = JSON.stringify(relaxState);
   // One report per mounted panel (split panels share a state key); a panel not shown (another one maximised) counts

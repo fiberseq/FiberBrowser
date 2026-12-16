@@ -357,6 +357,7 @@ def scan_set_states(state, table: HitTable, set_id: str, mols: Molecules, datase
     if not binds:
         raise AssocInputError(f'{table.label}: no loaded dataset is bound to its scan, so it has no molecules here')
     rel = f'{module}/states.tsv.bgz'
+    from services.scan.states import hidden_names
     if scan.tables.has(rel):
         from .assoc import check_cancel
         for i, h in enumerate(table.hits):
@@ -365,12 +366,19 @@ def scan_set_states(state, table: HitTable, set_id: str, mols: Molecules, datase
             rows = [r for r in scan.tables.fetch(rel, src['chrom'], max(0, src['start'] - STATE_PAD),
                                                  max(src['end'], src['start'] + 1) + STATE_PAD)
                     if r.get('hit_id') == h['hitId']]
+            # The reads the current filters show (audit 63 C-11): a saved table's rows of hidden reads are left out.
+            hidden: dict = {}
             for r in rows:
                 st = str(r.get('state'))
                 if st not in ('1', '0'):
                     table.bump('not_evaluated')
                     continue
                 for bid in binds.get(r.get('dataset_id'), ()):
+                    if bid not in hidden:
+                        hidden[bid] = hidden_names(state, bid, src['chrom'], max(0, src['start'] - STATE_PAD),
+                                                    max(src['end'], src['start'] + 1) + STATE_PAD)
+                    if hidden[bid] is not None and r.get('qname', '') in hidden[bid]:
+                        continue
                     m = mols.add(bid, molecule_token(r.get('qname', ''), r.get('molecule') or ''), r.get('qname', ''))
                     table.rows.append((i, m, 1 if st == '1' else 0))
                     if r.get('channel'):

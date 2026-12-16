@@ -1,4 +1,8 @@
 import { getDatasetLayerLabel } from '../../utils/layerColors';
+import { ClusterRefillControl } from '../../features/clusterRefill/ClusterRefillControl';
+import { keysInOneLabelSpace } from '../../stores/sharedClusterOrder';
+import { usePanelDisplayScopes } from '../../hooks/usePanelDisplayScopes';
+import { assignmentsInScope, scopeDigestOf } from '../../utils/panelDisplayScope';
 import { panelReversed } from '../../hooks/usePanelDisplayStore';
 import { openRegionPanels } from '../../utils/regionPanels';
 import { getClusterColor } from '../tracks/ReadTrack';
@@ -338,6 +342,8 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
   const savedMatchedRun = useBrowserStore(s => s.clusterMatchedRun);
   const matchedRun = useMemo(() => withGraphSourceColumns(currentMatchedRun(savedMatchedRun, clusterAssignments), panels, clusterAssignments), [savedMatchedRun, clusterAssignments, panels]);
 
+  const labelSpaceState = useBrowserStore(useShallow(s => ({
+    clusterLabelSpace: s.clusterLabelSpace, svSplits: s.svSplits, clusterGroupLabels: s.clusterGroupLabels })));
   // stateKeys with cluster data (respects selectedDatasets + link groups + duplicates)
   const datasetIds = useMemo(() => {
     // A joint fit has its own cluster IDs. The folded source panel may still
@@ -346,10 +352,14 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
     const runKeys = new Set([...(matchedRun?.windows.map(w => w.stateKey) ?? []), ...(matchedRun?.destinations ?? []).map(d => d.stateKey)]);
     const keys = targetStateKeys.some(key => runKeys.has(key))
       ? targetStateKeys.filter(key => runKeys.has(key)) : targetStateKeys;
-    return keys.filter(sk =>
+    const clustered = keys.filter(sk =>
       clusterAssignments[sk] && Object.keys(clusterAssignments[sk]).length > 0
     );
-  }, [targetStateKeys, clusterAssignments, matchedRun]);
+    // One numbering: panels another fit clustered hold other patterns under the same ids (not pooled, not dragged).
+    return keysInOneLabelSpace(labelSpaceState, clustered);
+  }, [targetStateKeys, clusterAssignments, matchedRun, labelSpaceState]);
+  const otherFitPanels = useMemo(() => targetStateKeys.filter(sk => !datasetIds.includes(sk)
+    && Object.keys(clusterAssignments[sk] ?? {}).length > 0).length, [targetStateKeys, datasetIds, clusterAssignments]);
 
 
   // V-plots, the projection, enrichment, dissolve and merge read one region's
@@ -371,12 +381,24 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
 
   // Requests carry assignments per dataset: panels sharing one (copies, strand
   // halves) each clustered on their own, so each goes in its own round.
+  // Each panel's reads as it shows them (Codex round 3 #10): the map, V-plots and Differences never see a read the
+  // panel hides, filters out or leaves out of its focus.
+  const analysisScopes = usePanelDisplayScopes(analysisKeys);
   const analysisRounds = useMemo(
-    () => clusterOperationRounds(analysisKeys, stateKeyToDs, clusterAssignments),
-    [clusterAssignments, analysisKeys, stateKeyToDs],
+    () => clusterOperationRounds(analysisKeys, stateKeyToDs, clusterAssignments,
+      Object.fromEntries(analysisKeys.map(k => [k, assignmentsInScope(clusterAssignments[k], analysisScopes[k] ?? {})]))),
+    [clusterAssignments, analysisKeys, stateKeyToDs, analysisScopes],
+  );
+  // The read map is where a focus is picked: it plots every cluster of the reads the panels show apart from their
+  // focus (a focus click must not empty it), never a hidden or filtered-out read.
+  const mapScopes = usePanelDisplayScopes(analysisKeys, { withFocus: false });
+  const mapRounds = useMemo(
+    () => clusterOperationRounds(analysisKeys, stateKeyToDs, clusterAssignments,
+      Object.fromEntries(analysisKeys.map(k => [k, assignmentsInScope(clusterAssignments[k], mapScopes[k] ?? {})]))),
+    [clusterAssignments, analysisKeys, stateKeyToDs, mapScopes],
   );
   // A projection shares axes across one round's panels: the first one.
-  const projectionRound = analysisRounds[0] ?? null;
+  const projectionRound = mapRounds[0] ?? null;
   const projectionDatasetIds = useMemo(
     () => Object.keys(projectionRound?.keyByDataset ?? {}),
     [projectionRound],
@@ -486,7 +508,9 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
   // The panel whose view it is too (the kept map is checked against that panel's view).
   // The map's input features (Cluster views): only a chosen mode changes the key, so the default map is the same request.
   const mapFeatureMode = clusterViewSettings.mapFeatureMode;
-  const projectionFullKey = `${projectionRequestKey}|${viewGenome ?? ''}|${chartView.followsMain ? '' : chartView.panelId ?? ''}|${peakRegionsKey}|${clusterFeatureRulesKey}|${settingsKey}${mapFeatureMode ? `|features:${mapFeatureMode}` : ''}`;
+  // (The reads the panels show: a hidden read or a policy change makes a cached map stale; Codex round 4 #12.)
+  const analysisScopeKey = analysisKeys.map(k => scopeDigestOf(mapScopes[k] ?? {})).join(',');
+  const projectionFullKey = `${projectionRequestKey}|${analysisScopeKey}|${viewGenome ?? ''}|${chartView.followsMain ? '' : chartView.panelId ?? ''}|${peakRegionsKey}|${clusterFeatureRulesKey}|${settingsKey}${mapFeatureMode ? `|features:${mapFeatureMode}` : ''}`;
   const projectionData = projectionFetched?.key === projectionFullKey ? projectionFetched.data : null;
 
 
@@ -904,9 +928,10 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
 
   // Every clustered panel's clusters (the cluster list, Profiles, Composition):
   // their counts per panel, the focus (the first panel's) and the picked clusters.
+  const countScopes = usePanelDisplayScopes(datasetIds, { withFocus: false });
   const allScope = useMemo(
-    () => scopedClusters(datasetIds, { clusterAssignments, clusterOrder, clusterFocus, selectedClusters }),
-    [datasetIds, clusterAssignments, clusterOrder, clusterFocus, selectedClusters],
+    () => scopedClusters(datasetIds, { clusterAssignments, clusterOrder, clusterFocus, selectedClusters }, countScopes),
+    [datasetIds, clusterAssignments, clusterOrder, clusterFocus, selectedClusters, countScopes],
   );
   const clusterData = hasClusterAssignments ? allScope.clusters : [];
   const visibleClusterIds = allScope.focus;
@@ -1388,6 +1413,7 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
                 </span>
               )}
             </span>
+            <ClusterRefillControl />
             <AnalysisRunSummary
               seed={analysisSampleSeed}
               analysisCap={analysisSampleCount}
@@ -1637,6 +1663,11 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
         />
       )}
 
+      {otherFitPanels > 0 && (
+        <div className="px-2 py-1 text-[11px] text-ink-secondary" data-testid="cluster-detail-other-fit-note">
+          {otherFitPanels} panel{otherFitPanels !== 1 ? 's' : ''} clustered in another run {otherFitPanels !== 1 ? 'are' : 'is'} not shown here: {otherFitPanels !== 1 ? 'their' : 'its'} cluster numbers name other patterns. Cluster all panels together to compare them.
+        </div>
+      )}
       {activeTab === 'enrichment' && offLocusNote && (
         <div className="px-2 py-1 text-[11px] text-amber-700 dark:text-amber-300" data-testid="cluster-detail-off-locus-note">
           {offLocusNote}

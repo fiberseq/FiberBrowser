@@ -227,8 +227,15 @@ def _sort_similarity_for_request(
                 reference_order = order
                 break
         if reference_order:
+            # One order for every dataset: the first's, then clusters only the others hold (in their order), so a
+            # cluster absent from the first dataset still has one place in every panel.
+            shared = list(reference_order)
+            for dataset_id in query.dataset_ids:
+                for cluster in results.get(dataset_id, {}).get("cluster_order", []):
+                    if cluster not in shared:
+                        shared.append(cluster)
             for dataset_id in results:
-                results[dataset_id]["cluster_order"] = reference_order
+                results[dataset_id]["cluster_order"] = shared
 
     return {"results": results, "sample_seed": query.sample_seed}
 
@@ -273,8 +280,27 @@ def _sort_projection_for_request(
     # The map: the whole clustering the Projection tab shows (given, else the
     # clusters before the read-id scope); only the scoped reads are ordered.
     full = (settings.cluster_assignments if settings else None) or {}
+    # Only the reads the panel shows (Codex round 3 #12): never a read hidden in it, nor one outside a notebook's read
+    # filter, whichever clustering was sent.
+    from services.analysis_query import notebook_read_filters
+    from services.read_selection import base_read_id
+    notebook = notebook_read_filters()
+
+    def shown(dataset_id, assignments):
+        hidden_req = req.model_copy(update={"cluster_assignments": {dataset_id: assignments}})
+        out = _cluster_assignments_for_sort(state, hidden_req, dataset_id)
+        keep = notebook.get(dataset_id)
+        if keep:
+            keep_set = set(keep) | {base_read_id(i) for i in keep}
+            out = {r: c for r, c in out.items() if r in keep_set or base_read_id(r) in keep_set}
+        return out
+
+    # The map's population: the clustering given for it (the browser sends each panel's displayed reads), else the
+    # whole clustering; `read_ids` are only the reads ordered (a selected-cluster sort orders its reads along the
+    # whole map: test_read_projection). Hidden reads and a notebook's read filter never enter it.
     map_assignments = {
-        dataset_id: ({str(k): int(v) for k, v in full[dataset_id].items()} if dataset_id in full else unscoped[dataset_id])
+        dataset_id: shown(dataset_id, {str(k): int(v) for k, v in full[dataset_id].items()} if dataset_id in full
+                          else unscoped[dataset_id])
         for dataset_id in query.dataset_ids
     }
     projection = run_cluster_projection_endpoint(
@@ -744,7 +770,14 @@ def _sort_dataset_reads(
         sorted_reads = sorted(cluster_reads[cluster], key=lambda item: item[1], reverse=req.descending)
         flat_read_order.extend(read_id for read_id, _metric in sorted_reads)
 
-    return {"cluster_order": sorted_clusters, "read_sort_order": flat_read_order, **note}
+    return {"cluster_order": sorted_clusters, "read_sort_order": flat_read_order,
+            "cluster_stats": _cluster_stats(cluster_totals, {c: len(r) for c, r in cluster_reads.items()}), **note}
+
+
+def _cluster_stats(totals: dict, counts: dict) -> dict:
+    """Each cluster's metric sum and the number of reads with a value, over the reads this request sorted: a caller
+    sorting several requests (split panels, panels at other loci) pools them into one shared cluster order."""
+    return {str(c): {"sum": float(totals.get(c, 0.0) or 0.0), "n": int(counts.get(c, 0))} for c in counts}
 
 
 def _value_of(req: SortReadsRequest, dataset_id: str, hub_count=None):
@@ -785,15 +818,64 @@ def _sort_by_values(all_reads: list[dict], cluster_assignments: dict, req: SortR
                  if any(v is not None for _r, v in items) else None) for c, items in by_cluster.items()}
     clusters = [c for c, _m in order(list(means.items()))]
     flat = [rid for c in clusters for rid, _v in order(by_cluster[c])]
-    return {"cluster_order": clusters, "read_sort_order": flat, **note}
+    stats = _cluster_stats({c: sum(v for _r, v in items if v is not None) for c, items in by_cluster.items()},
+                           {c: sum(v is not None for _r, v in items) for c, items in by_cluster.items()})
+    return {"cluster_order": clusters, "read_sort_order": flat, "cluster_stats": stats, **note}
+
+
+def _fit_groups(state, req, dataset_ids) -> list:
+    """The datasets of a linked sort grouped by the fit that numbered them (cluster_fit_id; datasets from before 3.1.4
+    have none and are one fit; clusterings sent with the request are the caller's, one group): a linked sort pools
+    clusters by number within a group only (Codex round 2 #20, round 3 #13). Unclustered datasets join the first."""
+    groups: dict = {}
+    loose = []
+    sent = req.cluster_assignments or {}
+    for dataset_id in dataset_ids:
+        dataset = state.get_dataset(dataset_id)
+        if dataset_id in sent:
+            groups.setdefault("request", []).append(dataset_id)
+        elif dataset is not None and getattr(dataset, "cluster_assignments", None):
+            groups.setdefault(getattr(dataset, "cluster_fit_id", None) or "default", []).append(dataset_id)
+        else:
+            loose.append(dataset_id)
+    out = list(groups.values()) or [[]]
+    out[0] = out[0] + loose
+    return out
+
+
+def _linked_only_within_one_fit(state, req, dataset_ids):
+    """(One fit group: the request as it is; else unlinked. sort_reads_for_request sorts each group on its own.)"""
+    if not getattr(req, "linked", False) or len(dataset_ids) < 2:
+        return req
+    return req.model_copy(update={"linked": False}) if len(_fit_groups(state, req, dataset_ids)) > 1 else req
 
 
 def _cluster_assignments_for_sort(state, req: SortReadsRequest, dataset_id: str) -> dict[str, int]:
     request_assignments = (req.cluster_assignments or {}).get(dataset_id)
     if request_assignments is not None:
-        return {str(read_id): int(cluster) for read_id, cluster in request_assignments.items()}
-    dataset = state.get_dataset(dataset_id)
-    return dataset.cluster_assignments if dataset else {}
+        out = {str(read_id): int(cluster) for read_id, cluster in request_assignments.items()}
+    else:
+        dataset = state.get_dataset(dataset_id)
+        out = dataset.cluster_assignments if dataset else {}
+    # Reads hidden in the panel (Hide read) are not in any cluster's value, centroid or map.
+    hidden = set((getattr(req, 'exclude_read_ids', None) or {}).get(dataset_id) or ())
+    if not hidden:
+        return out
+    # By identity, as the read track hides them: a hidden graph row names its record (a graph run's labels are record
+    # keys), a hidden record key names its rows; a hidden linear placement is that placement only (its sibling
+    # placements of the same record stay shown; Codex round 3 #12).
+    from services.lift.cohort import record_key
+    from services.read_selection import base_read_id, with_graph_record_keys
+    hidden = with_graph_record_keys(hidden)
+    return {r: c for r, c in out.items() if r not in hidden and base_read_id(r) not in hidden and record_key(r) not in hidden}
+
+
+def _sort_working_reads(query, state, dataset_id: str) -> list:
+    """The working set's reads a sort orders: without the reads hidden in the panel (Hide read)."""
+    working_set = query.build_working_set(state, dataset_id)
+    reads = list(working_set.reads or [])
+    without = getattr(query, "without_excluded", None)
+    return without(dataset_id, reads) if without else reads
 
 
 def _apply_linked_sort_order(
@@ -826,13 +908,13 @@ def _apply_linked_sort_order(
         cluster_assignments = _cluster_assignments_for_sort(state, req, dataset_id)
         if not cluster_assignments:
             continue
-        working_set = query.build_working_set(state, dataset_id)
-        if not working_set.reads:
+        working_reads = _sort_working_reads(query, state, dataset_id)
+        if not working_reads:
             continue
 
         cluster_of = _assignment_lookup(cluster_assignments)
         value_of = _value_of(req, dataset_id, hub_count) if by_value else None
-        for read in working_set.reads:
+        for read in working_reads:
             cluster = cluster_of(read)
             if cluster is None:
                 continue
@@ -927,11 +1009,26 @@ def sort_reads_for_request(
         include_layers=sort_include or bool(req.transcription_state),
         requested_layers=sort_layers,
         read_ids_by_dataset=req.read_ids,
+        exclude_read_ids_by_dataset=req.exclude_read_ids,
+        notebook_scope=True,
         capability="sort",
         lift_hap_by_dataset=req.lift_hap_by_dataset,
     )
     if not query.dataset_ids:
         return {"results": {}}
+    groups = _fit_groups(state, req, query.dataset_ids) if req.linked and len(query.dataset_ids) > 1 else [query.dataset_ids]
+    if len(groups) > 1:
+        # Datasets of separate fits: each fit's datasets sorted linked together, the fits apart.
+        merged: dict = {"results": {}}
+        for group in groups:
+            part = sort_reads_for_request(state, req.model_copy(update={"dataset_ids": list(group)}),
+                                          chrom=chrom, start=start, end=end, spanning=spanning)
+            for key, value in part.items():
+                if key == "results":
+                    merged["results"].update(value or {})
+                else:
+                    merged.setdefault(key, value)
+        return merged
 
     if req.sort_by == "similarity":
         response = _sort_similarity_for_request(
@@ -979,17 +1076,17 @@ def sort_reads_for_request(
     hub_count = _hub_counter(state, req.feature_hub) if req.sort_by == "feature_hub" else None
     results = {}
     for dataset_id in query.dataset_ids:
-        working_set = query.build_working_set(state, dataset_id)
-        if not working_set.reads:
+        working_reads = _sort_working_reads(query, state, dataset_id)
+        if not working_reads:
             results[dataset_id] = {"cluster_order": [], "read_sort_order": []}
             continue
 
         cluster_assignments = _cluster_assignments_for_sort(state, req, dataset_id)
         if req.sort_by in ("value", "feature_hub"):
-            results[dataset_id] = _sort_by_values(working_set.reads, cluster_assignments, req, dataset_id, hub_count)
+            results[dataset_id] = _sort_by_values(working_reads, cluster_assignments, req, dataset_id, hub_count)
             continue
         results[dataset_id] = _sort_dataset_reads(
-            working_set.reads,
+            working_reads,
             cluster_assignments,
             req=req,
             start=start,
@@ -1001,7 +1098,7 @@ def sort_reads_for_request(
             transcription_genes=transcription_genes,
         )
         log_filtering_diagnostic(
-            f"  {dataset_id}: {len(working_set.reads)} reads, "
+            f"  {dataset_id}: {len(working_reads)} reads, "
             f"clusters={'yes' if cluster_assignments else 'no'}"
         )
 

@@ -82,10 +82,30 @@ def fiberhmm_tested_below(root: Path) -> str:
     return ""  # unknown: the app then uses services/fiberhmm_runtime.FIBERHMM_TESTED_BELOW
 
 
+# A whole PEP 440 public version without an epoch (audit 63 B-L1): release, pre, post, dev and a local label; anything
+# else ("3.3garbage", "1!3.2.2") is unreadable and refused.
+_VERSION_RE = re.compile(r"\s*v?(\d+(?:\.\d+)*)(?:[-_.]?(?:a|b|rc|alpha|beta|c|pre|preview)[-_.]?\d*)?"
+                         r"(?:(?:-\d+)|(?:[-_.]?(?:post|rev|r)[-_.]?\d*))?(?:[-_.]?dev[-_.]?\d*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?\s*",
+                         re.I)
+
+
 def _release(version: str) -> tuple[int, ...] | None:
-    """A version's release numbers (3.2.2 -> (3, 2, 2); a pre-release counts as its release); None if unreadable."""
-    match = re.match(r"\s*v?(\d+(?:\.\d+)*)", version or "")
+    """A version's release numbers (3.2.2 -> (3, 2, 2); a pre-release counts as its release); None if unreadable
+    (not a whole PEP 440 version without an epoch)."""
+    match = _VERSION_RE.fullmatch(version or "")
     return tuple(int(x) for x in match.group(1).split(".")) if match else None
+
+
+def fiberhmm_floor(root: Path) -> str:
+    """The lowest FiberHMM this source supports (fiberhmm_runtime.FIBERHMM_REQUIREMENT's >= bound)."""
+    try:
+        text = (root / "browser" / "services" / "fiberhmm_runtime.py").read_text()
+        match = re.search(r'^FIBERHMM_REQUIREMENT\s*=\s*["\'][^"\']*>=\s*([0-9][0-9.]*)', text, re.M)
+        if match:
+            return match.group(1)
+    except OSError:
+        pass
+    return ""
 
 
 def _at_least(a: tuple[int, ...], b: tuple[int, ...]) -> bool:
@@ -99,6 +119,22 @@ def fiberhmm_range_problem(version: str, root: Path) -> str:
     got = _release(version)
     if got is None:
         return f"cannot read the bundled FiberHMM version {version!r}"
+    floor = fiberhmm_floor(root)
+    # A pre- or dev-release of the floor release sorts below it (PEP 440; Codex r3 L2): 3.2.2rc1 < 3.2.2.
+    pre = bool(re.search(r"(?:a|b|rc|alpha|beta|c|pre|preview|dev)[-_.]?\d*", (version or "").lower().split("+")[0]
+                         .split(".".join(map(str, got)), 1)[-1])) if got else False
+    floor_rel = _release(floor) if floor else None
+    at_floor = bool(floor_rel) and _at_least(got, floor_rel) and _at_least(floor_rel, got)
+    below_floor = bool(floor) and (not _at_least(got, floor_rel or ()) or (pre and at_floor))
+    if floor:
+        try:   # PEP 440 order where packaging is importable, as the runtime decides (Codex r4 L2: 3.2.2.post1.dev1)
+            from packaging.version import Version
+            below_floor = Version(version.strip().lstrip("v")) < Version(floor)
+        except Exception:
+            pass
+    if below_floor:
+        return (f"the bundled FiberHMM {version} is below the supported floor {floor} (FIBERHMM_REQUIREMENT): "
+                f"bundle a supported release (FB_FIBERHMM)")
     below = fiberhmm_tested_below(root)
     if below and _at_least(got, _release(below) or ()):
         return (f"the bundled FiberHMM {version} is at or above the tested bound {below} "

@@ -46,7 +46,7 @@ def slim_molecule(mol):
 def _compute_share(task):
     """Worker: compute the records at ``task['indices']`` (positions in the region's record order)."""
     import pysam
-    from fiberhmm.scan.reads import iter_records
+    from services.nuc.inputs import iter_records
     from .live import _decode_context, record_outputs
     path, chrom, start, end = task['path'], task['chrom'], task['start'], task['end']
     want = task['indices']          # ascending positions -> expected (sha, occ)

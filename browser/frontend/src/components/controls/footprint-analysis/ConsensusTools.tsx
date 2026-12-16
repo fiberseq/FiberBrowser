@@ -587,7 +587,7 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
         ?'Loose accepts any compatible class. Changes re-assign calls instantly; class numbers stay the same.'
         :'Used by the next run; after a run it re-assigns calls instantly.'}</p></>}
     </div>}
-    {job&&running&&<ConsensusProgress job={job}/>}
+    {job&&(running||job.status==='empty')&&<ConsensusProgress job={job}/>}
     {job?.warnings?.map(w=><p key={w} role="status" data-testid="consensus-run-warning" className="text-[11px] text-amber-700 dark:text-amber-400">{w}</p>)}
     {job?.status==='complete'&&recaller&&(job.layers??[]).includes('tf_rc')&&filters&&<label className="flex items-center gap-2 text-[11px] text-gray-600 dark:text-gray-300" data-testid="recaller-edges"
       title="Footprint-class calls at their own edges (the native caller's where it called the footprint; members it did not call are outlined, at the recaller's edges, and the Edges control chooses strict, soft or loose for those), or at their class's consensus edges">

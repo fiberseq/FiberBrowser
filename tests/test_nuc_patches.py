@@ -18,6 +18,15 @@ SETTINGS = {'calibration': 'self', 'calibration_population': 400}
 REGION = (30_000, 90_000)
 
 
+@pytest.fixture(autouse=True)
+def _max_gap_off():
+    """Hide terminal gaps off: these outputs are compared with a CLI scan at FiberHMM's defaults (3.1.4 hands the
+    browser's Max gap to the panel's population)."""
+    from services.signal_evidence import max_terminal_gap_for_request
+    with max_terminal_gap_for_request(0):
+        yield
+
+
 @pytest.fixture(scope='module')
 def bam(tmp_path_factory):
     return chromatin_bam(tmp_path_factory.mktemp('nuc_patches') / 'chromatin.bam', contig=CONTIG, length=LENGTH)
@@ -42,7 +51,11 @@ def computed(bam, tmp_path_factory):
     os.environ['FIBERBROWSER_SCAN_CACHE_DIR'] = str(tmp_path_factory.mktemp('nuc_patches_cache'))
     STORE.clear()
     st = _state(bam)
-    job = jobs.submit(st, dict(datasets=['ds0'], chrom=CONTIG, start=0, end=LENGTH, parameters=SETTINGS, workers=2))
+    # Hide terminal gaps off, as the CLI scan it is compared with and the tests' analyses_with_all_reads (module scope:
+    # outside the function fixtures' request context)
+    from services.signal_evidence import max_terminal_gap_for_request
+    with max_terminal_gap_for_request(0):
+        job = jobs.submit(st, dict(datasets=['ds0'], chrom=CONTIG, start=0, end=LENGTH, parameters=SETTINGS, workers=2))
     assert jobs.wait(st, job['job_id'], timeout=900)['status'] == 'complete'
     yield st
     STORE.clear()

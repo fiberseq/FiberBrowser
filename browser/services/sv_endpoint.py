@@ -245,7 +245,42 @@ def scan_view(state, dataset_id: str, chrom: str, start: int, end: int, floor: i
     stamps = _path_stamps(getattr(dataset, "paths", None) or []) if dataset is not None else None
     entries = scan_region(state, dataset, dataset_id, chrom, start, end, floor,
                           stamps=stamps, scanner=scanner, check=check)
-    return select_cohort(entries, read_ids=getattr(state, '_variant_read_ids', None))
+    return _drop_terminal_gap_molecules(select_cohort(entries, read_ids=getattr(state, '_variant_read_ids', None)),
+                                        state, dataset_id, chrom, start, end)
+
+
+def _drop_terminal_gap_molecules(entries, state, dataset_id, chrom, start, end, max_terminal_gap=None):
+    """``entries`` without the molecules whose primary record the read track hides for a terminal gap (Hide terminal
+    gaps / Max gap; None: the request's, off outside a request): the read loader's own decision over the window
+    (signal_bam_input.terminal_gap_rejected), the molecule's supplementaries following its primary as for the
+    uncalled-read rule (select_cohort). The scan cache keeps every record; this runs per request."""
+    if max_terminal_gap is None:
+        from services.signal_evidence import given_max_terminal_gap
+        max_terminal_gap = given_max_terminal_gap()
+    gap = max(0, int(max_terminal_gap or 0))
+    if gap <= 0 or not entries:
+        return entries
+    from services.signal_bam_input import terminal_gap_rejected
+    from services.signal_evidence import request_min_fp_quality
+    gone_by_path: dict = {}
+    def gone(path, file_chrom):
+        if path not in gone_by_path:
+            # (Primary records: name, flag, start and end name one; the decision's key also holds the CIGAR.)
+            gone_by_path[path] = {k[:4] for k in terminal_gap_rejected(
+                path, file_chrom, max(0, int(start)), max(int(end), int(start) + 1), gap,
+                min_fp_quality=request_min_fp_quality())}
+        return gone_by_path[path]
+    hidden = set()
+    for c in entries:
+        key = c.get('_key')
+        if c.get('supplementary') or not key:
+            continue
+        path, flag = key[0], int(key[3])
+        if (c['id'], flag, int(c['reference_start']), int(c['reference_end'])) in gone(path, c.get('file_chrom') or chrom):
+            hidden.add((path, c['id']))
+    if not hidden:
+        return entries
+    return [c for c in entries if ((c.get('_key') or (None,))[0], c['id']) not in hidden]
 
 
 def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int, t: str, ref: int,

@@ -140,17 +140,34 @@ def test_separate_mode_numbers_each_views_states_apart():
         ("ds1", "hap1"): _two_state_reads("a", 20, 20, (100, 140)),
         ("ds1", "hap2"): _two_state_reads("b", 20, 20, (100, 140)),
     })
-    req = MatchedClusterRequest(
-        method="kmeans", k=2, mode="separate",
-        views=[_view("left", "hap1", [("ds1", "L1")], [(100, 140)]),
-               _view("right", "hap2", [("ds1", "R1")], [(100, 140)])],
-    )
+    views = [_view("left", "hap1", [("ds1", "L1")], [(100, 140)]),
+             _view("right", "hap2", [("ds1", "R1")], [(100, 140)])]
+    # match_labels=False: each view's states numbered apart (the pre-3.1.4 separate mode).
+    req = MatchedClusterRequest(method="kmeans", k=2, mode="separate", match_labels=False, views=views)
     result = run_matched_views_endpoint(state=state, req=req)
     left = set(result["results"]["L1"]["assignments"].values())
     right = set(result["results"]["R1"]["assignments"].values())
     assert left == {0, 1} and right == {2, 3}
     assert result["label_space"] == "per_view"
     assert result["view_separation_nmi"] is None
+
+
+def test_separate_mode_numbers_each_views_states_after_the_first_views_nearest_state():
+    # The default: View 2's states take View 1's numbers (the same pattern, colour and place in both views).
+    state = FakeState({
+        ("ds1", "hap1"): _two_state_reads("a", 20, 20, (100, 140)),
+        ("ds1", "hap2"): _two_state_reads("b", 20, 20, (100, 140)),
+    })
+    views = [_view("left", "hap1", [("ds1", "L1")], [(100, 140)]),
+             _view("right", "hap2", [("ds1", "R1")], [(100, 140)])]
+    result = run_matched_views_endpoint(state=state, req=MatchedClusterRequest(method="kmeans", k=2, mode="separate",
+                                                                              views=views))
+    assert result["label_space"] == "per_view_matched"
+    left, right = result["results"]["L1"]["assignments"], result["results"]["R1"]["assignments"]
+    assert set(left.values()) == set(right.values()) == {0, 1}
+    # The same read pattern carries the same number in both views (open reads one state, closed reads the other).
+    assert left["a-open-0"] == right["b-open-0"] and left["a-closed-0"] == right["b-closed-0"]
+    assert left["a-open-0"] != left["a-closed-0"]
 
 
 def test_combinatorial_patterns_and_reverse_pairing():

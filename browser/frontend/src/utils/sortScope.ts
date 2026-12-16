@@ -171,3 +171,52 @@ export function sortMovesVisibleReads(ids: string[], reads: string[], clusters: 
   };
   return ids.some((id, i) => i > 0 && compare(ids[i - 1], id) > 0);
 }
+
+/**
+ * A sort request's read scope narrowed to the reads the panel shows (every analysis uses exactly the displayed
+ * reads): a notebook's read filter (set_read_filter) keeps only its reads, and reads hidden in the panel (Hide read)
+ * are dropped. Undefined: no scope (the server's whole working set, from which it drops `excluded` too).
+ */
+export function displayedSortScope(readIds: string[] | undefined, jupyterFilter: readonly string[] | undefined,
+  excluded: ReadonlySet<string> | undefined): string[] | undefined {
+  let out = readIds;
+  if (jupyterFilter?.length) {
+    const keep = new Set(jupyterFilter);
+    out = out ? out.filter(id => idSetHas(keep, [id, qnameOfId(id)], recordKey(id))) : [...jupyterFilter];
+  }
+  if (out && excluded?.size) out = out.filter(id => !idSetHas(excluded as Set<string>, [id, qnameOfId(id)], recordKey(id)));
+  return out;
+}
+
+/** A projection map's clustering limited to the reads a panel shows (its display scope; null: all of them). */
+export function displayedAssignments(assignments: Record<string, number>, shown: string[] | undefined,
+  excluded: ReadonlySet<string> | undefined): Record<string, number> {
+  const keep = shown ? new Set(shown) : null;
+  return Object.fromEntries(Object.entries(assignments).filter(([id]) =>
+    (!keep || idSetHas(keep, [id, qnameOfId(id)], recordKey(id)))
+    && !(excluded?.size && idSetHas(excluded as Set<string>, [id, qnameOfId(id)], recordKey(id)))));
+}
+
+/**
+ * Whether a Cluster run may send its datasets without their panels' windows (the existing-chromosome path, which
+ * drops each dataset's hidden reads by the dataset id and gives the result to every panel of it): only when every
+ * window hides exactly the reads hidden under its dataset id. Otherwise a panel would be fitted on reads it hides,
+ * or lose reads it shows; each window then goes with its own hidden reads (exclude_read_ids_by_view).
+ */
+export function datasetPathKeepsHiddenReads(windows: Array<{ result_key: string; dataset_id: string }>,
+  hidden: Record<string, ReadonlySet<string> | undefined>): boolean {
+  const same = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined) =>
+    (a?.size ?? 0) === (b?.size ?? 0) && [...(a ?? [])].every(id => b!.has(id));
+  return windows.every(w => w.result_key === w.dataset_id || same(hidden[w.result_key], hidden[w.dataset_id]));
+}
+
+/**
+ * Whether a panel draws a notebook's read order (set_read_order): its own, else its dataset's (read-track
+ * ReadTrack.tsx: `jupyterReadOrder[stateKey] ?? jupyterReadOrder[datasetId]`). A toolbar sort that changes nothing
+ * else still takes over from it (Codex round 3 #21: a copy kept its dataset's notebook order after a repeated sort).
+ */
+export function drawsNotebookOrder(s: Pick<BrowserState, 'jupyterReadOrder' | 'panels'>, stateKey: string): boolean {
+  const datasetId = s.panels.find(p => (p.stateKey ?? p.datasetId) === stateKey)?.datasetId ?? stateKey;
+  return Boolean((s.jupyterReadOrder[stateKey] ?? s.jupyterReadOrder[datasetId])?.length);
+}
+

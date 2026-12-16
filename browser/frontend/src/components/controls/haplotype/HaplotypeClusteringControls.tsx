@@ -1,3 +1,7 @@
+import { readPolicyKeyOf } from '../../../utils/readPolicyKey';
+import { useSplitPanelStore } from '../../../stores/splitPanelStore';
+import { useReadActionsStore } from '../../../stores/readActionsStore';
+import { newLabelSpace } from '../../../stores/sharedClusterOrder';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { clusterMatchedViews, type MatchedClusterResponse } from '../../../api/clustering';
@@ -8,6 +12,8 @@ import {
   comparisonViews,
   matchedFeaturePairs,
   summarizeComparison,
+  comparisonPanelScope,
+  scopeDigest,
   TECHNICAL_SEPARATION_NMI,
   viewFeatures,
   type ComparisonSummaryRow,
@@ -27,6 +33,8 @@ const METHOD_LABELS: Record<string, string> = {
 interface CachedResult {
   response: MatchedClusterResponse;
   summary: ComparisonSummaryRow[];
+  /** The panels' read scopes it was computed on (scopeDigest). */
+  scopeKey?: string;
 }
 
 const fmtNmi = (value: number | null | undefined) => (value == null ? '—' : value.toFixed(2));
@@ -39,7 +47,8 @@ const fmtNmi = (value: number | null | undefined) => (value == null ? '—' : va
  */
 export function HaplotypeClusteringControls() {
   const {
-    panels, chrom, peakRules, peaksByRule, selectedPeaks, peakModes, filteredReadIds,
+    panels, chrom, start, end, clusterTreeNodes, activeClusterTreeNodeId,
+    peakRules, peaksByRule, selectedPeaks, peakModes, filteredReadIds, clusterFocus, clusterAssignments, jupyterReadFilter,
     clusterMethod, clusterK, analysisSampleCount, analysisSampleSeed,
     subnucleosomalThreshold, accessibilityThreshold, datasets,
   } = useBrowserStore(useShallow(state => ({
@@ -50,6 +59,13 @@ export function HaplotypeClusteringControls() {
     selectedPeaks: state.selectedPeaks,
     peakModes: state.peakModes,
     filteredReadIds: state.filteredReadIds,
+    clusterFocus: state.clusterFocus,
+    clusterAssignments: state.clusterAssignments,
+    jupyterReadFilter: state.jupyterReadFilter,
+    start: state.start,
+    end: state.end,
+    clusterTreeNodes: state.clusterTreeNodes,
+    activeClusterTreeNodeId: state.activeClusterTreeNodeId,
     clusterMethod: state.clusterMethod,
     clusterK: state.clusterK,
     analysisSampleCount: state.analysisSampleCount,
@@ -60,6 +76,8 @@ export function HaplotypeClusteringControls() {
   })));
   const [reverseView2, setReverseView2] = useState(false);
   const [balanceViews, setBalanceViews] = useState(true);
+  // Separate mode: each view's states take the number (colour, place) of View 1's nearest state.
+  const [matchLabels, setMatchLabels] = useState(true);
   const [running, setRunning] = useState<ComparisonMode | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeMode, setActiveMode] = useState<ComparisonMode | null>(null);
@@ -78,12 +96,37 @@ export function HaplotypeClusteringControls() {
   const features = useMemo(() => views.map(view => viewFeatures(view, selected, chrom)), [views, selected, chrom]);
   const pairs = features.length === 2 ? matchedFeaturePairs(features[0], features[1], reverseView2) : [];
 
+  // The reads each comparison panel shows (utils/panelDisplayScope.ts: filter, split, notebook filter, branch, focus,
+  // without hidden reads).
+  const hiddenReads = useReadActionsStore(s => s.excludedReadIds);
+  const splitReads = useSplitPanelStore(s => s.reads);
+  const scopeState = useMemo(() => ({ panels, chrom, start, end, filteredReadIds, clusterFocus, clusterAssignments,
+    jupyterReadFilter, clusterTreeNodes, activeClusterTreeNodeId }),
+  [panels, chrom, start, end, filteredReadIds, clusterFocus, clusterAssignments, jupyterReadFilter, clusterTreeNodes, activeClusterTreeNodeId]);
+  const panelScopes = useMemo(() => Object.fromEntries(views.flatMap(view => view.panels.map(panel => [panel.stateKey,
+    comparisonPanelScope(scopeState, hiddenReads, panel.stateKey, panel.datasetId)]))),
+  // (splitReads: a split's membership is read from its store.)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [views, scopeState, hiddenReads, splitReads]);
+  // The panels' reads a result was computed on (Codex round 3 #11): the scope without the focus' reads, plus the
+  // focused cluster ids (applying a result relabels reads, which must not make its own result stale). A cached result
+  // on other reads is computed again; a running one is not applied; the shown summary goes when the reads change.
+  // (And the read policy: Max gap and the read filters change the reads; Codex round 4 #13.)
+  const readPolicy = useBrowserStore(s => readPolicyKeyOf(s as never));
+  const scopeKey = useMemo(() => JSON.stringify([readPolicy, Object.fromEntries(views.flatMap(view => view.panels.map(panel => [panel.stateKey, [
+    scopeDigest(comparisonPanelScope(scopeState, hiddenReads, panel.stateKey, panel.datasetId, { withFocus: false })),
+    [...(clusterFocus[panel.stateKey] ?? [])].sort((a, b) => a - b)]])))]),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [views, scopeState, hiddenReads, splitReads, clusterFocus, readPolicy]);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
   // What a result was computed from: when it changes, cached results are stale.
   const definitionKey = JSON.stringify({
-    clusterMethod, clusterK, reverseView2, balanceViews, analysisSampleCount, analysisSampleSeed,
+    clusterMethod, clusterK, reverseView2, balanceViews, matchLabels, analysisSampleCount, analysisSampleSeed,
     subnucleosomalThreshold, accessibilityThreshold,
     views: views.map((view, index) => ({ chrom: view.chrom, start: view.start, end: view.end,
-      keys: view.panels.map(panel => panel.stateKey), features: features[index] })),
+      // (A panel's strand and lifted haplotype are part of its reads: Codex round 3 #11.)
+      keys: view.panels.map(panel => [panel.stateKey, panel.strand ?? null, panel.liftHap ?? null]), features: features[index] })),
   });
   useEffect(() => {
     runRef.current += 1;
@@ -107,8 +150,10 @@ export function HaplotypeClusteringControls() {
   const apply = (response: MatchedClusterResponse, mode: ComparisonMode) => {
     const store = useBrowserStore.getState();
     seedHistoryBaseline(store, 'Before comparison clustering', 'clustering');
+    // One fit (joint, or separate with matched numbers): one label space, one cluster order for both views.
+    const labelSpace = newLabelSpace('matched-views');
     for (const [stateKey, result] of Object.entries(response.results)) {
-      useBrowserStore.getState().setClusterAssignments(stateKey, result.assignments ?? {});
+      useBrowserStore.getState().setClusterAssignments(stateKey, result.assignments ?? {}, { labelSpace });
     }
     // Matched-domain states are fitted on resampled features, so they are not
     // reassigned as the view moves: they stay as computed until a rerun.
@@ -131,6 +176,7 @@ export function HaplotypeClusteringControls() {
       return;
     }
     const runId = ++runRef.current;
+    const sentScopeKey = scopeKey;
     setRunning(mode);
     setError(null);
     try {
@@ -143,11 +189,11 @@ export function HaplotypeClusteringControls() {
           reverse: index === 1 && reverseView2,
           peak_regions: features[index].map(({ start, end, mode: featureMode }) => ({ start, end, mode: featureMode as PeakMode })),
           panels: view.panels.map(panel => {
-            const filter = filteredReadIds[panel.stateKey];
+            const scope = panelScopes[panel.stateKey] ?? {};
             return {
               dataset_id: panel.datasetId,
               result_key: panel.stateKey,
-              ...(filter ? { read_ids: [...filter] } : {}),
+              ...scope,
               ...(panel.strand ? { strand: panel.strand } : {}),
               ...(panel.liftHap ? { lift_hap: panel.liftHap } : {}),
             };
@@ -157,13 +203,19 @@ export function HaplotypeClusteringControls() {
         k: clusterK,
         method: clusterMethod,
         balanceViews,
+        matchLabels,
         maxReads: analysisSampleCount ?? undefined,
         sampleSeed: analysisSampleSeed,
         subnucleosomalThreshold,
         accessibilityThreshold,
       });
       if (runId !== runRef.current) return; // the comparison changed while this ran
-      const result = { response, summary: summarizeComparison(response, views) };
+      if (scopeKeyRef.current !== sentScopeKey) {
+        // The panels' reads changed while it ran (a read hidden, a filter): its result is on other reads.
+        setError('The panels\u2019 reads changed while this ran; run it again.');
+        return;
+      }
+      const result = { response, summary: summarizeComparison(response, views), scopeKey: sentScopeKey };
       setCache(previous => ({ ...previous, [mode]: result }));
       setActiveMode(mode);
       apply(response, mode);
@@ -176,12 +228,14 @@ export function HaplotypeClusteringControls() {
 
   const show = (mode: ComparisonMode) => {
     const cached = cache[mode];
-    if (!cached) return void run(mode);
+    // (Computed on reads the panels no longer show, or not yet computed: run it.)
+    if (!cached || (cached.scopeKey !== undefined && cached.scopeKey !== scopeKey)) return void run(mode);
     apply(cached.response, mode);
     setActiveMode(mode);
   };
 
-  const active = activeMode ? cache[activeMode] : undefined;
+  const shownMode = activeMode && cache[activeMode]?.scopeKey === scopeKey ? activeMode : null;
+  const active = shownMode ? cache[shownMode] : undefined;
   const methodLabel = METHOD_LABELS[clusterMethod] ?? clusterMethod;
   const kNote = clusterMethod === 'kmeans' || clusterMethod === 'minibatch' ? `, K=${clusterK}` : '';
   const technical = active && active.response.label_space === 'shared'
@@ -232,6 +286,10 @@ export function HaplotypeClusteringControls() {
           <input type="checkbox" checked={balanceViews} onChange={event => setBalanceViews(event.target.checked)} />
           Balance views
         </label>
+        <label className="flex items-center gap-1" title="Cluster each view separately: number each View 2 state after the View 1 state it is nearest to, so the same number, colour and place mean the closest state in both views">
+          <input type="checkbox" checked={matchLabels} onChange={event => setMatchLabels(event.target.checked)} data-testid="haplotype-match-labels" />
+          Match states
+        </label>
       </div>
 
       <div className="flex flex-wrap gap-1.5">
@@ -257,7 +315,9 @@ export function HaplotypeClusteringControls() {
           <div className="text-[11px] text-gray-500">
             {active.response.label_space === 'shared'
               ? <>Fitted on {active.response.balanced_fit_reads.toLocaleString()} of {active.response.total_reads.toLocaleString()} reads · view separation (NMI) {fmtNmi(active.response.view_separation_nmi)} · dataset separation {fmtNmi(active.response.dataset_separation_nmi)}</>
-              : <>Each view has its own states (numbered apart); shares can't be compared state by state.</>}
+              : active.response.label_space === 'per_view_matched'
+                ? <>Each view has its own states; a state is numbered as View 1's nearest state (a row pairs matched states). Shares are not a joint fit, so no shift is given.</>
+                : <>Each view has its own states (numbered apart); shares can't be compared state by state.</>}
           </div>
           {technical && (
             <div className="rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">

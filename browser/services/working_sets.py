@@ -670,7 +670,13 @@ def _load_broad_reads(
     from services.signal_evidence import request_include_duplicates, request_include_qcfail, request_min_fp_quality
     policy_options = dict(include_duplicates=request_include_duplicates(), include_qcfail=request_include_qcfail())
     bigbed_read_options = {**policy_options, **(bigbed_read_options or {})}
-    bam_read_options = {**policy_options, "min_fp_quality": request_min_fp_quality(), **(bam_read_options or {})}
+    # Hide terminal gaps / Max gap, as the request gave it: explicit, so the meta-locus decode, worker processes and the
+    # lifted compose key and apply it (audit 63 B-3).
+    from services.signal_evidence import given_max_terminal_gap
+    gap = given_max_terminal_gap()
+    gap_option = {} if gap is None else {"terminal_gap_rule": gap}
+    bam_read_options = {**policy_options, "min_fp_quality": request_min_fp_quality(), **gap_option,
+                        **(bam_read_options or {})}
     if str(chrom).startswith("meta:"):
         # A meta-locus's virtual contig (services/meta_locus_jobs): the pool's current view, decoded with these
         # options and the display's read filters, relative to broad_start like any load.
@@ -839,6 +845,7 @@ def _load_broad_reads(
     if not paths_to_load:
         # Only variant layers in this dataset: their reads as plain spans.
         return span_reads_for_rows(dataset, chrom, broad_start, broad_end)
+    gap_rejected_ids: set = set()   # molecules the terminal-gap rule left out (the recovery below never re-adds them)
     all_reads = build_bigbed_reads(
         paths_to_load,
         chrom,
@@ -852,6 +859,7 @@ def _load_broad_reads(
         infer_legacy_layers=infer_legacy_layers,
         legacy_nuc_min_size=legacy_nuc_min_size,
         min_footprints=min_footprints,
+        terminal_gap_rejected_out=gap_rejected_ids,
         **terminal_option,
         **{"spanning_only": False, **(bigbed_read_options or {})},
     )
@@ -879,6 +887,7 @@ def _load_broad_reads(
             ml_threshold=125,
             hide_terminal_gaps=False,
             terminal_gap_threshold=0,
+            terminal_gap_rule=0,   # layer rows merged into the reads loaded under the read policy
             include_layers=True,
             requested_layers=("msp", "fire"),
             include_layer_qualities=include_layer_qualities,
@@ -887,6 +896,8 @@ def _load_broad_reads(
             min_footprints=0,
         )
         before_count = len(all_reads)
+        # A molecule the read policy's terminal-gap rule left out is not added back by its MSP rows (Codex r10 H10).
+        recovered_reads = [r for r in recovered_reads if r.get("id") not in gap_rejected_ids]
         matched = _merge_layer_reads_into_reads(
             all_reads,
             recovered_reads,
@@ -923,6 +934,7 @@ def _load_broad_reads(
             ml_threshold=125,
             hide_terminal_gaps=False,
             terminal_gap_threshold=0,
+            terminal_gap_rule=0,   # layer rows merged into the reads loaded under the read policy
             include_layers=True,
             requested_layers=("ddda_mcg",),
             include_layer_qualities=False,

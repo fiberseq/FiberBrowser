@@ -48,7 +48,7 @@ def update_progress(job, stage, message, **work):
         semantics='completed items in the current stage; not a time estimate')
 
 
-def finish_progress(job):
+def finish_progress(job, semantics='results installed successfully'):
     job['progress'] = dict(stage='complete', task='complete', completed=1,
         total=1, fraction=1., unit='run', stage_started_at=time.time(),
-        semantics='results installed successfully')
+        semantics=semantics)

@@ -41,19 +41,33 @@ def _paths(dataset):
     return [paths] if isinstance(paths, str) else list(paths)
 
 
-def shared_molecules(datasets, region, usable_out=None, minimum_mapq: int = 0) -> dict:
+def shared_molecules(datasets, region, usable_out=None, minimum_mapq: int = 0, max_terminal_gap=None,
+                     min_fp_quality=None) -> dict:
     """``{molecule key: {dataset_id: {read names}}}`` for molecules in two or more datasets.
 
     Secondary records are not molecules of their own; supplementary records are
     pieces of their molecule and count under its key; a DAF duplex read counts under its source reads' keys too. ``usable_out`` (a dict)
     receives ``{molecule key: {dataset ids holding a primary record at
-    minimum_mapq}}`` (the copies the class load keeps)."""
+    minimum_mapq}}`` (the copies the class load keeps). ``max_terminal_gap``: Hide terminal gaps' Max gap (None: the
+    request's, off outside a request): a record the read track hides for a terminal gap is no copy (the class load
+    leaves it out first; coordinator, 14 Dec), decided by the read loader (signal_bam_input.terminal_gap_rejected) at
+    ``min_fp_quality`` (None: the request's)."""
     from services.remote_sources.opening import open_alignment_file
     from services.background_work import checkpoint
     from services.bam_tags import record_passes_call_rule, record_passes_read_policy
-    from services.signal_evidence import record_keeps_signal, signal_header
+    from services.signal_evidence import record_keeps_signal, request_spanning, signal_header
     from utils.chrom import resolve_reference_name
 
+    spanning_only = request_spanning()
+    if max_terminal_gap is None:
+        from services.signal_evidence import given_max_terminal_gap
+        max_terminal_gap = given_max_terminal_gap()
+    gap = max(0, int(max_terminal_gap or 0))
+    if min_fp_quality is None:
+        from services.signal_evidence import request_min_fp_quality
+        min_fp_quality = request_min_fp_quality()
+    from services.compact_read_loader import gap_record_key
+    from services.signal_bam_input import terminal_gap_rejected
     holders = defaultdict(lambda: defaultdict(set))
     for dataset in datasets:
         dsid = dataset['dataset_id']
@@ -66,6 +80,8 @@ def shared_molecules(datasets, region, usable_out=None, minimum_mapq: int = 0) -
                 if chrom is None:
                     continue
                 provenance = signal_header(bam.header)
+                gone = terminal_gap_rejected(path, chrom, max(0, region['start']), max(region['end'], region['start'] + 1),
+                                             gap, min_fp_quality=int(min_fp_quality or 0)) if gap > 0 else frozenset()
                 for i, read in enumerate(bam.fetch(chrom, max(0, region['start']), region['end'])):
                     if not i & 1023:
                         checkpoint()
@@ -75,6 +91,11 @@ def shared_molecules(datasets, region, usable_out=None, minimum_mapq: int = 0) -
                     if (not record_passes_read_policy(read) or not record_passes_call_rule(read)
                             or not record_keeps_signal(read, provenance)):
                         continue
+                    if spanning_only and (read.reference_start > region['start']
+                                          or (read.reference_end or read.reference_start) < region['end']):
+                        continue      # Spanning reads only (audit 63 B-H8): the class load never reads it
+                    if gone and gap_record_key(read) in gone:
+                        continue      # Hide terminal gaps (Max gap): the class load never reads it either
                     keys = {molecule_key(read.query_name)}
                     if duplex and read.has_tag('cs'):
                         keys.update(molecule_key(n) for n in str(read.get_tag('cs')).split(';') if n)
@@ -98,10 +119,12 @@ def _label(state, dsid):
     return str(getattr(dataset, 'label', None) or dsid)
 
 
-def resolve_shared_molecules(state, datasets, region, minimum_mapq: int = 0):
-    """``({dataset_id: read names to leave out}, warning or None)``; raises ValueError for undeclared sharing."""
+def resolve_shared_molecules(state, datasets, region, minimum_mapq: int = 0, max_terminal_gap=None, min_fp_quality=None):
+    """``({dataset_id: read names to leave out}, warning or None)``; raises ValueError for undeclared sharing.
+    ``max_terminal_gap`` / ``min_fp_quality``: the run's read policy's (None: the request's)."""
     usable = {}
-    shared = shared_molecules(datasets, region, usable, minimum_mapq)
+    shared = shared_molecules(datasets, region, usable, minimum_mapq, max_terminal_gap=max_terminal_gap,
+                              min_fp_quality=min_fp_quality)
     if not shared:
         return {}, None
     declared = {d['dataset_id']: _declared(state, d['dataset_id']) for d in datasets}

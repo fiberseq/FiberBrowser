@@ -22,7 +22,7 @@ import { useWorkspaceStore } from '../features/plots/workspace';
 
 const PlotsWorkspace = lazy(() => import('../features/plots/PlotsWorkspace').then(m => ({ default: m.PlotsWorkspace })));
 const HubWorkspace = lazy(() => import('../features/plots/HubWorkspace').then(m => ({ default: m.HubWorkspace })));
-import { useBrowserStore, getTargetDatasetIds, getStateKeyMap, isLinkedGroup } from '../stores/browserStore';
+import { useBrowserStore, getTargetDatasetIds, getStateKeyMap } from '../stores/browserStore';
 import type { ErrorAction } from '../stores/viewportSlice';
 import { useShallow } from 'zustand/react/shallow';
 import { CrashRecoveryBanner } from './controls/CrashRecoveryBanner';
@@ -43,8 +43,12 @@ import { scanPeaks } from '../api/peaks';
 import { clusterAllReads, assignToClusters } from '../api/clustering';
 import { CANONICAL_CLUSTER_METHODS, carryPreviewClusterState, matchRefinedLabels, refitTakesPreviewNumbers, relabelClusterResponse } from '../utils/clusterLabelMatch';
 import { adoptClusterFit } from '../utils/adoptClusterFit';
+import { fitSignature, modelAfterMatch, referenceForRun } from '../utils/referenceFitMatch';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { projectionMapAssignments } from '../utils/panelDisplayScope';
 import { performanceSamplingNote } from '../utils/performanceProfile';
-import { mergeClusterOrder } from '../utils/clusterOrder';
+import { mergeClusterOrder, oneLabelSpace, pooledClusterOrderInformative as pooledOrderInformative, pooledClusterOrders } from '../utils/clusterOrder';
+import { dominantLabelSpace, labelSpaceOf, modelReassignmentKeys, newLabelSpace, sharedSortOrders } from '../stores/sharedClusterOrder';
 import { clusterReferenceScope, clusterRunLabel, restoredClusteringState, savedClusterStateForPanels } from '../stores/clusterSlice';
 import { panelGenomeLabel, usePanelGenomeStore } from '../stores/panelGenomeStore';
 import { getDatasets } from '../api/datasets';
@@ -69,6 +73,7 @@ import { MetaLocusDialog } from '../features/metaLocus/MetaLocusDialog';
 import { MetaLocusControls, MetaLocusProgressStrip } from '../features/metaLocus/MetaLocusBar';
 import { SessionExpiredBanner } from './controls/SessionExpiredBanner';
 import { isMetaChrom } from '../features/metaLocus/metaChrom';
+import { useClusterRefill } from '../features/clusterRefill/useClusterRefill';
 import { HistoryQuickControls } from './controls/HistoryQuickControls';
 import { BarChart, X } from './ui/Icons';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -86,7 +91,7 @@ import { beginRun, setRunResult } from '../stores/runResultStore';
 import { formatShare } from '../utils/denominators';
 import { foldedInShownGraph } from '../stores/graphMembership';
 import { extendedPeakScan } from '../utils/peakScanExtensions';
-import { clusterRunHeadline, clusterRunPlan, clusterWindows as sharedClusterWindows, panelTargetLabel, selectedClusterPeakRegions, wholeViewRegion, type ClusterWindow } from '../utils/clusterTargets';
+import { dynamicReassignWindows, dynamicResultKeys, clusterRunHeadline, clusterRunPlan, clusterWindows as sharedClusterWindows, panelTargetLabel, selectedClusterPeakRegions, wholeViewRegion, type ClusterWindow } from '../utils/clusterTargets';
 import { splitShowsAll } from '../utils/splitLocus';
 import { resolveSplitPanels } from '../utils/splitPanels';
 import { SplitPanelsDialogHost } from './controls/SplitPanelsDialog';
@@ -101,7 +106,7 @@ import { analysisFilterLabel, analysisRuleTermProblem, filterRuleRequestFields, 
 import { filterRegionGroups, groupStillShown } from '../utils/filterScopes';
 import { logPerfTiming, nowMs } from '../utils/perfDebug';
 import { clusterBranchDynamicScopeKey, isClusterBranchAtViewport } from '../utils/clusterBranches';
-import { liftHapsForRound, resolveSortRequestScope, selectedPeakWindowsForSort, sortRounds, sortViewGroups, mergeScopedSortOrder, sortStateStillCurrent, sortMovesVisibleReads } from '../utils/sortScope';
+import { drawsNotebookOrder, liftHapsForRound, resolveSortRequestScope, selectedPeakWindowsForSort, sortRounds, sortViewGroups, mergeScopedSortOrder, sortStateStillCurrent, sortMovesVisibleReads, displayedSortScope, displayedAssignments, datasetPathKeepsHiddenReads } from '../utils/sortScope';
 import { clusterChartRunPeaks } from './controls/cluster-detail/clusterChartScope';
 import { sameChrom } from '../utils/chromAliases';
 import { formatCoordinates } from '../utils/coordinates';
@@ -462,6 +467,9 @@ export function Browser() {
     }).catch(() => {});
   }, [refreshGeneration, isRenderMode, initialPositionSet, suppressViewportSnapshotKey]);
 
+  // Hidden clusters fill the display from the whole working set (features/clusterRefill).
+  useClusterRefill();
+
   // Dynamic re-clustering when the viewport changes. Combinatorial uses binary
   // patterns; other methods (kmeans, etc.) use per-cluster centroids.
   const lastDynamicClusterRef = useRef<{ chrom: string; start: number; end: number } | null>(null);
@@ -526,18 +534,29 @@ export function Browser() {
     const timeoutId = setTimeout(async () => {
       lastDynamicClusterRef.current = { chrom, start, end };
 
-      const datasetIds = getTargetDatasetIds(selectedDatasets, panels, datasets);
+      const targetIds = getTargetDatasetIds(selectedDatasets, panels, datasets);
+      const targetKeyMap = getStateKeyMap(selectedDatasets, panels, datasets);
+      // The model's fit: only panels it numbered (or not yet clustered) are reassigned with it; a panel another fit
+      // numbered keeps its labels (its numbers name other patterns). (A model restored without one recorded: the
+      // space most of its panels are in.)
+      const atStart = useBrowserStore.getState();
+      const modelSpace = atStart.clusterModelLabelSpace ?? dominantLabelSpace(atStart, Object.values(targetKeyMap).flat());
+      const keyMap = modelReassignmentKeys(targetKeyMap, atStart, modelSpace);
+      const datasetIds = targetIds.filter(id => keyMap[id]?.length);
       if (datasetIds.length === 0) return;
-      const keyMap = getStateKeyMap(selectedDatasets, panels, datasets);
-      const dynamicReadIds = branchReadIdsForDatasets(activeClusterBranch, datasetIds, keyMap);
+      // One window per panel the model numbered, with the reads it shows (Codex round 3 #5): its read filter, split,
+      // notebook filter and branch, less the reads hidden in it; a copy another fit numbered gets nothing.
+      const allowedKeys = new Set(Object.values(keyMap).flat());
+      const dynamicWindows = dynamicReassignWindows(useBrowserStore.getState(), useReadActionsStore.getState().excludedReadIds,
+        datasetIds, allowedKeys);
+      // No eligible window (a linked peer or folded panel the windows leave out): nothing to reassign; an empty window
+      // list would be a dataset-wide request without the panels' scopes (Codex round 4 #6).
+      if (dynamicWindows.length === 0) return;
 
       if (DEBUG) {
         console.log(`[DynamicCluster] Assigning reads to ${Object.keys(clusterPatterns).length} clusters`);
         console.log(`[DynamicCluster] Peak regions (absolute): ${clusterPeakRegions.map(p => `${p.start}-${p.end}`).join(', ')}`);
         console.log(`[DynamicCluster] Patterns: ${JSON.stringify(clusterPatterns)}`);
-        if (dynamicReadIds) {
-          console.log(`[DynamicCluster] Branch scope: ${Object.values(dynamicReadIds).reduce((n, ids) => n + ids.length, 0)} reads`);
-        }
       }
 
       try {
@@ -559,9 +578,10 @@ export function Browser() {
           {
             sampleSeed: analysisSampleSeed,
             clusterFeatureRules,
-            readIds: dynamicReadIds,
-            ...(panels.some(p => p.liftHap) ? { viewports: sharedClusterWindows(useBrowserStore.getState(), datasetIds)
-              .map(({ panel: _panel, ...view }) => ({ ...view, read_ids: dynamicReadIds?.[view.dataset_id] ?? view.read_ids })) } : {}),
+            // (The windows carry each panel's branch scope; a dataset-level branch list on top would empty a panel
+            // outside the branch: Codex round 4 #5.)
+            viewports: dynamicWindows,
+            labelSpace: modelSpace,
             signal: controller.signal,
             overlapMode: dynamicOverlapMode,
             ...(useCentroids ? {
@@ -578,14 +598,14 @@ export function Browser() {
             assignmentCount: Object.keys(result.assignments || {}).length,
             clusterCounts: result.cluster_counts,
           });
-          for (const sk of (keyMap[datasetId] ?? [datasetId])) {
+          for (const sk of dynamicResultKeys(datasetId, keyMap, allowedKeys)) {
             // Dynamic (navigation-driven) reassignment is a partial viewport
             // projection. Merge it into live state for a stable cohort, but
             // never mirror it into the saved tree node.
             useBrowserStore.getState().setClusterAssignments(
               sk,
               result.assignments || {},
-              { mirror: false, merge: true },
+              { mirror: false, merge: true, ...(modelSpace ? { labelSpace: modelSpace } : {}) },
             );
             if (result.record_sources) adoptLinearSources(sk, datasets.find(d => d.id === datasetId)?.id
               ?? panels.find(p => (p.stateKey ?? p.datasetId) === sk)?.datasetId ?? datasetId, result.record_sources, true);
@@ -1448,13 +1468,25 @@ export function Browser() {
     // peaks, coordinates and genomic context.
     const useExistingChromPath=basis.scope !== 'whole-view'&&!runGenome&&!atOtherLoci&&filteredToNothing.length===0&&clusterWindows.length>0&&windowChroms.includes(chrom)
       &&clusterWindows.every(view=>view.start===start&&view.end===end&&!view.read_ids&&!('strand' in view)&&!view.lift_hap)
-      &&datasetIds.every(id=>windowChroms.every(c=>clusterWindows.some(view=>view.dataset_id===id&&view.chrom===c)));
+      &&datasetIds.every(id=>windowChroms.every(c=>clusterWindows.some(view=>view.dataset_id===id&&view.chrom===c)))
+      // (A panel's hidden reads under its own key: its window must go, so they stay out of its fit.)
+      &&datasetPathKeepsHiddenReads(clusterWindows,useReadActionsStore.getState().excludedReadIds);
     const extraChroms=useExistingChromPath?windowChroms.filter(value=>value!==chrom):undefined;
 
     // The branch and chromosome this run belongs to: results that arrive after
     // the user switched branch, moved to another chromosome or started another
     // run would land on the wrong branch, so they are dropped.
     const runId = ++clusterRunRef.current;
+    // One label space for every panel this fit labels (preview and refit): they share one cluster order. (A run over
+    // some panels while others show an earlier fit on the same features takes that fit's numbers and space below.)
+    let runLabelSpace = newLabelSpace('fit');
+    // The features this fit is computed from: a fit on the model's features is matched to the model's numbers.
+    const runSignature = fitSignature({ chrom, genome: runGenome, peaks: runPeakRegions,
+      rules: clusterFeatureRules ?? [], method: clusterMethod, subnucleosomalThreshold, accessibilityThreshold,
+      windows: windowPeaks ? clusterWindows.map(view => ({ chrom: view.chrom, peaks: windowPeaks![view.result_key] ?? [] })) : null });
+    // The reference (the model's fit, shown in panels this run leaves out): the server numbers the fit after it.
+    const runReference = subclusterRun ? null
+      : referenceForRun(useBrowserStore.getState(), clusterWindows.map(w => w.result_key), runSignature);
     let startBranch = useBrowserStore.getState().activeClusterTreeNodeId;
     // Where every clustered panel is (its locus, reference and state key): a
     // panel moved elsewhere meanwhile (Each panel navigates: the main locus
@@ -1491,12 +1523,17 @@ export function Browser() {
         analysisSampleSeed,
         clusterFeatureRules,
         isPreview ? previewWindows : useExistingChromPath?undefined:clusterWindows,
-        { resolution: original.clusterResolution, panelGenome: runGenome, signal: progressive.signal },
+        { resolution: original.clusterResolution, panelGenome: runGenome, signal: progressive.signal,
+          labelSpace: runLabelSpace, reference: runReference },
       );
+      // Matched to the reference by the server (its numbers, stored under its fit): the run joins the reference's
+      // space, and no other numbering decision (preview numbers, preview carry-over) is applied after it.
+      const matchedSpace = fitted.matched_label_space ?? null;
+      if (matchedSpace) runLabelSpace = matchedSpace;
       // A refit after a preview keeps the preview's cluster numbers (colours, labels, profiles stay with their
       // molecules) when the numbers mean nothing; combinatorial labels are patterns and k-means numbers are
       // canonical (largest first), so both keep the server's numbers (a full-only run gives the same ones).
-      const res: typeof fitted = !isPreview && previewAssignments && refitTakesPreviewNumbers(clusterMethod, fitted)
+      const res: typeof fitted = !matchedSpace && !isPreview && previewAssignments && refitTakesPreviewNumbers(clusterMethod, fitted)
         ? relabelClusterResponse(fitted, matchRefinedLabels(previewAssignments,
           Object.fromEntries(Object.entries(fitted.results).map(([k, r]) => [k, r.assignments ?? {}]))))
         : fitted;
@@ -1592,11 +1629,12 @@ export function Browser() {
           sourceLabel: `from ${clusterLabel}`,
           name: `Subcluster ${clusterLabel}`,
           readScope: branchReadScopeForStateKeys(readIdsMap, keyMap),
+          labelSpace: runLabelSpace,
         });
       } else {
         useBrowserStore.setState({ clusterPreparationSamples: preparationSamples });
         // A k-means refit keeps its canonical numbers: what was set on the preview's clusters follows them.
-        if (!isPreview && previewAssignments && CANONICAL_CLUSTER_METHODS.has(clusterMethod)) {
+        if (!matchedSpace && !isPreview && previewAssignments && CANONICAL_CLUSTER_METHODS.has(clusterMethod)) {
           useBrowserStore.setState(carryPreviewClusterState(useBrowserStore.getState(), Object.keys(resultsByKey),
             previewAssignments, resultsByKey));
         }
@@ -1604,7 +1642,7 @@ export function Browser() {
           const completed = subclusterRun && previewApplied
             ? { ...Object.fromEntries(Object.keys(now.clusterAssignments[sk] ?? {}).map(id => [id, UNASSIGNED_CLUSTER_ID])), ...assigns }
             : assigns;
-          useBrowserStore.getState().setClusterAssignments(sk, completed);
+          useBrowserStore.getState().setClusterAssignments(sk, completed, { labelSpace: runLabelSpace });
           if (subclusterRun && previewApplied) useBrowserStore.setState(current => ({
             clusterFocus: { ...current.clusterFocus, [sk]: new Set(Object.values(assigns).filter(id => id !== UNASSIGNED_CLUSTER_ID)) },
           }));
@@ -1615,7 +1653,10 @@ export function Browser() {
       // child for a subcluster run, or the root for a full run). Combinatorial
       // uses binary patterns; other methods (kmeans, etc.) use per-cluster
       // centroids. Either enables dynamic reassignment as the viewport changes.
-      if (adoptClusterFit(res, clusterMethod, runPeakRegions)) lastDynamicClusterRef.current = { chrom, start, end };
+      // (Matched: the reference's centroids stay the model, the clusters this fit added join it.)
+      const model = matchedSpace && runReference ? { ...res, cluster_centroids: modelAfterMatch(runReference.centroids, res.cluster_centroids) } : res;
+      if (adoptClusterFit(model, clusterMethod, runPeakRegions, runLabelSpace, runSignature,
+        matchedSpace ? clusterWindows.map(view => view.result_key) : undefined)) lastDynamicClusterRef.current = { chrom, start, end };
 
       // With each window's view (locus and reference), so its charts use them only there.
       useBrowserStore.getState().setClusterWindowPeaks(windowPeaks ? {
@@ -1835,7 +1876,7 @@ export function Browser() {
       if (!progressive.current()) return;
       const results: Array<{
         stateKey: string; scoped: boolean;
-        result: { cluster_order?: number[]; read_sort_order?: string[]; no_op_reason?: string };
+        result: { cluster_order?: number[]; read_sort_order?: string[]; no_op_reason?: string; cluster_stats?: Record<string, { sum: number; n: number }> };
       }> = [];
       const panelReadIds = Object.fromEntries(sharedClusterWindows({ ...initial, selectedDatasets: new Set() }, datasetIds)
         .filter(w => w.read_ids !== undefined).map(w => [w.result_key, w.read_ids!]));
@@ -1862,6 +1903,16 @@ export function Browser() {
             clusterTreeNodes: sortState.clusterTreeNodes,
             panelReadIds,
           });
+          // Only the reads each panel shows: its notebook read filter, without the reads hidden in it (Hide read; the
+          // server drops those from an unscoped panel too).
+          const hiddenByPanel = useReadActionsStore.getState().excludedReadIds;
+          const excludeReadIds: Record<string, string[]> = {};
+          for (const id of roundIds) {
+            const hidden = hiddenByPanel[round[id]];
+            const narrowed = displayedSortScope(sortReadIds[id], sortState.jupyterReadFilter[id], hidden);
+            if (narrowed !== undefined) sortReadIds[id] = narrowed;
+            if (hidden?.size) excludeReadIds[id] = [...hidden].sort();
+          }
           if (isPreview) {
             const full = { ...sortReadIds };
             for (const id of roundIds) sortReadIds[id] = displayedScope(initial.activeReadIds[round[id]], sortReadIds[id]);
@@ -1881,7 +1932,12 @@ export function Browser() {
             descending: sortDescending,
             moleculeMetric: sortMoleculeMetric,
             featureHub: sortFeatureHub,
-            linked: isLinkedGroup(roundIds, panels.filter(p => round[p.datasetId ?? ''] === (p.stateKey ?? p.datasetId))),
+            // One cluster order for every panel of a fit (the shared cluster order): the datasets of a request pool their
+            // clusters when one fit labelled them, whatever the panels' navigation links (panels fitted separately are
+            // never pooled by number). Per-panel order: each panel sorts on its own (navigation links don't pool it).
+            linked: sortState.clusterOrderScope !== 'per-panel'
+              && oneLabelSpace(roundIds.map(id => round[id]), key => labelSpaceOf(sortState, key),
+                key => Object.keys(sortState.clusterAssignments[key] ?? {}).length > 0),
             // (Similarity after a graph run: the run's regions, which the datasets do not hold; graph features review.)
             peakRegions: backendSortBy === 'similarity' && !sortState.clusterPeakRegions.length && sortState.clusterMatchedRun?.graph?.regions?.length
               ? sortState.clusterMatchedRun.graph.regions.map(r => [r.start, r.end])
@@ -1891,6 +1947,7 @@ export function Browser() {
             transcriptionState: sortTranscriptionState,
             geneIds: sortGeneIds,
             readIds: Object.keys(sortReadIds).length > 0 ? sortReadIds : undefined,
+            ...(Object.keys(excludeReadIds).length ? { excludeReadIds } : {}),
             clusterAssignments: Object.keys(sortClusterAssignments).length > 0 ? sortClusterAssignments : undefined,
             sampleSeed: analysisSampleSeed,
             signal: progressive.signal,
@@ -1906,8 +1963,8 @@ export function Browser() {
               subnucleosomalThreshold: sortState.subnucleosomalThreshold,
               // The map is of every clustered read (as the Projection tab draws it),
               // even when only selected or focused clusters are sorted.
-              clusterAssignments: Object.fromEntries(Object.entries(sentAssignments)
-                .filter((entry): entry is [string, Record<string, number>] => !!entry[1])),
+              // The reads each panel shows, never narrowed to the selected clusters (Codex round 3 #12).
+              clusterAssignments: projectionMapAssignments(sortState, hiddenByPanel, round, sentAssignments),
               // Metric columns rank against the fit's cohort, as the Projection tab's map does.
               metricCohort: sortState.clusterMetricCohort,
             } : undefined,
@@ -1946,8 +2003,23 @@ export function Browser() {
         if (results.length === 0 && !responseError) reportSort('error', 'No reads to sort in the target panels. Check the region and filters.');
         return;
       }
+      // The shared cluster order: one order pooled over every request of this sort (split panels and panels at other
+      // loci are requests of their own), applied to every panel.
+      // (A panel whose own values all tie is a no-op on its own, but its clusters' values still count in the pool.)
+      const sharedSorted = nowState.clusterOrderScope !== 'per-panel'
+        ? pooledClusterOrders(applicable, sortDescending, key => labelSpaceOf(nowState, key))
+        : null;
+      const finalFor = sharedSortOrders(nowState, applicable);
+      // Every targeted panel's sorted order, a panel already in it too (Codex round 4 #1): written together, so an
+      // untargeted panel's old order never outranks a targeted one's in the harmonisation.
+      const targetOrders: Record<string, number[]> = {};
       const updates = applicable.flatMap(({ stateKey: sk, scoped, result }) => {
-        if (result.no_op_reason) {
+        // A panel whose own values all tie still takes the pooled order when the pool's clusters differ (as one linked
+        // request does): the answer must not depend on how the panels were split into requests.
+        const pooledHere = sharedSorted?.get(labelSpaceOf(nowState, sk) ?? `own:${sk}`);
+        if (result.no_op_reason && !(pooledHere && pooledOrderInformative(applicable
+          .filter(a => (labelSpaceOf(nowState, a.stateKey) ?? `own:${a.stateKey}`) === (labelSpaceOf(nowState, sk) ?? `own:${sk}`))
+          .map(a => a.result)) && result.cluster_order?.length)) {
           if (!isPreview) reportSort('note', result.no_op_reason);
           return [];
         }
@@ -1956,14 +2028,17 @@ export function Browser() {
           return [];
         }
         const oldClusters = nowState.clusterOrder[sk] ?? [];
+        const pooled = sharedSorted?.get(labelSpaceOf(nowState, sk) ?? `own:${sk}`);
         const order = options?.preserveClusterOrder || !result.cluster_order?.length ? oldClusters
+          : pooled ? finalFor(sk, pooled, scoped).filter(c => scoped || result.cluster_order!.includes(c))
           : mergeScopedSortOrder(oldClusters, result.cluster_order, scoped);
         const oldReads = nowState.readSortOrder[sk] ?? [];
         // Similarity only orders clusters; keep the order within each cluster.
         const reads = result.read_sort_order?.length
           ? mergeScopedSortOrder(oldReads, result.read_sort_order, scoped) : oldReads;
         const same = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((v, i) => v === b[i]);
-        if (same(order, oldClusters) && same(reads, oldReads) && !nowState.jupyterReadOrder[sk]?.length) return [];
+        if (order.length) targetOrders[sk] = order;
+        if (same(order, oldClusters) && same(reads, oldReads) && !drawsNotebookOrder(nowState, sk)) return [];
         return [{ sk, order, reads }];
       });
       if (updates.length === 0 && !isPreview) {
@@ -1985,9 +2060,11 @@ export function Browser() {
       if (!progressive.commit(() => {
       if (updates.length) {
       seedHistoryBaseline(useBrowserStore.getState(), 'Before sorting', 'sorting');
-      for (const { sk, order, reads } of updates) {
+      // Every panel's order in one update: harmonised once (one at a time, an early panel is harmonised against
+      // panels not yet written, which can undo the pooled order).
+      useBrowserStore.getState().setClusterOrders({ ...targetOrders, ...Object.fromEntries(updates.map(({ sk, order }) => [sk, order])) });
+      for (const { sk, reads } of updates) {
         changedPanels.add(sk);
-        useBrowserStore.getState().setClusterOrder(sk, order);
         useBrowserStore.getState().setReadSortOrder(sk, reads);
         // An explicit toolbar sort takes over from an imported read order.
         useBrowserStore.setState(s => ({ jupyterReadOrder: { ...s.jupyterReadOrder, [sk]: [] } }));
@@ -2184,9 +2261,17 @@ export function Browser() {
       if (res.success && res.start !== undefined && res.end !== undefined) {
         if (DEBUG) console.log(`Autozoom: ${res.chrom}:${res.start}-${res.end} (${res.spanning_reads} spanning reads)`);
         useBrowserStore.getState().setViewport(res.chrom || chrom, res.start, res.end);
+        const warning = (res as { warning?: string }).warning;
+        if (warning) useBrowserStore.getState().setNavigationNotice(warning);   // some inputs unreadable (Codex r5 M4)
       } else {
         if (DEBUG) console.log(`Autozoom failed: ${res.message || 'Unknown error'}`);
-        useBrowserStore.getState().setError(res.message || 'No optimal window found');
+        // A region the filters leave empty is a neutral outcome, not an error (owner decision 2; Codex r3 M1).
+        const warning = (res as { warning?: string }).warning;
+        // Shown as a passing notice beside the navigation controls, not the error banner (Codex r4 M2); an unreadable
+        // input is named on an unsuccessful search too (Codex r6 M3).
+        if (warning) useBrowserStore.getState().setError(`${res.message || 'No optimal window found'}. ${warning}`);
+        else if ((res as { empty?: boolean }).empty) useBrowserStore.getState().setNavigationNotice(res.message || 'No reads pass the current filters in the search region.');
+        else useBrowserStore.getState().setError(res.message || 'No optimal window found');
       }
     } catch (err) {
       console.error('Autozoom failed:', err);
@@ -2219,7 +2304,7 @@ export function Browser() {
     if (!hasLoaded) return;
 
     // Remap datasetId → stateKey(s) (each panel's own result where saved) and apply
-    const { assignments: newAssignments, order: newOrder } = savedClusterStateForPanels(saved, state);
+    const { assignments: newAssignments, order: newOrder, labelSpace: newLabelSpaces } = savedClusterStateForPanels(saved, state);
 
     const customRuleId = state.getCustomRuleId();
     const restoredCustomPeaks = saved.customPeaks.map((p, i) => ({
@@ -2234,6 +2319,7 @@ export function Browser() {
       ...restoredClusteringState(saved, useBrowserStore.getState(), newAssignments),
       clusterAssignments: newAssignments,
       clusterOrder: newOrder,
+      clusterLabelSpace: newLabelSpaces,
       clusterPatterns: saved.patterns,
       clusterPeakRegions: saved.peakRegions,
       clusterWindowPeaks: saved.windowPeaks ?? null,

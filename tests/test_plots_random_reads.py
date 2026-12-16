@@ -142,3 +142,64 @@ def test_random_reads_take_the_shared_call_rule_qcfail_exempt():
     assert not eligible(rec(True), include_qcfail=False, hide_uncalled=True)
     assert not eligible(rec(False), include_qcfail=False, hide_uncalled=True)
     assert eligible(rec(False), include_qcfail=False, hide_uncalled=False)
+
+
+def test_random_candidates_follow_the_whole_read_policy():
+    """Audit 63 B-M2: a duplicate, or a read with fewer calls than Min footprints, never becomes a candidate (so it
+    can't win a slot and vanish in phase two); shown duplicates are candidates."""
+    import pysam
+    from services.plots_random_reads import eligible
+    from services.read_policy import ReadPolicy
+    header = pysam.AlignmentHeader.from_dict({"HD": {"VN": "1.6"}, "SQ": [{"SN": "chr1", "LN": 1000}]})
+
+    def rec(flag=0, calls=1):
+        a = pysam.AlignedSegment(header)
+        a.query_name, a.reference_id, a.reference_start, a.cigarstring = "r", 0, 10, "50M"
+        a.query_sequence = "A" * 50
+        a.flag = flag
+        a.set_tag("MA", "50;nuc+:" + ",".join(f"{1 + 5 * i}-3" for i in range(calls)), "Z")
+        return a
+
+    base = ReadPolicy(hide_uncalled=True, min_footprints=0, include_duplicates=False, include_qcfail=False)
+    assert eligible(rec(), policy=base)
+    assert not eligible(rec(flag=0x400), policy=base)
+    from dataclasses import replace
+    assert eligible(rec(flag=0x400), policy=replace(base, include_duplicates=True))
+    assert not eligible(rec(calls=2), policy=replace(base, min_footprints=5))
+    assert eligible(rec(calls=6), policy=replace(base, min_footprints=5))
+
+
+def test_random_reads_refuse_spanning_reads_only(bam):
+    """Codex r3 M4: whole random reads have no window to span: Spanning reads only is refused in words, not waived."""
+    from routers import files as files_router
+    from services.signal_evidence import SignalFilterMiddleware
+    app = FastAPI()
+    app.add_middleware(SignalFilterMiddleware)
+    app.include_router(files_router.router)
+    state = SimpleNamespace(datasets={"d1": SimpleNamespace(paths=[bam], data_type="bam")})
+    app.dependency_overrides[files_router.get_state] = lambda: state
+    client = TestClient(app)
+    body = {"phase": "scan", "dataset_ids": ["d1"], "n": 5, "seed": 3}
+    r = client.post("/api/plots/random_reads?spanning=true", json=body)
+    assert r.status_code == 422 and "Spanning reads only" in r.json()["detail"]
+    assert client.post("/api/plots/random_reads?spanning=false", json=body).status_code == 200
+
+
+def test_random_reads_phase_two_keeps_show_duplicates(bam, monkeypatch):
+    """Codex r3 H7: phase two loads under phase one's duplicate choice."""
+    from routers import files as files_router
+    from services import plots_random_reads
+    from services.signal_evidence import SignalFilterMiddleware, request_include_duplicates
+    seen = []
+    monkeypatch.setattr(plots_random_reads, "read_rows", lambda *a, **k: seen.append(request_include_duplicates()) or [])
+    app = FastAPI()
+    app.add_middleware(SignalFilterMiddleware)
+    app.include_router(files_router.router)
+    state = SimpleNamespace(datasets={"d1": SimpleNamespace(paths=[bam], data_type="bam")})
+    app.dependency_overrides[files_router.get_state] = lambda: state
+    client = TestClient(app)
+    from services import analysis_query
+    monkeypatch.setattr(analysis_query.AnalysisReadQuery, "from_request", staticmethod(lambda *_a, **_k: SimpleNamespace()))
+    body = {"phase": "reads", "dataset_ids": ["d1"], "groups": [{"dataset": "d1", "contig": "chrA", "names": ["x"], "starts": [0]}]}
+    assert client.post("/api/plots/random_reads?include_duplicates=true", json=body).status_code == 200
+    assert seen == [True]

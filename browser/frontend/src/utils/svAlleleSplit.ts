@@ -84,7 +84,9 @@ export function applySvSplit(stateKey: string, def: SvSplitDef, assignments: Rec
   const store = useBrowserStore.getState();
   // A step to return to (an empty history, or changes since the last step), before any of the split's changes.
   seedHistoryBaseline(store, 'Before split by SV allele', 'clustering');
-  store.setClusterAssignments(stateKey, assignments, { svSplit: true });
+  // Allele groups are the panel's own (not another sample's cluster numbers): a label space of its own from this write
+  // on, so its order never reaches the panels of the clustering it replaces.
+  store.setClusterAssignments(stateKey, assignments, { svSplit: true, labelSpace: `sv:${stateKey}` });
   store.setClusterOrder(stateKey, [0, 1, 2]);
   // (Part of this step: its own "Set cluster focus" step made Undo after a split take two presses.)
   store.setClusterFocus(stateKey, null, { record: false });

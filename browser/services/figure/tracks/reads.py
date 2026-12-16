@@ -22,6 +22,7 @@ read tracks"): height = rows x (row height + separator gap).
 from __future__ import annotations
 
 import math
+import json
 import urllib.parse
 from itertools import chain
 from typing import Optional
@@ -162,9 +163,52 @@ def request_filter_param(*sets: Optional[set]) -> str:
     return param
 
 
+def large_request_filter_ids(*sets: Optional[set]) -> tuple:
+    """largeRequestFilterIds (useReadTrackData.ts): the intersection when it is too large for filter_ids, as exact
+    ids (a tuple: the read endpoint takes a list as a registered read set's names)."""
+    active = [{strip_segment_suffix(v) for v in s} for s in sets if s]
+    active = [s for s in active if s]
+    if not active or request_filter_param(*sets):
+        return ()
+    active.sort(key=len)
+    smallest, rest = active[0], active[1:]
+    return tuple(sorted(i for i in smallest if all(i in s for s in rest)))
+
+
 # --------------------------------------------------------------------------
 # per-panel state (ReadTrack.tsx)
 # --------------------------------------------------------------------------
+def _split_shows_all_here(fe: dict, key: str, view) -> bool:
+    """The split panel is away from its split's locus with "Show all reads here" on (splitAway + showAllAway): the
+    read track then draws every read in view under its read filter, not the split's reads (Codex r9 H4)."""
+    if not view:
+        return False
+    panel = next((p for p in fe.get('panels') or [] if isinstance(p, dict)
+                  and (p.get('stateKey') or p.get('datasetId') or p.get('id')) == key), None)
+    sub = (panel or {}).get('readSubset') if isinstance((panel or {}).get('readSubset'), dict) else None
+    locus = (sub or {}).get('locus') if isinstance((sub or {}).get('locus'), dict) else None
+    if not sub or not sub.get('showAllAway') or not locus or (sub.get('rule') or {}).get('liftHap'):
+        return False
+    chrom, start, end = view
+    strip = lambda c: str(c or '').removeprefix('chr').lower()
+    return strip(chrom) != strip(locus.get('chrom')) or end <= int(locus.get('start', 0)) or start >= int(locus.get('end', 0))
+
+
+def panel_read_filter(fe: dict, key: str, view=None) -> Optional[set]:
+    """A panel's saved read membership: its read filter (frontend.filteredReadIds), within its frozen split's reads
+    (frontend.splitPanelReads, a "Split into panels" panel's saved subset) as the read track intersects them
+    (splitReadFilter); None when it has neither (Codex r8 H2). ``view`` (chrom, start, end): away from the split's
+    locus with "Show all reads here" on, the read filter alone."""
+    base = _filter_set(_per_key(fe, 'filteredReadIds', key))
+    split = _per_key(fe, 'splitPanelReads', key)
+    if split is None or _split_shows_all_here(fe, key, view):
+        return base
+    ids = {str(v) for v in split}
+    if base is None:
+        return ids
+    return {i for i in ids if i in base or strip_segment_suffix(i) in base}
+
+
 def _per_key(fe: dict, name: str, key: str):
     value = fe.get(name) or {}
     return value.get(key) if isinstance(value, dict) else None
@@ -175,18 +219,175 @@ def _has_any_clusters(fe: dict) -> bool:
     return isinstance(ca, dict) and any(isinstance(v, dict) and v for v in ca.values())
 
 
-def _panel_state(fe: dict, key: str) -> dict:
+def _overlay_order(shared: list, order: list) -> list:
+    """``order``'s clusters take the slots they hold in ``shared``; new ones go after their predecessor in ``order``
+    (the browser's overlayOrder, stores/sharedClusterOrder.ts)."""
+    incoming = set(order)
+    placed = iter([c for c in order if c in shared])
+    out = [next(placed) if c in incoming else c for c in shared]
+    for i, c in enumerate(order):
+        if c in out:
+            continue
+        at = out.index(order[i - 1]) + 1 if i > 0 and order[i - 1] in out else 0
+        out.insert(at, c)
+    return out
+
+
+def _label_space(fe: dict, key: str):
+    """The fit a panel's cluster numbers come from, with its group names (None: its own, an SV allele split)."""
+    if key in (fe.get('svSplits') or {}):
+        return None
+    spaces = fe.get('clusterLabelSpace') or {}
+    labels = (fe.get('clusterGroupLabels') or {}).get(key) or {}
+    base = spaces.get(key) or 'default'
+    return (base, tuple(sorted((int(k), str(v)) for k, v in labels.items()))) if labels else (base, ())
+
+
+def _merge_chains(chains: list) -> list:
+    """One order holding as many of ``chains`` as it can, earlier first: a step is kept unless an earlier chain puts
+    its clusters the other way; unrelated clusters keep their first appearance (mergeChains in
+    stores/sharedClusterOrder.ts)."""
+    rank: dict = {}
+    for chain in chains:
+        for c in chain:
+            rank.setdefault(c, len(rank))
+    nxt: dict = {}
+
+    def reaches(src, dst):
+        stack, seen = [src], set()
+        while stack:
+            c = stack.pop()
+            if c == dst:
+                return True
+            if c in seen:
+                continue
+            seen.add(c)
+            stack.extend(nxt.get(c, ()))
+        return False
+
+    for chain in chains:
+        for a, b in zip(chain, chain[1:]):
+            if a == b or b in nxt.get(a, set()) or reaches(b, a):
+                continue
+            nxt.setdefault(a, set()).add(b)
+    indeg = {c: 0 for c in rank}
+    for outs in nxt.values():
+        for d in outs:
+            indeg[d] += 1
+    ready = [c for c in rank if indeg[c] == 0]
+    out = []
+    while ready:
+        ready.sort(key=rank.get)
+        c = ready.pop(0)
+        out.append(c)
+        for d in nxt.get(c, ()):
+            indeg[d] -= 1
+            if indeg[d] == 0:
+                ready.append(d)
+    return out
+
+
+def _chains_consistent(orders: list) -> bool:
+    """One order holds every given order as its projection: their "a before b" steps have no cycle (chainsConsistent
+    in stores/sharedClusterOrder.ts; agreeing pairwise is not enough)."""
+    nxt: dict = {}
+    indeg: dict = {}
+    for order in orders:
+        for i, c in enumerate(order):
+            indeg.setdefault(c, 0)
+            if i == 0 or order[i - 1] == c:
+                continue
+            out = nxt.setdefault(order[i - 1], set())
+            if c not in out:
+                out.add(c)
+                indeg[c] = indeg.get(c, 0) + 1
+    queue = [c for c, d in indeg.items() if d == 0]
+    seen = 0
+    while queue:
+        c = queue.pop()
+        seen += 1
+        for d in nxt.get(c, ()):
+            indeg[d] -= 1
+            if indeg[d] == 0:
+                queue.append(d)
+    return seen == len(indeg)
+
+
+def _orders_agree(orders: list) -> bool:
+    """Every panel has an order holding its clusters, and one shared order holds them all (ordersAgree in
+    stores/sharedClusterOrder.ts): such panels are drawn with their own orders."""
+    for order, ids in orders:
+        if order is None or not set(ids) <= set(order):
+            return False
+    return _chains_consistent([order for order, _ in orders])
+
+
+def _shared_cluster_order(fe: dict, key: str) -> list:
+    """The panel's cluster order as the browser draws it: with the shared cluster order (the default), the merged
+    order of every panel of its fit (first panel first), limited to its clusters, so a session saved with diverging
+    orders (before 3.1.4) draws every panel alike; with ``clusterOrderScope`` 'per-panel', its own."""
+    own = [int(c) for c in (_per_key(fe, 'clusterOrder', key) or [])]
+    if (fe.get('clusterOrderScope') or 'shared') != 'shared':
+        return own
+    space = _label_space(fe, key)
+    if space is None:
+        return own
+    assignments = fe.get('clusterAssignments') or {}
+    orders = fe.get('clusterOrder') or {}
+    ranked = []
+    for p in fe.get('panels') or []:
+        k = (p or {}).get('stateKey') or (p or {}).get('datasetId')
+        if k and k not in ranked:
+            ranked.append(k)
+    ranked += sorted(k for k in set(assignments) | set(orders) if k not in ranked)
+    # Every clustered panel of the fit; one without an order does not agree (as in the browser).
+    members = [k for k in ranked if (assignments.get(k) or {}) and _label_space(fe, k) == space]
+    group = [k for k in members if orders.get(k)]
+    ids_of = lambda k: sorted({int(v) for v in (assignments.get(k) or {}).values() if v is not None})  # noqa: E731
+    if _orders_agree([([int(c) for c in orders[k]] if orders.get(k) else None, ids_of(k)) for k in members]):
+        return own + [c for c in ids_of(key) if c not in own]
+    shared = _merge_chains([[int(c) for c in orders[k]] for k in group])
+    ids = sorted({int(v) for v in (assignments.get(key) or {}).values() if v is not None})
+    keep = set(ids) | set(own)
+    out = [c for c in shared if c in keep]
+    return out + [c for c in ids if c not in out]
+
+
+def _panel_dataset_id(fe: dict, key: str) -> str:
+    panel = next((p for p in fe.get('panels') or [] if isinstance(p, dict)
+                  and (p.get('stateKey') or p.get('datasetId') or p.get('id')) == key), None)
+    return str((panel or {}).get('datasetId') or key)
+
+
+def _within(ids: Optional[set], keep: set) -> set:
+    """``ids`` within ``keep`` by identity (a native segment name and its read match), ``keep`` when ``ids`` is None."""
+    if ids is None:
+        return set(keep)
+    expanded = keep | {strip_segment_suffix(i) for i in keep}
+    return {i for i in ids if i in expanded or strip_segment_suffix(i) in expanded}
+
+
+def _panel_state(fe: dict, key: str, view=None) -> dict:
+    """A panel's saved display state (ReadTrack.tsx; utils/panelDisplayScope.ts is the browser's twin): its read
+    filter within its split's reads and a notebook's read filter (by dataset id), the active branch where the branch was
+    computed for this panel (and is not a refinement), its focus, its hidden reads (Codex round 3 #16)."""
     assignments = {str(k): int(v) for k, v in (_per_key(fe, 'clusterAssignments', key) or {}).items()
                    if v is not None}
     focus_raw = _per_key(fe, 'clusterFocus', key)
     focus = {int(c) for c in focus_raw} if focus_raw else None
-    filt = _filter_set(_per_key(fe, 'filteredReadIds', key))
+    filt = panel_read_filter(fe, key, view)
+    notebook = _per_key(fe, 'jupyterReadFilter', _panel_dataset_id(fe, key))
+    if notebook:
+        filt = _within(filt, {str(i) for i in notebook})
     # Reads hidden with "Exclude selected" (stores/readActionsStore.ts; ReadTrack effectiveExcludeIds).
     excluded = {str(i) for i in (_per_key(fe, 'excludedReadIds', key) or []) if i}
     nodes = fe.get('clusterTreeNodes') or {}
     active_id = fe.get('activeClusterTreeNodeId')
     branch_node = nodes.get(active_id) if isinstance(nodes, dict) and active_id else None
-    branch_active = bool(isinstance(branch_node, dict) and branch_node.get('parentId'))
+    # (branchScopesPanel: a child branch limits only the panels it was computed for; a refinement keeps every read.)
+    branch_active = bool(isinstance(branch_node, dict) and branch_node.get('parentId')
+                         and not branch_node.get('refinement')
+                         and isinstance(branch_node.get('assignments'), dict) and key in branch_node['assignments'])
 
     def scope_ids(focus_set, include_all):
         if focus_set:
@@ -195,7 +396,7 @@ def _panel_state(fe: dict, key: str) -> dict:
 
     return {
         'assignments': assignments,
-        'order': [int(c) for c in (_per_key(fe, 'clusterOrder', key) or [])],
+        'order': _shared_cluster_order(fe, key),
         'sort': [str(r) for r in (_per_key(fe, 'readSortOrder', key) or [])],
         'focus': focus,
         'filter': filt,
@@ -206,6 +407,110 @@ def _panel_state(fe: dict, key: str) -> dict:
         'root_focus_ids': None if branch_active else scope_ids(focus, False),
         'selected': _id_set(_per_key(fe, 'selectedReadIds', key)) or set(),
     }
+
+
+def refill_model(fe: dict, panel, chrom, start, end, st: dict):
+    """The stored fit a panel's drawn state is refilled with (cluster_refill_state), as (model label space, patterns,
+    centroids, peaks), or None when the refill doesn't apply to it (as refillRequestKey)."""
+    if fe.get('clusterRefill', True) is False or not st['focus'] or not st['assignments'] or st['branch_active']:
+        return None
+    if panel.strand or panel.region or str(chrom).startswith('meta:'):
+        return None
+    # As refillRequestKey: panels with their own reference, read subset or haplotype keep their fit as it is; a fit
+    # a merge or a split cleared (no model signature) would bring the clusters it numbered back.
+    raw = next((p for p in fe.get('panels') or [] if isinstance(p, dict) and p.get('id') == panel.id), {})
+    if raw.get('viewportOverride') or raw.get('genome') or raw.get('readSubset') or raw.get('liftHap'):
+        return None
+    if not fe.get('clusterModelSignature'):
+        return None
+    patterns = {int(k): [int(x) for x in v] for k, v in (fe.get('clusterPatterns') or {}).items()}
+    centroids = {int(k): [float(x) for x in v] for k, v in (fe.get('clusterCentroids') or {}).items()}
+    if not patterns and not centroids:
+        return None
+    peaks = [p for p in (fe.get('clusterPeakRegions') or []) if isinstance(p, dict)]
+    if not peaks or any(p.get('genome') for p in peaks):
+        return None
+    if not any((not p.get('chrom') or p.get('chrom') == chrom) and p['start'] < end and p['end'] > start
+               for p in peaks):
+        return None
+    # Only a panel the model's fit numbered (refillModelSpace: the model's recorded fit, else the space most clustered
+    # panels are in); the pass's labels are in that fit.
+    spaces = fe.get('clusterLabelSpace') or {}
+    model_space = fe.get('clusterModelLabelSpace')
+    if not model_space:
+        tally: dict = {}
+        for k, a in (fe.get('clusterAssignments') or {}).items():
+            if a:
+                sp = spaces.get(k) or 'default'
+                tally[sp] = tally.get(sp, 0) + 1
+        model_space = max(tally, key=tally.get) if tally else None
+    if (spaces.get(panel.state_key) or 'default') != (model_space or 'default'):
+        return None
+    # A fit matched to an earlier fit's numbers refills only the panels it labelled (its model is not the others').
+    fit_keys = fe.get('clusterModelFitKeys')
+    if isinstance(fit_keys, list) and panel.state_key not in {str(k) for k in fit_keys}:
+        return None
+    return model_space, patterns, centroids, peaks
+
+
+def cluster_refill_state(ctx: TrackContext, st: dict) -> dict:
+    """The browser's cluster refill (features/clusterRefill, "Fill from all reads", default on): while clusters are
+    hidden, every working-set read of the panel's view (under the figure's read filters, which compose.view_filters
+    sets) is assigned to the stored fit, the fit's labels kept, so the figure draws the visible clusters' members from
+    the whole working set as the browser does. Assignments that already cover the working set (a live tab's, after its
+    pass) come back unchanged; a view saved before its pass ran is filled."""
+    fe, panel = ctx.fe, ctx.panel
+    model = refill_model(fe, panel, ctx.chrom, ctx.start, ctx.end, st)
+    if model is None:
+        return st
+    model_space, patterns, centroids, peaks = model
+    from models.requests import AssignToClustersRequest
+    from services.clustering_endpoint import run_assign_to_clusters_endpoint
+    from services.read_policy import current_read_policy
+    try:
+        max_distance = min(1.0, max(0.0, float(fe.get('clusterRefillMaxDistance', 0.5))))
+    except (TypeError, ValueError):
+        max_distance = 0.5
+    body = dict(
+        dataset_ids=[panel.dataset_id],
+        peak_regions=[{'start': int(p['start']), 'end': int(p['end']), 'mode': p.get('mode') or 'accessibility'}
+                      for p in peaks],
+        cluster_patterns=patterns,
+        overlap_mode=fe.get('dynamicOverlapMode') or 'aggressive',
+        subnucleosomal_threshold=int(_num(fe.get('subnucleosomalThreshold'), 90)),
+        accessibility_threshold=float(_num(fe.get('accessibilityThreshold'), 0.5)),
+        sample_seed=fe.get('analysisSampleSeed') or DEFAULT_SEED,
+        cluster_feature_rules=list(fe.get('clusterFeatureRules') or []),
+        cluster_metric_cohort=fe.get('clusterMetricCohort') or None,
+        max_distance=max_distance,
+        # One window: the panel's view and displayed reads apart from focus (its read filter, split, notebook
+        # filter; less its hidden reads), as the browser's pass (utils/panelDisplayScope).
+        viewports=[{'dataset_id': panel.dataset_id, 'result_key': panel.state_key, 'chrom': ctx.chrom,
+                    'start': int(ctx.start), 'end': int(ctx.end),
+                    'read_ids': sorted(st['filter']) if st['filter'] is not None else None,
+                    'exclude_read_ids': sorted(st['excluded']) or None}],
+        label_space=model_space if model_space and model_space != 'default' else None,
+    )
+    if not patterns:
+        body.update(cluster_centroids=centroids, cluster_peak_widths=[int(w) for w in fe.get('clusterPeakWidths') or []])
+    spanning = bool(fe.get('spanningOnly'))
+    key = ('cluster-refill', panel.dataset_id, ctx.chrom, int(ctx.start), int(ctx.end), spanning,
+           current_read_policy(ctx.state).key(), json.dumps(body, sort_keys=True, default=str))
+
+    def load():
+        res = run_assign_to_clusters_endpoint(state=ctx.state, req=AssignToClustersRequest(**body), chrom=ctx.chrom,
+                                              start=int(ctx.start), end=int(ctx.end), spanning=spanning, publish=False)
+        return ((res.get('results') or {}).get(panel.state_key) or {}).get('assignments') or {}
+
+    returned = ctx.data.get(key, load)
+    if not returned:
+        return st
+    fitted = st['assignments']
+    # The working set's labels, a fitted read keeping its own (mergeRefill).
+    final = {str(r): fitted.get(str(r), int(c)) for r, c in returned.items()}
+    focus = st['focus']
+    return {**st, 'assignments': final, 'has_cluster': True,
+            'root_focus_ids': {r for r, c in final.items() if c in focus}}
 
 
 def _layer_available(ds: dict, key: str) -> bool:
@@ -480,7 +785,7 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
         min_fp_quality=int(_num(fe.get('minFpQuality'), 0)) if ds.get('data_type') == 'bam' else 0,
         # -1: "All reads, including uncalled" (uncalled reads are hidden at every threshold).
         min_footprints=int(_num(fe.get('minFootprints', 5), 5)),
-        filter_ids=filter_param or None,
+        filter_ids=(list(filter_param) if isinstance(filter_param, tuple) else filter_param) or None,
         hide_terminal_gaps=bool(fe.get('hideTerminalGaps', True)),
         terminal_gap_threshold=int(_num(fe.get('terminalGapThreshold'), 500)),
         infer_legacy_layers=bool(fe.get('legacyLayerInference', True)),
@@ -497,8 +802,13 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
     )
     if ctx.panel.strand:
         params['include_methylation'] = True  # a read's strand comes from its deamination marks
-    key = ('reads-compact',) + tuple(sorted((k, v) for k, v in params.items()))
-    return ctx.data.get(key, lambda: compact_reads_payload_for_request(ctx.state, **params))
+    key = ('reads-compact',) + tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in params.items()))
+    def load():
+        # The figure's own terminal-gap rule (Hide terminal gaps + Max gap), whatever request runs it.
+        from services.signal_evidence import max_terminal_gap_for_request
+        with max_terminal_gap_for_request(params['terminal_gap_threshold'] if params['hide_terminal_gaps'] else 0):
+            return compact_reads_payload_for_request(ctx.state, **params)
+    return ctx.data.get(key, load)
 
 
 def _display(ctx: TrackContext) -> dict:
@@ -509,7 +819,7 @@ def _display(ctx: TrackContext) -> dict:
 
 def _compute_display(ctx: TrackContext) -> dict:
     fe, spec, panel = ctx.fe, ctx.spec, ctx.panel
-    st = _panel_state(fe, panel.state_key)
+    st = drawn_panel_state(ctx)
     plan = _request_plan(fe, panel.dataset)
     region = ctx.end - ctx.start
     max_region = _num(fe.get('maxRegionForReads'), 100_000)
@@ -554,6 +864,11 @@ def _compute_display(ctx: TrackContext) -> dict:
     )
     if st['branch_active'] and not st['branch_ids']:
         filter_param = request_filter_param(set(), st['filter'], st['root_focus_ids'], clustered)
+    # Cluster refill (features/clusterRefill, default on): hidden clusters whose visible members are too many for
+    # filter_ids go as a read set (useReadTrackData largeFilterIds), so the display samples all of them.
+    if (not filter_param and fe.get('clusterRefill', True) is not False and st['focus'] and not st['branch_active']
+            and st['root_focus_ids']):
+        filter_param = large_request_filter_ids(st['filter'], st['root_focus_ids'], clustered) or ''
     cohort = st['root_focus_ids'] or clustered
     full_pool = bool(cohort) and not filter_param
     if full_pool:
@@ -625,9 +940,15 @@ def profile_view(ctx: TrackContext) -> dict:
             'zoomed_out': bool(view.get('zoomed_out'))}
 
 
+def drawn_panel_state(ctx: TrackContext) -> dict:
+    """The panel's state as its read track draws it: its cluster refill's labels while clusters are hidden
+    (cluster_refill_state), for every analysis, annotation and manifest count of the panel."""
+    return cluster_refill_state(ctx, _panel_state(ctx.fe, ctx.panel.state_key, ctx.region))
+
+
 def panel_cohort_ids(ctx: TrackContext) -> Optional[list]:
     """Reads the panel is limited to (read filter, cluster branch, cluster focus), or None."""
-    st = _panel_state(ctx.fe, ctx.panel.state_key)
+    st = drawn_panel_state(ctx)
     ids: Optional[set] = set(st['filter']) if st['filter'] is not None else None
     if st['branch_active']:
         branch = set(st['branch_ids'] or ())

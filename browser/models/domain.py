@@ -335,6 +335,10 @@ class Dataset:
         self.molecule_groups = []
         self.joint_dedup = "off"
         self.cluster_assignments = {}
+        # The fit that numbered cluster_assignments (one id per cluster_all call; None: unknown, e.g. a restored
+        # session): a render shares one cluster order only across datasets of one fit.
+        self.cluster_fit_id = None
+        self.cluster_refill_added = None   # (the stored map a cluster refill wrote, the labels it added)
         self.cluster_element_info = None
         self.cluster_peak_regions = None
         # How the stored clustering's features were built (feature rules,

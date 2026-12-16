@@ -6,6 +6,7 @@
 import { useCallback, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
+import { keysInOneLabelSpace } from '../../stores/sharedClusterOrder';
 import { buildStateKeyToDs, useFocusedReadIds } from '../../hooks/useFocusedReadIds';
 import { clusterChartScope, scopedClusters } from '../../components/controls/cluster-detail/clusterChartScope';
 import { clusterOperationRounds } from '../../components/controls/cluster-detail/clusterOperationRounds';
@@ -94,11 +95,17 @@ export function usePlotTargets(invokedFrom?: string | null): PlotTargets {
     return { chrom: sc.view.chrom, start: Math.round(sc.view.start), end: Math.round(sc.view.end), genome: sc.view.genome ?? null, panels: sc.keys.map(panelOf) };
   }, [scopeState, keys, panelOf, invokedFrom]);
 
-  const clustered = useMemo(() => keys.filter(k => Object.keys(clusterAssignments[k] ?? {}).length > 0), [keys, clusterAssignments]);
+  // One numbering: panels another fit clustered hold other patterns under the same ids (Codex round 1 #6).
+  const labelSpaceState = useBrowserStore(useShallow(s => ({
+    clusterLabelSpace: s.clusterLabelSpace, svSplits: s.svSplits, clusterGroupLabels: s.clusterGroupLabels })));
+  const clustered = useMemo(() => keysInOneLabelSpace(labelSpaceState,
+    keys.filter(k => Object.keys(clusterAssignments[k] ?? {}).length > 0)), [keys, clusterAssignments, labelSpaceState]);
   const clusters = useMemo<FootprintSizesClusters | null>(() => {
     if (!clustered.length) return null;
     const sc = clusterChartScope(scopeState, clustered, invokedFrom);
     if (!sc.keys.length) return null;
+    // (Plot groups and rounds are of the panels' clustered reads, as Quantify's cards keep them while their own link
+    // filter narrows a panel; plots following each panel's displayed reads is open: Codex round 4 #11.)
     const visible = scopedClusters(sc.keys, { clusterAssignments, clusterOrder, clusterFocus, selectedClusters }).visible;
     return {
       chrom: sc.view.chrom, start: Math.round(sc.view.start), end: Math.round(sc.view.end), genome: sc.view.genome ?? null,

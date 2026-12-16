@@ -652,6 +652,11 @@ export async function downloadReadBams(groups: ReadScopeGroup[], lifted: Readonl
       const body = await response.json().catch(() => ({}));
       throw new Error(body.error || `BAM export failed (${response.status})`);
     }
+    if ((response.headers.get('content-type') ?? '').includes('application/json')) {
+      // Every selected read is hidden by the current filters: a neutral note, no file (owner decision 2).
+      const body = await response.json().catch(() => ({}));
+      if (body.empty) { notes.push(`${g.datasetId}: ${body.message ?? 'No reads pass the current filters'}`); continue; }
+    }
     const disposition = response.headers.get('content-disposition') ?? '';
     const name = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition)?.[1];
     downloadBlob(await response.blob(), name ? decodeURIComponent(name) : `${g.datasetId}_${g.chrom}_${g.start}-${g.end}.bam`);
@@ -661,6 +666,7 @@ export async function downloadReadBams(groups: ReadScopeGroup[], lifted: Readonl
     const source = response.headers.get('x-fiberbrowser-source-contigs');
     if (source) notes.push(`${g.datasetId} on its source assembly (${source.split('+').join(', ')})`);
   }
+  if (!files) return notes.join('; ') || 'No reads pass the current filters';
   return `Saved ${files} BAM${files === 1 ? '' : 's'} (index with samtools index)${notes.length ? `; ${notes.join('; ')}` : ''}`;
 }
 

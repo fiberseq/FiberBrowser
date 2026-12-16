@@ -111,3 +111,21 @@ describe('Min footprints and uncalled reads: requests and counts', () => {
     expect(probe.searchParams.get('hide_uncalled')).toBe('false');
   });
 });
+
+describe('coverage carries the panel\'s own read filters (Codex r9 M4)', () => {
+  it('an independent panel\'s Spanning reads only off wins over the toolbar\'s', async () => {
+    const { getCoverage } = await import('../api/coverage');
+    const urls: string[] = [];
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify({ coverage: [], max: 0 }), { status: 200 });
+    });
+    try {
+      await getCoverage('chr1', 0, 1000, 10, 'ds-m4', undefined, false, undefined, false, true, { spanning: false, minFootprints: 0, minFpQuality: 0 });
+      const q = new URL(urls.at(-1)!, 'http://x').searchParams;
+      expect([q.get('spanning'), q.get('min_footprints'), q.get('min_fp_quality')]).toEqual(['false', '0', '0']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

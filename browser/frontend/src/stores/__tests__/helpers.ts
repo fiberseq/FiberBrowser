@@ -3,6 +3,7 @@
  *
  * Each test creates a fresh store instance via create() so tests don't leak state.
  */
+import { sharedClusterOrderMiddleware } from '../sharedClusterOrder';
 import { createNavigationSlice } from '../navigationSlice';
 import { createSvSlice } from '../svSlice';
 import { createHighlightSlice } from '../highlightSlice';
@@ -130,7 +131,7 @@ export function ensureBuiltinPanelsRegistered() {
  * Returns a Zustand store with all slices composed.
  */
 export function createTestStore() {
-  const store = create<BrowserState>((set, get) => ({
+  const store = create<BrowserState>()(sharedClusterOrderMiddleware((set, get) => ({
     ...createViewportSlice(set, get),
     ...createDatasetSlice(set, get),
     ...createClusterSlice(set, get),
@@ -150,7 +151,7 @@ export function createTestStore() {
       ...createNavigationSlice(set as any, get),
     ...createHighlightSlice(set as any, get),
     ...createSvSlice(set as any, get),
-}) as BrowserState);
+}) as BrowserState));
   bindDefaultMetaprofileFollow(store as never);
   return store;
 }

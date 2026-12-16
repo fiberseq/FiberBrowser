@@ -1,4 +1,5 @@
 import { KeepWorkspaceFull } from '../../features/metaLocus/KeepWorkspaceFull';
+import { clusterIdsOf } from '../../stores/sharedClusterOrder';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { sampledFitCount } from '../../utils/clusterPreparation';
 import { FEATURE_FILTERS, FEATURE_SORT, featureNames, filterBySelectedFeatures, selectableKindsPhrase, selectedKindNotes, sortBySelectedFeatures, type FeatureFilterMode } from '../../utils/featureClustering';
@@ -310,6 +311,15 @@ export function ClusterPanel({
   const [autoCulling, setAutoCulling] = useState(false);
   const [autoCullResult, setAutoCullResult] = useState<string | null>(null);
   const [lockClusterOrder, setLockClusterOrder] = useState(false);
+  const clusterOrderScope = useBrowserStore(s => s.clusterOrderScope);
+  const setClusterOrderScope = useBrowserStore(s => s.setClusterOrderScope);
+  // (Cheap on every store notification: per assignment map, computed once and cached by its identity, so a
+  // notification that leaves the maps as they are costs one lookup per panel; Codex round 2 #22.)
+  const clusteredPanelCount = useBrowserStore(s => {
+    let n = 0;
+    for (const a of Object.values(s.clusterAssignments)) if (a && clusterIdsOf(a).length) n++;
+    return n;
+  });
 
   // Copilot bridge: the set_cluster_order_lock action drives this toggle.
   // lockClusterOrder is component-local useState (not in the store), so the
@@ -1101,6 +1111,20 @@ export function ClusterPanel({
             title={lockClusterOrder ? 'Sorting will keep the current cluster order' : 'Allow sorting to reorder clusters'}
           >
             {lockClusterOrder ? 'Order locked' : 'Lock order'}
+          </AnalysisButton>
+        )}
+        {hasClusterAssignments && clusteredPanelCount > 1 && (
+          <AnalysisButton
+            data-testid="sort-cluster-order-scope"
+            onClick={() => setClusterOrderScope(clusterOrderScope === 'per-panel' ? 'shared' : 'per-panel')}
+            theme={clusterOrderScope === 'per-panel' ? 'amber' : 'slate'}
+            variant={clusterOrderScope === 'per-panel' ? 'primary' : 'neutral'}
+            size="sm"
+            title={clusterOrderScope === 'per-panel'
+              ? 'Each panel keeps its own cluster order. Click to draw clusters in one shared order in every panel.'
+              : 'Every panel draws its clusters in one shared order (sorts pool the panels; a drag moves a cluster everywhere). Click to let each panel keep its own order.'}
+          >
+            {clusterOrderScope === 'per-panel' ? 'Order per panel' : 'Same order in all panels'}
           </AnalysisButton>
         )}
       </ToolbarGroup>

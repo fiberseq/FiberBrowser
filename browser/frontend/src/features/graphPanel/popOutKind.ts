@@ -221,6 +221,8 @@ export function seedSourceState(fromPanelId: string, sourcePanelId: string): voi
     if ((!had || stale) && got) {
       live = stale ? { ...Object.fromEntries(Object.entries(live!).filter(e => !inScope(e))), ...got } : got;
       patch.clusterAssignments = { ...cur.clusterAssignments, [tk]: live };
+      // The member's labels, so the member's label space (one shared order with it).
+      if (cur.clusterLabelSpace?.[fk]) patch.clusterLabelSpace = { ...cur.clusterLabelSpace, [tk]: cur.clusterLabelSpace[fk] };
     }
     const labelled = Boolean(live && Object.keys(live).length);
     const order = labelled && cur.clusterOrder[fk]?.length ? [...cur.clusterOrder[fk]] : cur.clusterOrder[tk];
@@ -240,6 +242,7 @@ export function seedSourceState(fromPanelId: string, sourcePanelId: string): voi
       if (nid === active) {
         if (!labelled) continue;
         nodes[nid] = { ...n, assignments: { ...n.assignments, [tk]: { ...live! } }, order: { ...n.order, ...(order ? { [tk]: [...order] } : {}) },
+          ...(patch.clusterLabelSpace || cur.clusterLabelSpace?.[tk] ? { labelSpaces: { ...(n.labelSpaces ?? {}), [tk]: ((patch.clusterLabelSpace ?? cur.clusterLabelSpace) as Record<string, string>)[tk] } } : {}),
           focus: { ...n.focus, [tk]: focus?.size ? [...focus] : null },
           ...(groupNames ? { groupLabels: { ...(n.groupLabels ?? {}), [tk]: { ...groupNames } } } : {}) };
         continue;
@@ -250,6 +253,7 @@ export function seedSourceState(fromPanelId: string, sourcePanelId: string): voi
       const nodeFocus = focusOn(n.focus?.[fk], got);
       nodes[nid] = { ...n, assignments: { ...n.assignments, [tk]: got },
         order: n.order?.[fk] ? { ...n.order, [tk]: [...n.order[fk]] } : n.order,
+        ...(n.labelSpaces?.[fk] ? { labelSpaces: { ...n.labelSpaces, [tk]: n.labelSpaces[fk] } } : {}),
         focus: nodeFocus ? { ...n.focus, [tk]: nodeFocus } : n.focus,
         ...(n.groupLabels?.[fk] ? { groupLabels: { ...n.groupLabels, [tk]: { ...n.groupLabels[fk] } } } : {}) };
     }

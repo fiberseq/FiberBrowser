@@ -24,7 +24,7 @@ def autozoom_from_boundaries(
 ) -> dict:
     """Pick an autozoom window from precomputed read boundaries."""
     if not boundaries:
-        return {"success": False, "message": "No reads found in search region"}
+        return {"success": False, "empty": True, "message": "No reads pass the current filters in the search region."}
 
     current_width = end - start
     starts = np.array([boundary[0] for boundary in boundaries], dtype=np.int64)
@@ -172,6 +172,7 @@ def autozoom_for_request(
     )
 
     boundaries = []
+    errors: list = []
     for dataset_id in dataset_ids:
         dataset = state.get_dataset(dataset_id)
         if not dataset or dataset.data_type != "bam":
@@ -188,12 +189,16 @@ def autozoom_for_request(
                     search_end,
                     max_reads=10000,
                     chrom_map=getattr(state, "chrom_map", None),
+                    errors=errors,
                     **({"contig_links": links} if links else {}),
                 )
             )
 
+    if not boundaries and errors:
+        # A file that could not be read is an error, not a filtered-empty search (Codex r4 M2).
+        return {"success": False, "message": "Autozoom could not read " + "; ".join(errors[:3])}
     if not boundaries:
-        return {"success": False, "message": "No reads found in search region"}
+        return {"success": False, "empty": True, "message": "No reads pass the current filters in the search region."}
 
     log_filtering_diagnostic(f"  Found {len(boundaries)} reads in {time.time() - t0:.3f}s")
     response = autozoom_from_boundaries(
@@ -210,4 +215,7 @@ def autozoom_for_request(
             f"  Best window: {response['start']}-{response['end']} with "
             f"{response['spanning_reads']} spanning reads ({time.time() - t0:.3f}s)"
         )
+    if errors:
+        # Some inputs could not be read: the window is from the others only, and the answer says so (Codex r5 M4).
+        response["warning"] = "Autozoom used only the files it could read; it could not read " + "; ".join(errors[:3])
     return response

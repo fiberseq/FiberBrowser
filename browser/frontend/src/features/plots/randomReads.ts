@@ -4,6 +4,7 @@
  * smallest keys, then load those reads), with progress and Cancel. The same seed gives the same reads whatever the
  * chunk sizes (each contig's selection is over all its candidates).
  */
+import { useBrowserStore } from '../../stores/browserStore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchJson } from '../../api/sharedFetch';
 import type { FootprintSizesTarget } from '../../components/controls/cluster-detail/useFootprintSizeData';
@@ -78,7 +79,8 @@ export function useRandomReadsData(o: { plot: PlotSpec; target: FootprintSizesTa
     setError(null);
     setProgress({ done: 0, total: null, startedAt });
     const post = <T,>(body: object) => fetchJson<T>('/api/plots/random_reads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify(body) });
-    const base = { dataset_ids: datasets, n: plot.sampling.n, seed: plot.sampling.seed };
+    // Both phases read the toolbar's QC-fail choice (audit 63 B-M2); the other filters travel with every request.
+    const base = { dataset_ids: datasets, n: plot.sampling.n, seed: plot.sampling.seed, include_qcfail: !!useBrowserStore.getState().showQcFailReads };
     (async () => {
       // Phase 1: candidates per contig segment.
       const jobs: ScanJob[] = [];

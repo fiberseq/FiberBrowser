@@ -63,8 +63,15 @@ export async function clusterAllReads(
    * panelGenome: the run's reference when it is a panel's own (another
    * assembly): reads, chromosomes and gene-conditioned rules come from it.
    */
-  options?: { resolution?: number; panelGenome?: string | null; preparationSampleCount?: number | null; signal?: AbortSignal },
+  options?: { resolution?: number; panelGenome?: string | null; preparationSampleCount?: number | null; signal?: AbortSignal;
+    /** The fit's label space (the datasets' fit id on the server, so renders share orders as the browser does). */
+    labelSpace?: string;
+    /** Number the fit after this reference (utils/referenceFitMatch.ts); the answer's matched_label_space says so. */
+    reference?: import('../utils/referenceFitMatch').ClusterReferencePayload | null },
 ): Promise<{
+  /** The reference's label space when the fit took its numbers (options.reference). */
+  matched_label_space?: string;
+  label_map?: Record<number, number>;
   results: Record<string, ClusterResponse>;
   joint_cohort?: { policy: string; shared_molecules: number; removed_rows: number; rows: number };
   cluster_patterns?: Record<number, number[]>;
@@ -73,6 +80,9 @@ export async function clusterAllReads(
   /** The fit's molecule metric cohort (only when a cluster rule has a molecule metric term): sent back with the
    * patterns or centroids for dynamic assignment. */
   cluster_metric_cohort?: ClusterMetricCohort;
+  /** The feature thresholds the model was fitted with (with its patterns or centroids). */
+  subnucleosomal_threshold?: number;
+  accessibility_threshold?: number;
   peak_regions?: Array<{ start: number; end: number; mode?: string }>;
   sample_seed?: string | null;
   cluster_random_state?: number;
@@ -95,6 +105,8 @@ export async function clusterAllReads(
   };
   if (viewports?.length) body.viewports = viewports;
   if (options?.preparationSampleCount) body.preparation_sample_count = options.preparationSampleCount;
+  if (options?.labelSpace) body.label_space = options.labelSpace;
+  if (options?.reference) body.reference = options.reference;
   if (method === 'graph' && options?.resolution != null) body.resolution = options.resolution;
   if (readIds) {
     body.read_ids = readIds;
@@ -129,6 +141,8 @@ export interface MatchedViewPanel {
   dataset_id: string;
   result_key: string;
   read_ids?: string[];
+  /** Reads hidden in the panel (Hide read): never clustered. */
+  exclude_read_ids?: string[];
   strand?: 'CT' | 'GA';
 }
 
@@ -159,8 +173,9 @@ export interface MatchedClusterResponse {
   results: Record<string, MatchedClusterPanelResult>;
   mode: 'joint' | 'separate';
   method: string;
-  /** shared: a state means the same in both views; per_view: each view has its own states. */
-  label_space: 'shared' | 'per_view';
+  /** shared: a state means the same in both views; per_view: each view has its own states; per_view_matched: each
+   * view has its own states, numbered after the first view's nearest state (separate mode's default). */
+  label_space: 'shared' | 'per_view' | 'per_view_matched';
   feature_count: number;
   bins_per_feature: number;
   cluster_patterns?: Record<number, number[]> | null;
@@ -180,6 +195,8 @@ export async function clusterMatchedViews(args: {
   method: string;
   binsPerFeature?: number;
   balanceViews?: boolean;
+  /** Separate mode: number each view's states after the first view's nearest state (default true). */
+  matchLabels?: boolean;
   maxReads?: number;
   sampleSeed?: string;
   subnucleosomalThreshold?: number;
@@ -192,6 +209,7 @@ export async function clusterMatchedViews(args: {
     method: args.method,
     bins_per_feature: args.binsPerFeature ?? 20,
     balance_views: args.balanceViews ?? true,
+    match_labels: args.matchLabels ?? true,
     subnucleosomal_threshold: args.subnucleosomalThreshold ?? 90,
     accessibility_threshold: args.accessibilityThreshold ?? 0.5,
   };
@@ -490,7 +508,10 @@ export async function assignToClusters(
     clusterFeatureRules?: ClusterFeatureRule[];
     readIds?: Record<string, string[]>;
     signal?: AbortSignal;
-    viewports?: Array<{ dataset_id: string; result_key: string; chrom: string; start: number; end: number; read_ids?: string[]; lift_hap?: string; strand?: 'CT' | 'GA' }>;
+    viewports?: Array<{ dataset_id: string; result_key: string; chrom: string; start: number; end: number; read_ids?: string[];
+      exclude_read_ids?: string[]; lift_hap?: string; strand?: 'CT' | 'GA' }>;
+    /** The model's fit: the server merges the new labels only into a dataset that fit numbered (Codex round 3 #5). */
+    labelSpace?: string | null;
     // Non-combinatorial dynamic reassignment: supply centroids + feature-column
     // widths instead of patterns, and reads are assigned to the nearest centroid.
     centroids?: Record<number, number[]>;
@@ -500,8 +521,10 @@ export async function assignToClusters(
     metricCohort?: ClusterMetricCohort;
     // Conservative: a read missing any clustering peak goes to Unassigned.
     overlapMode?: 'conservative' | 'aggressive';
+    // Cluster refill: a read farther than this from every cluster (0-1) stays Unassigned (undefined: no cutoff).
+    maxDistance?: number;
   }
-): Promise<{ results: Record<string, ClusterResponse> }> {
+): Promise<{ results: Record<string, ClusterResponse & { working_count?: number }> }> {
   const params = new URLSearchParams({
     chrom,
     start: start.toString(),
@@ -517,6 +540,7 @@ export async function assignToClusters(
       cluster_patterns: clusterPatterns,
       dataset_ids: datasetIds,
       ...(options?.viewports ? { viewports: options.viewports } : {}),
+      ...(options?.labelSpace ? { label_space: options.labelSpace } : {}),
       subnucleosomal_threshold: subnucleosomalThreshold,
       accessibility_threshold: accessibilityThreshold,
       sample_seed: options?.sampleSeed ?? null,
@@ -524,6 +548,7 @@ export async function assignToClusters(
       ...(options?.readIds ? { read_ids: options.readIds } : {}),
       // Applies to pattern and centroid reassignment alike.
       ...(options?.overlapMode ? { overlap_mode: options.overlapMode } : {}),
+      ...(options?.maxDistance != null ? { max_distance: options.maxDistance } : {}),
       ...(useCentroids ? {
         cluster_centroids: options!.centroids,
         cluster_peak_widths: options!.peakWidths ?? [],

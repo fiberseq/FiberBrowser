@@ -103,6 +103,7 @@ class AnalysisReadQuery:
         capability: str = "analysis",
         lift_hap_by_dataset: Optional[Mapping[str, str]] = None,
         exclude_read_ids_by_dataset: Optional[Mapping[str, Sequence[str]]] = None,
+        notebook_scope: bool = False,
     ) -> "AnalysisReadQuery":
         resolved_dataset_ids = resolve_dataset_ids(state, dataset_ids=dataset_ids, dataset_id=dataset_id)
         # Min footprints: the caller's, else the request's (services/signal_evidence.request_min_footprints:
@@ -135,6 +136,13 @@ class AnalysisReadQuery:
         if strands:
             include_methylation = True  # strands come from deamination marks
         excluded = {str(k): tuple(sorted(str(r) for r in v)) for k, v in (exclude_read_ids_by_dataset or {}).items() if v}
+        if notebook_scope:
+            # A notebook's read filter (set_read_filter) limits what each dataset's panels show: an analysis a
+            # notebook or the browser runs keeps to it (Codex round 3 #15).
+            singleton = None if read_ids is None else [str(r) for r in read_ids if str(r)]
+            normalized_read_ids = _with_notebook_filter(resolved_dataset_ids, normalized_read_ids, singleton)
+            if singleton is not None and len(resolved_dataset_ids) == 1 and resolved_dataset_ids[0] in normalized_read_ids:
+                read_ids = normalized_read_ids[resolved_dataset_ids[0]]
         return cls(
             chrom=state.translate_chrom(chrom),
             start=int(start),
@@ -307,3 +315,36 @@ class AnalysisReadQuery:
     def iter_working_sets(self, state):
         for dataset_id in self.dataset_ids:
             yield dataset_id, self.build_working_set(state, dataset_id)
+
+
+def notebook_read_filters() -> dict:
+    """The notebook read filters (set_read_filter, by dataset id) the server holds; {} without a Jupyter runtime."""
+    try:
+        import state.runtime_state as runtime
+        filters = getattr(runtime.get_jupyter_runtime_state(), "read_filter", None) or {}
+        return {str(k): [str(i) for i in v] for k, v in filters.items() if v}
+    except Exception:
+        return {}
+
+
+def _with_notebook_filter(dataset_ids, read_ids_by_dataset: dict, singleton) -> dict:
+    """Each dataset's requested reads within its notebook read filter (a filter alone when nothing was requested)."""
+    filters = notebook_read_filters()
+    if not filters:
+        return read_ids_by_dataset
+    from services.read_selection import base_read_id
+    out = dict(read_ids_by_dataset)
+    for ds in dataset_ids:
+        keep = filters.get(ds)
+        if not keep:
+            continue
+        current = out.get(ds)
+        if current is None and singleton is not None and len(dataset_ids) == 1:
+            current = singleton
+        if current is None:
+            out[ds] = list(keep)
+        else:
+            keep_set = set(keep) | {base_read_id(i) for i in keep}
+            out[ds] = [i for i in current if i in keep_set or base_read_id(i) in keep_set]
+    return out
+

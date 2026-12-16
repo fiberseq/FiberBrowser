@@ -256,6 +256,20 @@ describe('toolbar Sort and Filter on features; non-combinatorial Cluster regions
     expect(useBrowserStore.getState().readSortOrder).toEqual({ ds1: ['d', 'a'], copy: ['b', 'e', 'a', 'd', 'c'] });
   });
 
+  it('feature sort orders only the reads a panel shows: a hidden read keeps its place (Codex round 3 #9)', async () => {
+    api.states = STATES;
+    useBrowserStore.setState({ readSortOrder: { ds1: ['d', 'a', 'e', 'c', 'b'] } } as never);
+    useReadActionsStore.setState({ excludedReadIds: { ds1: new Set(['b']) } });
+    useBrowserStore.getState().setSelectedFeatures([ref('nfr-variant', 'N1:V1'), ref('nfr-variant', 'N2:V1')]);
+    try {
+      expect(await sortBySelectedFeatures()).toBeNull();
+      // b (hidden) stays in the last place; the shown reads take the feature order.
+      expect(useBrowserStore.getState().readSortOrder.ds1).toEqual(['c', 'e', 'a', 'd', 'b']);
+    } finally {
+      useReadActionsStore.setState({ excludedReadIds: {} });
+    }
+  });
+
   it('feature sort refuses a moved independent panel while applying to its unchanged peer', async () => {
     api.states = STATES;
     const panel = useBrowserStore.getState().panels[0];

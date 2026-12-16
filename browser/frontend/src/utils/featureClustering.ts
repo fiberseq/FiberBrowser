@@ -1,3 +1,4 @@
+import { assignmentsInScope, panelDisplayScope, unionScope } from './panelDisplayScope';
 /**
  * Read groups, sorts and filters from features (footprint classes, plugin packs' kinds): the main toolbar's Cluster
  * (combinatorial), Sort and Filter on selected features, and the groups "Split into panels" makes of them.
@@ -17,7 +18,7 @@ import { applyReadGroups, type ReadGroupsInput } from './readGroups';
 import { sameChrom } from './chromAliases';
 import { idSetHas, recordKey } from './recordKeys';
 import { nextSortRequest, isCurrentSortRequest } from './sortRequests';
-import { mergeScopedSortOrder, resolveSortRequestScope, sortStateStillCurrent } from './sortScope';
+import { drawsNotebookOrder, mergeScopedSortOrder, resolveSortRequestScope, sortStateStillCurrent } from './sortScope';
 import { captureRunViews, runViewsStillCurrent } from './panelRunScope';
 
 export const MAX_COMBINED_FEATURES = 8;
@@ -193,8 +194,11 @@ export async function clusterSelectedFeatures(): Promise<string | null> {
       const outcome = planner.cluster(features, keyMap, current);
       if (outcome) return await outcome;
     }
-    const states = await getFeatureStates(features);
+    const fetched = await getFeatureStates(features);
     if (!current()) return STALE;
+    // Only the reads the panels show number the groups (Codex round 4 #9): a hidden or filtered-out population must
+    // not take C0 or reorder the shown patterns.
+    const states = statesOfShownReads(fetched, keyMap);
     const input = patternGroups(states, features);
     if (!input.groups.some(g => g.key !== 'na')) return `No read is evaluated for all of ${featureNames(features)}.`;
     applyReadGroups(input, keyMap, `Split reads by the pattern of ${featureNames(features)}`);
@@ -231,10 +235,11 @@ export async function sortBySelectedFeatures(): Promise<string | null> {
   const targets = Object.keys(keyMap);
   if (!targets.length) return 'Choose a read panel to sort.';
   const views = captureRunViews(s0, Object.values(keyMap).flat());
-  const panelReadIds = Object.fromEntries(Object.values(keyMap).flat().flatMap(key => {
-    const ids = useSplitPanelStore.getState().reads[key]?.ids;
-    return ids ? [[key, [...ids]]] : [];
-  }));
+  // The reads each panel shows (utils/panelDisplayScope.ts: split, notebook filter, hidden reads too; Codex round 3 #9).
+  const hiddenAtStart = useReadActionsStore.getState().excludedReadIds;
+  const shownScopes = Object.fromEntries(Object.values(keyMap).flat().map(key => [key, panelDisplayScope(s0, hiddenAtStart, key)]));
+  const panelReadIds = Object.fromEntries(Object.entries(shownScopes).flatMap(([key, shown]) =>
+    shown.read_ids ? [[key, shown.read_ids]] : []));
   const current = requestGuard('sort');
   try {
     const states = await getFeatureStates(features);
@@ -250,11 +255,17 @@ export async function sortBySelectedFeatures(): Promise<string | null> {
         panelReadIds });
       const ids = scope.readIds[ds] ? new Set(scope.readIds[ds]) : null;
       // States of lifted datasets are per record key: a panel's analysis_ids name them through idSetHas.
-      const order = orderByStates(states.by_dataset[ds]).filter(id => !ids || idSetHas(ids, [id], recordKey(id)));
-      return order.length ? [[key, mergeScopedSortOrder(now.readSortOrder[key] ?? [], order, !!ids)] as const] : [];
+      const ordered = orderByStates(states.by_dataset[ds]);
+      const hiddenHere = shownScopes[key]?.exclude_read_ids;
+      const shownHere = hiddenHere?.length
+        ? new Set(Object.keys(assignmentsInScope(Object.fromEntries(ordered.map(id => [id, 0])), { exclude_read_ids: hiddenHere })))
+        : null;
+      const order = ordered.filter(id => (!ids || idSetHas(ids, [id], recordKey(id))) && (!shownHere || shownHere.has(id)));
+      // (Hidden reads keep their places: a scoped merge.)
+      return order.length ? [[key, mergeScopedSortOrder(now.readSortOrder[key] ?? [], order, !!ids || !!shownHere)] as const] : [];
     }));
     if (!writes.length) return skipped ? STALE : `No read of the target panels is evaluated for ${featureNames(features)}.`;
-    if (writes.every(([key, order]) => !now.jupyterReadOrder[key]?.length && order.length === now.readSortOrder[key]?.length
+    if (writes.every(([key, order]) => !drawsNotebookOrder(now, key) && order.length === now.readSortOrder[key]?.length
       && order.every((id, i) => now.readSortOrder[key][i] === id))) return skipped ? STALE : 'Reads are already in this order.';
     seedHistoryBaseline(useBrowserStore.getState(), 'Before sorting', 'sorting');
     for (const [key, order] of writes) {
@@ -342,3 +353,18 @@ export function featurePeakRegions(features: FeatureRef[]): { start: number; end
   return features.filter(f => f.start != null && f.end != null && f.end > f.start && modeOf(f) !== null)
     .map(f => ({ start: Math.floor(f.start!), end: Math.ceil(f.end!), mode: modeOf(f)! }));
 }
+
+/** Feature states of the reads a dataset's target panels show between them (utils/panelDisplayScope.ts unionScope). */
+export function statesOfShownReads(states: FeatureStates, keyMap: Record<string, string[]>): FeatureStates {
+  const st = useBrowserStore.getState();
+  const hidden = useReadActionsStore.getState().excludedReadIds;
+  const by_dataset: FeatureStates['by_dataset'] = {};
+  for (const [ds, reads] of Object.entries(states.by_dataset)) {
+    const keys = keyMap[ds] ?? (Object.keys(keyMap).length ? [] : [ds]);
+    if (!keys.length) continue;  // (an untargeted dataset's reads never number the groups; Codex round 5)
+    const shown = unionScope(keys.map(key => panelDisplayScope(st, hidden, key, { datasetId: ds })));
+    by_dataset[ds] = assignmentsInScope(reads as unknown as Record<string, number>, shown) as unknown as Record<string, string>;
+  }
+  return { ...states, by_dataset };
+}
+

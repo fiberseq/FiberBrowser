@@ -163,7 +163,9 @@ def test_empty_strand_panel_scans_nothing(monkeypatch):
     assert called == []
 
 
-def test_empty_unstranded_panel_still_scans(monkeypatch):
+def test_empty_unstranded_panel_scans_nothing(monkeypatch):
+    """An unstranded panel that answers with no reads shows none: no read-derived peaks from it (audit 63 Codex r3
+    H8 replaced the earlier 'still scans', which scanned the overlapping reads the display left out)."""
     import services.clustering_endpoint as ce
     import services.figure.tracks.reads as reads_mod
     from services.figure.tracks.peaks import _scan_rule
@@ -174,7 +176,7 @@ def test_empty_unstranded_panel_still_scans(monkeypatch):
     called = []
     monkeypatch.setattr(ce, "run_scan_peaks_endpoint", lambda **kw: called.append(kw) or {"peaks": []})
     _scan_rule(ctx, {"id": "default-accessibility", "source": "accessibility"})
-    assert len(called) == 1
+    assert called == []
 
 
 # ── B5 #3: Playwright rendering refuses a dataset that isn't loaded ─────────

@@ -9,20 +9,35 @@
  *   as the cluster views ask it; per molecule over the region, not per window (said in the header).
  */
 import { fetchJson } from '../../api/sharedFetch';
+import { registerReadSet } from '../../api/readSets';
+import { splitReadFilter, useSplitPanelStore } from '../../stores/splitPanelStore';
+import { splitAway } from '../../utils/splitLocus';
 import { getMetaprofileSourceEntries, getLayerColor } from '../../utils/layerColors';
 import { defaultMetaprofileToggles } from '../../utils/defaultMetaprofile';
 import { engineRead, sourceLayers } from '../plots/useProfileData';
 import { ALL_FOOTPRINTS } from '../../utils/footprintSizeSettings';
-import type { HubSelected } from '../hub/hubState';
+import { selectionRefs, type HubSelected } from '../hub/hubState';
 import { FAMILY_KINDS, familyHits, familyMeasureId, loadFamilyMembership, type FamilyKind } from '../hub/familySources';
 import { registerMeasureSource, unitKey, type BinnedUnit, type LoadContext, type MeasureContext, type MeasureData, type MeasureDef } from './measures';
 import { binWindowWeights, readSums, shareSums, valueSums, viewFlanks, type UnitSums } from './windowMaths';
 import { getProfileReadPool, type ProfileReadPool } from '../../utils/profileReadPool';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
+import { useBrowserStore } from '../../stores/browserStore';
+
+/** Whether a panel's pool is for this view under the current read policy (audit 63 C-16). */
+function poolCurrent(pool: ProfileReadPool | undefined, ctx: LoadContext): pool is ProfileReadPool {
+  if (!pool || pool.chrom !== ctx.view.chrom || pool.start !== ctx.view.start || pool.end !== ctx.view.end) return false;
+  // The live policy (ctx.state is a snapshot taken with the view and may predate a filter change).
+  // An unstamped pool has no known policy: not used (Codex r3 M6).
+  return pool.policy !== undefined && pool.policy === readPolicyKeyOf(useBrowserStore.getState());
+}
 import { isMarkLayer, layerChannelRead, markLayerPoints, readPointChannels } from '../../utils/metaprofileReads';
 import { accumulateChannels } from '../plots/profileEngine';
 import { originalBounds } from '../plots/sizeHistogram';
 import { isMetaChrom } from './spec';
-import { applyReadFilters, hiddenReadIds, quantReadFilters } from './readBasis';
+import { applyReadFilters, hiddenInEveryPanel, hiddenReadIds, quantReadFilters } from './readBasis';
+import { stripSegmentSuffix } from '../../components/tracks/read-track/readFilter';
+import { largeRequestFilterIds, requestFilterParamFromSets } from '../../components/tracks/read-track/useReadTrackData';
 
 type CompactRead = Parameters<typeof engineRead>[0];
 
@@ -54,26 +69,119 @@ export function activeLayerMeasureIds(ctx: MeasureContext): string[] {
   return all.filter(m => on[canon(m.id.slice('layer:'.length))]).map(m => m.id);
 }
 
+/** FNV-1a (32-bit) of `<seed>|<id>`: the order a union of several panel scopes is capped by (meta_locus_numbers
+ *  _seeded_rank, the same bytes). */
+export function seededRank(seed: number | string, id: string): number {
+  let h = 2166136261;
+  const s = `${seed}|${id}`;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return h >>> 0;
+}
+
+/** A dataset panel's read membership for a fresh sample (audit 63 B-H9): its DAF strand (CT or GA panel) and its
+ *  saved read filter (null: none); its hidden reads are applied per scope. */
+export function panelScopes(ctx: Pick<LoadContext, 'allReads' | 'state'>, ds: string): Array<{ key: string; strand: 'CT' | 'GA' | null; filter: Set<string> | null }> {
+  const panels = (ctx.state?.panels ?? []) as Array<{ stateKey?: string; datasetId?: string; strand?: string | null; readSubset?: { rule?: { liftHap?: string }; showAllAway?: boolean } }>;
+  const splits = useSplitPanelStore.getState().reads;
+  return ctx.allReads.panels.filter(p => p.datasetId === ds).map(p => {
+    const panel = panels.find(q => (q.stateKey ?? q.datasetId) === p.key);
+    const strand = panel?.strand === 'CT' || panel?.strand === 'GA' ? panel.strand : null;
+    const saved = ctx.state?.filteredReadIds?.[p.key];
+    // A split panel's reads within its read filter, as the read track draws it (Codex r8 H2).
+    // Away from its split's locus with "Show all reads here" on: every read under its read filter (Codex r9 H4).
+    const allHere = !!panel?.readSubset?.showAllAway && splitAway(panel.readSubset as never, ctx.allReads as never, panel as never);
+    const filter = panel?.readSubset && !allHere ? splitReadFilter(splits[p.key], saved ? new Set([...saved].map(String)) : null, panel.readSubset.rule) : saved;
+    return { key: p.key, strand, filter: filter ? new Set([...filter].map(String)) : null };
+  });
+}
+
+/** The panels' membership identity for load keys (Codex r8 H4): each panel's saved read filter (its ids, hashed)
+ *  and the panels' strands. */
+export function panelScopesKey(filtered: Record<string, Iterable<string> | null | undefined> | null | undefined, strands: string,
+  keys: string[], splits?: Record<string, { state: string; ids: Set<string> } | undefined>): string {
+  const sig = (ids: Iterable<string> | null | undefined) => {
+    if (!ids) return '*';
+    const sorted = [...ids].map(String).sort();
+    const text = sorted.join(',');
+    return `${sorted.length}:${seededRank(0, text)}:${seededRank(1, text)}:${seededRank(2, text)}`;   // 96 bits (Codex r9 L1)
+  };
+  const f = keys.map(k => `${k}:${sig(filtered?.[k])}:${splits?.[k] ? `${splits[k]!.state}/${sig(splits[k]!.ids)}` : '-'}`);
+  return `${f.join('|')}#${strands}`;
+}
+
 /** Compact reads per dataset over the view (a seeded sample of readCap of the reads the panel shows), with the layers
  *  asked for. */
 async function compactReads(ctx: LoadContext, layers: string[], marks: boolean): Promise<Array<[string, CompactRead[]]>> {
   const datasets = [...new Set(ctx.allReads.panels.map(p => p.datasetId))];
   return Promise.all(datasets.map(async ds => {
-    const params = new URLSearchParams({
-      chrom: ctx.view.chrom, start: String(Math.round(ctx.view.start)), end: String(Math.round(ctx.view.end)), dataset_id: ds, max_reads: String(ctx.readCap),
-      include_layers: 'true', include_layer_qualities: 'false', hide_terminal_gaps: 'false', sample_seed: String(ctx.seed),
-    });
-    if (layers.length) params.set('layer_names', layers.join(','));
-    if (marks) params.set('include_methylation', 'true');
-    if (ctx.view.genome) params.set('panel_genome', ctx.view.genome);
-    // The read track's filters (Min footprints, uncalled reads, spanning, duplicates, QC-fail, footprint quality): the
-    // reads the panel shows, never the whole file.
-    applyReadFilters(params, ctx.readFilters ?? quantReadFilters(ctx.state ?? {}), ctx.state?.datasets?.find(d => d.id === ds) ?? null);
-    const r = await fetchJson<{ reads?: CompactRead[]; total_reads?: number }>(`/api/reads/compact?${params}`, { signal: ctx.signal });
-    // Reads hidden in the dataset's panels (Hide read) are not quantified.
-    const hidden = hiddenReadIds(ctx.allReads.panels.filter(p => p.datasetId === ds).map(p => p.key));
-    const reads = r.reads ?? [];
-    return [ds, hidden.size ? reads.filter(x => !hidden.has(x.id) && !hidden.has(readIdOf(x as { id: string; analysis_id?: string }))) : reads] as [string, CompactRead[]];
+    const fetchScope = async (extra: Record<string, string>) => {
+      const params = new URLSearchParams({
+        chrom: ctx.view.chrom, start: String(Math.round(ctx.view.start)), end: String(Math.round(ctx.view.end)), dataset_id: ds, max_reads: String(ctx.readCap),
+        include_layers: 'true', include_layer_qualities: 'false', hide_terminal_gaps: 'false', sample_seed: String(ctx.seed),
+      });
+      if (layers.length) params.set('layer_names', layers.join(','));
+      if (marks) params.set('include_methylation', 'true');
+      if (ctx.view.genome) params.set('panel_genome', ctx.view.genome);
+      for (const [k, v] of Object.entries(extra)) params.set(k, v);
+      // The read track's filters (Min footprints, uncalled reads, spanning, duplicates, QC-fail, footprint quality): the
+      // reads the panel shows, never the whole file.
+      applyReadFilters(params, ctx.readFilters ?? quantReadFilters(ctx.state ?? {}), ctx.state?.datasets?.find(d => d.id === ds) ?? null);
+      const r = await fetchJson<{ reads?: CompactRead[]; total_reads?: number }>(`/api/reads/compact?${params}`, { signal: ctx.signal });
+      return r.reads ?? [];
+    };
+    const keyOf = (x: CompactRead) => readIdOf(x as { id: string; analysis_id?: string });
+    const notHidden = (reads: CompactRead[], keys: string[]) => {
+      // Panel membership (audit 63 B-H9): each panel keeps the reads it does not hide (Hide read); the union of those
+      // is quantified, so only a read hidden in every panel of the scope goes.
+      const hidden = hiddenInEveryPanel(keys);
+      return hidden.size ? reads.filter(x => !hidden.has(x.id) && !hidden.has(keyOf(x))) : reads;
+    };
+    const scopes = panelScopes(ctx, ds);
+    const groups = new Map<string, { strand: 'CT' | 'GA' | null; filter: Set<string> | null; keys: string[] }>();
+    for (const sc of scopes) {
+      const gk = `${sc.strand ?? ''}|${sc.filter ? [...sc.filter].sort().join(',') : '*'}`;
+      const g = groups.get(gk) ?? { strand: sc.strand, filter: sc.filter, keys: [] };
+      g.keys.push(sc.key); groups.set(gk, g);
+    }
+    const cap = (all: CompactRead[]) => (all.length > ctx.readCap
+      ? all.map(x => [seededRank(ctx.seed, keyOf(x)), keyOf(x), x] as const)
+        .sort((a, b) => (a[0] - b[0]) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)).slice(0, ctx.readCap).map(t => t[2])
+      : all);
+    if (!groups.size || [...groups.values()].every(g => !g.strand && !g.filter)) {
+      // Hidden reads come out after the sample (Codex r8 H3): ask for that many more, then keep the cap.
+      const keys = scopes.map(s => s.key);
+      const extra = hiddenInEveryPanel(keys).size;
+      if (!extra) return [ds, await fetchScope({})] as [string, CompactRead[]];
+      return [ds, cap(notHidden(await fetchScope({ max_reads: String(ctx.readCap + extra) }), keys))] as [string, CompactRead[]];
+    }
+    // Panels restricted to a strand or a saved read filter: each scope sampled with its own membership (before the
+    // seeded sample, as its panel loads it), its panels' hidden reads out; the dataset's reads are the union. Several
+    // scopes over the cap keep the cap by a seeded order (meta_locus_numbers._fresh_reads, the same).
+    const union = new Map<string, CompactRead>();
+    for (const g of groups.values()) {
+      if (g.filter && !g.filter.size) continue;     // a filter that matched no read: that panel shows none
+      const extra: Record<string, string> = {};
+      if (g.strand) extra.strand = g.strand;
+      if (g.filter) {
+        // The whole saved filter before any sample (Codex r8 H3): its reads, uncapped (the union is capped below);
+        // a filter too large for filter_ids as a registered read set, as the read track sends it.
+        const param = requestFilterParamFromSets(g.filter);
+        const large = param ? null : largeRequestFilterIds(g.filter);
+        if (param) extra.filter_ids = param;
+        else if (large) extra.filter_set = await registerReadSet(large, `quant:${ds}:${[...large].sort().join(',')}`);   // full membership (Codex r9 H3)
+        extra.max_reads = '0';
+      } else {
+        extra.max_reads = String(ctx.readCap + hiddenInEveryPanel(g.keys).size);
+      }
+      let reads = await fetchScope(extra);
+      if (g.filter) {
+        const f = g.filter;
+        reads = reads.filter(x => f.has(x.id) || f.has(keyOf(x)) || f.has(stripSegmentSuffix(x.id)));
+      }
+      for (const x of notHidden(reads, g.keys)) if (!union.has(keyOf(x))) union.set(keyOf(x), x);
+    }
+    // One seeded selection over the union, however the panels partition it (meta_locus_numbers, the same).
+    return [ds, cap([...union.values()])] as [string, CompactRead[]];
   }));
 }
 
@@ -116,7 +224,7 @@ export function poolLayerData(keys: string[], ctx: LoadContext): Record<string, 
   const out: Record<string, MeasureData> = {};
   const panels = ctx.allReads.panels;
   const pools = panels.map(p => ({ p, pool: getProfileReadPool(p.key) }));
-  if (!pools.length || pools.some(({ pool }) => !pool || pool.chrom !== ctx.view.chrom || pool.start !== ctx.view.start || pool.end !== ctx.view.end)) return null;
+  if (!pools.length || pools.some(({ pool }) => !poolCurrent(pool, ctx))) return null;
   // A layer the panel didn't fetch (an extra layer off in Tracks, marks not asked for) would count as zero: read a
   // fresh sample instead. Nuc / TF / footprints come with every read; other layers when fetched or present.
   if (pools.some(({ pool }) => !keys.every(k => poolCarries(pool!, k)))) return null;
@@ -300,6 +408,60 @@ export function familyMeasures(ctx: MeasureContext, kind: FamilyKind): MeasureDe
   });
 }
 
+/** Each panel's drawn read ids (the read track's activeReadIds: analysis ids), when it has published them. */
+function panelDrawnIds(keys: string[]): Map<string, Set<string>> {
+  const active = useBrowserStore.getState().activeReadIds ?? {};
+  return new Map(keys.filter(k => Array.isArray(active[k])).map(k => [k, new Set(active[k])]));
+}
+
+/** The panels' drawn-read identity, for the family load key (Codex r4 H6). */
+export function drawnReadsSignature(keys: string[]): string {
+  const active = useBrowserStore.getState().activeReadIds ?? {};
+  // Unknown (not published) and an empty drawn set differ; ids are hashed with their boundaries (Codex r5 L2).
+  // The exact ids (Codex r6 L2: any hash can collide), each prefixed by its length.
+  return keys.map(k => Array.isArray(active[k]) ? `${k}:${active[k].map(id => `${id.length}.${id}`).join('')}` : `${k}:?`).join(';');
+}
+
+/** The reads each dataset's panels show now: their profile pools when they hold this view, else a fresh seeded sample
+ *  under the read track's filters (compactReads; hidden reads out). Ids and analysis ids both. */
+export async function currentReadIds(ctx: LoadContext): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  const add = (ds: string, r: { id: string; analysis_id?: string }) => {
+    const set = out.get(ds) ?? new Set<string>(); out.set(ds, set);
+    set.add(r.id); set.add(readIdOf(r));
+  };
+  const panels = ctx.allReads.panels;
+  const pools = panels.map(p => ({ p, pool: getProfileReadPool(p.key) }));
+  if (pools.length && pools.every(({ pool }) => poolCurrent(pool, ctx))) {
+    const hiddenOf = new Map(panels.map(p => [p.key, hiddenReadIds([p.key])]));
+    // The panel's drawn reads (its sampling and pinning; Fit mode can draw fewer than the curve pool holds): only
+    // those are the view's reads (Codex r4 H6).
+    const drawnOf = panelDrawnIds(panels.map(p => p.key));
+    for (const { p, pool } of pools) {
+      out.set(p.datasetId, out.get(p.datasetId) ?? new Set());
+      const drawn = drawnOf.get(p.key);
+      const hidden = hiddenOf.get(p.key);
+      if (drawn) {
+        // The panel's whole drawn set (Codex r5 H4: the curve pool can be smaller than what is drawn, e.g. a pinned
+        // read or a display cap above the background cap).
+        const set = out.get(p.datasetId)!;
+        for (const id of drawn) if (!hidden?.has(id)) set.add(id);
+        continue;
+      }
+      for (const r of pool!.reads as unknown as Array<{ id: string; analysis_id?: string }>) {
+        if (hidden?.has(r.id) || hidden?.has(readIdOf(r))) continue;
+        add(p.datasetId, r);
+      }
+    }
+    return out;
+  }
+  for (const [ds, reads] of await compactReads(ctx, [], false)) {
+    out.set(ds, out.get(ds) ?? new Set());
+    for (const r of reads) add(ds, r as unknown as { id: string; analysis_id?: string });
+  }
+  return out;
+}
+
 /** Shares of reads per family: hub/familySources' membership (member or not, of the reads scored on the hit). */
 export async function loadFamilies(measures: MeasureDef[], ctx: LoadContext, kind: FamilyKind): Promise<Record<string, MeasureData>> {
   const hits = familyHits(ctx.state, viewOf(ctx), kind.typeIds);
@@ -308,6 +470,9 @@ export async function loadFamilies(measures: MeasureDef[], ctx: LoadContext, kin
   const out: Record<string, MeasureData> = {};
   if (!want.length) return out;
   const membership = await loadFamilyMembership(want);
+  // Owner decision 6 (audit 63 B-M6): a share is over the run's evaluated reads the view shows now (the read track's
+  // filters, hidden reads out), so tightening the filters changes it; 'run' keeps every read the run evaluated.
+  const current = (ctx.familyReads ?? 'current') === 'current' ? await currentReadIds(ctx) : null;
   for (const h of want) {
     const id = familyMeasureId(h);
     const fm = membership.get(id);
@@ -315,8 +480,17 @@ export async function loadFamilies(measures: MeasureDef[], ctx: LoadContext, kin
     const sampled: Record<string, { used: number }> = {};
     for (const [ds, evaluated] of Object.entries(fm?.evaluated ?? {})) {
       const members = fm!.members[ds] ?? new Set<string>();
-      for (const read of evaluated) units.set(unitKey(ds, read), shareSums(members.has(read) ? '1' : '0')!);
-      sampled[ds] = { used: evaluated.size };
+      const shown = current?.get(ds);
+      // Reads hidden in the dataset's panels (Hide read) are out of the share in either mode (audit 63 C-15).
+      const hidden = hiddenInEveryPanel(ctx.allReads?.panels?.filter(p => p.datasetId === ds).map(p => p.key) ?? []);
+      let used = 0;
+      for (const read of evaluated) {
+        if (current && !shown?.has(read)) continue;
+        if (hidden.has(read)) continue;
+        units.set(unitKey(ds, read), shareSums(members.has(read) ? '1' : '0')!);
+        used++;
+      }
+      sampled[ds] = { used };
     }
     out[id] = { units, sampled };
   }
@@ -326,7 +500,11 @@ export async function loadFamilies(measures: MeasureDef[], ctx: LoadContext, kin
 for (const kind of FAMILY_KINDS) {
   registerMeasureSource({ id: kind.source, label: kind.label, order: kind.order, list: ctx => familyMeasures(ctx, kind),
     load: (ms, ctx) => loadFamilies(ms, ctx, kind),
-    signature: ctx => familyHits(ctx.state, viewOf(ctx), kind.typeIds).map(h => h.hitId).join(',') });
+    // The hits' whole refs (span, set, state spec: an edited membership with the same hit ids reloads; audit 63 C-15).
+    signature: ctx => JSON.stringify(selectionRefs(familyHits(ctx.state, viewOf(ctx), kind.typeIds)).map(r => {
+      const { hubHit, ...rest } = r as unknown as { hubHit?: HubSelected } & Record<string, unknown>;
+      return hubHit ? { ...rest, spec: hubHit.stateSpec ?? null } : rest;
+    })) + '#' + drawnReadsSignature(ctx.allReads?.panels?.map(p => p.key) ?? []) });
 }
 
 // ------------------------------------------------------------------ nucleosome regularity (per molecule)

@@ -130,3 +130,124 @@ def test_a_region_reclustering_keeps_saved_peaks_on_their_chromosome(state, path
     fe0["peaksByRule"] = {"r1": [{"start": vp["start"] + 10, "end": vp["start"] + 20}]}
     reply = recluster(state, session, method="kmeans", k=2, seed="s", region=f"{vp['chrom']}:{vp['start'] + 100}-{vp['end'] - 100}")
     assert reply["session"]["frontend"]["peaksByRule"]["r1"][0]["chrom"] == vp["chrom"]
+
+
+def test_hidden_reads_are_never_reclustered_and_saved_read_filters_scope_each_panel(state, paths):
+    """Audit 63 B-H10: a panel's hidden reads (Hide read) stay out of the reclustering, and its saved read filter
+    scopes its reads; a filter none of whose reads is in the data (a data swap) is left out and reported."""
+    base = recluster(state, hfd.session(paths), method="kmeans", k=2, seed="s")
+    first = base["results"][0]
+    key, ids = first["state_key"], sorted(first["assignments"])
+    assert len(ids) >= 4
+    hidden, kept = ids[:2], ids[2:]
+    session = hfd.session(paths)
+    session.setdefault("frontend", {}).setdefault("excludedReadIds", {})[key] = hidden
+    reply = recluster(state, session, method="kmeans", k=2, seed="s")
+    got = {r["state_key"]: r for r in reply["results"]}[key]
+    assert not set(hidden) & set(got["assignments"]) and got["hidden_read_count"] == 2
+    # a saved read filter scopes the panel
+    scoped = hfd.session(paths)
+    scoped.setdefault("frontend", {}).setdefault("filteredReadIds", {})[key] = kept[:2]
+    reply = recluster(state, scoped, method="kmeans", k=2, seed="s")
+    got = {r["state_key"]: r for r in reply["results"]}[key]
+    assert set(got["assignments"]) <= set(kept[:2]) and got["saved_read_filter"] == "applied"
+    # a filter that names no read of the data now: left out (auto) and said so; "apply" keeps it (nothing clustered)
+    swapped = hfd.session(paths)
+    swapped.setdefault("frontend", {}).setdefault("filteredReadIds", {})[key] = ["not-a-read-1", "not-a-read-2"]
+    reply = recluster(state, swapped, method="kmeans", k=2, seed="s")
+    got = {r["state_key"]: r for r in reply["results"]}[key]
+    assert got["saved_read_filter"] == "unmatched" and got["clustered_read_count"] > 0
+    strict = recluster(state, swapped, method="kmeans", k=2, seed="s", saved_read_filters="apply")
+    assert {r["state_key"]: r for r in strict["results"]}[key]["clustered_read_count"] == 0
+    ignored = recluster(state, scoped, method="kmeans", k=2, seed="s", saved_read_filters="ignore")
+    assert {r["state_key"]: r for r in ignored["results"]}[key]["saved_read_filter"] == "ignored"
+    # Codex r8 H1: a filtered-empty population is never widened in auto: an explicit empty filter, a filter whose
+    # reads are all hidden, and one whose reads are in the data but filtered out all stay empty ("applied")
+    def auto(fe_patch):
+        sess = hfd.session(paths)
+        for name, value in fe_patch.items():
+            sess.setdefault("frontend", {}).setdefault(name, {})[key] = value
+        return {r["state_key"]: r for r in recluster(state, sess, method="kmeans", k=2, seed="s")["results"]}[key]
+    for patch in ({"filteredReadIds": []},
+                  {"filteredReadIds": kept[:1], "excludedReadIds": kept[:1]},
+                  {"filteredReadIds": kept[:1] + ["not-a-read"], "excludedReadIds": kept[:1]}):
+        got = auto(patch)
+        assert got["clustered_read_count"] == 0 and got["saved_read_filter"] == "applied", patch
+    # Codex r8 H2: a frozen split panel clusters only its saved reads
+    split = hfd.session(paths)
+    split.setdefault("frontend", {}).setdefault("splitPanelReads", {})[key] = kept[:3]
+    got = {r["state_key"]: r for r in recluster(state, split, method="kmeans", k=2, seed="s", saved_read_filters="apply")["results"]}[key]
+    assert 0 < got["clustered_read_count"] <= 3 and set(got["assignments"]) <= set(kept[:3])
+    # Codex r9 H1: the presence check ignores ambient signal filters (and display options): reads in the data that
+    # the filters hide are not a data swap
+    from services.signal_evidence import signal_filters_for_request
+    amb = hfd.session(paths)
+    amb.setdefault("frontend", {}).setdefault("filteredReadIds", {})[key] = kept[:1]
+    with signal_filters_for_request({"excludeUnscored": True, "requireDetectable": True}):
+        got = {r["state_key"]: r for r in recluster(state, amb, method="kmeans", k=2, seed="s")["results"]}[key]
+    assert got["saved_read_filter"] == "applied" or got["eligible_read_count"], got
+    # Codex r9 M1: a large saved filter none of whose reads is in the data is still a data swap
+    big = hfd.session(paths)
+    big.setdefault("frontend", {}).setdefault("filteredReadIds", {})[key] = [f"absent-read-{i:05d}/ccs" for i in range(1500)]
+    got = {r["state_key"]: r for r in recluster(state, big, method="kmeans", k=2, seed="s")["results"]}[key]
+    assert got["saved_read_filter"] == "unmatched" and got["clustered_read_count"] > 0
+    # its reads are in the data but Min footprints hides them: not a data swap either
+    sess = hfd.session(paths)
+    sess.setdefault("frontend", {}).setdefault("filteredReadIds", {})[key] = kept[:1]
+    sess["frontend"]["minFootprints"] = 100000
+    got = {r["state_key"]: r for r in recluster(state, sess, method="kmeans", k=2, seed="s")["results"]}[key]
+    assert got["clustered_read_count"] == 0 and got["saved_read_filter"] == "applied"
+
+
+def test_reclustered_panels_are_one_fit_of_their_own(state, paths):
+    """Codex round 1 #24 (shared cluster order): the panels one recluster labels share a new label space, so they
+    share one cluster order and are no longer tied to the panels of the fit they came from."""
+    session = hfd.session(paths)
+    session["frontend"]["clusterLabelSpace"] = {k: "fit:old" for k in session["frontend"].get("clusterAssignments", {})}
+    reply = recluster(state, session, method="kmeans", k=2, seed="s")
+    spaces = reply["session"]["frontend"]["clusterLabelSpace"]
+    keys = [r["state_key"] for r in reply["results"]]
+    assert keys and len({spaces[k] for k in keys}) == 1 and spaces[keys[0]] != "fit:old"
+
+
+def test_reclustering_fits_the_focused_reads_and_drops_split_groups(state, paths):
+    """Codex round 2 #16: a panel focused on one cluster was refitted on all its reads, and an SV split's group names
+    stayed on the reclustered panel (its order then followed a space of its own)."""
+    base = recluster(state, hfd.session(paths), method="kmeans", k=2, seed="s")
+    first = base["results"][0]
+    key, assignments = first["state_key"], first["assignments"]
+    focus_cluster = sorted(set(assignments.values()))[0]
+    focused_ids = {r for r, c in assignments.items() if c == focus_cluster}
+    session = copy.deepcopy(base["session"])
+    fe = session["frontend"]
+    fe.setdefault("clusterFocus", {})[key] = [focus_cluster]
+    fe.pop("filteredReadIds", None)
+    fe.setdefault("svSplits", {})[key] = {"sv": "x"}
+    fe.setdefault("clusterGroupLabels", {})[key] = {"0": "ref"}
+    reply = recluster(state, session, method="kmeans", k=2, seed="s")
+    got = {r["state_key"]: r for r in reply["results"]}[key]
+    assert set(got["assignments"]) <= focused_ids
+    out = reply["session"]["frontend"]
+    assert key not in (out.get("svSplits") or {}) and key not in (out.get("clusterGroupLabels") or {})
+
+
+def test_a_session_whose_view_is_refilled_is_refused(state, paths):
+    """Final 3.1.4 audit #5: a saved view with hidden clusters and Fill from all reads on draws the refilled members,
+    but reclustering used only the saved fit's reads and restricted the new session to them. Refused, with the way
+    out; the same session with the refill off (or nothing hidden) reclusters as before."""
+    base = recluster(state, hfd.session(paths), method="kmeans", k=2, seed="s")
+    first = base["results"][0]
+    key, assignments = first["state_key"], first["assignments"]
+    session = copy.deepcopy(base["session"])
+    fe = session["frontend"]
+    fe.setdefault("clusterFocus", {})[key] = [sorted(set(assignments.values()))[0]]
+    fe.pop("filteredReadIds", None)
+    # The stored model the browser refills with (a live fit; reclustering clears these).
+    fe["clusterModelSignature"] = "sig"
+    fe["clusterCentroids"] = {"0": [1.0], "1": [0.0]}
+    fe["clusterPeakWidths"] = [1]
+    fe["clusterPeakRegions"] = [{"start": 0, "end": 10**9, "mode": "accessibility"}]
+    with pytest.raises(ValueError, match="Fill from all reads"):
+        recluster(state, session, method="kmeans", k=2, seed="s")
+    fe["clusterRefill"] = False
+    assert recluster(state, session, method="kmeans", k=2, seed="s")["results"]

@@ -129,6 +129,28 @@ describe('RegularityView', () => {
     expect(container.querySelector('[data-testid="nuc-reg-needs-analyse"]')).not.toBeNull();
   });
 
+  it('says plainly when a file\'s stored nucleosome calls were made without the current FIRE quality filter', async () => {
+    const msg = "The file's nucleosome calls were made without the current FIRE quality filter.";
+    vi.mocked(nucRegularity).mockResolvedValue({ observations: [{ obsId: 'b', datasetId: 'b', molecules: 0, scored: 0, notComputed: 120,
+      loadedDeclined: { reason: 'fire', records: 120, message: msg } }], datasets: {}, updatedDatasets: [] } as never);
+    await act(async () => { root.render(<RegularityView observations={[obs('b')]} settings={{ regularity: { autoAnalyse: 'off', patches: { open: false } } }}
+      setSettings={vi.fn()} revision="0" includeDuplicates={false} onAnalyse={vi.fn()} panelId="p-fire" />); });
+    await tick(700);
+    const note = container.querySelector('[data-testid="nuc-reg-declined"]');
+    expect(note?.textContent).toContain(msg);
+    expect(container.querySelector('[data-testid="nuc-reg-needs-analyse"]')).not.toBeNull();
+  });
+
+  it('says why in the default layout too (patch calling open; Codex r8 M7)', async () => {
+    const msg = "The file's nucleosome calls were made without the current FIRE quality filter.";
+    vi.mocked(nucRegularity).mockResolvedValue({ observations: [{ obsId: 'b', datasetId: 'b', molecules: 0, scored: 0, notComputed: 120,
+      loadedDeclined: { reason: 'fire', records: 120, message: msg } }], datasets: {}, updatedDatasets: [] } as never);
+    await act(async () => { root.render(<RegularityView observations={[obs('b')]} settings={{ regularity: { autoAnalyse: 'off' } }}
+      setSettings={vi.fn()} revision="0" includeDuplicates={false} onAnalyse={vi.fn()} panelId="p-fire-open" />); });
+    await tick(700);
+    expect(container.querySelector('[data-testid="nuc-reg-declined"]')?.textContent).toContain(msg);
+  });
+
   it('auto-Analyse every view: waits for the view to settle and cancels the automatic Analyse of a view left', async () => {
     vi.mocked(nucRegularity).mockResolvedValue(freshAt('b'));
     const cancel = vi.fn(async () => undefined);

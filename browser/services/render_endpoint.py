@@ -96,6 +96,7 @@ def _render_sync(request: RenderRequest, state):
         include_methylation=request.show_mods or request.show_deam_opportunities,
         include_layers=bool(requested_layers),
         requested_layers=requested_layers,
+        notebook_scope=True,
     )
     chrom = render_query.chrom
     sample_seed = render_query.sample_seed
@@ -159,21 +160,29 @@ def _render_sync(request: RenderRequest, state):
         ds_ids = render_query.dataset_ids
         multi_ds = len(ds_ids) > 1
 
+        # Datasets without an explicit order draw their clusters in one shared similarity order (the first dataset's
+        # with two or more clusters, then clusters only the others hold), not each in its own; per_panel keeps the
+        # old per-dataset orders.
+        # The reads each dataset draws: cluster orders are computed on exactly these (every analysis uses the displayed
+        # reads), and a dataset drawing none has no say in the shared order.
+        drawn_sets = {ds_id: render_query.build_working_set(state, ds_id, read_ids=request.read_ids) for ds_id in ds_ids}
+        # (The reads the track draws: its max_reads sample, taken before the cluster order is computed on them, so a
+        # read sampled away never decides that order; Codex round 3 #15.)
+        drawn_reads = {ds_id: render_sample(list(ws.reads or []), request.max_reads) for ds_id, ws in drawn_sets.items()}
+        drawn = {ds_id: [str(r.get("id")) for r in reads] for ds_id, reads in drawn_reads.items()}
+        shared_similarity = (shared_similarity_order(state, request, ds_ids, chrom, start, end, sample_seed, drawn=drawn)
+                             if request.use_clusters and multi_ds else None)
+
         for ds_id in ds_ids:
             dataset = state.get_dataset(ds_id)
             cluster_assignments = None
             if request.use_clusters and dataset and hasattr(dataset, "cluster_assignments"):
                 cluster_assignments = dataset.cluster_assignments
 
-            ws = render_query.build_working_set(
-                state,
-                ds_id,
-                read_ids=request.read_ids,
-            )
-            if not ws.reads:
+            if not drawn_reads[ds_id]:
                 continue
 
-            compact_reads = list(ws.reads)
+            compact_reads = list(drawn_reads[ds_id])
 
             sorted_by_clusters = False
             if request.use_clusters and cluster_assignments:
@@ -185,7 +194,9 @@ def _render_sync(request: RenderRequest, state):
                 if request.cluster_order and ds_id in request.cluster_order:
                     effective_cluster_order = request.cluster_order[ds_id]
 
-                if not explicit_read_order and not effective_cluster_order:
+                if not explicit_read_order and not effective_cluster_order and shared_similarity and ds_id in shared_similarity:
+                    effective_cluster_order = shared_similarity[ds_id]
+                elif not explicit_read_order and not effective_cluster_order:
                     try:
                         sim = sort_similarity_for_dataset(
                             state,
@@ -195,6 +206,7 @@ def _render_sync(request: RenderRequest, state):
                             end,
                             request.spanning_only,
                             sample_seed=sample_seed,
+                            read_ids=drawn.get(ds_id),
                         )
                         effective_cluster_order = sim.get("cluster_order") or []
                     except Exception as exc:
@@ -400,3 +412,64 @@ def _render_sync(request: RenderRequest, state):
         media_type="image/png",
         headers=common_headers,
     )
+
+
+def shared_similarity_order(state, request, ds_ids, chrom, start, end, sample_seed, drawn=None):
+    """One cluster order for the datasets of one fit a render draws without an explicit order: per fit
+    (``cluster_fit_id``: one ``cluster_all`` call; datasets without one, e.g. restored from a session, are one fit),
+    the first dataset's similarity order with two or more clusters, then clusters only the others hold. Returns
+    {dataset id: order}; None with ``cluster_order_scope`` "per_panel" (each dataset in its own order, as before
+    3.1.4). Similarity is computed on the reads the render draws (``drawn``: {dataset id: read ids}, else the
+    request's ``read_ids``); a dataset drawing no reads has no say."""
+    if (getattr(request, "cluster_order_scope", None) or "shared") != "shared":
+        return None
+    by_fit: dict = {}
+    for ds_id in ds_ids:
+        dataset = state.get_dataset(ds_id)
+        if dataset and getattr(dataset, "cluster_assignments", None):
+            by_fit.setdefault(getattr(dataset, "cluster_fit_id", None) or "default", []).append(ds_id)
+    out: dict = {}
+    for group in by_fit.values():
+        if len(group) < 2:
+            continue
+        shared = _shared_similarity_for(state, request, group, chrom, start, end, sample_seed, drawn)
+        if shared:
+            out.update({ds_id: shared for ds_id in group})
+    return out or None
+
+
+def _shared_similarity_for(state, request, ds_ids, chrom, start, end, sample_seed, drawn=None):
+    orders = []
+    for ds_id in ds_ids:
+        if drawn is not None and not drawn.get(ds_id):
+            continue
+        dataset = state.get_dataset(ds_id)
+        if not (dataset and getattr(dataset, "cluster_assignments", None)):
+            continue
+        if (request.read_sort_order and ds_id in request.read_sort_order) or (
+                request.cluster_order and ds_id in request.cluster_order):
+            continue
+        try:
+            orders.append(sort_similarity_for_dataset(state, ds_id, chrom, start, end, request.spanning_only,
+                                                      sample_seed=sample_seed,
+                                                      read_ids=(drawn.get(ds_id) if drawn is not None
+                                                                else request.read_ids)).get("cluster_order") or [])
+        except Exception as exc:
+            print(f"  Warning: similarity sort for {ds_id} failed: {exc}")
+    reference = next((o for o in orders if len(o) > 1), None)
+    if not reference:
+        return None
+    shared = list(reference)
+    for o in orders:
+        shared += [c for c in o if c not in shared]
+    return shared
+
+
+def render_sample(reads: list, max_reads) -> list:
+    """The reads a rendered track draws (render.render_compact_reads_track's stride sample of ``max_reads``)."""
+    cap = int(max_reads or 0)
+    if cap <= 0 or len(reads) <= cap:
+        return reads
+    step = len(reads) / cap
+    return [reads[int(i * step)] for i in range(cap)]
+

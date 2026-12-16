@@ -54,7 +54,9 @@ export interface ScanPlanSummary {
   scope: string; where: string; modules: string[];
   datasets: Array<{ datasetId: string; label: string; scanDataset: string; chemistry?: string | null }>;
   units: number; workers: number;
-  coverage: Record<string, { total: number; precomputed: number; cached: number; toCompute: number; precomputedBy: string[] }>;
+  /** ``reuse``: why an opened scan made without Max gap covers the view (no read it kept has a larger terminal gap);
+   *  ``notReused``: why a scan that differs only in Max gap was not used. */
+  coverage: Record<string, { total: number; precomputed: number; cached: number; toCompute: number; precomputedBy: string[]; reuse?: string | null; notReused?: string[] }>;
   settingsHashes: Record<string, string>; experimental: string[];
   cli: { args: string[]; text: string; parameters: Record<string, unknown> | null; datasets?: Array<Record<string, unknown>> | null; notes: string[] };
   note?: string | null;
@@ -64,7 +66,7 @@ export interface ScanJob {
   job_id: string; status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'complete' | 'error';
   stage?: string; message?: string; created_at: number; finished_at?: number; error?: string;
   where: string; modules: string[]; scans: string[]; computed_units: number;
-  coverage: Record<string, { total: number; precomputed: number; cached: number; toCompute: number }>;
+  coverage: Record<string, { total: number; precomputed: number; cached: number; toCompute: number; reuse?: string | null; notReused?: string[] }>;
   progress?: { completed?: number; total?: number; fraction?: number | null; stage?: string } | null;
   cli?: ScanPlanSummary['cli'];
 }

@@ -54,17 +54,22 @@ def load(state, request, options, progress):
     from services.consensus_workflow import load_payload
     from services.panel_genomes import genome_view
     from fiberhmm.inference.consensus.regions import pool_payloads
-    rows = windows(state, request); payloads = []; mapping = {}; files = []
+    from services.signal_bam_input import load_windows_skipping_empty
+    rows = windows(state, request); mapping = {}; files = []
     for row in rows:
         if row['end'] - row['start'] > options['compute'].maximum_region_bp:
             raise ValueError('Matched region exceeds the maximum analysis span.')
-        ds = row['dataset_id']; alias = ds + '@' + row['name']; mapping[alias] = ds
+
+    def load_one(row):
+        ds = row['dataset_id']; alias = ds + '@' + row['name']
         view = genome_view(getattr(state, '_genome_base', state), row.get('genome'))
         req = {**request, **row, 'dataset_ids': [ds]}
-        payload = load_payload(view, req, options, progress)
-        payload = _alias_payload(payload, alias)
+        payload = _alias_payload(load_payload(view, req, options, progress), alias)
+        mapping[alias] = ds
         files.extend(payload.get('input_files', []))
-        payloads.append(payload)
+        return payload
+    # A window the read filters leave empty is skipped; the others pool (Codex r2 H10).
+    rows, payloads = load_windows_skipping_empty(rows, load_one)
     payload = pool_payloads(payloads, rows)
     def decorate(body):
         return dict(body, region_datasets=mapping, input_files=files)

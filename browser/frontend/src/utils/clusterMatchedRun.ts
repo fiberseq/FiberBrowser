@@ -15,6 +15,8 @@ export interface GraphRunObservation {
   lift_hap?: string;
   strand?: 'CT' | 'GA';
   read_ids?: string[];
+  /** Reads hidden in every panel the observation is drawn in (Hide read): not fitted. */
+  exclude_read_ids?: string[];
   label: string;
 }
 

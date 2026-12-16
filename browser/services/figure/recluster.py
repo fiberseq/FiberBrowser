@@ -24,6 +24,7 @@ What changes in the session
 """
 from __future__ import annotations
 
+import uuid
 import copy
 from collections import Counter
 from typing import Optional
@@ -57,12 +58,44 @@ def _canonical(results: dict) -> dict:
     return {old: new for new, old in enumerate(order)}
 
 
+def _saved_reads_in_data(state, viewport) -> bool:
+    """Whether any read of a panel's saved filter is in its region at all, whatever the read filters, signal filters
+    and display options say (a read they hide is still there), so a filter that only the read filters empty is not
+    taken for a data swap (Codex r8 H1, r9 H1, M1). True when that cannot be told (never widen a population on a
+    guess)."""
+    from services.read_endpoint import compact_reads_payload_for_request
+    from services.read_policy import ReadPolicy
+    ids = sorted({str(i) for i in (viewport.read_ids or ()) if i})
+    if not ids:
+        return True
+    every = ReadPolicy(hide_uncalled=False, min_footprints=0, min_fp_quality=0, include_duplicates=True,
+                       include_qcfail=True, spanning=False, signal=(False, False, False, False), quality=(),
+                       max_terminal_gap=0)
+    try:
+        with every.applied():
+            payload = compact_reads_payload_for_request(
+                state, chrom=viewport.chrom, start=int(viewport.start), end=int(viewport.end),
+                dataset_id=viewport.dataset_id, max_reads=0, include_layers=False, include_layer_qualities=False,
+                min_footprints=-1, hide_uncalled=False, include_duplicates=True, include_qcfail=True, spanning=False,
+                hide_terminal_gaps=False, filter_ids=ids)   # a list: exact names, no query-string limit
+    except Exception:
+        return True
+    return bool(payload.get("reads"))
+
+
 def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 5, seed: str = "fiberbrowser-analysis",
                       features: Optional[list] = None, feature_mode: str = "accessibility",
                       balance_windows: bool = True, max_reads: Optional[int] = None,
                       dataset_ids: Optional[list] = None, region: Optional[tuple] = None,
-                      subnucleosomal_threshold: int = 90, accessibility_threshold: float = 0.5) -> dict:
-    """Cluster ``session``'s panels (loaded in ``state``) and return {session, results, ...}; see the module doc."""
+                      subnucleosomal_threshold: int = 90, accessibility_threshold: float = 0.5,
+                      saved_read_filters: str = "auto") -> dict:
+    """Cluster ``session``'s panels (loaded in ``state``) and return {session, results, ...}; see the module doc.
+
+    Reads the user hid in a panel (Hide read, ``frontend.excludedReadIds``) are never clustered in that panel, as in
+    the browser (audit 63 B-H10). A panel's saved read filter (``filteredReadIds``) scopes its reads:
+    ``saved_read_filters`` "auto" (default) applies it, and a filter none of whose reads is in the data now (a data
+    swap) is left out and reported (``panels[].saved_read_filter``: "applied" / "unmatched" / "ignored"); "apply"
+    always applies it (an unmatched filter then clusters nothing); "ignore" never does."""
     from models.requests import FrameBlock, RegionClusterRequest, RegionViewport
     from services.correspondence_clustering import run
     from services.figure.compose import view_filters
@@ -72,6 +105,8 @@ def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 
 
     if method not in METHODS:
         raise ValueError(f"method must be one of {', '.join(METHODS)}")
+    if saved_read_filters not in ("auto", "apply", "ignore"):
+        raise ValueError("saved_read_filters must be one of auto, apply, ignore")
     if int(k) < 1:
         raise ValueError("k must be at least 1")
     chrom, start, end = region if region else (None, None, None)
@@ -79,7 +114,51 @@ def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 
                         options=resolve_options(None, session))
     panels = _panels_to_cluster(spec, dataset_ids)
 
-    viewports, feature_list = [], None
+    from services.figure.tracks.reads import _panel_state, _per_key, _within, refill_model
+    fe_in = session.get("frontend") if isinstance(session.get("frontend"), dict) else {}
+    # A panel the browser draws refilled (hidden clusters, Fill from all reads on): its drawn members are the whole
+    # working set's, the saved assignments only the fit's. Reclustering those would scope the new session to the fit's
+    # reads (final 3.1.4 audit #5): refused.
+    for p in panels:
+        p_chrom, p_start, p_end = p.region or (spec.chrom, spec.start, spec.end)
+        if refill_model(fe_in, p, p_chrom, p_start, p_end, _panel_state(fe_in, p.state_key, (p_chrom, p_start, p_end))):
+            raise ValueError(
+                f"panel {p.label or p.state_key} hides clusters with Fill from all reads on, so it draws reads the saved "
+                "fit never labelled; reclustering would use only the fit's reads. Show all clusters in the session or "
+                "turn Fill from all reads off (the session's frontend.clusterRefill = false), then recluster.")
+    hidden = {p.state_key: sorted({str(i) for i in (_per_key(fe_in, "excludedReadIds", p.state_key) or []) if i})
+              for p in panels}
+
+    def _specific(ids):
+        # A read name with its native segments also present names only those segments.
+        segs = {i.rsplit("_", 1)[0] for i in ids if "_" in i and i.rsplit("_", 1)[1].isdigit()}
+        return {i for i in ids if i not in segs}
+
+    def displayed(key, view, without_saved_filter=False):
+        # The panel's reads as drawn (Codex round 2 #16, round 3 #16): its saved filter, split and notebook filter,
+        # within its active branch and cluster focus (both cleared below, so the new fit is on the reads the panel
+        # showed). `without_saved_filter`: the same without the saved read filter (a filter the data no longer has).
+        fe_here = fe_in
+        if without_saved_filter and isinstance(fe_in.get("filteredReadIds"), dict):
+            fe_here = {**fe_in, "filteredReadIds": {k2: v for k2, v in fe_in["filteredReadIds"].items() if k2 != key}}
+        drawn = _panel_state(fe_here, key, view)
+        base = drawn.get("filter")
+        if not drawn.get("has_cluster") and not drawn.get("branch_active"):
+            return base  # (a focus that never labelled this panel restricts nothing; an active child branch with no
+            #            reads of it draws none: Codex round 4 #17)
+        for extra in (drawn.get("branch_ids"), drawn.get("root_focus_ids")):
+            if extra is not None:
+                # By identity (a native segment name and its read match, as the read track matches them), keeping
+                # the most specific name: a filter `m` and a focus on `m_1` is `m_1`, never all of `m` (round 5).
+                base = set(extra) if base is None else _specific(_within(set(base), set(extra)) | _within(set(extra), set(base)))
+        return base
+
+    # ("ignore": without the saved read filters only; the split, notebook filter, branch and focus still hold.)
+    scopes = {p.state_key: (displayed(p.state_key, tuple(p.region) if p.region else (spec.chrom, spec.start, spec.end),
+                                      without_saved_filter=True) if saved_read_filters == "ignore" else displayed(
+                  p.state_key, tuple(p.region) if p.region else (spec.chrom, spec.start, spec.end)))
+              for p in panels}
+    viewports, feature_list, all_features = [], None, []
     for panel in panels:
         p_chrom, p_start, p_end = panel.region or (spec.chrom, spec.start, spec.end)
         feats = [(int(a), int(b)) for a, b in (features or [(p_start, p_end)])]
@@ -87,6 +166,7 @@ def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 
             if not (p_start <= a < b <= p_end):
                 raise ValueError(f"feature {a}-{b} is outside the panel region {p_chrom}:{p_start}-{p_end}")
         lengths = [b - a for a, b in feats]
+        all_features.append(feats)
         if feature_list is None:
             feature_list = feats
         elif [b - a for a, b in feature_list] != lengths:
@@ -94,6 +174,7 @@ def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 
         viewports.append(RegionViewport(
             dataset_id=panel.dataset_id, result_key=panel.state_key, chrom=p_chrom, start=p_start, end=p_end,
             strand=panel.strand, genome=dataset_genome(state, panel.dataset_id), reverse=False,
+            read_ids=sorted(scopes[panel.state_key]) if scopes[panel.state_key] is not None else None,
             region_label=panel.label,
             blocks=[FrameBlock(feature=i, frame=(0, b - a), genomic=(a, b)) for i, (a, b) in enumerate(feats)]))
     req = RegionClusterRequest(
@@ -101,14 +182,38 @@ def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 
         k=int(k), method=method, dataset_ids=sorted({p.dataset_id for p in panels}), max_reads=max_reads,
         sample_seed=str(seed), balance_windows=bool(balance_windows), feature_geometry="crop",
         frame_id="headless-recluster", digest=None,
-        subnucleosomal_threshold=int(subnucleosomal_threshold), accessibility_threshold=float(accessibility_threshold))
+        subnucleosomal_threshold=int(subnucleosomal_threshold), accessibility_threshold=float(accessibility_threshold),
+        exclude_read_ids_by_view={k2: v for k2, v in hidden.items() if v} or None)
     with view_filters(spec, state):
         response = run(state, req)
+    filter_state = {p.state_key: ("ignored" if saved_read_filters == "ignore" or scopes[p.state_key] is None else "applied")
+                    for p in panels}
+    if saved_read_filters == "auto":
+        # A saved filter whose reads are not in the data now (a data swap) is left out, and said so. A filter that is
+        # empty, or that the other read filters or Hide read leave empty, is the panel's (empty) population: never
+        # widened (Codex r8 H1).
+        unmatched = [v for v in viewports if v.read_ids
+                     # a read of it the user hid in this panel was shown there: the filter matches the data
+                     and not set(v.read_ids) & set(hidden.get(v.result_key) or ())
+                     and not ((response["results"].get(v.result_key) or {}).get("eligible_read_count") or 0)]
+        unmatched = [v for v in unmatched if not _saved_reads_in_data(state, v)]
+        if unmatched:
+            for v in unmatched:
+                # Only the saved read filter is left out: the panel's split, notebook filter, branch and focus still
+                # hold (Codex round 3 #16; never every read).
+                rest = displayed(v.result_key, (v.chrom, v.start, v.end), without_saved_filter=True)
+                v.read_ids = sorted(rest) if rest is not None else None
+                filter_state[v.result_key] = "unmatched"
+            with view_filters(spec, state):
+                response = run(state, req)
 
     raw = response["results"]
     relabel = _canonical(raw)
     out_session = copy.deepcopy(session)
     fe = out_session.setdefault("frontend", {})
+    # One fit numbers every reclustered panel: one label space, so they share one cluster order and are not tied to
+    # the panels of the fit they came from (stores/sharedClusterOrder.ts).
+    fit_space = f"fit:headless-{uuid.uuid4().hex}"
     results = []
     for panel in panels:
         res = raw.get(panel.state_key) or {"assignments": {}}
@@ -117,7 +222,12 @@ def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 
         key = panel.state_key
         fe.setdefault("clusterAssignments", {})[key] = assignments
         fe.setdefault("clusterOrder", {})[key] = sorted(counts)
-        for stale in ("readSortOrder", "clusterFocus", "filteredReadIds", "selectedReadIds", "selectedClusters"):
+        if not isinstance(fe.get("clusterLabelSpace"), dict):
+            fe["clusterLabelSpace"] = {}
+        fe["clusterLabelSpace"][key] = fit_space
+        # (An SV allele split's groups and names are replaced by the new clusters, as a browser re-cluster drops them.)
+        for stale in ("readSortOrder", "clusterFocus", "filteredReadIds", "selectedReadIds", "selectedClusters",
+                      "svSplits", "clusterGroupLabels", "svCarrierEvidence"):
             if isinstance(fe.get(stale), dict):
                 fe[stale].pop(key, None)
         # The panel shows exactly its clustered reads (none when no read covers every feature): an explicit read
@@ -129,9 +239,28 @@ def recluster_session(state, session: dict, *, method: str = "kmeans", k: int = 
             "eligible_read_count": res.get("eligible_read_count"),
             "covering_read_count": res.get("peak_covering_read_count"),
             "clustered_read_count": len(assignments),
+            "hidden_read_count": len(hidden.get(key) or ()), "saved_read_filter": filter_state.get(key),
         })
     # The cluster tree and its active branch were built on the old reads (an active branch filters reads).
     for key, empty in (("clusterTreeNodes", {}), ("clusterTreeRootIds", []), ("activeClusterTreeNodeId", None)):
+        if key in fe:
+            fe[key] = copy.deepcopy(empty)
+    # Nor is the old model this fit's (Codex round 3 #17): its centroids, patterns and fit would reassign or match
+    # these panels on a pan or a later fit as the old clusters.
+    for key, empty in (("clusterCentroids", {}), ("clusterPatterns", {}), ("clusterPeakWidths", []),
+                       ("clusterMetricCohort", None), ("clusterModelLabelSpace", None), ("clusterModelSignature", None),
+                       ("clusterModelFitKeys", None),
+                       ("dynamicClustering", False)):
+        if key in fe:
+            fe[key] = copy.deepcopy(empty)
+    # And the features are this fit's (Codex round 4 #20): a reopened session's projection and merges evaluate the
+    # new clusters on the regions they were fitted on, not the old fit's peaks, windows or matched run.
+    # (Panels at other loci were fitted on their own windows: no one set of regions is theirs, so none is saved;
+    # Codex round 5.)
+    one = all(f == all_features[0] for f in all_features) if all_features else False
+    fe["clusterPeakRegions"] = ([{"start": int(a), "end": int(b), "mode": feature_mode} for a, b in (feature_list or [])]
+                                if one else [])
+    for key, empty in (("clusterWindowPeaks", {}), ("clusterMatchedRun", None)):
         if key in fe:
             fe[key] = copy.deepcopy(empty)
     matched = response.get("matched") or {}
@@ -187,7 +316,8 @@ def recluster_request(request, state, dafc_state=None) -> dict:
         kwargs = dict(method=request.method, k=request.k, seed=request.seed, feature_mode=request.feature_mode,
                       balance_windows=request.balance_windows, max_reads=request.max_reads,
                       dataset_ids=request.dataset_ids, subnucleosomal_threshold=request.subnucleosomal_threshold,
-                      accessibility_threshold=request.accessibility_threshold)
+                      accessibility_threshold=request.accessibility_threshold,
+                      saved_read_filters=getattr(request, "saved_read_filters", "auto"))
         if meta is not None:
             return recluster_meta_locus(state, meta, session if isinstance(session, dict) else None, region=region,
                                         features=request.features, features_relative=request.features_relative,

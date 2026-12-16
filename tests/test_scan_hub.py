@@ -165,6 +165,7 @@ def _states_scan(tmp_path, bam):
     return write_scan_dir(tmp_path / 'scan', bam, hits=HITS, values=VALUES, states=states)
 
 
+@pytest.mark.usefixtures("analyses_with_all_reads")
 def test_states_native_keyed_by_name(tmp_path, bam):
     from services.scan import registry
     from services.feature_states import feature_states
@@ -641,3 +642,21 @@ def test_contig_alias_queries(tmp_path):
     assert serve.units_for_view(scan, 'chr3', 0, 100_000)
     (read,) = apply_scan_overlays(st, 'ds3', 'chr3', 1000, 2000, [dict(id='m1/1/ccs', reference_start=1000, reference_end=1500, layers={})])
     assert read['layers']['fpcls']['intervals'] == [[200, 220, 20]]
+
+
+def test_saved_scan_states_follow_the_current_filters(tmp_path, bam):
+    """Audit 63 C-11: a saved scan's state table is reused only for the reads the current filters show. The tiny
+    BAM's primary records carry no footprint calls: at the browser default (uncalled reads hidden) they leave the
+    states; at All reads they are back."""
+    from services.scan import registry
+    from services.feature_states import feature_states
+    from services.signal_evidence import analysis_min_footprints_default, hide_uncalled_for_request
+    d = _states_scan(tmp_path, bam)
+    st = _state([_dataset('ds_a', bam)])
+    set_id = registry.open_scan(st, d).sets(st)[0]['setId']
+    refs = [{'kind': 'fp-class', 'source': set_id, 'id': 'fp:class:chrT:1210:aaaaaaaa'}]
+    shown = feature_states(st, refs)['by_dataset'].get('ds_a', {})
+    assert 'm1/1/ccs' not in shown and 'm1/2/ccs' not in shown
+    with analysis_min_footprints_default(0), hide_uncalled_for_request(False):
+        every = feature_states(st, refs)['by_dataset']['ds_a']
+    assert {'m1/1/ccs', 'm1/2/ccs'} <= set(every)

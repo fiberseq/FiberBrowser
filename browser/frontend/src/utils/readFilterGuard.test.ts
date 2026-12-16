@@ -26,8 +26,15 @@ const ALLOWED: Record<string, [number, string]> = {
   'components/controls/CopilotCommandPanel.tsx': [1, 'Copilot feedback: no reads'],
   'hooks/useSessionLog.ts': [2, 'the session log: no reads'],
 };
-/** A fetch call however it is written: fetch(, fetch (, window.fetch(, globalThis.fetch(. */
-const RAW_FETCH = /(^|[^\w.])((window|globalThis)\.)?fetch\s*\(/;
+/** A fetch call however it is written: fetch(, fetch (, window.fetch(, globalThis.fetch(, window['fetch'](,
+ *  fetch /* a comment *\/ ( (audit 63: the last two slipped through). Tested on a line without its block comments. */
+const RAW_FETCH = /(^|[^\w.])((window|globalThis)\.)?fetch\s*\(|\[\s*['"`]fetch['"`]\s*\]\s*\(/;
+const withoutComments = (line: string) => line.replace(/\/\*.*?\*\//g, ' ');
+/** The line's code: block comments and a trailing // comment removed (Codex r2 M10: `// signalFilterUrl(` after a raw
+ *  fetch exempted it). A // inside a string (a URL's scheme) is kept. */
+const codeOf = (line: string) => withoutComments(line).replace(/(^|[^:'"`\\])\/\/.*$/, '$1');
+/** Code with console calls removed: a logged name sets nothing (Codex r2 M10). */
+const withoutConsole = (text: string) => text.replace(/console\.\w+\([^)]*\)/g, ' ');
 /** The wrappers that put every read filter on a URL (readPolicyUrl alone carries only the duplicate / QC-fail toggles). */
 const FILTERED = /signalFilterUrl\(/;
 
@@ -48,7 +55,7 @@ describe('analysis requests carry the read filters', () => {
       const rel = path.relative(SRC, file).split(path.sep).join('/');
       const text = fs.readFileSync(file, 'utf8');
       text.split('\n').forEach((line, i) => {
-        if (!RAW_FETCH.test(line) || FILTERED.test(line) || /^\s*(\/\/|\*)/.test(line)) return;
+        if (!RAW_FETCH.test(codeOf(line)) || FILTERED.test(codeOf(line)) || /^\s*(\/\/|\*)/.test(line)) return;
         if (rel in ALLOWED) { counts[rel] = (counts[rel] ?? 0) + 1; return; }
         offenders.push(`${rel}:${i + 1}: ${line.trim()}`);
       });
@@ -60,14 +67,21 @@ describe('analysis requests carry the read filters', () => {
   });
 
   it('the guard sees every way of writing a raw fetch', () => {
-    for (const line of ['fetch(url)', 'await fetch (url)', 'window.fetch(url)', 'globalThis.fetch(u)', 'x = fetch(`/api/a`)'])
-      expect(RAW_FETCH.test(line), line).toBe(true);
+    for (const line of ['fetch(url)', 'await fetch (url)', 'window.fetch(url)', 'globalThis.fetch(u)', 'x = fetch(`/api/a`)',
+      "window['fetch'](url)", 'globalThis["fetch"] (url)', 'fetch /* comment */ (url)'])
+      expect(RAW_FETCH.test(withoutComments(line)), line).toBe(true);
     for (const line of ['fetchJson(url)', 'prefetch(url)', 'api.fetch(url)'])
       expect(RAW_FETCH.test(line), line).toBe(false);
     expect(FILTERED.test('fetch(readPolicyUrl(url))')).toBe(false);
+    // Codex r2 M10: a trailing comment naming the wrapper does not filter the request.
+    expect(FILTERED.test(codeOf('fetch(url) // signalFilterUrl(')), 'trailing comment').toBe(false);
+    expect(codeOf("fetch('http://host/api')")).toContain('http://host/api');
   });
 
   it('analyses that read through the display read route (absent min_footprints: 0 there) set Min footprints', () => {
+    const NEAR = 12;
+    const SETS_MIN = /withMinFootprints|applyReadFilters|['"]min_footprints['"]|min_footprints[=:]/;
+    expect(SETS_MIN.test(withoutConsole('console.log("min_footprints")')), 'a logged name').toBe(false);
     // file -> why it may build a /api/reads/compact request without setting min_footprints itself.
     const DISPLAY: Record<string, string> = {
       'api/readOperations.ts': 'the read track\'s request helpers: their caller (useReadTrackData) sets min_footprints',
@@ -82,7 +96,13 @@ describe('analysis requests carry the read filters', () => {
       const rel = path.relative(SRC, file).split(path.sep).join('/');
       const text = fs.readFileSync(file, 'utf8');
       if (!text.includes('reads/compact') || rel in DISPLAY) continue;
-      if (!/withMinFootprints|applyReadFilters|min_footprints/.test(text)) offenders.push(rel);
+      // Near the request that names the route, not anywhere in the file (audit 63: an unrelated mention passed).
+      const lines = text.split('\n');
+      lines.forEach((line, i) => {
+        if (!line.includes('reads/compact') || /^\s*(\/\/|\*)/.test(line)) return;
+        const near = withoutConsole(lines.slice(Math.max(0, i - NEAR), i + NEAR + 1).map(codeOf).join('\n'));
+        if (!SETS_MIN.test(near)) offenders.push(`${rel}:${i + 1}`);
+      });
     }
     expect(offenders, 'set Min footprints (withMinFootprints) on display-route reads an analysis uses, or list the file').toEqual([]);
   });

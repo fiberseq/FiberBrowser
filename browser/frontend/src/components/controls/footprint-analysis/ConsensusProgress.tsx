@@ -28,6 +28,13 @@ export function stageLabel(job:ConsensusJob):string{
 
 /** A consensus run's progress: the shared job-status pattern (shared/JobStatus.tsx) with this run's plan and words. */
 export function ConsensusProgress({job,onCancel}:{job:ConsensusJob;onCancel?:()=>void}){
+  // No read in the region passes the read filters: a finished, empty result in neutral words, never an error
+  // (owner decision 2, audit 63 B-M11).
+  if(job.status==='empty')return <JobStatus title="Consensus" state="complete" stage="No reads pass the current filters"
+    doneTitle="No reads pass the current filters" steps={[]} stepIndex={-1} runKey={job.job_id}
+    startedAt={job.started_at??job.created_at} finishedAt={job.finished_at??null} progress={null}
+    message={job.message} doneText="Nothing to analyse" testId="consensus-progress"
+    fillTestId="consensus-progress-fill" stepsTestId="consensus-stage-steps"/>;
   const plan=stagePlan(job);
   const progress=job.progress;
   const unit=progress?.unit==='families'?'classes':progress?.unit??'items';

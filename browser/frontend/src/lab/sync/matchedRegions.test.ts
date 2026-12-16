@@ -238,3 +238,29 @@ it('reports successful shared features plainly and keeps geometry in Cluster det
   useBrowserStore.getState().redo();
   expect(useBrowserStore.getState().clusterMatchedRun?.details).toBe(details);
 });
+
+it('leaves the reads hidden in each window\'s panel out of the region clustering (audit 63 B-H10)', async () => {
+  const { useReadActionsStore } = await import('../../stores/readActionsStore');
+  useReadActionsStore.setState({ excludedReadIds: { e: new Set(['x', 'y']) } } as never);
+  try {
+    const s = useBrowserStore.getState();
+    await runMatchedRegions(s, clusterBasis(s), vi.fn());
+    const body = JSON.parse(vi.mocked(fetchJson).mock.calls[0][1]!.body as string);
+    expect(body.exclude_read_ids_by_view).toEqual({ 'e@matched-f:W2': ['x', 'y'], 'e@matched-f:W3': ['x', 'y'] });
+  } finally {
+    useReadActionsStore.setState({ excludedReadIds: {} } as never);
+  }
+});
+
+it('refuses a pending comparison after a read is hidden in one of its panels (Codex r8 M8)', async () => {
+  const { useReadActionsStore } = await import('../../stores/readActionsStore');
+  try {
+    const s = useBrowserStore.getState();
+    const pending = runMatchedRegions(s, clusterBasis(s), vi.fn());
+    useReadActionsStore.setState({ excludedReadIds: { e: new Set(['r']) } } as never);
+    await expect(pending).rejects.toThrow('changed while clustering');
+    expect(useBrowserStore.getState().clusterAssignments).toEqual({});
+  } finally {
+    useReadActionsStore.setState({ excludedReadIds: {} } as never);
+  }
+});

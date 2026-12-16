@@ -309,7 +309,8 @@ def _panels(spec, keys: Optional[list] = None) -> list[dict]:
         if p.state_key in seen or (keys is not None and p.state_key not in keys):
             continue
         seen.add(p.state_key)
-        out.append({"key": p.state_key, "datasetId": p.dataset_id, "label": p.label, "datasetLabel": p.label, "color": p.color})
+        out.append({"key": p.state_key, "datasetId": p.dataset_id, "label": p.label, "datasetLabel": p.label, "color": p.color,
+                    **({"strand": p.strand} if getattr(p, "strand", None) in ("CT", "GA") else {})})
     if keys is not None:
         out.sort(key=lambda q: keys.index(q["key"]))
     return out
@@ -379,7 +380,19 @@ def read_filters(fe: dict) -> dict:
     mf = DEFAULT_MIN_FOOTPRINTS if raw is None else _min_footprints_arg(raw)
     return {"min_footprints": max(0, mf), "hide_uncalled": mf != -1, "spanning": bool(fe.get("spanningOnly")),
             "include_duplicates": bool(fe.get("showDuplicateReads")), "include_qcfail": bool(fe.get("showQcFailReads")),
-            "min_fp_quality": max(0, int(fe.get("minFpQuality") or 0)), "_min_footprints": mf}
+            "min_fp_quality": max(0, int(fe.get("minFpQuality") or 0)), "_min_footprints": mf,
+            # Hide terminal gaps' Max gap (readPolicyKey.ts maxTerminalGapOf; 0: off).
+            "max_terminal_gap": 0 if fe.get("hideTerminalGaps") is False
+            else max(0, int(round(float(fe.get("terminalGapThreshold") if fe.get("terminalGapThreshold") is not None
+                                        else 500))))}
+
+
+def _gap_payload(f: dict, st, **kwargs):
+    """compact_reads_payload_for_request under the view's terminal-gap rule (Max gap; the request's otherwise)."""
+    from services.read_endpoint import compact_reads_payload_for_request
+    from services.signal_evidence import max_terminal_gap_for_request
+    with max_terminal_gap_for_request(f.get("max_terminal_gap", 500)):
+        return compact_reads_payload_for_request(st, **kwargs)
 
 
 def read_filters_text(f: dict) -> str:
@@ -394,6 +407,9 @@ def read_filters_text(f: dict) -> str:
         parts.append("duplicates shown")
     if f["include_qcfail"]:
         parts.append("QC-fail shown")
+    gap = f.get("max_terminal_gap", 500)
+    if gap != 500:
+        parts.append(f"Max gap {gap} bp" if gap > 0 else "terminal gaps kept")
     return ", ".join(parts)
 
 
@@ -403,10 +419,56 @@ def read_basis_text(sampled: dict, filters: dict) -> str:
     return f"{n:,} read{'' if n == 1 else 's'} ({read_filters_text(filters)})"
 
 
+def _panel_hidden(fe: dict, panels: list, view=None) -> dict:
+    """{dataset id: [each of its panels' membership]}: its hidden read ids (Hide read: frontend.excludedReadIds by
+    panel key), its DAF strand (a CT or GA panel) and its saved read filter (frontend.filteredReadIds; None: none)
+    (audit 63 B-H9). A panel entry without ``strand`` or ``filter`` is unrestricted, as before."""
+    from services.figure.tracks.reads import _per_key, panel_read_filter
+    out: dict = {}
+    for p in panels:
+        out.setdefault(p["datasetId"], []).append(dict(
+            hidden={str(i) for i in (_per_key(fe, "excludedReadIds", p["key"]) or []) if i},
+            strand=p.get("strand") if p.get("strand") in ("CT", "GA") else None,
+            filter=panel_read_filter(fe, p["key"], view)))
+    return out
+
+
+def _seeded_rank(seed, read_id: str) -> int:
+    """FNV-1a (32-bit) of ``<seed>|<id>``: the order a union of several panel scopes is capped by (sources.ts
+    seededRank, the same bytes)."""
+    h = 2166136261
+    for ch in f"{seed}|{read_id}":
+        h ^= ord(ch)
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def _read_key(r: dict) -> str:
+    return str(r.get("analysis_id") or r.get("id"))
+
+
+def _in_filter(r: dict, ids: set) -> bool:
+    from services.figure.tracks.reads import strip_segment_suffix
+    rid = str(r.get("id"))
+    return rid in ids or _read_key(r) in ids or strip_segment_suffix(rid) in ids
+
+
+def _shown_by_some_panel(reads: list, hidden: Optional[list]) -> list:
+    """compactReads' panel membership (audit 63 B-H9): each panel of the dataset keeps the reads it does not hide; the
+    union of those, so a read hidden in one panel but shown in another stays, and one hidden in its only panel goes."""
+    if not hidden:
+        return reads
+    hidden = [h["hidden"] if isinstance(h, dict) else h for h in hidden]
+    gone = set.intersection(*hidden)
+    if not gone:
+        return reads
+    return [r for r in reads if str(r.get("id")) not in gone and str(r.get("analysis_id") or r.get("id")) not in gone]
+
+
 def _fresh_reads(state, view: dict, dataset_ids: list, layers: list, marks: bool, cap: int, seed: int,
-                 filters: Optional[dict] = None) -> list:
+                 filters: Optional[dict] = None, hidden: Optional[dict] = None) -> list:
     """compactReads (sources.ts): the browser's fresh seeded sample per dataset (on the view's reference), of the
-    reads the panel shows (the view's read filters, ``read_filters``)."""
+    reads the panel shows (the view's read filters, ``read_filters``; ``hidden``: _panel_hidden)."""
     from services.read_endpoint import compact_reads_payload_for_request
     from services.panel_genomes import genome_view
     # panel_genome=<key>, as the route does it: the state as that reference's view.
@@ -425,8 +487,57 @@ def _fresh_reads(state, view: dict, dataset_ids: list, layers: list, marks: bool
                       include_duplicates=f["include_duplicates"], include_qcfail=f["include_qcfail"])
         if f["min_fp_quality"] > 0 and _data_type(st.get_dataset(ds) if hasattr(st, "get_dataset") else None) == "bam":
             kwargs["min_fp_quality"] = f["min_fp_quality"]
-        payload = compact_reads_payload_for_request(st, **kwargs)
-        out.append((ds, list(payload.get("reads") or [])))
+        scopes = (hidden or {}).get(ds) or []
+        groups: dict = {}
+        for sc in scopes:
+            sc = sc if isinstance(sc, dict) else dict(hidden=sc, strand=None, filter=None)
+            key = (sc.get("strand"), None if sc.get("filter") is None else tuple(sorted(sc["filter"])))
+            groups.setdefault(key, []).append(sc)
+        def capped(reads):
+            if len(reads) <= int(cap):
+                return reads
+            return sorted(reads, key=lambda r: (_seeded_rank(seed, _read_key(r)), _read_key(r)))[:int(cap)]
+
+        def gone(members) -> int:
+            sets = [m["hidden"] if isinstance(m, dict) else m for m in members]
+            return len(set.intersection(*sets)) if sets else 0
+        if not groups or list(groups) == [(None, None)]:
+            # Hidden reads come out after the sample (Codex r8 H3): ask for that many more, then keep the cap.
+            extra = gone(scopes)
+            if not extra:
+                payload = _gap_payload(f, st, **kwargs)
+                out.append((ds, list(payload.get("reads") or [])))
+                continue
+            payload = _gap_payload(f, st, **{**kwargs, "max_reads": int(cap) + extra})
+            out.append((ds, capped(_shown_by_some_panel(list(payload.get("reads") or []), scopes))))
+            continue
+        # Panels restricted to a strand or a saved read filter (audit 63 B-H9): each scope is sampled with its own
+        # membership (before the seeded sample, as its panel loads it), its panels' hidden reads out; the dataset's
+        # reads are the union. Several scopes over the cap keep the cap by a seeded order (sources.ts, the same).
+        from services.figure.tracks.reads import strip_segment_suffix
+        union: dict = {}
+        for (strand, ids), members in groups.items():
+            if ids is not None and not ids:
+                continue          # a filter that matched no read: that panel shows none
+            args = dict(kwargs)
+            if strand:
+                args["strand"] = strand
+            if ids is not None:
+                # The whole saved filter before any sample (Codex r8 H3): its reads, uncapped (the union is capped
+                # below); in process a filter has no query-string limit (the browser registers a large one).
+                args["filter_ids"] = ",".join(sorted({strip_segment_suffix(i) for i in ids}))
+                args["max_reads"] = 0
+            else:
+                args["max_reads"] = int(cap) + gone(members)
+            payload = _gap_payload(f, st, **args)
+            reads = list(payload.get("reads") or [])
+            if ids is not None:
+                wanted = set(ids)
+                reads = [r for r in reads if _in_filter(r, wanted)]
+            for r in _shown_by_some_panel(reads, members):
+                union.setdefault(_read_key(r), r)
+        # One seeded selection over the union, however the panels partition it (sources.ts, the same).
+        out.append((ds, capped(list(union.values()))))
     return out
 
 
@@ -503,12 +614,13 @@ def _quant_inputs(state, body, qspec, saved, spec, meta) -> dict:
     need_fetch = qspec["readSource"] == "fetch" or not wq.pools_usable(layer_keys, pools, view)
     datasets = list(dict.fromkeys(p["datasetId"] for p in panels))
     filters = read_filters(spec.fe)
+    hidden = _panel_hidden(spec.fe, panels, (view["chrom"], int(view["start"]), int(view["end"])))
     if layer_keys and need_fetch:
         ivl = [k for k in layer_keys if not wq.is_mark_layer(k)]
         layers = list(dict.fromkeys(x for k in ivl for x in wq.source_layers(k)))
-        fresh = _fresh_reads(state, view, datasets, layers, False, qspec["readCap"], qspec["seed"], filters) if ivl else []
-        marks = _fresh_reads(state, view, datasets, [], True, qspec["readCap"], qspec["seed"], filters) if len(ivl) < len(layer_keys) else []
-    size_reads = (_fresh_reads(state, view, datasets, wq.source_layers(wq.ALL_FOOTPRINTS), False, qspec["readCap"], qspec["seed"], filters)
+        fresh = _fresh_reads(state, view, datasets, layers, False, qspec["readCap"], qspec["seed"], filters, hidden) if ivl else []
+        marks = _fresh_reads(state, view, datasets, [], True, qspec["readCap"], qspec["seed"], filters, hidden) if len(ivl) < len(layer_keys) else []
+    size_reads = (_fresh_reads(state, view, datasets, wq.source_layers(wq.ALL_FOOTPRINTS), False, qspec["readCap"], qspec["seed"], filters, hidden)
                   if wq.SIZE_BAND_MEASURE in ids else [])
     left_out = _left_out(state, spec, keys, _allowed(body, meta))
     lifted = _lifted_left_out(spec, state, _allowed(body, meta))

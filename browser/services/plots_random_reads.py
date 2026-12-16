@@ -71,15 +71,25 @@ def plan(datasets: Dict[str, List[str]], n: int) -> List[dict]:
     return jobs
 
 
-def eligible(read, include_qcfail: bool = False, hide_uncalled: bool = True) -> bool:
+def eligible(read, include_qcfail: bool = False, hide_uncalled: bool = True, policy=None, provenance=None,
+             legacy_frame=None) -> bool:
     """A primary mapped read, not QC-failed or a strand-swap chimera (unless asked), and with footprint calls unless
     Min footprints is "All reads, including uncalled": the one per-record rule (services/bam_tags.record_passes_call_rule),
     so a QC-fail record shown by choice is exempt, as in the read loaders."""
     if read.is_unmapped or read.is_secondary or read.is_supplementary:
         return False
-    from services.bam_tags import record_passes_call_rule
-    if not record_passes_call_rule(read, hide_uncalled):
-        return False
+    if policy is not None:
+        # The read track's whole policy (audit 63 B-M2): duplicates, QC-fail, Min footprints after footprint quality,
+        # the signal filters, decided before a candidate is ranked, so a hidden read never takes a slot. No window:
+        # Spanning reads only does not apply to whole random reads.
+        from services.signal_bam_input import record_exclusion
+        if record_exclusion(read, provenance, None, policy, legacy_frame=legacy_frame) is not None:
+            return False
+        include_qcfail = bool(policy.include_qcfail)
+    else:
+        from services.bam_tags import record_passes_call_rule
+        if not record_passes_call_rule(read, hide_uncalled):
+            return False
     if not include_qcfail:
         if read.is_qcfail:
             return False
@@ -92,24 +102,42 @@ def eligible(read, include_qcfail: bool = False, hide_uncalled: bool = True) -> 
 
 
 def scan_segment(paths: List[str], dataset: str, contig: str, start: int, end: int, frac: float, seed: int,
-                 include_qcfail: bool = False, hide_uncalled: bool = True) -> List[Tuple[str, int, int]]:
+                 include_qcfail: bool = False, hide_uncalled: bool = True, policy=None) -> List[Tuple[str, int, int]]:
     """Candidates (name, key, start) of reads starting in [start, end) whose key is below frac."""
     import pysam
     limit = frac * KEY_SPACE
     seen = set()
     out = []
+    pending, pending_names = [], set()
     for p in paths:
         with pysam.AlignmentFile(p, "rb") as bam:
+            provenance = frame = None
+            if policy is not None:
+                from services.signal_evidence import signal_header
+                from services.legacy_frame import bam_legacy_frame_for
+                provenance, frame = signal_header(bam.header.to_dict()), bam_legacy_frame_for(p, bam.header)
             for read in bam.fetch(contig, start, end):
-                if read.reference_start < start or read.reference_start >= end or not eligible(read, include_qcfail, hide_uncalled):
+                if read.reference_start < start or read.reference_start >= end or not eligible(
+                        read, include_qcfail, hide_uncalled, policy, provenance, frame):
                     continue
                 name = read.query_name
                 if name in seen:
                     continue
                 key = stable_key(seed, dataset, name)
-                if key < limit:
-                    seen.add(name)
-                    out.append((name, key, int(read.reference_start)))
+                if key < limit and name not in pending_names:
+                    pending_names.add(name)
+                    pending.append((name, key, int(read.reference_start), read))
+            if pending and policy is not None and int(getattr(policy, 'max_terminal_gap', 0) or 0) > 0:
+                # Hide terminal gaps / Max gap, decided by the read loader on the candidates only (after the cheap key).
+                from services.compact_read_loader import gap_record_key
+                from services.signal_bam_input import terminal_gap_rejected
+                gone = terminal_gap_rejected(p, contig, start, end, policy.max_terminal_gap,
+                                             records=[c[3] for c in pending], min_fp_quality=policy.min_fp_quality)
+                pending = [c for c in pending if gap_record_key(c[3]) not in gone]
+            # A name is taken only once its record is in (another file's record of it may still be).
+            seen.update(c[0] for c in pending)
+            out.extend(c[:3] for c in pending)
+            pending, pending_names = [], set()
     return out
 
 
@@ -127,7 +155,9 @@ def read_rows(state, query, dataset: str, contig: str, names: List[str], starts:
     if not names:
         return []
     lo, hi = max(0, min(starts)), max(starts) + READ_SPAN_BP
-    ws = query.build_working_set(state, dataset, chrom=contig, start=lo, end=hi, read_ids=list(names))
+    # Whole reads chosen by name have no window to span: Spanning reads only does not apply to random reads (audit
+    # 63 B-H13; the response says so), so the 100 kb load span never removes them.
+    ws = query.build_working_set(state, dataset, chrom=contig, start=lo, end=hi, read_ids=list(names), spanning=False)
     want = set(names)
     out, seen = [], set()
     for r in ws.reads:

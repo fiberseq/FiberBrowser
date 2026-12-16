@@ -6,8 +6,14 @@ track shows (toggle on) was missing from Read Stats while the summary said dupli
 """
 import array
 
+import pytest
+
 from live_lift_fixtures import MAT, TARGET, make_record, write_bam, write_toy_sidecar
 from test_live_lift_endpoints import _add, lift_env  # noqa: F401 - fixture
+
+# Synthetic rows with one or two calls testing other rules: Read Stats applies Min footprints to BigBed and lifted
+# rows too (Codex r2 M4), so these run at Min footprints 0.
+pytestmark = pytest.mark.usefixtures("analyses_at_min_footprints_0")
 
 
 def _u32(values):

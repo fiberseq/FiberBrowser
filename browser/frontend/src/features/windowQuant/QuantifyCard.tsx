@@ -286,6 +286,8 @@ export function QuantifyCard({ origin, width, extras, activeLayers, testId = 'qu
               <option value="curve">curve units (as drawn)</option><option value="exact">exact bp</option></select></label>
             <label>Layer reads<select className={sel} value={spec.readSource} data-testid="quant-read-source" onChange={e => update({ readSource: e.target.value as QuantSpec['readSource'] })}>
               <option value="panel">the panel's curve reads</option><option value="fetch">a fresh sample</option></select></label>
+            <label>Family shares over<select className={sel} value={spec.familyReads ?? 'current'} data-testid="quant-family-reads" title="Footprint and NFR family shares: of the run's evaluated reads the view shows now (the read track's filters), or of every read the run evaluated." onChange={e => update({ familyReads: e.target.value as QuantSpec['familyReads'] })}>
+              <option value="current">the reads shown now</option><option value="run">the run's reads</option></select></label>
             <label>Size band from (bp)<input type="number" className={sel} value={spec.sizeFrom} min={0} data-testid="quant-size-from" onChange={e => update({ sizeFrom: Number(e.target.value) })} /></label>
             <label>Size band to (bp)<input type="number" className={sel} value={spec.sizeTo} min={1} data-testid="quant-size-to" onChange={e => update({ sizeTo: Number(e.target.value) })} /></label>
             <label>Flank (share of view)<input type="number" step={0.01} className={sel} value={spec.flankFraction} min={0.02} max={0.45} onChange={e => update({ flankFraction: Number(e.target.value) })} /></label>

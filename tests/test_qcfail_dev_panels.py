@@ -89,18 +89,14 @@ def test_lifted_nucleosome_rows_follow_the_policy(monkeypatch):
 
 # ------------------------------------------------------------------ scans
 def test_scan_plans_forward_the_toggle(monkeypatch):
+    """The dialog's Show QC-fail reads reaches the scan's read policy (FiberHMM's chimeras filter): since audit 63 the
+    browser's filters are set over the parameter file's in ``_browser_filters_over``."""
     import services.scan.planning as planning
+    monkeypatch.setattr(planning, "browser_scan_filters", lambda state: [])
     seen = []
-    monkeypatch.setattr(planning, "scan_engine", lambda: None)
-    monkeypatch.setattr(planning, "_dataset_inputs", lambda state, ids: [])
-
-    def fake(state, caps=None, include_duplicates=False, include_qcfail=False):
-        seen.append(include_qcfail)
-        raise _Stop()
-    monkeypatch.setattr(planning, "read_policy", fake)
     for flag in (False, True):
-        with pytest.raises(_Stop):
-            planning.build_plan(NS(), dict(datasets=[], modules=["nuc"], include_qcfail=flag))
+        policy, _conflicts, _missing = planning._browser_filters_over(NS(), {}, dict(include_qcfail=flag))
+        seen.append((policy.get("filters") or {}).get("chimeras") == "include")
     assert seen == [False, True]
 
 

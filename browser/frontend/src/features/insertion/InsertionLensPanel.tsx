@@ -16,6 +16,7 @@ import { openAltAllelePanel } from '../altAllele/altAllelePanel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { fetchJson } from '../../api/sharedFetch';
 import { isAbortError, sharedRequest, sharedResult } from '../../api/sharedRequest';
 import { useViewReadsReady } from '../../hooks/useViewReadsReady';
@@ -258,11 +259,13 @@ export function InsertionLensPanel() {
   const showDuplicateReads = useBrowserStore(s => Boolean(s.showDuplicateReads));
   const showQcFailReads = useBrowserStore(s => Boolean(s.showQcFailReads));
   const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
+  // The whole read policy (audit 63 B-M7): the retained answer and the shared insertion-list key follow it.
+  const policyKey = useBrowserStore(readPolicyKeyOf);
   const conflictOptions = useBrowserStore(s => s.svConflictOptions);
   const conflictOptionsKey = JSON.stringify(conflictOptions);
   const dupParam = { include_duplicates: String(showDuplicateReads), include_qcfail: String(showQcFailReads), conflict_options: conflictOptionsKey };
   const fetchKey = target ? lensParams(target, dupParam).toString() : '';
-  const requestIdentity = JSON.stringify(target?.workspace ? [target.workspace, target.flank, refreshGeneration] : [fetchKey, refreshGeneration]);
+  const requestIdentity = JSON.stringify(target?.workspace ? [target.workspace, target.flank, refreshGeneration, policyKey] : [fetchKey, refreshGeneration, policyKey]);
   const [loadedResponse, setLoadedResponse] = useState<{ identity: string; data: LensResponse } | null>(null);
   // Guard during render too: effects run after the new target has rendered.
   const response = target && loadedResponse?.identity === requestIdentity ? loadedResponse.data : null;
@@ -395,7 +398,7 @@ export function InsertionLensPanel() {
     };
     setClusterError(null);
     // The data's revision too: a reload of the same dataset ID is a new question.
-    const key = `insertion-clusters|${refreshGeneration}|${params}`;
+    const key = `insertion-clusters|${refreshGeneration}|${policyKey}|${params}`;
     const known = fresh ? undefined : sharedResult<ClustersResponse>(key);
     if (known) { show(known); return; }
     setClusters(null);
@@ -403,7 +406,7 @@ export function InsertionLensPanel() {
       { keep: res => Boolean(res?.success), ttlMs: fresh ? -1 : undefined })
       .then(res => { if (!signal?.aborted) show(res); })
       .catch(err => { if (!signal?.aborted && !isAbortError(err)) setClusterError(String(err?.message ?? err)); });
-  }, [listDatasetId, viewGenome, viewChrom, viewStart, viewEnd, refreshGeneration, conflictOptionsKey]);
+  }, [listDatasetId, viewGenome, viewChrom, viewStart, viewEnd, refreshGeneration, conflictOptionsKey, policyKey]);
 
   const readsReady = useViewReadsReady();
   // Refresh asks again for this view (through the effect, so a view left meanwhile aborts it too).

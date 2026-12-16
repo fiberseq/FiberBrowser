@@ -149,6 +149,49 @@ def _nmi(groups: list[str], labels: np.ndarray) -> float | None:
     return float(normalized_mutual_info_score([codes[g] for g in groups], labels))
 
 
+def matching_view_order(views) -> list[str]:
+    """The views in request order: the first keeps its numbers and the others are matched to it (as the API and the
+    Python client document), whatever their ids."""
+    out: list[str] = []
+    for view in views:
+        if view.id not in out:
+            out.append(view.id)
+    return out
+
+
+def _match_view_labels(X: np.ndarray, labels: np.ndarray, row_views: list[str], view_order: list[str]) -> np.ndarray:
+    """Separately fitted views' states renumbered onto the first view's: each later view's state takes the number of
+    the reference state whose centroid (mean matched-feature row) is nearest, one to one (Hungarian on Euclidean
+    distance); a state left over takes the next unused number. The reference view keeps its numbers. Cluster
+    number, colour and order then name the closest state in every view (the shared cluster order)."""
+    from scipy.optimize import linear_sum_assignment
+
+    views = np.asarray(row_views)
+    out = labels.copy()
+    ref_rows = views == view_order[0]
+    if not ref_rows.any():
+        return out
+    ref_ids = sorted(set(labels[ref_rows].tolist()))
+    ref_centroids = np.vstack([X[ref_rows & (labels == c)].mean(axis=0) for c in ref_ids])
+    next_free = max(ref_ids) + 1
+    for view_id in view_order[1:]:
+        rows = views == view_id
+        if not rows.any():
+            continue
+        ids = sorted(set(labels[rows].tolist()))
+        centroids = np.vstack([X[rows & (labels == c)].mean(axis=0) for c in ids])
+        cost = np.linalg.norm(centroids[:, None, :] - ref_centroids[None, :, :], axis=2)
+        r_idx, c_idx = linear_sum_assignment(cost)
+        mapping = {ids[r]: ref_ids[c] for r, c in zip(r_idx, c_idx)}
+        for c in ids:
+            if c not in mapping:
+                mapping[c] = next_free
+                next_free += 1
+        for c, new in mapping.items():
+            out[rows & (labels == c)] = new
+    return out
+
+
 def run_matched_views_endpoint(*, state, req) -> Dict[str, Any]:
     """Cluster the reads of two comparison views on their matched features."""
     from services.clustering_endpoint import EndpointTimings
@@ -215,6 +258,9 @@ def run_matched_views_endpoint(*, state, req) -> Dict[str, Any]:
             if panel.read_ids is not None:
                 allowed = set(panel.read_ids)
                 reads = [read for read in reads if read_matches_id_filter(read, allowed)]
+            if panel.exclude_read_ids:
+                hidden = set(panel.exclude_read_ids)
+                reads = [read for read in reads if not read_matches_id_filter(read, hidden)]
             if panel.strand:
                 from services.read_strand import filter_reads_by_strand, strand_calls
                 reads = filter_reads_by_strand(reads, panel.strand, strand_calls(state, panel.dataset_id))
@@ -298,8 +344,9 @@ def run_matched_views_endpoint(*, state, req) -> Dict[str, Any]:
         labels = np.zeros(len(row_read_ids), dtype=np.int32)
         fitted = 0
         offset = 0
-        for view in sorted(req.views, key=lambda view: view.id):
-            indices = [i for i, view_id in enumerate(row_views) if view_id == view.id]
+        # Numbered in request order (the first view's states first), so a view's numbers never depend on its id.
+        for view_id_ in matching_view_order(req.views):
+            indices = [i for i, view_id in enumerate(row_views) if view_id == view_id_]
             if not indices:
                 continue
             fit_rows = fit_rows_for(indices)
@@ -308,6 +355,9 @@ def run_matched_views_endpoint(*, state, req) -> Dict[str, Any]:
             labels[indices] = view_labels + offset
             offset += int(view_labels.max()) + 1
             fitted += len(fit_rows)
+        if req.match_labels:
+            labels = _match_view_labels(X, labels, row_views, matching_view_order(req.views))
+            label_space = "per_view_matched"
     timings.add("clustering", phase_start)
 
     results: dict[str, dict[str, Any]] = {}

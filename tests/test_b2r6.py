@@ -158,3 +158,39 @@ def test_reads_image_uses_requested_size():
     arr = np.asarray(render_reads_to_image(df))
     from services.read_rendering import COLORMAP
     assert tuple(arr[0, 0]) == tuple(COLORMAP[50])
+
+
+def test_dense_decode_drops_calls_below_footprint_quality(tmp_path):
+    """Audit 63 B-M9: the dense decode reconstructed every call of an admitted read, the ones the read track hides
+    under Min footprint quality too; FiberHMM's record gate now drops them before the decode."""
+    import pytest
+    pytest.importorskip("fiberhmm.scan.read_filters")
+    from services.dense_bam_loader import load_reads_from_bam
+    from services.signal_evidence import min_footprints_for_request, read_filters_for_request
+
+    bam = tmp_path / "q.bam"
+    header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chr1", "LN": 2000}]}
+    with pysam.AlignmentFile(str(bam), "wb", header=header) as out:
+        seg = pysam.AlignedSegment(out.header)
+        seg.query_name = "q"
+        seg.reference_id = 0
+        seg.reference_start = 0
+        seg.query_sequence = "A" * 500
+        seg.cigartuples = [(0, 500)]
+        seg.mapping_quality = 60
+        seg.query_qualities = pysam.qualitystring_to_array("I" * 500)
+        seg.set_tag("ns", array("I", [50, 250]))
+        seg.set_tag("nl", array("I", [100, 100]))
+        seg.set_tag("nq", array("B", [50, 250]))
+        out.write(seg)
+    pysam.index(str(bam))
+
+    def row():
+        df = load_reads_from_bam(str(bam), "chr1", 0, 500, spanning_only=False)
+        return df.drop(columns=["read_id"]).iloc[0].to_numpy()
+    with min_footprints_for_request(0):
+        plain = row()
+        with read_filters_for_request(200, None):
+            gated = row()
+    assert (plain[60:140] > 0).all() and (plain[260:340] > 0).all()
+    assert not (gated[60:140] > 0).any() and (gated[260:340] > 0).all()

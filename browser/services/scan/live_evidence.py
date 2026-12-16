@@ -234,7 +234,7 @@ def lifted_input(dataset, *, dataset_id, cancel=None):
                         dataset_id=dataset.id, use_cache=False,
                         budget=LoadBudget(max_bytes=MAX_EVIDENCE_DECODE_BYTES),
                         loader_options=dict(include_methylation=True, include_layers=True, include_duplicates=True, include_qcfail=True,
-                                            hide_terminal_gaps=False))  # FiberHMM's read policy decides (duplicates, chimeras)
+                                            hide_terminal_gaps=False, terminal_gap_rule=0))  # FiberHMM's read policy decides (duplicates, chimeras)
                     if loaded.truncated:
                         raise EvidenceError('Live-lift evidence was truncated; the scan cannot use a partial population')
                     prepared = prepare_lift_cohort(loaded.rows, 'analysis', config.settings)

@@ -125,10 +125,32 @@ export function orderIndex(order: readonly string[]): Map<string, number> {
   return out;
 }
 
-/** Whether a row with these identities is named by an id set: any identity exactly, or its record key. */
+const SEGMENT = /_\d+$/;
+const segmentBases = new WeakMap<object, Set<string>>();
+/** The native segment names' reads an id set names (`m_1` names `m`; memoised per set). */
+function segmentBasesOf(ids: ReadonlySet<string>): Set<string> {
+  const hit = segmentBases.get(ids as object);
+  if (hit) return hit;
+  const out = new Set<string>();
+  for (const id of ids) if (SEGMENT.test(id)) out.add(id.replace(SEGMENT, ''));
+  segmentBases.set(ids as object, out);
+  return out;
+}
+
+/**
+ * Whether a row with these identities is named by an id set: any identity exactly, its record key, or a native
+ * segment name and its read (`m_1` and `m`), as the read track matches them (read-track/readFilter.ts
+ * filterReadsByReadIdSet; Codex round 3 #12).
+ */
 export function idSetHas(ids: ReadonlySet<string>, keys: readonly (string | null | undefined)[], rk: string | null | undefined): boolean {
   for (const k of keys) if (k && ids.has(k)) return true;
-  return Boolean(rk && (ids.has(rk) || recordKeysOf(ids).has(rk)));
+  if (rk && (ids.has(rk) || recordKeysOf(ids).has(rk))) return true;
+  for (const k of keys) {
+    if (!k) continue;
+    const base = SEGMENT.test(k) ? k.replace(SEGMENT, '') : k;
+    if ((base !== k && ids.has(base)) || segmentBasesOf(ids).has(base)) return true;
+  }
+  return false;
 }
 
 /** The QNAME an id names: itself for a plain name, the QNAME inside an `analysis_id` or record key. */

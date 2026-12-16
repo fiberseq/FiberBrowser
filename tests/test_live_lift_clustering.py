@@ -312,13 +312,14 @@ def test_joint_dedup_endpoint_is_order_independent(lift_env, tmp_path):
 
 @pytest.mark.parametrize('direct', [False, True])
 def test_display_minimum_counts_molecular_calls_not_split_parts(lift_env, direct):
+    # The whole record's calls (three), never the view's, and a call split by the map counts once (audit 63 B-3).
     client, state, manifest, bam = lift_env
     did = _add(client, manifest, bam)['dataset']['id']
     query = dict(dataset_id=did, chrom=TARGET, start=3900, end=4110,
                  hide_terminal_gaps=not direct, full_working_set=True)
     for _ in range(2):
-        one = client.get('/api/reads/compact', params={**query, 'min_footprints': 1})
-        two = client.get('/api/reads/compact', params={**query, 'min_footprints': 2})
+        one = client.get('/api/reads/compact', params={**query, 'min_footprints': 3})
+        two = client.get('/api/reads/compact', params={**query, 'min_footprints': 4})
         assert one.status_code == two.status_code == 200
         assert len(one.json()['reads']) == 1
         assert two.json()['reads'] == []

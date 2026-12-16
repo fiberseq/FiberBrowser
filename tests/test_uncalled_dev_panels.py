@@ -1,6 +1,6 @@
 """Reads without footprint calls in the dev-only panels: Min footprints never shows them unless the read filters ask
 for all reads (``hide_uncalled=false``). The hub drops them before FiberHMM decodes molecules; nucleosome
-observations never take them (withoutCalls); calibration identities ignore the rule."""
+observations never take them (withoutCalls); calibration identities carry the rule (audit 63)."""
 from array import array
 from types import SimpleNamespace as NS
 
@@ -62,7 +62,11 @@ def test_nucleosome_jobs_and_calibrations(monkeypatch):
     from services.nuc.calibration import cache_key, calibration_filters
     plan = dict(sources=[], views={}, source_regions={}, settings_hash="s", include_duplicates=False)
     assert jobs._plan_key({**plan, "hide_uncalled": True}) != jobs._plan_key({**plan, "hide_uncalled": False})
-    assert calibration_filters({"duplicates": "exclude", "uncalled": "exclude"}) == {"duplicates": "exclude"}
+    # Audit 63 B-H6: the uncalled-read rule is in the calibration's identity where FiberHMM applies it (an uncalled
+    # read takes a capped calibration slot); at its default ('include') it is left out.
+    from services.scan.planning import scan_filter_supported
+    want = {"duplicates": "exclude", **({"uncalled": "exclude"} if scan_filter_supported("uncalled") else {})}
+    assert calibration_filters({"duplicates": "exclude", "uncalled": "exclude"}) == want
     source = NS(content_ids=("c",), chemistry=None)
     assert cache_key(source, {"duplicates": "exclude", "uncalled": "include"}, "s", "1") == \
         cache_key(source, {"duplicates": "exclude"}, "s", "1")

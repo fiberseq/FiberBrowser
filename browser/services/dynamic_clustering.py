@@ -11,6 +11,23 @@ from services.clustering_features import (
 
 UNASSIGNED_CLUSTER_ID = -1
 
+# Cluster refill (assigning a whole working set to a stored fit): a read farther than this from every cluster stays
+# Unassigned. The distance is the mean squared difference over the read's observed feature columns, 0-1: for binary
+# patterns the (covered-bp weighted) share of mismatched elements, for centroids the mean of (feature - centroid)^2.
+# 0.5: a read disagrees with its nearest cluster on more than half its signal, worse than a coin flip against a 0/1
+# profile. None or >= 1 keeps every read (dynamic reassignment's rule).
+DEFAULT_REFILL_MAX_DISTANCE = 0.5
+
+
+def check_max_distance(value):
+    """A distance cutoff (0-1) or None (no cutoff)."""
+    if value is None:
+        return None
+    value = float(value)
+    if not (0.0 <= value <= 1.0) or value != value:
+        raise ValueError(f"max_distance must be between 0 and 1 (got {value})")
+    return None if value >= 1.0 else value
+
 
 def compute_cluster_centroids_from_compact(
     compact_reads: list[dict],
@@ -85,8 +102,12 @@ def assign_reads_to_centroids(
     cluster_feature_rules: list[dict] | None = None,
     cluster_rule_context: dict | None = None,
     metric_cohort: dict | None = None,
+    max_distance: float | None = None,
 ) -> dict:
     """Assign reads to the nearest cluster centroid (kmeans-style redistribution).
+
+    ``max_distance``: a read whose mean squared difference to its nearest centroid (over its observed columns) is
+    above it stays Unassigned (-1); None: none (``DEFAULT_REFILL_MAX_DISTANCE`` is the refill's default).
 
     ``metric_cohort``: the fit's molecule metric cohort (clustering_features ``fitted_metric_cohort``), so a metric
     column ranks these reads against the reads the centroids were fitted on, not against each other (None: a model
@@ -101,6 +122,7 @@ def assign_reads_to_centroids(
     """
     if not reads or not centroids or not peaks:
         return {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": []}
+    max_distance = check_max_distance(max_distance)
 
     centroid_keys = sorted(centroids, key=int)
     centroid_ids = [int(c) for c in centroid_keys]
@@ -165,7 +187,11 @@ def assign_reads_to_centroids(
         cmat = centroid_matrix[:, cols]
 
         distances = np.linalg.norm(cmat - vec[None, :], axis=1)
-        cluster = centroid_ids[int(np.argmin(distances))]
+        nearest = int(np.argmin(distances))
+        if max_distance is not None and float(distances[nearest]) ** 2 / len(cols) > max_distance:
+            _mark_unassigned(read_id)
+            continue
+        cluster = centroid_ids[nearest]
         assignments[read_id] = cluster
         cluster_counts[cluster] = cluster_counts.get(cluster, 0) + 1
 
@@ -278,6 +304,18 @@ def read_accessibility_pattern_by_overlap(
     return tuple(pattern_bits), tuple(overlap_weights)
 
 
+def pattern_distance(pattern, ref_pattern, overlap_weights=None) -> float:
+    """The share (0-1) of a read's pattern elements that differ from ``ref_pattern``: weighted by the covered bp of
+    each element when ``overlap_weights`` has any (elements the read doesn't cover don't count), else unweighted."""
+    weights = tuple(overlap_weights or ())
+    if any(w > 0 for w in weights):
+        pairs = [(a, b, w) for a, b, w in zip(pattern, ref_pattern, weights) if w > 0]
+        total = sum(w for _a, _b, w in pairs)
+        return sum(w for a, b, w in pairs if a != b) / total if total else 0.0
+    pairs = list(zip(pattern, ref_pattern))
+    return sum(a != b for a, b in pairs) / len(pairs) if pairs else 0.0
+
+
 def match_pattern_to_cluster(
     pattern: tuple[int, ...],
     pattern_to_cluster: dict,
@@ -326,8 +364,12 @@ def assign_reads_to_cluster_patterns(
     cluster_feature_rules: list[dict] | None = None,
     cluster_rule_context: dict | None = None,
     metric_cohort: dict | None = None,
+    max_distance: float | None = None,
 ) -> dict:
     """Assign reads to existing cluster patterns for dynamic clustering.
+
+    ``max_distance`` as for centroids: here the covered-bp weighted share of the read's pattern elements that differ
+    from the nearest pattern.
 
     Bits are computed exactly as the initial clustering does (the same feature
     extraction: 10-bp samples, FIRE/MSP calls when present, class bits), so a
@@ -362,6 +404,8 @@ def assign_reads_to_cluster_patterns(
         return {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": []}
     pattern_slices = class_aware_pattern_slices(peak_widths, peak_modes, cluster_feature_rules)
     conservative = overlap_mode == "conservative"
+    max_distance = check_max_distance(max_distance)
+    patterns_by_cluster = {cluster: pattern for pattern, cluster in pattern_to_cluster.items()}
 
     for read_idx, read_id in enumerate(read_ids):
         read = reads[read_idx]
@@ -386,6 +430,9 @@ def assign_reads_to_cluster_patterns(
             pattern_bits.append(1 if values.size and values.mean() > threshold else 0)
         class_overlap_weights = [overlap_weights[i] for i, _, _, _ in pattern_slices]
         cluster = match_pattern_to_cluster(tuple(pattern_bits), pattern_to_cluster, class_overlap_weights)
+        if max_distance is not None and pattern_distance(
+                tuple(pattern_bits), patterns_by_cluster.get(cluster, ()), class_overlap_weights) > max_distance:
+            cluster = UNASSIGNED_CLUSTER_ID
         assignments[read_id] = cluster
         cluster_counts[cluster] = cluster_counts.get(cluster, 0) + 1
 

@@ -135,11 +135,15 @@ async def scan_plan(request: dict, state=Depends(get_state)):
                                chemistry=d['chemistry']) for d in plan['datasets']],
                 units=len(plan['units']), workers=plan['workers'],
                 coverage={m: dict(total=c['total'], precomputed=len(c['precomputed']), cached=len(c['cached']),
-                                  toCompute=len(c['to_compute']), precomputedBy=sorted(set(c['precomputed'].values())))
+                                  toCompute=len(c['to_compute']), precomputedBy=sorted(set(c['precomputed'].values())),
+                                  reuse=(c.get('reuse') or {}).get('text'),
+                                  notReused=[r['reason'] for r in c.get('not_reused') or ()])
                           for m, c in plan['coverage'].items()},
                 settingsHashes={m['name']: m['settings_hash'] for m in plan['modules']},
                 experimental=[m['name'] for m in plan['modules'] if m['experimental']],
-                readPolicy=plan['read_policy'], cli=plan['cli'], note=plan_note(plan))
+                readPolicy=plan['read_policy'], cli=plan['cli'], note=plan_note(plan),
+                readFilterConflicts=plan.get('read_filter_conflicts') or [],
+                browserReadPolicy=plan.get('browser_read_policy'))
 
 
 @router.post('/api/scan/jobs')

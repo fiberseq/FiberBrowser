@@ -18,6 +18,7 @@ def test_session_export_helper_merges_server_and_frontend_state():
         available_layers={"tf": True},
         derived_layers={"pol2": {"label": "Pol II"}},
         cluster_assignments={"r1": 2},
+        cluster_fit_id="fit:one",
         cluster_peak_regions=[{"start": 100, "end": 120}],
     )
     state = SimpleNamespace(
@@ -69,6 +70,8 @@ def test_session_export_helper_merges_server_and_frontend_state():
     assert session["gtf"]["gene_count"] == 1
     assert session["reference"] == {"genome": "dm6", "fasta_path": "/refs/dm6.fa"}
     assert session["clustering"]["ds1"]["assignments"] == {"r1": 2}
+    # The fit that numbered it (Codex round 2 #13: separate fits stay separate after a reload).
+    assert session["clustering"]["ds1"]["fit_id"] == "fit:one"
     assert session["frontend"] == {"analysisSampleSeed": "paper-seed"}
 
 
@@ -197,7 +200,7 @@ def test_import_session_helper_restores_session_state(tmp_path, monkeypatch):
             ],
             "gtf": {"path": str(gtf)},
             "reference": {"genome": "dm6", "fasta_path": str(fasta)},
-            "clustering": {"ds1": {"assignments": {"r1": 1}, "peak_regions": [{"start": 1}]}},
+            "clustering": {"ds1": {"assignments": {"r1": 1}, "peak_regions": [{"start": 1}], "fit_id": "fit:one"}},
             "frontend": {"analysisSampleSeed": "paper-seed"},
         }),
     )
@@ -207,6 +210,7 @@ def test_import_session_helper_restores_session_state(tmp_path, monkeypatch):
     assert result["results"]["overlays_loaded"] == 1
     assert result["results"]["overlays_failed"] == [{"id": "missing", "error": "File not found"}]
     assert result["results"]["clustering_restored"] is True
+    assert state.datasets["ds1"].cluster_fit_id == "fit:one"
     assert result["viewport"] == {"chrom": "chr2L", "start": 10, "end": 20}
     assert result["datasets"][0]["id"] == "ds1"
     assert result["datasets"][0]["color"] == "#abcdef"

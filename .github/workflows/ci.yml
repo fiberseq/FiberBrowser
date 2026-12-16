@@ -82,7 +82,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       FIBERHMM_PAIR_REPO: https://github.com/fiberseq/FiberHMM
-      FIBERHMM_PAIR_REF: 00e511c7488b0e737fbc4bc1dcc4b1926a0b0e51
+      # FiberHMM 3.3.2 (tag v3.3.2), the release FiberBrowser 3.1.4 bundles (Max gap in scans needs it; audit 63 B-M12).
+      FIBERHMM_PAIR_REF: 350a77b42b302efc1142a3c5f9953fc62ae51d44
+      FIBERHMM_PAIR_VERSION: "3.3.2"
       FIBERHMM_NO_UPDATE_CHECK: "1"
       FIBERBROWSER_NO_OPEN: "1"
       OPENBLAS_NUM_THREADS: "1"
@@ -101,10 +103,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install "fiberhmm[consensus] @ git+${FIBERHMM_PAIR_REPO}@${FIBERHMM_PAIR_REF}"
           python -c "import fiberhmm, sys; print('FiberHMM', fiberhmm.__version__, fiberhmm.__file__)"
+          # The pin must be the FiberHMM the app bundles (packaging/*), not merely some 3.x.
+          python -c "import fiberhmm, os, sys; want = os.environ['FIBERHMM_PAIR_VERSION']; sys.exit(0 if fiberhmm.__version__ == want else f'FiberHMM {fiberhmm.__version__} at the pin, want {want}')"
+          for f in packaging/macos/build_app.sh packaging/windows/build_wsl_distro.sh; do
+            grep -q "fiberhmm\[consensus\]==${FIBERHMM_PAIR_VERSION}}" "$f" || { echo "$f does not bundle FiberHMM ${FIBERHMM_PAIR_VERSION}"; exit 1; }
+          done
       - name: Install FiberBrowser and test tools
         run: |
           grep -v -i '^fiberhmm' requirements.txt > "$RUNNER_TEMP/requirements-ci.txt"
           pip install -r "$RUNNER_TEMP/requirements-ci.txt" -r requirements-dev.txt
+      - name: Read-filter contract tests (a skip is a failure)
+        # The browser's read filters handed to FiberHMM's scan, nucleosome and Find classes loaders. These skip when
+        # FiberHMM lacks the filters, which against the pin would hide a broken contract, so any skip fails the job.
+        run: |
+          python -m pytest -q -rs -p no:cacheprovider --junitxml="$RUNNER_TEMP/read-filters.xml" \
+            tests/test_scan_read_filters_browser.py tests/test_audit63_nucleosomes.py \
+            tests/test_audit63_find_classes.py tests/test_qcfail_dev_panels.py tests/test_uncalled_dev_panels.py
+          python - "$RUNNER_TEMP/read-filters.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = [root] if root.tag == 'testsuite' else list(root)
+          skipped = sum(int(s.get('skipped', 0)) for s in suites)
+          tests = sum(int(s.get('tests', 0)) for s in suites)
+          print(f'{tests} read-filter contract tests, {skipped} skipped')
+          sys.exit(1 if skipped or not tests else 0)
+          PY
       - name: Contract tests
         # No -m filter: test_recall_header is marked slow and must run here. -rs lists every skip.
         run: |

@@ -245,6 +245,8 @@ export interface SortReadsResult {
   no_op_reason?: string;
   cluster_order: number[];
   read_sort_order: string[];
+  /** Per cluster: the metric's sum and the reads with a value, so several requests pool into one cluster order. */
+  cluster_stats?: Record<string, { sum: number; n: number }>;
 }
 
 export async function sortReads(
@@ -269,6 +271,8 @@ export async function sortReads(
     geneIds?: string[];
     sampleSeed?: string;
     readIds?: Record<string, string[]>;
+    /** Reads hidden in each panel (Hide read), by dataset: never sorted (every analysis uses the displayed reads). */
+    excludeReadIds?: Record<string, string[]>;
     clusterAssignments?: Record<string, Record<string, number>>;
     /** sortBy 'projection': the Projection tab's map features (its peaks, rules, threshold). */
     projection?: {
@@ -312,6 +316,7 @@ export async function sortReads(
       ...(opts?.transcriptionState && { transcription_state: opts.transcriptionState }),
       ...(opts?.geneIds && { gene_ids: opts.geneIds }),
       ...(opts?.readIds && { read_ids: opts.readIds }),
+      ...(opts?.excludeReadIds && { exclude_read_ids: opts.excludeReadIds }),
       ...(opts?.clusterAssignments && { cluster_assignments: opts.clusterAssignments }),
       ...(opts?.liftHapByDataset && { lift_hap_by_dataset: opts.liftHapByDataset }),
       ...(opts?.projection && {

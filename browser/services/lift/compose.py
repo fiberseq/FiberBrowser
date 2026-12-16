@@ -616,6 +616,11 @@ class _Ctx:
         self.hide_terminal_gaps = bool(opts.get("hide_terminal_gaps", True))
         # The decoder's per-record footprint rules, applied per lifted record (_run_filter).
         self.terminal_gap_threshold = int(opts.get("terminal_gap_threshold", 500) or 0)
+        # The terminal-gap membership rule (Hide terminal gaps + Max gap, the read policy every analysis follows),
+        # apart from the geometry hide_terminal_gaps draws (compact_read_loader.effective_terminal_gap_rule).
+        from services.compact_read_loader import effective_terminal_gap_rule
+        self.terminal_gap_rule = effective_terminal_gap_rule(self.hide_terminal_gaps, self.terminal_gap_threshold,
+                                                             opts.get("terminal_gap_rule"))
         self.min_footprints = int(opts.get("min_footprints", 0) or 0)
         self.min_fp_quality = int(opts.get("min_fp_quality", 0) or 0)
         self.infer_legacy = bool(opts.get("infer_legacy_layers", True))
@@ -1146,16 +1151,6 @@ def _supplementary_runs(read, rows, runs, ctx):
     return every - {(id(row), r) for row, r, run in placed if is_best(run)}
 
 
-def _footprints_on(bounds, a, b):
-    """How many of the record's ns/nl footprints (kept and dropped read-end ones) overlap source ``[a, b)``."""
-    n = 0
-    for spans in (bounds.get("fp") or (), bounds.get("dropped") or ()):
-        got = _first_last(spans, a, b) if spans else None
-        if got is not None:
-            n += got[1] - got[0] + 1
-    return n
-
-
 def _run_filter(read, rows, runs, ctx):
     """The decoder's per-record rules for footprints, applied to each lifted record (a run: liftbam writes
     one record per run), with the record's calls placed as on that record: a run with no footprint, or
@@ -1169,7 +1164,7 @@ def _run_filter(read, rows, runs, ctx):
     if bounds is None:
         return rows
     hide = ctx.hide_terminal_gaps
-    thr = ctx.terminal_gap_threshold if hide else 0
+    thr = ctx.terminal_gap_rule
     fp_span, span = bounds.get("fp_extent"), bounds.get("extent")
     rec_lo = min(([fp_span[0]] if fp_span else []) + ([span[0]] if span else []), default=None)
     rec_hi = max(([fp_span[1]] if fp_span else []) + ([span[1]] if span else []), default=None)
@@ -1181,19 +1176,27 @@ def _run_filter(read, rows, runs, ctx):
             supp.append(_supplementary_runs(read, rows, runs, ctx))
         return (id(row), r) in supp[0]
 
+    # Min footprints is a whole-record count (the decoder's: every footprint call of the source record, read-end
+    # ones too), never the crop's (audit 63 B-3).
+    record_calls = len(bounds.get("fp") or ()) + len(bounds.get("dropped") or ())
+
     out = []
     for row in rows:
         decisions, extents, lo = [], {}, 0
         for r, run in enumerate(row.runs):
             hi = lo + len(run) - 1
-            if ctx.min_footprints > 0 and _footprints_on(bounds, run[0].s, run[-1].e) < ctx.min_footprints:
-                # The decoder's membership gate, on each lifted record's own footprints (read-end ones too).
+            if (ctx.min_footprints > 0 and record_calls < ctx.min_footprints) or \
+                    (thr > 0 and read.get("_fiberbrowser_quality_emptied")):
+                # (Or Min footprint quality failed every footprint of the record, under Max gap: the native
+                # display's rule, whatever layers are named, Codex r12 H2.)
+                # The decoder's membership gate, on the record's footprints (read-end ones too).
                 decisions.append(("drop", None))
                 extents[r] = None
                 lo = hi + 1
                 continue
             whole = rec_lo is not None and run[0].s <= rec_lo and run[-1].e >= rec_hi
-            has_fp, fp_ext, ext = _run_calls(read, bounds, row, lo, hi, runs, whole, hide)
+            # The call extent judges membership whenever the rule is on, whatever the drawn geometry (audit 63 B-3).
+            has_fp, fp_ext, ext = _run_calls(read, bounds, row, lo, hi, runs, whole, hide or thr > 0)
             t0, t1 = row.segments[r][0], row.segments[r][1]
             stubs = (_extreme_hull(dropped, row.frags[lo].s, row.frags[hi].e, row, lo, hi, True)
                      if not has_fp and dropped else None)
@@ -1208,15 +1211,21 @@ def _run_filter(read, rows, runs, ctx):
                 # Only read-end footprints (dropped): the decoder's neutral row over the record's calls.
                 neutral = (max(first, t0), min(last, t1))
             explicit = lambda: _explicit_ma(read, row, lo, hi, ctx, lambda: supplementary(row, r))
-            if has_fp and not far:
+            if far:
+                # Left out whatever layers the request names (coordinator, 14 Dec: no named-layer exception); a
+                # supplementary run's local evidence row stays at Min footprint quality 0, as the decoder keeps it
+                # (Codex r11 H5: whatever Min footprints, which is judged before on the record's calls).
+                keep = ctx.min_fp_quality <= 0 and supplementary(row, r)
+                decisions.append(("blank", neutral) if keep else ("drop", None))
+            elif has_fp:
                 decisions.append(("keep", None))
-            elif stubs is not None and not far:
+            elif stubs is not None:
                 decisions.append(("blank", neutral))
             elif explicit():
                 decisions.append(("blank", neutral))
             else:
                 decisions.append(("drop", None))
-            extents[r] = ext
+            extents[r] = ext if hide else None
             lo = hi + 1
         if all(d != "drop" for d, _n in decisions):
             row.blank_runs = {r: n for r, (d, n) in enumerate(decisions) if d == "blank"}
@@ -2262,6 +2271,9 @@ def _row_payload(read, row, placement, idx, count, contig, runs, call_lo, ctx):
         "molecule": molecule,
         "library": ctx.library_index.get(read.get("source_path"), 0),
         "record": record,
+        # The source record's footprint calls, whole (the count Min footprints compares, never the view's;
+        # read_selection.count_footprints).
+        "footprints": read.get("_fiberbrowser_footprint_count"),
         "row_index": idx,
         "row_count": count,
         "source": {"contig": contig, "start": int(read["reference_start"]), "end": int(read["reference_end"]),

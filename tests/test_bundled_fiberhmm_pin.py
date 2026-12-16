@@ -1,4 +1,4 @@
-"""The app builds bundle a tested FiberHMM: FiberHMM 3.3.1 by default (3.1.3), and never a release at or above the tested
+"""The app builds bundle a tested FiberHMM: FiberHMM 3.3.2 by default (3.1.4; 3.3.1 in 3.1.3), and never a release at or above the tested
 bound (FIBERHMM_TESTED_BELOW), whatever the build's FiberHMM requirement resolves to."""
 import importlib.util
 import json
@@ -10,7 +10,7 @@ import pytest
 from services import fiberhmm_runtime
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLED = "fiberhmm[consensus]==3.3.1"
+BUNDLED = "fiberhmm[consensus]==3.3.2"
 
 
 def load_tool():
@@ -25,7 +25,7 @@ def load_tool():
     ("packaging/windows/build_wsl_distro.sh", r'FH="\$\{FB_FIBERHMM:-([^}]*)\}"'),
     (".github/workflows/release-macos.yml", r"FB_FIBERHMM: \$\{\{ .*\|\| '([^']*)' \}\}"),
 ])
-def test_each_build_bundles_fiberhmm_331_by_default(rel, pattern):
+def test_each_build_bundles_fiberhmm_332_by_default(rel, pattern):
     text = (ROOT / rel).read_text()
     found = re.findall(pattern, text)
     assert found == [BUNDLED], f"{rel}: default FiberHMM {found}"
@@ -45,6 +45,9 @@ def test_each_build_stops_on_a_fiberhmm_at_or_above_the_tested_bound(rel):
 @pytest.mark.parametrize("version, ok", [
     ("3.2.2", True), ("3.3.0", True), ("3.3.9", True), ("3.3.10.post1", True),
     ("3.4", False), ("3.4.0", False), ("3.4.0rc1", False), ("3.10.0", False), ("4.0.0", False), ("", False), ("x", False),
+    # Audit 63 B-L1: below the floor, trailing garbage and an epoch are refused.
+    ("3.0.3", False), ("3.3garbage", False), ("1!3.2.2", False), ("3.3.1+local.1", True),
+    ("3.2.2rc1", False), ("3.2.2.dev1", False), ("3.2.3rc1", True), ("3.2.2.post1.dev1", True),
 ])
 def test_the_bundled_fiberhmm_must_be_below_the_tested_bound(version, ok):
     tool = load_tool()
@@ -70,3 +73,11 @@ def test_the_check_reads_the_packaged_trees_own_bound(tmp_path):
     (services / "fiberhmm_runtime.py").write_text('FIBERHMM_TESTED_BELOW = "3.3"\n')
     assert tool.main(["--source-root", str(tmp_path), "--check-fiberhmm", "3.3.0"]) == 1
     assert tool.main(["--source-root", str(tmp_path), "--check-fiberhmm", "3.2.2"]) == 0
+
+
+@pytest.mark.parametrize("version, ok", [("3.3.1", True), ("3.3garbage", False), ("1!3.2.2", False), ("3.0.3", False),
+                                         ("3.3.2.dev1+g1", True), ("3.4.0", False),
+                                         ("3.2.2rc1", False), ("3.2.2.dev1", False), ("3.2.2.post1.dev1", True)])
+def test_runtime_reads_whole_versions_only(version, ok):
+    """Audit 63 B-L1: the runtime's supported/tested checks read a whole PEP 440 version (no epoch)."""
+    assert (fiberhmm_runtime.fiberhmm_version_supported(version) and fiberhmm_runtime.fiberhmm_version_tested(version)) is ok

@@ -1557,14 +1557,15 @@ def test_read_stats_accepts_plain_read_id_list():
     assert [row["viewer_order"] for row in result["per_read"]] == [1, 2]
     _, endpoint, body, params = client.calls[-1]
     assert endpoint == "/api/reads/stats"
-    assert body == {"read_ids_by_dataset": {"ds1": ["r1", "r2"]}, "sample_seed": "seed-stats"}
+    # The resolved call rule is in the body (the body is authoritative for Read Stats: Codex r2 H1)
+    assert body == {"read_ids_by_dataset": {"ds1": ["r1", "r2"]}, "sample_seed": "seed-stats", "min_footprints": 5}
     assert params == {"chrom": "chr2L", "start": 100, "end": 200, "spanning": "false"}
 
     client.fetch_read_stats("chr2L", 100, 500, True, {"ds1": ["a"]}, sample_seed="seed-fetch")
     _, endpoint, body, params = client.calls[-1]
     assert endpoint == "/api/reads/stats"
     assert params == {"chrom": "chr2L", "start": 100, "end": 500, "spanning": "true"}
-    assert body == {"read_ids_by_dataset": {"ds1": ["a"]}, "sample_seed": "seed-fetch"}
+    assert body == {"read_ids_by_dataset": {"ds1": ["a"]}, "sample_seed": "seed-fetch", "min_footprints": 5}
 
 
 def test_read_stats_plain_list_defaults_to_first_loaded_dataset():
@@ -1580,7 +1581,7 @@ def test_read_stats_plain_list_defaults_to_first_loaded_dataset():
 
     _, endpoint, body, params = client.calls[-1]
     assert endpoint == "/api/reads/stats"
-    assert body == {"read_ids_by_dataset": {"sample_a": ["r1"]}}
+    assert body == {"read_ids_by_dataset": {"sample_a": ["r1"]}, "min_footprints": 5}
     assert params == {"chrom": "chr2L", "start": 100, "end": 200, "spanning": "false"}
 
 

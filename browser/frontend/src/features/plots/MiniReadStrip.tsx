@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { fetchJson } from '../../api/sharedFetch';
 import { findChromInfo } from '../../utils/chromAliases';
 import { getLayerColor } from '../../utils/layerColors';
@@ -131,12 +132,15 @@ export function MiniReadStrip({ datasetId, label }: { datasetId: string | null; 
   const { chrom, start, end, chroms, setViewport } = useBrowserStore(useShallow(s => ({ chrom: s.chrom, start: s.start, end: s.end, chroms: s.chroms, setViewport: s.setViewport })));
   const chromSize = findChromInfo(chroms, chrom)?.size ?? Number.POSITIVE_INFINITY;
   const win = useMemo(() => stripWindow(start, end, chromSize), [start, end, chromSize]);
-  const [data, setData] = useState<{ key: string; chrom: string; start: number; end: number; lanes: StripRead[][]; total: number } | null>(null);
+  const [data, setData] = useState<{ key: string; datasetId: string; policy: string; chrom: string; start: number; end: number; lanes: StripRead[][]; total: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(800);
   const [drag, setDrag] = useState<{ mode: StripDragMode; x0: number; dx: number } | null>(null);
-  const key = `${datasetId}|${chrom}:${win.start}-${win.end}`;
+  // The whole read policy and the data's revision (audit 63 B-M7: a filter change never refetched the strip).
+  const policyKey = useBrowserStore(readPolicyKeyOf);
+  const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
+  const key = `${datasetId}|${chrom}:${win.start}-${win.end}|${policyKey}|${refreshGeneration}`;
 
   useEffect(() => {
     const el = ref.current;
@@ -157,7 +161,7 @@ export function MiniReadStrip({ datasetId, label }: { datasetId: string | null; 
         .then(r => {
           const reads = stripReads(r.reads ?? [], at.start);
           const gap = Math.round((at.end - at.start) / 200);
-          setData({ key, chrom, start: at.start, end: at.end, lanes: packStripReads(reads, STRIP_ROWS, gap), total: r.total ?? reads.length });
+          setData({ key, datasetId, policy: policyKey, chrom, start: at.start, end: at.end, lanes: packStripReads(reads, STRIP_ROWS, gap), total: r.total ?? reads.length });
         })
         .catch(() => { /* the strip keeps what it drew */ });
     }, 150);
@@ -168,7 +172,8 @@ export function MiniReadStrip({ datasetId, label }: { datasetId: string | null; 
   const span = win.end - win.start;
   const height = STRIP_ROWS * (ROW_H + ROW_GAP) + 2;
   // The last reads drawn where they were fetched: they slide with the view until the new window's arrive.
-  const shown = data && data.chrom === chrom ? data : null;
+  // Another dataset's or read policy's rows are never shown, even while the new ones load (B-M7).
+  const shown = data && data.chrom === chrom && data.datasetId === datasetId && data.policy === policyKey ? data : null;
 
   useEffect(() => {
     const canvas = canvasRef.current;

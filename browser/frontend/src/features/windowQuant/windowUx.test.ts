@@ -12,7 +12,7 @@ import { bpToPx, pxToBp } from './WindowBand';
 import { buildGroups, computeQuant } from './engine';
 import { poolLayerData } from './sources';
 import { DEFAULT_QUANT_SPEC, normalizeQuantSpec } from './spec';
-import { setProfileReadPool } from '../../utils/profileReadPool';
+import { setProfileReadPool } from './testPool';
 import { armAfterMovement } from '../../utils/dragThreshold';
 import type { CompactRead } from '../../components/tracks/read-track/types';
 import type { LoadContext, MeasureDef } from './measures';

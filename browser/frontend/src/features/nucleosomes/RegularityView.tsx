@@ -382,6 +382,8 @@ export function RegularityView({ observations, settings, setSettings, revision, 
   // start; disabled while any Analyse runs, which this view's then follows).
   const todoNow = answered && result ? datasetsToAnalyse(result.observations) : [];
   const needsAnalyse = todoNow.length > 0 && !analysing && !loading && !autoPending;
+  // Why stored outputs were not used (the FIRE quality filter, other filters): said plainly beside Analyse.
+  const declinedNotes = [...new Set((result?.observations ?? []).map(o => o.loadedDeclined?.message).filter((m): m is string => !!m))];
   const otherRunning = jobLive && !analysing;
   const todoKey = todoNow.join('\u0000');
   useEffect(() => { onTodo?.(todoNow); }, [todoKey]);   // eslint-disable-line react-hooks/exhaustive-deps
@@ -466,6 +468,8 @@ export function RegularityView({ observations, settings, setSettings, revision, 
     {!patchesOpen && !ok.length && analysing && <div data-testid="nuc-reg-analysing"><AnalysisStatus kind="loading">Analysing this view: nucleosome calls first, then the regularity tiles.</AnalysisStatus></div>}
     {!patchesOpen && needsAnalyse && !ok.length && <p className="text-ink-secondary" data-testid="nuc-reg-needs-analyse">
       This view has no nucleosome calls yet{todoNow.length < datasetIds.length ? ` for ${todoNow.map(dsLabel).join(', ')}` : ''}.{otherRunning ? ' Another Analyse is running; this view can be analysed when it ends.' : ' Choose Analyse this view.'}</p>}
+    {needsAnalyse && declinedNotes.length > 0 && <p className="text-ink-secondary" data-testid="nuc-reg-declined">
+      {declinedNotes.join(' ')} Analyse this view computes them under the current filters.</p>}
     {!patchesOpen && result && !ok.length && !loading && !analysing && !needsAnalyse && <p className="text-ink-secondary" data-testid="nuc-reg-empty">No regularity tiles in this view yet. Choose Analyse this view first.</p>}
   </>;
   const regInfo = <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-secondary" role="status">

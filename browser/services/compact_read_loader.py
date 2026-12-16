@@ -675,6 +675,27 @@ def walk_read_intervals(blocks, read_start: int, read_end: int, region_start: in
     return out
 
 
+def gap_record_key(read) -> tuple:
+    """A BAM record's identity for the terminal-gap decision (``terminal_gap_rejected_out``). The CIGAR too: two
+    supplementaries of one read can share name, flag, start and end (``minimap2 -Y`` on a tandem repeat) and still
+    hold different calls (Codex E10)."""
+    return (read.query_name, int(read.flag), int(read.reference_start), read.reference_end, read.cigarstring or "")
+
+
+def effective_terminal_gap_rule(hide_terminal_gaps, terminal_gap_threshold, terminal_gap_rule=None) -> int:
+    """The terminal-gap membership rule a load applies (bp; 0: off), apart from the geometry ``hide_terminal_gaps``
+    draws: the caller's ``terminal_gap_rule``; else the request's ("Hide terminal gaps" + "Max gap", the read policy
+    every analysis follows; ``signal_evidence.given_max_terminal_gap``); else, outside a request, the geometry's own
+    (hidden gaps at ``terminal_gap_threshold``)."""
+    if terminal_gap_rule is not None:
+        return max(0, int(terminal_gap_rule))
+    from services.signal_evidence import given_max_terminal_gap
+    given = given_max_terminal_gap()
+    if given is not None:
+        return given
+    return int(terminal_gap_threshold or 0) if hide_terminal_gaps else 0
+
+
 def terminal_gap_rejects(sorted_footprints, ref_start: int, ref_end: int,
                          terminal_gap_threshold: int, call_extent=None) -> bool:
     """Whether a read's leading or trailing gap (alignment end to its first /
@@ -702,6 +723,7 @@ def build_intervals_from_footprints(
     lq_qualities: Optional[list[int]] = None,
     rq_qualities: Optional[list[int]] = None,
     call_extent: Optional[tuple[int, int]] = None,
+    terminal_gap_rule: Optional[int] = None,
 ) -> tuple[list[list[int]], list[int], list[int], list[int], bool]:
     """Build compact intervals and quality arrays from mapped footprints.
 
@@ -714,8 +736,11 @@ def build_intervals_from_footprints(
         return [], [], [], [], False
 
     sorted_footprints = sorted(footprints, key=lambda item: item[0])
-    if hide_terminal_gaps and terminal_gap_rejects(
-        sorted_footprints, ref_start, ref_end, terminal_gap_threshold, call_extent,
+    # ``terminal_gap_rule``: the read-membership threshold on its own (the request's Max gap), whatever geometry
+    # ``hide_terminal_gaps`` draws; None: the geometry's (hidden gaps at ``terminal_gap_threshold``).
+    rule = effective_terminal_gap_rule(hide_terminal_gaps, terminal_gap_threshold, terminal_gap_rule)
+    if rule > 0 and terminal_gap_rejects(
+        sorted_footprints, ref_start, ref_end, rule, call_extent,
     ):
         return [], [], [], [], True
 
@@ -892,9 +917,14 @@ def build_compact_reads_from_bigbed(
     format_cache=None,
     fire_kind_detector=None,
     short_terminal_footprint_bp=0,
+    terminal_gap_rule=None,
+    terminal_gap_rejected_out=None,
 ):
     """
     Build compact interval representation of reads.
+
+    ``terminal_gap_rejected_out``: a set given the id of each molecule the terminal-gap rule left out (so a later
+    layer merge never adds it back: working_sets' MSP recovery).
     Returns list of {id, intervals: [[start, end, size], ...]}
     where start/end are clipped to region, size is original (negative for gaps).
 
@@ -918,6 +948,7 @@ def build_compact_reads_from_bigbed(
             single-file read shorter than this (0 keeps them; merged
             multi-file molecules are not filtered).
     """
+    gap_rule = effective_terminal_gap_rule(hide_terminal_gaps, terminal_gap_threshold, terminal_gap_rule)
     import numpy as np
     import pandas as pd
     from utils.chrom import get_chrom_variants, resolve_reference_name
@@ -1216,7 +1247,9 @@ def build_compact_reads_from_bigbed(
                 for qname in list(raw_qualities):
                     raw_qualities[qname] = raw_qualities[qname][sort_idx]
 
-            if multi_file and hide_terminal_gaps and len(abs_starts):
+            # Collected whenever the terminal-gap rule decides membership (gap_rule), drawn or not (Codex r10 H10: a
+            # molecule the rule rejects was kept with the hidden-gap drawing off).
+            if multi_file and (hide_terminal_gaps or gap_rule > 0) and len(abs_starts):
                 if file_layer_type == 'tf':
                     lo, hi = int(abs_starts[0]), int(abs_ends.max())
                     known = tf_call_extents.get(merge_key)
@@ -1331,10 +1364,12 @@ def build_compact_reads_from_bigbed(
             # a companion's sparse calls (TF, MSP) aren't the read's edges.
             # (A merged molecule is judged when it is flushed, once its TF
             # calls are known too.)
-            if hide_terminal_gaps and terminal_gap_threshold > 0 and not multi_file:
+            if gap_rule > 0 and not multi_file:
                 leading_gap = abs_starts[0] - read_start
                 trailing_gap = read_end - abs_ends[-1]
-                if leading_gap > terminal_gap_threshold or trailing_gap > terminal_gap_threshold:
+                if leading_gap > gap_rule or trailing_gap > gap_rule:
+                    if terminal_gap_rejected_out is not None:
+                        terminal_gap_rejected_out.add(read_id)
                     continue
 
             # Read-end footprints under the cutoff (the first block and the one
@@ -1512,16 +1547,18 @@ def build_compact_reads_from_bigbed(
     if multi_file:
         for merge_key, (blocks, fp_read_start, fp_read_end) in footprint_rows.items():
             call_extent = tf_call_extents.get(merge_key)
-            if terminal_gap_threshold > 0:
+            if gap_rule > 0:
                 first_call, last_call = blocks[0][0], blocks[-1][1]
                 if call_extent is not None:
                     first_call, last_call = min(first_call, call_extent[0]), max(last_call, call_extent[1])
-                if (first_call - fp_read_start > terminal_gap_threshold
-                        or fp_read_end - last_call > terminal_gap_threshold):
+                if (first_call - fp_read_start > gap_rule
+                        or fp_read_end - last_call > gap_rule):
                     terminal_gap_rejected.add(merge_key)
+                    if terminal_gap_rejected_out is not None:
+                        terminal_gap_rejected_out.add(merge_key[1])
                     continue
             entry = merged_reads_by_id.get(merge_key)
-            if call_extent is None or entry is None:
+            if call_extent is None or entry is None or not hide_terminal_gaps:
                 continue
             # The body over the TF calls: the footprint row walked again with
             # them (its footprints, and so their qualities and layers, are the
@@ -1614,6 +1651,8 @@ def build_compact_reads_from_bam(
     load_budget=None,
     sample_bounds=None,
     sv_reference=None,
+    terminal_gap_rule=None,
+    terminal_gap_rejected_out=None,
 ):
     """Build compact interval reads from a BAM file.
 
@@ -1679,6 +1718,8 @@ def build_compact_reads_from_bam(
         load_budget=load_budget,
         sample_bounds=sample_bounds,
         sv_reference=sv_reference,
+        terminal_gap_rule=terminal_gap_rule,
+        terminal_gap_rejected_out=terminal_gap_rejected_out,
     )
     wrap_length = _bam_wrap_length_for(bam_path, chrom, bool(circular), bam_handle_getter, chrom_map, contig_links)
     if wrap_length and fetch_regions is not None:
@@ -1883,12 +1924,18 @@ def _build_compact_reads_from_bam_region(
     load_budget=None,
     sample_bounds=None,
     sv_reference=None,
+    terminal_gap_rule=None,
+    terminal_gap_rejected_out=None,
 ):
     """Compact reads of the records overlapping one linear BAM region.
 
     ``contig_links``: this file's plasmid links in the caller's workspace
-    (``services.plasmid_reconcile.contig_links``)."""
+    (``services.plasmid_reconcile.contig_links``). ``terminal_gap_rule``: the terminal-gap membership threshold
+    (bp; 0: off) on its own, whatever ``hide_terminal_gaps`` draws; None: the request's, else the geometry's
+    (``effective_terminal_gap_rule``). ``terminal_gap_rejected_out``: a set given the ``gap_record_key`` of each
+    record the rule leaves out (the record paths' one terminal-gap decision, signal_bam_input)."""
     import time as time_module
+    gap_rule = effective_terminal_gap_rule(hide_terminal_gaps, terminal_gap_threshold, terminal_gap_rule)
     if sv_reference is not None:
         # One reference session per load: indel normalisation reuses the
         # resolved FASTA handle and the bases it already fetched.
@@ -2027,6 +2074,12 @@ def _build_compact_reads_from_bam_region(
             log_bam_diagnostic(f"Chromosome {chrom} not found in BAM")
             return reads.finish() if isinstance(reads, PackedReadBuilder) else reads
         _profile_add("resolve_chrom", phase_t0)
+        # Each primary record judged and kept here, noted for signal_bam_input.terminal_gap_rejected (services/gap_screen:
+        # the judgement holds for every load when no read-end call was dropped; never a lift decode).
+        gap_verdicts = None
+        if gap_rule > 0 and not include_lift_meta and not is_url(str(bam_path)):
+            from services.gap_screen import file_identity, verdict_bucket
+            gap_verdicts = verdict_bucket(file_identity(bam_path), actual_chrom, gap_rule, min_fp_quality, create=True)
 
         projection_library_id = str(Path(bam_path).expanduser().resolve())
         projection_occurrences = {}
@@ -2037,12 +2090,15 @@ def _build_compact_reads_from_bam_region(
             sampler = None
         records_seen = 0
         from services.signal_windows import SignalWindow
+        from services.read_sampling import named_decode
+        # A named-read load reads only the named records' tags (read_sampling.named_decode).
+        named_only = bool(named_decode.get()) and sampler is not None and sampler.only_ids is not None
         # A lifted source load (supplementaries, budget stops) never feeds the
-        # shared per-window signal counts.
+        # shared per-window signal counts; nor does a named-read load (it sees the named records only).
         signal_window = (SignalWindow(bam_path, actual_chrom, region_start, region_end,
             regions=fetch_regions, source={"header": signal_provenance, "references": tuple(references)})
             if (partition is None or partition == (0, 1)) and not (include_lift_meta or include_supplementary)
-            else None)
+            and not named_only else None)
         from services.read_edge_cache import iter_edge_records
         # An unrepaired graph lift (ft pg-lift) turned supplementaries into
         # extra primaries: hide those that carry evidence of it
@@ -2051,6 +2107,8 @@ def _build_compact_reads_from_bam_region(
         lift_hidden = lift_hidden_predicate(bam.header)
         from services.sv_molecules import molecule_alignments
         def eligible_segment(record):
+            if named_only and not sampler.keep(record.query_name):
+                return None   # not named: passed over before its tags are read
             if record.is_unmapped or record.is_secondary or (lift_hidden is not None and lift_hidden(record)):
                 return None
             evidence = record_signal(record, signal_provenance)
@@ -2423,6 +2481,9 @@ def _build_compact_reads_from_bam_region(
                         read_data.update(lift_meta_fields(
                             read, CigarCoordMapper(read.cigartuples, ref_start), lift_call_meta,
                             interval_calls=[None] * len(read_data["intervals"])))
+                        # Min footprints' whole-record count (MA calls; the rule above): a lifted row's count.
+                        read_data["_fiberbrowser_footprint_count"] = (
+                            ma_footprint_count(ma_tags[0]) if ma_tags is not None else 0)
                     _attach_sv_events(read_data, read, region_start, sv_min_len, include_sv_seq,
                                       molecule_records=molecule_records, reference=sv_reference)
                     from services.read_binary import binary_read_context
@@ -2606,13 +2667,26 @@ def _build_compact_reads_from_bam_region(
             # A supplementary-only local alignment may carry whole-molecule
             # annotation tags whose calls all lie on another segment. Preserve
             # its local evidence as a neutral row when no quality gate rejects it.
-            evidence_only_segment = bool(read.is_supplementary) and min_footprints <= 0 and min_fp_quality <= 0
+            # (Min footprints was judged above, on the record's calls: Codex r11 H5.)
+            evidence_only_segment = bool(read.is_supplementary) and min_fp_quality <= 0
             has_explicit_ma_layers = has_explicit_ma_layers or evidence_only_segment
             # A read whose only ns/nl footprints were read-end stubs stays (as an
             # empty row) wherever its body would have reached.
             stubs_only = bool(terminal_drop) and not footprints and bool(all_footprints)
             if stubs_only and profile_bam:
                 profile_counts["terminal_footprints_only"] += 1
+            # Min footprint quality left none of the read's footprints: its calls start nowhere, so Max gap leaves it
+            # out, whatever layers the request names (Codex r11 M3: a named layer brought it back as a neutral row;
+            # FiberHMM 3.3.2's port rejects it). A supplementary is exempt only at quality 0.
+            # (Only a quality floor that failed every footprint: footprints clipping or the view left out are no
+            # quality verdict, Codex r12 H3.)
+            quality_emptied = (min_fp_quality > 0 and not all_footprints and len(fp_starts_query) > 0
+                               and fp_qualities is not None and len(fp_qualities) > 0
+                               and max(fp_qualities) < min_fp_quality)
+            if gap_rule > 0 and quality_emptied:
+                if terminal_gap_rejected_out is not None:
+                    terminal_gap_rejected_out.add(gap_record_key(read))
+                continue
             if not footprints and not has_explicit_ma_layers and not stubs_only:
                 continue
 
@@ -2621,7 +2695,9 @@ def _build_compact_reads_from_bam_region(
             # current FiberHMM keeps TF calls in MA only, and hiding terminal
             # gaps must not leave a TF drawn beyond its read.
             call_extent = None
-            if hide_terminal_gaps and (footprints or stubs_only) and ma_tags is not None:
+            # (A lifted decode keeps it whatever it draws: compose judges each lifted record's terminal gaps.)
+            if (hide_terminal_gaps or gap_rule > 0 or include_lift_meta) and (footprints or stubs_only) \
+                    and ma_tags is not None:
                 try:
                     if include_lift_meta and ma_spans is None:
                         # Retain the query spans call_extent already needs, so
@@ -2637,16 +2713,16 @@ def _build_compact_reads_from_bam_region(
                 except Exception as exc:
                     if diagnose_bam:
                         log_bam_diagnostic(f"  Warning: Failed to read MA call extent for read {read.query_name}: {exc}")
-            if terminal_drop and hide_terminal_gaps:
+            if terminal_drop and (hide_terminal_gaps or gap_rule > 0 or include_lift_meta):
                 # The read keeps its body (and the terminal-gap test) over all its
                 # calls, the dropped ones included: a dropped read-end call leaves
                 # an empty stretch, as any call left out does, and every window
                 # and analysis keeps the same reads.
                 call_extent = _extent_union(call_extent, dropped_extent)
             if stubs_only:
-                terminal_filtered = hide_terminal_gaps and terminal_gap_rejects(
+                terminal_filtered = gap_rule > 0 and terminal_gap_rejects(
                     sorted(all_footprints, key=lambda item: item[0]), ref_start, ref_end,
-                    terminal_gap_threshold, call_extent,
+                    gap_rule, call_extent,
                 )
                 intervals, fp_quality_list, lq_quality_list, rq_quality_list = [], [], [], []
             else:
@@ -2661,13 +2737,22 @@ def _build_compact_reads_from_bam_region(
                     lq_qualities=lq_qualities,
                     rq_qualities=rq_qualities,
                     call_extent=call_extent,
+                    terminal_gap_rule=gap_rule,
                 )
-            if terminal_filtered:
-                if not has_explicit_ma_layers:
-                    if profile_bam:
-                        profile_counts["terminal_gap_filtered"] += 1
-                    _profile_add("interval_build", phase_t0)
-                    continue
+            if gap_verdicts is not None and not terminal_filtered and not read.is_supplementary and not terminal_drop:
+                from services.gap_screen import record_verdict
+                record_verdict(gap_verdicts, gap_record_key(read), False)
+            if terminal_filtered and not evidence_only_segment:
+                # Which reads count never depends on the layers a request names (audit 63 B-3, coordinator decision
+                # 2 of 14 Dec): a read the terminal-gap rule rejects is left out even when a named MA layer holds
+                # calls (3.1.3 kept it as a neutral row). A supplementary's local evidence row stays, as before (and
+                # as FiberHMM 3.3.2's port of this rule keeps it).
+                if terminal_gap_rejected_out is not None:
+                    terminal_gap_rejected_out.add(gap_record_key(read))
+                if profile_bam:
+                    profile_counts["terminal_gap_filtered"] += 1
+                _profile_add("interval_build", phase_t0)
+                continue
 
             if not intervals:
                 body_start, body_end = ref_start, ref_end
@@ -2896,6 +2981,13 @@ def _build_compact_reads_from_bam_region(
                 # record's kept footprints, its call extent and dropped read-end calls (absolute
                 # reference), and what parses its MA footprint calls when a lifted record holds only
                 # some of them.
+                # Min footprints' count, whole-record (as the rule above compares it): what a lifted row of this
+                # record is judged by, wherever its view crops it (read_selection.count_footprints).
+                read_data["_fiberbrowser_footprint_count"] = len(all_footprints)
+                # Min footprint quality failed every footprint: compose leaves every lifted record of it out under
+                # Max gap, as the native display (Codex r12 H2).
+                if quality_emptied:
+                    read_data["_fiberbrowser_quality_emptied"] = True
                 read_data["_fiberbrowser_call_bounds"] = {
                     "fp": sorted([int(fp[0]), int(fp[1])] for fp in footprints),
                     "fp_extent": ([min(int(fp[0]) for fp in footprints), max(int(fp[1]) for fp in footprints)]

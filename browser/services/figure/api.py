@@ -122,6 +122,10 @@ def render_request(request, state, dafc_state=None):
             overrides["analysisSampleSeed"] = opts["sample_seed"]
         if request.cluster_order:
             overrides["clusterOrder"] = request.cluster_order
+        # The cluster order alternative the request names (RenderRequest default 'shared': the session's own setting
+        # unless the request was explicit).
+        if "cluster_order_scope" in explicit:
+            overrides["clusterOrderScope"] = "per-panel" if request.cluster_order_scope == "per_panel" else "shared"
         if request.read_sort_order:
             overrides["readSortOrder"] = request.read_sort_order
         # Layer toggles the request names turn those layers on or off; the

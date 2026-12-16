@@ -1209,7 +1209,7 @@ def _ensure_analysed(state, request: dict) -> None:
             return True
         from .inputs import browser_read_policy
         from .observations import ObservationError, observation_cohort
-        policy = browser_read_policy(state, include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')))
+        policy = browser_read_policy(state, include_duplicates=J.request_toggle(request, 'include_duplicates'), include_qcfail=J.request_toggle(request, 'include_qcfail'))
         for o in obs:
             if str(o.get('datasetId') or '') != d:
                 continue
@@ -1249,7 +1249,7 @@ def _ensure_analysed(state, request: dict) -> None:
             # a dataset analysed elsewhere keeps its settings (never the defaults over the panel's)
             active = next((J.active_config(state, d) for d in todo if J.active_config(state, d) is not None), None)
             params = dict(active.settings) if active is not None else None
-        job = J.submit(state, dict(datasets=todo, views=views, include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')),
+        job = J.submit(state, dict(datasets=todo, views=views, include_duplicates=J.request_toggle(request, 'include_duplicates'), include_qcfail=J.request_toggle(request, 'include_qcfail'),
                                    **({'parameters': params} if params else {})))
         try:
             done = J.wait(state, job['job_id'], timeout=REPLAY_ANALYSE_TIMEOUT)
@@ -1289,12 +1289,13 @@ def geometry_record_states(state, request: dict, geometry_id: str, *, span: Opti
     if not isinstance(request, dict) or not isinstance(request.get('observations'), list) or not request['observations']:
         raise ValueError('This geometry has no panel request: select it again from the nucleosome panel')
     _ensure_analysed(state, request)
+    from . import jobs as J
     keys: list = []
     site = request.get('site')
     out = geometry_analysis(
         state, request['observations'], patch_params=request.get('patches'), reg_params=request.get('regularity'),
         ref_override=request.get('reference'), spanning=bool(request.get('spanning')), cohort=request.get('cohort'),
-        include_duplicates=bool(request.get('include_duplicates')), include_qcfail=bool(request.get('include_qcfail')), site=int(site) if site is not None else None,
+        include_duplicates=J.request_toggle(request, 'include_duplicates'), include_qcfail=J.request_toggle(request, 'include_qcfail'), site=int(site) if site is not None else None,
         site_state=str(request.get('site_state') or 'nfr'), show=str(request.get('show') or 'patch'),
         apply_params=False, _key_out=keys)
     with _LOCK:

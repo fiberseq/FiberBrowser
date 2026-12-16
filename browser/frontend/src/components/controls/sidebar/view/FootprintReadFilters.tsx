@@ -26,6 +26,12 @@ export const FOOTPRINT_FILTER_SETTINGS = defineSettings({
       'uncalled reads', 'not called', 'no footprint calls', 'all reads, including uncalled'],
     location: inSidebar('view.advanced'),
   },
+  minFootprintsAutoRelax: {
+    id: 'view.min-footprints-auto-relax',
+    label: 'Relax the default when it hides at least',
+    keywords: ['auto relax', 'automatic', 'short reads', 'amplicons', 'min footprints default'],
+    location: inSidebar('view.advanced'),
+  },
   minFpQuality: {
     id: 'view.legacy-fp-quality',
     label: 'Legacy FP quality',
@@ -34,6 +40,22 @@ export const FOOTPRINT_FILTER_SETTINGS = defineSettings({
     hiddenReason: () => (useBrowserStore.getState().minFpQuality > 0 ? null : 'shown only when an older session set it'),
   },
 });
+
+/** The auto-relax cutoff (owner decision 5): how many reads the untouched default must hide, in every read panel in
+ *  view, before it relaxes itself. 0: never. */
+function AutoRelaxCutoff() {
+  const value = useBrowserStore(s => s.minFootprintsAutoRelaxMin);
+  const set = useBrowserStore(s => s.setMinFootprintsAutoRelaxMin);
+  return (
+    <div className="flex items-center gap-2" {...settingAnchor(FOOTPRINT_FILTER_SETTINGS.minFootprintsAutoRelax)}>
+      <span className="text-[12px] text-gray-600 dark:text-gray-400">{FOOTPRINT_FILTER_SETTINGS.minFootprintsAutoRelax.label}:</span>
+      <input data-testid="min-footprints-auto-relax-input" type="number" min={0} value={value}
+        onChange={e => set(parseInt(e.target.value) || 0)} className="input-tool w-14 text-xs"
+        title="When the untouched Min footprints default hides every read of every read panel in view, and at least this many, it relaxes (to 0, or to All reads for uncalled data). 0: never relax automatically." />
+      <span className="text-[11px] text-gray-500 dark:text-gray-400">reads (0: never)</span>
+    </div>
+  );
+}
 
 export function FootprintReadFilters() {
   const {
@@ -91,6 +113,8 @@ export function FootprintReadFilters() {
         </label>
         {autoAllReads && <span className="text-[11px] text-amber-700 dark:text-amber-300" data-testid="min-footprints-auto-all-reads">({autoAllReads})</span>}
       </div>
+
+      <AutoRelaxCutoff />
 
       <div className="text-[11px] text-gray-500 dark:text-gray-400">
         Quality filters (score cutoffs) are added and edited in Labeling &gt; Quality; the toolbar's Quality group turns them on or off.{' '}

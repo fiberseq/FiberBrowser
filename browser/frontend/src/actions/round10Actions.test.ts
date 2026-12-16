@@ -106,11 +106,14 @@ describe('round-10: api_call clustering', () => {
       panels: [panel('p1', 'ds1'), panel('pc', 'ds1', 'copy')],
       filteredReadIds: { ds1: new Set(['a', 'b']), copy: new Set(['c']) },
     } as unknown as Partial<BrowserState>);
+    // Each panel goes as its own window (Codex round 3 #9), answered under the panel's key.
     const calls = stubCluster(body => ({
-      results: { ds1: { assignments: Object.fromEntries((body.read_ids?.ds1 ?? []).map((id: string, i: number) => [id, i])) } },
+      results: Object.fromEntries((body.viewports ?? []).map((v: { result_key: string; read_ids?: string[] }) =>
+        [v.result_key, { assignments: Object.fromEntries((v.read_ids ?? []).map((id: string, i: number) => [id, i])) }])),
     }));
     await executeBrowserAction({ type: 'api_call', method: 'POST', path: '/api/cluster_all', body: regions });
     expect(calls.map(c => c.body.read_ids)).toEqual([{ ds1: ['a', 'b'] }, { ds1: ['c'] }]);
+    expect(calls.map(c => c.body.viewports.map((v: { result_key: string }) => v.result_key))).toEqual([['ds1'], ['copy']]);
     const st = useBrowserStore.getState();
     expect(st.clusterAssignments.ds1).toEqual({ a: 0, b: 1 });
     expect(st.clusterAssignments.copy).toEqual({ c: 0 });

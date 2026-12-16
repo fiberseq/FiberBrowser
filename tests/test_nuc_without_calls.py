@@ -206,7 +206,9 @@ def test_zero_count_nucleosome_filters_also_leave_without_calls_out(mixed):
     from services.filtering_endpoint import filter_reads_by_analysis_rule_for_request
     path, count = mixed
     req = AnalysisFilterRequest(dataset_ids=['ds0'], metric='count', operator='eq', threshold=0, layer='nucseg')
-    result = filter_reads_by_analysis_rule_for_request(_state(path), req, chrom=CHROM, start=0, end=END)['results']['ds0']
+    from services.signal_evidence import max_terminal_gap_for_request
+    with max_terminal_gap_for_request(500):     # the browser's default Max gap (the module runs with it off)
+        result = filter_reads_by_analysis_rule_for_request(_state(path), req, chrom=CHROM, start=0, end=END)['results']['ds0']
     # The fixture's MA nuc groups are the rows' footprints (MA first), so the terminal-gap rule hides the two
     # molecules (and the no-evidence copy of one) whose first or last call lies over 2 kb inside the read, exactly
     # as it does when the same calls are written as ns/nl.

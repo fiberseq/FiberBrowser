@@ -100,6 +100,9 @@ describe('golden backend responses through the real API functions', () => {
     expect(Object.values(result.assignments).every(isNum)).toBe(true);
     expect(Object.values(result.cluster_counts).every(isNum)).toBe(true);
     expect(Array.isArray(result.filtered_read_ids)).toBe(true);
+    // The model's feature thresholds come back with it (final 3.1.4 audit #10).
+    expect(isNum(r.subnucleosomal_threshold)).toBe(true);
+    expect(isNum(r.accessibility_threshold)).toBe(true);
   });
 
   it('consensus schema: parameter groups, layers and display defaults', async () => {

@@ -37,6 +37,8 @@ beforeEach(() => {
     panels: [panel('p1', 'ds1'), panel('p2', 'ds1', { stateKey: 'ds1:copy', viewportOverride: { ...OWN }, navOwn: true })],
     clusterAssignments: { ds1: { r1: 0, r2: 1 }, 'ds1:copy': { r7: 1, r8: 0 } },
     clusterOrder: { ds1: [0, 1], 'ds1:copy': [1, 0] },
+    // Each panel clustered at its own locus: two fits (their numbers are not the same clusters).
+    clusterLabelSpace: { ds1: 'fit:main', 'ds1:copy': 'fit:own' },
     clusterPeakRegions: windowPeaks.regions,
     clusterWindowPeaks: windowPeaks,
   } as never);
@@ -58,6 +60,21 @@ describe('4. restoring a saved clustering returns its independent panels', () =>
     expect(st.clusterAssignments['ds1:copy']).toEqual({ r7: 1, r8: 0 });
     expect(st.clusterOrder['ds1:copy']).toEqual([1, 0]);
     expect(st.clusterAssignments.ds1).toEqual({ r1: 0, r2: 1 });
+    expect(st.clusterOrder.ds1).toEqual([0, 1]);
+    expect(st.clusterLabelSpace).toMatchObject({ ds1: 'fit:main', 'ds1:copy': 'fit:own' });
+  });
+
+  it('a save that records no fits (before 3.1.4) comes back as one fit: one shared cluster order, the first panel\'s', () => {
+    store.setState({ clusterLabelSpace: {} } as never);
+    store.getState().saveCurrentClustering('old');
+    const saved = { ...store.getState().savedClusters[0] };
+    delete saved.labelSpaces;
+    saved.panelResults = saved.panelResults?.map(({ labelSpace: _drop, ...r }) => r);
+    store.setState({ savedClusters: [saved] } as never);
+    store.getState().restoreSavedCluster(saved.id);
+    const st = store.getState();
+    expect(st.clusterLabelSpace.ds1).toBe(st.clusterLabelSpace['ds1:copy']);
+    expect(st.clusterOrder['ds1:copy']).toEqual(st.clusterOrder.ds1);
   });
 
   it('is one undo step: Undo goes back to before it, Redo brings the panel and its clusters back (Codex review)', () => {

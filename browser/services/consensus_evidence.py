@@ -191,6 +191,32 @@ def _resolve_bam_fetch_region(
     return actual_chrom, fetch_start, fetch_end, contig_length
 
 
+def _without_terminal_gap_reads(handle, path, chrom, start, end, ordered, selected, maximum_reads):
+    """``selected`` (the first ``maximum_reads`` of ``ordered``) without the reads Hide terminal gaps (Max gap, the
+    request's) hides, refilled in order: decided by the read loader on the selected names' records only
+    (signal_bam_input.terminal_gap_rejected(records=)), so a rejected read never takes a slot (Codex r10 M2). A name
+    is left out when every one of its primary records is rejected."""
+    from services.signal_evidence import given_max_terminal_gap, request_min_fp_quality
+    gap = max(0, int(given_max_terminal_gap() or 0))
+    if gap <= 0 or not selected:
+        return selected
+    from services.compact_read_loader import gap_record_key
+    from services.signal_bam_input import terminal_gap_rejected
+    rejected_names: set = set()
+    checked: set = set()
+    while True:
+        unchecked = {n for n in selected if n not in checked}
+        if not unchecked:
+            return selected
+        records = [r for r in handle.fetch(chrom, int(start), int(end))
+                   if not (r.is_unmapped or r.is_secondary or r.is_supplementary) and r.query_name in unchecked]
+        gone = terminal_gap_rejected(path, chrom, 0, 0, gap, records=records, min_fp_quality=request_min_fp_quality())
+        kept = {r.query_name for r in records if gap_record_key(r) not in gone}
+        rejected_names |= {r.query_name for r in records} - kept
+        checked |= unchecked
+        selected = [n for n in ordered if n not in rejected_names][:max(0, maximum_reads)]
+
+
 def _select_bam_evidence_read_names(
     path: str,
     chrom: str,
@@ -227,8 +253,9 @@ def _select_bam_evidence_read_names(
     spanning_names: set[str] = set()
     records_scanned = 0
     try:
-        from services.signal_evidence import record_keeps_signal, signal_header
+        from services.signal_evidence import record_keeps_signal, request_spanning, signal_header
         from services.bam_tags import record_passes_call_rule, record_passes_read_policy
+        spanning_only = request_spanning()
         provenance = signal_header(getattr(handle, "header", None))
         from services.graph_lift import lift_hidden_predicate
         lift_hidden = lift_hidden_predicate(getattr(handle, "header", None))
@@ -253,6 +280,9 @@ def _select_bam_evidence_read_names(
             ref_start = int(read.reference_start)
             ref_end = int(read.reference_end or ref_start)
             spans = ref_start <= int(selection_start) and ref_end >= int(selection_end)
+            if not spans and spanning_only:
+                # Spanning reads only (the toolbar's): a read the view hides never takes a slot (audit 63 B-H8).
+                continue
             if spans:
                 spanning_names.add(name)
             stable_rank = hashlib.blake2b(
@@ -276,6 +306,7 @@ def _select_bam_evidence_read_names(
 
     ordered = sorted(candidates, key=lambda name: candidates[name])
     selected = ordered[: max(0, int(maximum_reads))]
+    selected = _without_terminal_gap_reads(handle, path, chrom, start, end, ordered, selected, int(maximum_reads))
     selected_set = set(selected)
     diagnostics = {
         "selection_mode": "preferred_then_viewport_spanning_then_stable_sample",
@@ -832,11 +863,13 @@ def _load_dataset_evidence(
                 diagnostics.update(selection_diagnostics)
             try:
                 from services.signal_bam_input import load_signal_region_evidence
+                from services.read_policy import ReadPolicy
                 loaded = load_signal_region_evidence(runtime["load_bam"],
                     path,
                     actual_chrom,
                     fetch_start,
                     fetch_end,
+                    policy=ReadPolicy.capture(state),   # the server's layer-quality filters too (Codex r1 H2)
                     strand_mode=preset["strand_mode"],
                     mode=mode,
                     context_size=context_size,
@@ -880,10 +913,20 @@ def _load_dataset_evidence(
         threshold, spanning = request_min_footprints(), request_spanning()
         def _footprints(r):   # its rows in the primary footprint file (none: the display never shows it)
             return len(r.calls.get("footprint") or ())
+        before = len(records)
+        fewer = 0
         if threshold > 0:
-            records = [r for r in records if _footprints(r) >= threshold]
+            kept = [r for r in records if _footprints(r) >= threshold]
+            fewer, records = len(records) - len(kept), kept
+        not_spanning = 0
         if spanning:
-            records = [r for r in records if r.ref_start <= evidence_start and r.ref_end >= evidence_end]
+            kept = [r for r in records if r.ref_start <= evidence_start and r.ref_end >= evidence_end]
+            not_spanning, records = len(records) - len(kept), kept
+        if before and not records:
+            # The read filters leave this BigBed input no molecule: counted as a filtered-empty input, so a run
+            # left with no evidence is an empty result in neutral words, not a failure (Codex r2 H10).
+            from services.signal_bam_input import add_empty_input_counts
+            add_empty_input_counts(dict(fewer=fewer, spanning=not_spanning))
         reads, evidence_diagnostics = _bigbed_read_evidence(
             state,
             dataset_id,

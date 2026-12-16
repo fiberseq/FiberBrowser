@@ -141,7 +141,11 @@ def test_endpoint_matches_native_counts_assignments_elements_and_filters(monkeyp
     assert after.bounded_calls == [True, True]
     assert before.bounded_calls == [False, False]
     for dataset_id in before.datasets:
-        assert vars(before.datasets[dataset_id]) == vars(after.datasets[dataset_id])
+        # (Each run is its own fit: a fresh cluster_fit_id, the same in every dataset of the run.)
+        b, c = dict(vars(before.datasets[dataset_id])), dict(vars(after.datasets[dataset_id]))
+        assert b.pop('cluster_fit_id') and c.pop('cluster_fit_id')
+        assert b == c
+    assert len({d.cluster_fit_id for d in after.datasets.values()}) == 1
     assert not bounded_analysis.get()
 
 

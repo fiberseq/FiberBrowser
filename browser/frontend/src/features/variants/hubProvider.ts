@@ -11,15 +11,19 @@ import { datasetGroups, dsKey, overlapsView } from '../hub/providers';
 import type { FeatureHit, FeatureSet, FeatureTypeDecl, HitValue } from '../hub/types';
 import { svFeatureRef, svMatches, svName, type SvLike } from './svFeatures';
 import type { ReadPanelFeed } from '../../stores/trackFeedStore';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 
 // The hub owns these loads: full view can unmount every read track.
 const hubFeeds = new Map<string, ReadPanelFeed>();
+/** The read policy (readPolicyKeyOf) each hub feed was loaded under: a feed from other filters is not merged. */
+const hubFeedPolicy = new Map<string, string | undefined>();
 const listeners = new Set<() => void>();
-export function rememberHubSv(feed: ReadPanelFeed): void {
+export function rememberHubSv(feed: ReadPanelFeed, policy?: string): void {
   hubFeeds.set(feed.datasetId, feed);
+  hubFeedPolicy.set(feed.datasetId, policy);
   listeners.forEach(fn => fn());
 }
-export function clearHubSv(): void { hubFeeds.clear(); listeners.forEach(fn => fn()); }
+export function clearHubSv(): void { hubFeeds.clear(); hubFeedPolicy.clear(); listeners.forEach(fn => fn()); }
 
 const SV_TYPE: FeatureTypeDecl = {
   // No per-read states through the hub yet (SV genotypes group reads through the SV tab's own split).
@@ -32,8 +36,11 @@ const SV_TYPE: FeatureTypeDecl = {
 function svSets(s: BrowserState, view: HubView): FeatureSet[] {
   const merged: Array<{ sv: SvLike; byDataset: Record<string, { support: number; informative: number }> }> = [];
   const feeds = [...Object.entries(useTrackFeedStore.getState().byStateKey), ...[...hubFeeds].map(([id, feed]) => [`hub:${id}`, feed] as const)];
+  const policy = readPolicyKeyOf(s);
   for (const [stateKey, feed] of feeds) {
     if (stateKey.startsWith('hub:') && !s.datasets.some(d => d.id === feed.datasetId)) continue;
+    // A hub feed loaded under other read filters is stale (audit 63 C-17): its larger informative count would win.
+    if (stateKey.startsWith('hub:') && hubFeedPolicy.get(feed.datasetId) !== undefined && hubFeedPolicy.get(feed.datasetId) !== policy) continue;
     // A panel on another reference (its own genome) is not in this genome's coordinates.
     const panel = s.panels.find(p => (p.stateKey ?? p.datasetId) === stateKey);
     if (panel?.genome) continue;

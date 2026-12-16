@@ -1,3 +1,4 @@
+import { maxTerminalGapOf } from './readPolicyKey';
 import type { ProjectionResponse } from '../api/clustering';
 import type { LayerQualityFilter } from '../types';
 import { analysisSettingsKey } from '../hooks/useAnalysisSettingsKey';
@@ -187,7 +188,8 @@ function signatureParts(s: ProjectionInputs): unknown[] {
     s.chrom, s.start, s.end, s.analysisSampleSeed ?? null, s.subnucleosomalThreshold ?? null, !!s.spanningOnly,
     s.clusterFeatureRules ?? [], regions.map(r => [r.start, r.end, r.mode ?? 'accessibility']), selected,
     analysisSettingsKey(s.refreshGeneration ?? 0, !!s.legacyLayerInference, s.legacyNucMinSize ?? 0,
-      s.activeColormap?.qualityFilters ?? [], (s as { minFootprints?: number }).minFootprints ?? 5),
+      s.activeColormap?.qualityFilters ?? [], (s as { minFootprints?: number }).minFootprints ?? 5,
+      { maxTerminalGap: maxTerminalGapOf(s as { hideTerminalGaps?: boolean; terminalGapThreshold?: number }) }),
     cohort,
     // A view on another assembly: its reference (main-genome maps keep their earlier signature).
     ...(s.genome ? [s.genome] : []),

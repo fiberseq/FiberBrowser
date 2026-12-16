@@ -93,6 +93,9 @@ def count_footprints(read: Mapping[str, Any]) -> int:
     ll = read.get("live_lift")
     if not ll:
         return sum(1 for interval in read.get("intervals", []) if interval[2] > 0)
+    if ll.get("footprints") is not None:
+        # A lifted row: its source record's whole count (the native loader's rule, never the crop's; audit 63 B-3).
+        return int(ll["footprints"])
     calls = ll.get("calls", {}).get("intervals", [])
     return len({(ll.get("record"), calls[i] if i < len(calls) and calls[i] is not None else ("interval", i))
                 for i, iv in enumerate(read.get("intervals", [])) if iv[2] > 0})

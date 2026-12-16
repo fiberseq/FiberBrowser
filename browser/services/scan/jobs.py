@@ -103,6 +103,36 @@ def module_units(plan: dict, module: dict):
     return units, info, len([u for u in units if u.unit_id in set(cov['to_compute'])])
 
 
+def _write_read_filter_provenance(cache_dir, plan: dict, job_id: str = '') -> None:
+    """The browser's read policy of each submission (its filters, a parameter file's conflicting values, the opt-ins
+    and which ones were used) beside the scan's manifest: one line per submission in ``browser_read_policy.jsonl``
+    (a scan extended under another waiver keeps both; Codex r1 M8), and the latest in ``browser_read_policy.json``."""
+    provenance = plan.get('browser_read_policy')
+    if not provenance:
+        return
+    try:
+        import time as _time
+        # What was asked: the requested place and the plan's units (Codex r2 M6: waivers of successive extensions
+        # of one view cache could not be told apart).
+        # Which opened scan covered each module, and why a scan that differs only in Max gap or read policy was or
+        # was not reused (Codex sr-r1 M4: only the external-reuse receipt had it).
+        decisions = {m: dict(precomputed_by=sorted(set((c.get('precomputed') or {}).values())),
+                             reuse=(c.get('reuse') or {}).get('text'),
+                             not_reused=[r.get('reason') for r in c.get('not_reused') or ()])
+                     for m, c in (plan.get('coverage') or {}).items()}
+        record = dict(provenance, job_id=job_id, written_at=_time.time(), where=plan.get('where'), scan_reuse=decisions,
+                      units=[u.get('unit_id') if isinstance(u, dict) else getattr(u, 'unit_id', str(u))
+                             for u in (plan.get('units') or [])][:5000])
+        with open(Path(cache_dir) / 'browser_read_policy.jsonl', 'a', encoding='utf-8') as log:
+            log.write(json.dumps(record, sort_keys=True, default=str) + '\n')
+        path = Path(cache_dir) / 'browser_read_policy.json'
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(record, sort_keys=True, indent=1, default=str))
+        os.replace(tmp, path)
+    except OSError:   # provenance never fails a scan
+        pass
+
+
 def submit(state, request: dict, *, runner=None) -> dict:
     """Plan and queue a live scan; returns the job summary. ``runner`` replaces ``run_units`` (tests)."""
     from .planning import build_plan
@@ -118,8 +148,11 @@ def submit(state, request: dict, *, runner=None) -> dict:
                    scope=plan['scope'], where=plan['where'], modules=plan['module_names'],
                    datasets=[dict(datasetId=d['browser_id'], label=d['label'], scanDataset=d['dataset_id']) for d in plan['datasets']],
                    coverage={m: dict(total=c['total'], precomputed=len(c['precomputed']), cached=len(c['cached']),
-                                     toCompute=len(c['to_compute'])) for m, c in plan['coverage'].items()},
-                   cli=plan['cli'], scans=[], computed_units=0, _cancel=threading.Event(), _plan=plan)
+                                     toCompute=len(c['to_compute']), reuse=(c.get('reuse') or {}).get('text'),
+                                     notReused=[r['reason'] for r in c.get('not_reused') or ()])
+                             for m, c in plan['coverage'].items()},
+                   cli=plan['cli'], scans=[], computed_units=0, _cancel=threading.Event(), _plan=plan,
+                   read_filters=plan.get('browser_read_policy'))
         jobs[job_id] = job
         for old in sorted(jobs.values(), key=lambda j: j['created_at'])[:-MAX_JOBS_KEPT]:
             if old['status'] not in ('queued', 'running', 'cancelling'):
@@ -159,6 +192,7 @@ def submit(state, request: dict, *, runner=None) -> dict:
                         cores=plan['workers'], window_jobs=1 if registry else 0,
                         **({'registry': registry} if registry else {}),
                         continue_run=existing, extend=existing)
+                    _write_read_filter_provenance(module['cache_dir'], plan, job.get('job_id', ''))
                     if plan['scope'] == 'view':
                         tmp = _plan_file(module['cache_dir']).with_suffix('.tmp')
                         tmp.write_text(json.dumps(dict(units=[u.to_json() for u in units]), sort_keys=True))
@@ -168,10 +202,22 @@ def submit(state, request: dict, *, runner=None) -> dict:
                 if job.get('_disposed'):
                     raise ScanCancelled()
                 if (Path(module['cache_dir']) / 'manifest.json').is_file():
+                    if planned is None:   # reused from the cache: this submission's policy is recorded too
+                        _write_read_filter_provenance(module['cache_dir'], plan, job.get('job_id', ''))
                     scan = open_scan(state, module['cache_dir'], source='cache',
                                      label=f"Browser scan · {module['name']}", generation=born)
                     with lock:
                         job['scans'].append(scan.scan_id)
+                elif planned is None:
+                    # Covered entirely by an opened external scan: no local cache directory, so the receipt goes to
+                    # the browser's scan cache root (Codex r2 M6: it survived only in the in-memory job history).
+                    from .planning import cache_root
+                    root = cache_root()
+                    (root / 'external_reuse').mkdir(parents=True, exist_ok=True)
+                    _write_read_filter_provenance(root / 'external_reuse', {**plan, 'browser_read_policy': {
+                        **(plan.get('browser_read_policy') or {}), 'module': module['name'],
+                        'coverage_source': 'opened scan', 'coverage': (plan.get('coverage') or {}).get(module['name'])}},
+                        job.get('job_id', ''))
             with lock:
                 if job['_cancel'].is_set():
                     raise ScanCancelled()

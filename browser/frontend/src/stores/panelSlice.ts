@@ -1,4 +1,5 @@
 import { copyPanelAtSite } from '../utils/panelCopies';
+import { useReadActionsStore } from './readActionsStore';
 import { previewHidden } from '../utils/previewFeatures';
 import { mainViewForPanel, panelFollowers, withLinkedPanelMoving } from '../utils/panelExtensions';
 import { isPublicServerPage } from '../utils/publicServerFlag';
@@ -34,7 +35,7 @@ function rememberPanelDock(contentType: string, dock: 'side' | 'beside'): void {
 }
 
 export const PER_PANEL_STATE_KEYS = [
-  'clusterAssignments', 'clusterOrder', 'selectedClusters', 'readSortOrder', 'clusterProfiles',
+  'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'selectedClusters', 'readSortOrder', 'clusterProfiles',
   'filteredReadIds', 'readFilterSources', 'clusterFocus', 'readStateDetails', 'selectedReadIds',
   'svSplits', 'clusterGroupLabels', 'svCarrierEvidence', 'svSelectedCluster',
 ] as const;
@@ -899,6 +900,9 @@ export function createPanelSlice(set: (partial: Partial<BrowserState> | ((state:
         const map = (state as unknown as Record<string, Record<string, unknown>>)[name];
         if (map && from in map) moved[name] = { ...map, [source.id]: map[from] };
       }
+      // Its hidden reads (Hide read) move with it too: they live in their own store (Codex round 3 #18).
+      const hidden = useReadActionsStore.getState().excludedReadIds;
+      if (hidden[from]?.size) useReadActionsStore.setState({ excludedReadIds: { ...hidden, [source.id]: new Set(hidden[from]) } });
     }
     newPanels.splice(idx + 1, 0, clone);
     set({ panels: newPanels, ...moved } as Partial<BrowserState>);

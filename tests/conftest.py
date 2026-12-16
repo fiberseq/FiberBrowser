@@ -96,9 +96,24 @@ def analyses_at_min_footprints_0():
 @pytest.fixture
 def analyses_with_all_reads():
     """In-process analyses read every record, uncalled ones included ("All reads, including uncalled"): for modules
-    whose synthetic records carry no footprint calls and test another rule (Find classes parity on raw evidence)."""
-    from services.signal_evidence import analysis_min_footprints_default, hide_uncalled_for_request
-    with analysis_min_footprints_default(0), hide_uncalled_for_request(False):
+    whose synthetic records carry no footprint calls and test another rule (Find classes parity on raw evidence), and
+    for comparisons with FiberHMM CLI scans at FiberHMM's defaults: Hide terminal gaps off too (FiberBrowser 3.1.4
+    hands Max gap to scans and calibrations, FiberHMM 3.3.2's opt-in filter; off at FiberHMM's default)."""
+    from services.signal_evidence import (analysis_min_footprints_default, hide_uncalled_for_request,
+                                          max_terminal_gap_for_request)
+    with analysis_min_footprints_default(0), hide_uncalled_for_request(False), max_terminal_gap_for_request(0):
+        yield
+
+
+@pytest.fixture
+def analyses_with_every_record():
+    """All reads, and duplicate and QC-fail records shown too (the toolbar's Show duplicates / Show QC-fail reads), and
+    Hide terminal gaps off: every record of the file, which is what FiberHMM's consensus loader reads (audit 63 B-H8:
+    only then does Find classes hand it the original BAM)."""
+    from services.signal_evidence import (analysis_min_footprints_default, hide_uncalled_for_request,
+                                          max_terminal_gap_for_request, read_policy_for_request)
+    with analysis_min_footprints_default(0), hide_uncalled_for_request(False), read_policy_for_request(True, True), \
+            max_terminal_gap_for_request(0):
         yield
 
 
@@ -182,6 +197,16 @@ def _tour_genome_not_on_disk(monkeypatch):
     has cached; the ones about it say what is on disk (test_sandbox.py)."""
     import services.demo_data as demo_data
     monkeypatch.setattr(demo_data, "_registry_genome_on_disk", lambda genome_id: False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_gap_verdicts():
+    """The terminal-gap verdict cache (services/gap_screen.py) starts empty in each test: a test that changes how the
+    loader decides never reads another test's verdicts."""
+    from services import gap_screen
+    gap_screen.clear_verdicts()
+    yield
+    gap_screen.clear_verdicts()
 
 
 @pytest.fixture(autouse=True)

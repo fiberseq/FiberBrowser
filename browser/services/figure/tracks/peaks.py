@@ -72,11 +72,19 @@ def _scan_rule(ctx, rule: dict, region: Optional[tuple] = None) -> list[dict]:
     # Every panel of a dataset here counts (CT and GA panels, a filtered copy):
     # the union of what they show, as the browser's collectScanReadIds does.
     by_dataset: dict[str, list[str]] = {}
+    answered: set = set()   # datasets whose panels gave a membership answer (an empty one included)
+    failed: set = set()     # datasets with a panel whose membership could not be read
     for panel in panels:
         try:
             ids = display_read_ids(replace(ctx, panel=panel))
-        except Exception:
-            ids = None
+        except Exception as error:   # noqa: BLE001 - reported, and the dataset is left out below
+            import logging
+            logging.getLogger(__name__).warning("Peaks: the reads of panel %s could not be read (%s); its dataset "
+                                                "is left out of the peak scan", panel.dataset_id, error)
+            failed.add(panel.dataset_id)
+            continue
+        if ids is not None:
+            answered.add(panel.dataset_id)
         if ids:
             seen = by_dataset.setdefault(panel.dataset_id, [])
             have = set(seen)
@@ -89,12 +97,18 @@ def _scan_rule(ctx, rule: dict, region: Optional[tuple] = None) -> list[dict]:
         and all(p.strand for p in panels if p.dataset_id == ds)
     }
     dataset_ids = [ds for ds in dataset_ids if ds not in empty_strand]
+    # A dataset whose panels answered with no reads shows none: no read-derived peaks from it (Codex r3 H8: an
+    # empty answer is not "unspecified", which would scan the overlapping reads the display left out).
+    dataset_ids = [ds for ds in dataset_ids if ds in by_dataset or ds not in answered]
+    # A dataset whose membership could not be read is not scanned over every overlapping read instead (Codex r4 M1).
+    dataset_ids = [ds for ds in dataset_ids if ds not in failed]
     if not dataset_ids:
         return []
     thresholds = list(rule.get("thresholds") or [0.5, 0.3, 0.15, 0.08]) + [0.08] * 4
     key = ("peaks.scan", chrom, start, end, rule.get("source"), tuple(thresholds[:4]),
            rule.get("smoothWidth"), rule.get("minPeakWidth"), rule.get("minReads"), tuple(dataset_ids),
-           tuple(sorted((k, len(v)) for k, v in by_dataset.items())))
+           # The retained identities themselves and the read policy (audit 63 B-H10), not their counts.
+           _ids_digest(by_dataset), _policy_key())
 
     def load():
         req = ScanPeaksRequest(
@@ -120,6 +134,22 @@ def _scan_rule(ctx, rule: dict, region: Optional[tuple] = None) -> list[dict]:
                  "score": p.get("score"), "threshold": p.get("threshold")} for p in res.get("peaks") or []]
 
     return ctx.data.get(key, load)
+
+
+def _ids_digest(by_dataset: dict) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    for ds in sorted(by_dataset):
+        h.update(ds.encode() + b"\0" + "\0".join(sorted(map(str, by_dataset[ds]))).encode() + b"\1")
+    return h.hexdigest()
+
+
+def _policy_key():
+    try:
+        from services.read_policy import ReadPolicy
+        return ReadPolicy.capture().key()
+    except Exception:
+        return None
 
 
 def peaks_by_rule(ctx) -> dict[str, list[dict]]:

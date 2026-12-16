@@ -399,6 +399,26 @@ def test_not_analysed_counts_respect_the_read_filters(computed):
     # records that all fail the filters: resolved (nothing to analyse), never "not analysed"
     strict = dict(policy, filters=dict(policy['filters'], min_mapq=10_000))
     assert _not_analysed(computed, nuc_source(computed, 'ds0'), obs, active_config(computed, 'ds0'), strict) is None
+    # A DAF strand panel's count would include the other strand: resolve its records instead (Codex r7 M1).
+    for strand in ('CT', 'GA'):
+        assert _not_analysed(computed, nuc_source(computed, 'ds0'), dict(obs, strand=strand),
+                             active_config(computed, 'ds0'), policy) is None
+
+
+def test_a_resolved_spanning_selection_filters_before_the_quick_path(computed, monkeypatch):
+    """Codex r7 H5: Regularity's panel-only Spanning reads selects the cohort as the toolbar's does (before the quick
+    count and molecule representatives), so equal response keys are equal computations."""
+    from services.nuc import observations as O
+    from services.nuc.inputs import browser_read_policy
+    calls = []
+    real = O._not_analysed
+    monkeypatch.setattr(O, '_not_analysed', lambda *a, **k: calls.append(1) or real(*a, **k))
+    policy = browser_read_policy(computed)
+    obs = dict(OBS, start=100_000, end=140_000)
+    O.observation_cohort(computed, obs, policy, quick=True, spanning=True)
+    assert calls == []
+    O.observation_cohort(computed, obs, policy, quick=True)
+    assert calls == [1]
 
 
 def test_the_full_decode_is_decided_before_decoding_anything(monkeypatch):

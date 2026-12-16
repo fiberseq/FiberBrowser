@@ -1,4 +1,5 @@
 import type { MoleculeSampling, LoaderSampling } from '../utils/readDepth';
+import { useLiveJobs } from '../stores/liveJobsStore';
 import { fetchJson } from './sharedFetch';
 import { withSandboxParam } from '../utils/sandbox';
 import type {ConsensusRecord} from '../utils/consensusVisual';
@@ -84,7 +85,9 @@ export interface ConsensusJob {
   stages?:FamilyStage[];view_stage?:string;final_stage?:string;
   checkpoints?:{directory:string;hits:Record<string,number>;misses:Record<string,number>;exact_reuse:boolean};
   cr_mode?:ConsensusMode;
-  job_id: string; status: 'queued' | 'running' | 'cancelling' | 'complete' | 'cancelled' | 'error';
+  job_id: string; status: 'queued' | 'running' | 'cancelling' | 'complete' | 'cancelled' | 'error' | 'empty';
+  /** status 'empty': the reads each read filter left out (no read in the region passes them; audit 63 B-M11). */
+  empty_counts?: Record<string, number>;
   stage: string; message: string; created_at: number; updated_at?: number; finished_at?: number;
   started_at?:number;
   progress?:{stage:string;task:string;dataset_id?:string|null;completed:number|null;total:number|null;
@@ -333,7 +336,20 @@ const base = '/api/footprint/consensus';
 const post = (value: unknown): RequestInit => ({method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(value)});
 export const getConsensusSchema = () => fetchJson<ConsensusSchema>(`${base}/schema`);
 export const getConsensusJobs = () => fetchJson<{active_job: string | null; jobs: ConsensusJob[]}>(`${base}/jobs`);
-export const startConsensus = (request: ConsensusRequest) => fetchJson<ConsensusJob>(`${base}/jobs`, post(request));
+export const startConsensus = async (request: ConsensusRequest) => {
+  let job: ConsensusJob;
+  try {
+    job = await fetchJson<ConsensusJob>(`${base}/jobs`, post(request));
+  } catch (error) {
+    // A step waiting on this submission learns it failed (Codex r5 M5), not only the panel.
+    useLiveJobs.setState(s => ({ submitFailures: (s.submitFailures ?? 0) + 1,
+      submitError: error instanceof Error ? error.message : String(error) }));
+    throw error;
+  }
+  // The job this submission made (Codex r4 M4): a step waiting on its own run matches by this id.
+  if (job?.job_id) useLiveJobs.setState({ submitted: job.job_id });
+  return job;
+};
 export const getConsensusJob = (id: string) => fetchJson<ConsensusJob>(`${base}/jobs/${encodeURIComponent(id)}`);
 export const cancelConsensus = (id: string) => fetchJson<ConsensusJob>(`${base}/jobs/${encodeURIComponent(id)}`, {method: 'DELETE'});
 export const filterConsensus = (id: string, filters: DisplayFilters) => fetchJson<ConsensusJob>(`${base}/jobs/${encodeURIComponent(id)}/filters`, post(filters));

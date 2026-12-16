@@ -175,6 +175,8 @@ def release_caches(state):
             cache = getattr(state, attr, None)
             if cache is not None:
                 cache.clear()
+        for attr in ('_named_rows_cache', '_named_sv_memo'):
+            state.__dict__.pop(attr, None)
     from services.compact_read_loader import clear_sv_memo
     clear_sv_memo()
 

@@ -157,7 +157,8 @@ def _tiny_bam(path, reads, *, length=1000, pg=None, contig="plasmid"):
     pysam.index(str(path))
 
 
-def test_a_window_across_a_circular_contigs_origin_has_the_reads_on_both_sides(tmp_path):
+def test_a_window_across_a_circular_contigs_origin_has_the_reads_on_both_sides(tmp_path, analyses_with_all_reads):
+    # Uncalled synthetic records: under the read track's default they are hidden, so not exported (audit 63 B-H14).
     """fb-n3-export (Codex audit #13): a plasmid view across its origin
     (900-1100 on a 1,000 bp contig) exported only the reads before the seam."""
     import pysam
@@ -190,7 +191,8 @@ def test_a_window_across_a_circular_contigs_origin_has_the_reads_on_both_sides(t
         assert sorted(r.mapping_quality for r in f.fetch(until_eof=True) if r.query_name == "twin") == [5, 60]
 
 
-def test_merged_files_keep_every_files_program_lines(tmp_path):
+def test_merged_files_keep_every_files_program_lines(tmp_path, analyses_with_all_reads):
+    # Uncalled synthetic records: under the read track's default they are hidden, so not exported (audit 63 B-H14).
     """fb-n3-export (Codex audit #14): a two-file dataset kept only the first
     file's @PG lines, so the second file's records pointed (PG tag) at a
     program that was not in the header, or at the first file's namesake."""

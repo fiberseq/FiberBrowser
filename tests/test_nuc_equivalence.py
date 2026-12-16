@@ -270,3 +270,135 @@ def test_a_job_computes_each_columns_own_view(bam):
     assert done['results']['ds0']['regions'] == [[CONTIG, 20_000, 24_000], [CONTIG, 120_000, 124_000]]
     starts = sorted(r.ref_start for r in STORE.rows_of(bam).values())
     assert any(s < 24_000 for s in starts) and any(s > 100_000 for s in starts)
+
+
+FIRE_RULE = [dict(layer='fire', quality_name='aq', min_value=230)]   # the default colormap's FIRE rule
+
+
+@pytest.fixture(scope='module')
+def annotated_pair(bam, tmp_path_factory):
+    """An annotated nuc scan of the chromatin BAM (no FIRE scores) and the same file declared FIRE-scored (an
+    ``ft fire`` @PG, which FiberHMM's per-file verdict reads when the MSPs carry no scores)."""
+    from fiberhmm.scan import run_units
+    from fiberhmm.scan.units import plan
+    from fiberhmm.scan.read_filters import file_fire_status
+    root = tmp_path_factory.mktemp('nuc_fire')
+    out = root / 'scan'
+    run_units([{'dataset_id': 'dataset_1', 'paths': [bam]}], plan({CONTIG: LENGTH}, genome=True, contigs=[CONTIG]),
+              modules=['nuc'], params={'nuc': SETTINGS}, out=out, annotate=True, cores=2)
+    manifest = json.loads((out / 'manifest.json').read_text())
+    plain = str(out / manifest['outputs']['annotated'][0]['path'])
+    fired = str(root / 'fired.bam')
+    with pysam.AlignmentFile(plain) as f:
+        h = f.header.to_dict()
+        h['PG'] = h.get('PG', []) + [{'ID': 'ft-fire', 'PN': 'fibertools', 'VN': '0.6.2', 'CL': 'ft fire in.bam out.bam'}]
+        with pysam.AlignmentFile(fired, 'wb', header=h) as o:
+            for r in f.fetch(until_eof=True):
+                o.write(r)
+    pysam.index(fired)
+    assert not file_fire_status(plain) and file_fire_status(fired)
+    return plain, fired
+
+
+def _annotated_keys(path, start=40_000, end=52_000):
+    from fiberhmm.scan.reads import iter_records, resolve_read_policy
+    with pysam.AlignmentFile(path) as f:
+        return [(str(Path(path).resolve()), sha, int(occ))
+                for _r, sha, occ in iter_records(f, CONTIG, start, end, resolve_read_policy({})['filters'])]
+
+
+def _loaded_under(path, rules):
+    from services.nuc.inputs import browser_read_policy, nuc_source
+    from services.nuc.loaded import loaded_rows
+    from services.read_quality_filters import quality_filters_for_request
+    st = _state(path)
+    with quality_filters_for_request(rules):
+        policy = browser_read_policy(st)
+        declined: dict = {}
+        rows = loaded_rows(st, nuc_source(st, 'ds0'), [(CONTIG, 40_000, 52_000)], _annotated_keys(path), policy, declined)
+        summary = _summary(st)
+    return rows, declined, summary
+
+
+def test_the_fire_rule_does_not_decline_an_annotated_bam_without_fire_scores(annotated_pair):
+    """Coordinator decision (3.1.4): FiberHMM's gate skips the FIRE aq rule on a file without FIRE scores, so the
+    rule changes nothing there: the annotated BAM's own nucleosome outputs are used under it, as in 3.1.3."""
+    plain, _fired = annotated_pair
+    rows, declined, summary = _loaded_under(plain, FIRE_RULE)
+    assert len(rows) > 10 and declined == {}
+    assert summary['computed'] > 10 and summary['sources'] == ['annotated'] and 'loadedDeclined' not in summary
+
+
+def test_the_fire_rule_declines_a_fire_scored_annotated_bam_and_says_why(annotated_pair):
+    """On a FIRE-scored file the rule hides MSPs the segmentation used: the stored outputs are not used, and the
+    panel says plainly why (its Analyse computes them under the current filters)."""
+    _plain, fired = annotated_pair
+    rows, declined, summary = _loaded_under(fired, FIRE_RULE)
+    assert rows == {} and set(declined) == {'fire'} and declined['fire'] > 10
+    note = summary['loadedDeclined']
+    assert note['reason'] == 'fire' and note['records'] > 10
+    assert note['message'] == "The file's nucleosome calls were made without the current FIRE quality filter."
+    assert summary['computed'] == 0 and summary['notComputed'] > 10
+    # without the rule the same file's outputs are used
+    rows, declined, summary = _loaded_under(fired, [])
+    assert len(rows) > 10 and declined == {} and summary['sources'] == ['annotated']
+
+
+def test_a_cli_scan_table_is_used_under_the_fire_rule_on_a_file_without_fire_scores(bam, scan_dir):
+    """The same rule for a CLI-made tables-mode scan (no transforms in its manifest): the FIRE rule, a no-op on this
+    file, does not decline its rows."""
+    from services.read_quality_filters import quality_filters_for_request
+    from services.scan.registry import open_scan
+    st = _state(bam)
+    open_scan(st, scan_dir)
+    with quality_filters_for_request(FIRE_RULE):
+        loaded = _summary(st)
+    assert loaded['computed'] > 10 and all(s.startswith('scan:') for s in loaded['sources'])
+
+
+def test_the_declined_note_says_which_way_the_fire_rule_differs():
+    """Codex r8 L1: outputs made under a FIRE rule that is now off are not "made without" it."""
+    from services.nuc.observations import _declined_note
+    assert _declined_note({'fire_off': 3})['message'] == \
+        "The file's nucleosome calls were made with a FIRE quality filter that is now off."
+    assert _declined_note({'fire': 2})['reason'] == 'fire'
+    assert _declined_note({'fire': 2, 'fire_off': 1})['reason'] == 'filters'
+
+
+def test_an_annotation_is_judged_at_its_producing_scans_read_policy(annotated_pair, monkeypatch):
+    """Codex r8 H6: an annotated BAM whose nuc contract names a scan the browser knows is judged at that scan's read
+    policy, not assumed at FiberHMM's default: the request's population then decides."""
+    import pysam
+    from types import SimpleNamespace as NS2
+    from fiberhmm.io.scan_ma import scan_contracts
+    from services.nuc.inputs import browser_read_policy
+    from services.nuc.loaded import _annotation_producers
+    import services.scan.registry as registry
+    plain, _fired = annotated_pair
+    with pysam.AlignmentFile(plain) as f:
+        scan_id = next(c['scan_id'] for c in scan_contracts(f.header).values() if c.get('module') == 'nuc')
+    st = _state(plain)
+    browser = browser_read_policy(st)
+    # a producer at another population than the request's (Min 5 vs this request's, or the reverse)
+    f = browser.get('filters') or {}
+    other = {**browser, 'filters': {**f, **({'min_footprints': 0, 'uncalled': 'include'} if f.get('min_footprints')
+                                           else {'min_footprints': 5, 'uncalled': 'exclude'})}}
+    for producer, expect_rows in ((browser, True), (other, False)):
+        monkeypatch.setattr(registry, 'list_scans', lambda _st, p=producer: [NS2(manifest={'scan_id': scan_id, 'read_policy': p, 'modules': {}})])
+        assert _annotation_producers(st, [plain]) == {plain: producer}
+        rows, declined, _summary_ = _loaded_under(plain, [])
+        assert bool(rows) is expect_rows, (producer, declined)
+
+
+def test_opening_an_unbound_producer_scan_changes_the_regularity_key(monkeypatch):
+    """Codex r9 H6: an annotation's compatibility depends on the registered scans (its producer's read policy), so
+    opening a nuc scan, bound or not, changes the response identity: no cached answer of the other verdict."""
+    from types import SimpleNamespace as NS2
+    import services.scan.registry as registry
+    from services.nuc.regularity import bound_scans_identity
+    scan = NS2(scan_id='p1', manifest_digest='d', opened_at=1.0, module=lambda m: True, bound_pairs=lambda: [])
+    monkeypatch.setattr(registry, 'list_scans', lambda _st: [])
+    before = bound_scans_identity(object(), {'ds0': NS2(browser_id='ds0')})
+    monkeypatch.setattr(registry, 'list_scans', lambda _st: [scan])
+    after = bound_scans_identity(object(), {'ds0': NS2(browser_id='ds0')})
+    assert before == [] and after == [['p1', 'd', 1.0, []]]

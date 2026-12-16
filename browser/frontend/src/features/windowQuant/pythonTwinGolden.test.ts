@@ -23,7 +23,8 @@ vi.mock('../../api/sharedFetch', async (importOriginal) => {
   };
 });
 
-import { setProfileReadPool, clearProfileReadPool } from '../../utils/profileReadPool';
+import { clearProfileReadPool } from '../../utils/profileReadPool';
+import { setProfileReadPool } from './testPool';
 import { buildGroups, computeQuant, quantTsv, type QuantGroupDef } from './engine';
 import { loadLayers, loadSizeBand, SIZE_BAND_MEASURE } from './sources';
 import { normalizeQuantSpec } from './spec';

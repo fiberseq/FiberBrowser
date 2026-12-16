@@ -3,6 +3,9 @@ import { create } from 'zustand';
 import { useBrowserStore, type BrowserState } from '../stores/browserStore';
 import { captureRunViews, runViewsStillCurrent } from './panelRunScope';
 import { sortStateStillCurrent } from './sortScope';
+import { readPolicyKeyOf } from './readPolicyKey';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { useSplitPanelStore } from '../stores/splitPanelStore';
 
 type Kind = 'cluster' | 'sort';
 type Progress = { kind: Kind; text: string; refining: boolean };
@@ -80,10 +83,31 @@ export function beginProgressiveAnalysis(kind: Kind, keys: string[]) {
     'clusterGroupLabels', 'clusterTreeNodes', 'clusterPreparationCount'];
   // One run over all its views: any of them moving stops it (3.0.0 audit MED-1).
   const viewsCurrent = (now: BrowserState) => runViewsStillCurrent(views, now);
+  // The run's population (Codex round 3 #19): the read policy (fix/fb-314's one key: Min footprints, Max gap, the
+  // quality and signal filters) and each panel's display scope inputs kept outside the browser store (hidden reads,
+  // split membership) or keyed by dataset (a notebook read filter).
+  const population = () => {
+    const hidden = useReadActionsStore.getState().excludedReadIds;
+    const split = useSplitPanelStore.getState().reads;
+    const st = useBrowserStore.getState();
+    return { policy: readPolicyKeyOf(st as never), inputs: keys.map(key => {
+      const ds = st.panels.find(p => (p.stateKey ?? p.datasetId) === key)?.datasetId ?? key;
+      // (A notebook filter by content: a resent identical list is the same population; Codex round 4 #22.)
+      const notebook = st.jupyterReadFilter?.[ds];
+      return [hidden[key], split[key], notebook ? notebook.join('\u0000') : notebook] as unknown[];
+    }) };
+  };
+  let expectedPopulation = population();
+  const populationCurrent = () => {
+    const now = population();
+    return now.policy === expectedPopulation.policy
+      && now.inputs.every((inputs, i) => inputs.every((v, j) => v === expectedPopulation.inputs[i][j]));
+  };
   const matches = (now: BrowserState) => viewsCurrent(now)
     && globals.every(key => (key === 'datasets' ? sameDatasetIntent(expected.datasets, now.datasets) : expected[key] === now[key]))
     && expected.activeColormap.qualityFilters === now.activeColormap.qualityFilters
-    && keys.every(key => sortStateStillCurrent(expected, now, key));
+    && keys.every(key => sortStateStillCurrent(expected, now, key))
+    && populationCurrent();
   let unsubscribe = () => {};
   const run = {
     signal: controller.signal,
@@ -99,7 +123,7 @@ export function beginProgressiveAnalysis(kind: Kind, keys: string[]) {
     commit: (apply: () => void) => {
       if (!run.current()) return false;
       applying = true;
-      try { apply(); } finally { expected = useBrowserStore.getState(); applying = false; }
+      try { apply(); } finally { expected = useBrowserStore.getState(); expectedPopulation = population(); applying = false; }
       return true;
     },
     refine: () => {
@@ -119,8 +143,12 @@ export function beginProgressiveAnalysis(kind: Kind, keys: string[]) {
   active = run;
   useAnalysisProgress.setState({ progress: null });
   // A panel it ran for moved (or the main locus did): said so, the run's results belong to the old locus.
-  unsubscribe = useBrowserStore.subscribe(now => {
+  const onChange = () => {
+    const now = useBrowserStore.getState();
     if (!applying && !matches(now)) run.cancel(viewsCurrent(now) ? 'changed' : 'locus');
-  });
+  };
+  const unsubscribers = [useBrowserStore.subscribe(onChange), useReadActionsStore.subscribe(onChange),
+    useSplitPanelStore.subscribe(onChange)];
+  unsubscribe = () => { for (const off of unsubscribers) off(); };
   return run;
 }

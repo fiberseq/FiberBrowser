@@ -16,7 +16,7 @@ def _client(monkeypatch, reads_fn):
     built = []
 
     def from_request(_state, **k):
-        def build(_s, ds, chrom, start, end):
+        def build(_s, ds, chrom, start, end, **_kw):
             built.append((ds, start, end))
             return SimpleNamespace(reads=reads_fn(ds, start, end), start=start)
         return SimpleNamespace(dataset_ids=k.get("dataset_ids") or ["d1"], sample_seed="s", build_working_set=build)

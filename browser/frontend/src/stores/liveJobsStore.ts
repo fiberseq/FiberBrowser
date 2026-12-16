@@ -10,6 +10,11 @@ interface LiveJobs {
   consensus: ConsensusJob | null;
   /** The toolbar's peak scan is running. */
   scanning: boolean;
+  /** The job id of the last consensus submission (startConsensus), null before any. */
+  submitted?: string | null;
+  /** Failed consensus submissions so far, and the last one's message. */
+  submitFailures?: number;
+  submitError?: string | null;
 }
 
-export const useLiveJobs = create<LiveJobs>(() => ({ consensus: null, scanning: false }));
+export const useLiveJobs = create<LiveJobs>(() => ({ consensus: null, scanning: false, submitted: null }));

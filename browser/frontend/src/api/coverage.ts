@@ -74,6 +74,9 @@ export async function getCoverage(
   lift?: CoverageLiftOptions,
   includeQcFail = false,
   hideUncalled = true,
+  /** The panel's own read filters, sent explicitly (an independent panel's Spanning reads only, Min footprints and
+   *  footprint quality can differ from the toolbar's, which requests otherwise carry; Codex r9 M4). */
+  panelFilters?: { spanning?: boolean; minFootprints?: number; minFpQuality?: number },
 ): Promise<CoverageResponse> {
   const params = new URLSearchParams({
     chrom,
@@ -92,6 +95,9 @@ export async function getCoverage(
   if (includeQcFail) params.set('include_qcfail', 'true');
   // Reads without footprint calls count only when the read panel shows them.
   params.set('hide_uncalled', String(hideUncalled));
+  if (panelFilters?.spanning !== undefined) params.set('spanning', String(panelFilters.spanning));
+  if (panelFilters?.minFootprints !== undefined) params.set('min_footprints', String(Math.max(-1, Math.round(panelFilters.minFootprints))));
+  if (panelFilters?.minFpQuality !== undefined) params.set('min_fp_quality', String(Math.round(panelFilters.minFpQuality)));
   return fetchJsonSharedGet(coverageQueryKey(params), options);
 }
 

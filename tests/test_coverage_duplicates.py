@@ -47,8 +47,10 @@ def test_coverage_counts_the_reads_the_panel_shows(tmp_path, circular, include_d
 
     state = _state(_bam(tmp_path, circular=circular))
     _payload_, reads = _payload(state, 0, 400, include_duplicates=include_duplicates, include_cigar=True)
-    coverage = get_coverage_payload(state, chrom=CONTIG, start=0, end=400, bins=1,
-                                    include_duplicates=include_duplicates)
+    from services.signal_evidence import min_footprints_for_request
+    with min_footprints_for_request(0):   # the payload above's Min footprints (the route's default, 0)
+        coverage = get_coverage_payload(state, chrom=CONTIG, start=0, end=400, bins=1,
+                                        include_duplicates=include_duplicates)
     assert coverage["coverage"] == [len(reads)]
     expected = {"keep1", "keep2"} | ({"dup"} | ({"dupwrap"} if circular else set())
                                      if include_duplicates else set())
@@ -92,3 +94,53 @@ def test_bigbed_duplicate_rows_follow_the_panel(monkeypatch):
     rows = [(100, 300, "a\t0"), (120, 300, "b\t1")]
     assert _bigbed_coverage(rows, 0, 400) == [1]
     assert _bigbed_coverage(rows, 0, 400, include_duplicates=True) == [2]
+
+
+def test_coverage_follows_min_footprints_and_spanning_reads_only(tmp_path):
+    """Audit 63 B-M9: a read with fewer calls than Min footprints is not counted (the read panel hides it), and under
+    Spanning reads only a read not spanning the view is not counted either; both are in the cache key."""
+    from services.read_auxiliary_endpoint import get_coverage_payload
+    from services.signal_evidence import min_footprints_for_request, read_filters_for_request
+    state = _state(_bam(tmp_path, circular=False))
+    with min_footprints_for_request(0):
+        every = get_coverage_payload(state, chrom=CONTIG, start=0, end=400, bins=1)["coverage"]
+    with min_footprints_for_request(2):
+        fewer = get_coverage_payload(state, chrom=CONTIG, start=0, end=400, bins=1)["coverage"]
+    assert every == [2] and fewer == [0]        # keep1, keep2: one call each
+    with min_footprints_for_request(0), read_filters_for_request(None, True):
+        spanning = get_coverage_payload(state, chrom=CONTIG, start=120, end=380, bins=1)["coverage"]
+    assert spanning == [1]                      # keep1 spans 100-400; keep2 starts at 150
+
+
+def test_coverage_reads_each_bams_own_legacy_frame(tmp_path, monkeypatch):
+    """Codex r8 M1: coverage's call rule took the first BAM's legacy frame for every BAM of a dataset."""
+    import shutil
+    from types import SimpleNamespace
+    from services import legacy_frame
+    a = _bam(tmp_path, circular=False)["bam"]
+    b = str(tmp_path / "second.bam")
+    shutil.copy(a, b)
+    shutil.copy(a + ".bai", b + ".bai")
+    asked = []
+    monkeypatch.setattr(legacy_frame, "bam_legacy_frame_for", lambda path, header=None: asked.append(path) or (False, False))
+    dataset = SimpleNamespace(id="d", data_type="bam", paths=[a, b])
+    handles = {p: pysam.AlignmentFile(p, "rb") for p in (a, b)}
+    compute_binned_read_coverage([dataset], CONTIG, 0, 400, 1, bam_handle_getter=handles.get,
+                                 bigbed_handle_getter=lambda p: None)
+    assert asked == [a, b]
+
+
+def test_named_reads_load_unsampled_under_low_memory(tmp_path, monkeypatch):
+    """Codex r9 H2: in low memory the direct loader sampled the view before filter_ids, so a saved filter (Quantify's
+    fresh sample, the recluster presence check) lost named reads. A request naming its reads loads unsampled."""
+    from services import read_endpoint, read_sampling
+    state = _state(_bam(tmp_path, circular=False))
+    state.performance = {"effective": "low"}
+    monkeypatch.setattr(read_sampling, "sample_level", lambda *a, **k: 7)
+    levels = []
+    import services.working_sets as ws
+    inner = ws._load_broad_reads
+    monkeypatch.setattr(ws, "_load_broad_reads", lambda *a, **k: levels.append(k.get("sample_level")) or inner(*a, **{**k, "sample_level": 0}))
+    _payload(state, 0, 400, hide_terminal_gaps=False, min_footprints=0, sample_seed="a")
+    _payload(state, 0, 400, hide_terminal_gaps=False, min_footprints=0, sample_seed="b", filter_ids="keep1")
+    assert levels and levels[0] == 7 and levels[-1] == 0

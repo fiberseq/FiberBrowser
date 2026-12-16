@@ -96,6 +96,9 @@ def test_peaks_scan_when_the_view_has_none(monkeypatch):
 
     import services.clustering_endpoint as ce
     monkeypatch.setattr(ce, "run_scan_peaks_endpoint", fake_scan)
+    # No membership restriction (this fixture has no reads state); a failed lookup leaves the dataset out (Codex r4 M1).
+    import services.figure.tracks.reads as figure_reads
+    monkeypatch.setattr(figure_reads, "display_read_ids", lambda ctx: None)
     _, svg = _draw(_ctx({}), "fire")
     assert len(calls) == 1
     req = calls[0]["req"]

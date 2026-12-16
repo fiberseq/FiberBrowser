@@ -127,6 +127,16 @@ def parallel_bam_files(paths, chrom, start, end, options, workers, *, retain_pac
                           min(workers, len(paths)), retain_packed=retain_packed)
 
 
+def _gap_rule(options) -> dict:
+    """The terminal-gap membership rule resolved here (the request's, else the load's geometry): a spawned worker has no
+    request context (audit 63 B-3)."""
+    if options.get('terminal_gap_rule') is not None:
+        return {}
+    from services.compact_read_loader import effective_terminal_gap_rule
+    return {'terminal_gap_rule': effective_terminal_gap_rule(options.get('hide_terminal_gaps', True),
+                                                             options.get('terminal_gap_threshold', 500))}
+
+
 def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
     from services.background_work import checkpoint
     from services.packed_reads import _iter_block
@@ -146,7 +156,8 @@ def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
         cancel = context.Event()
         pool = ProcessPoolExecutor(max_workers=workers, mp_context=context,
                                    initializer=_initialize, initargs=(messages, cancel))
-        futures = [pool.submit(_stream_partition, path, chrom, start, end, {**options, **shared}, partition, source)
+        futures = [pool.submit(_stream_partition, path, chrom, start, end, {**options, **shared, **_gap_rule(options)},
+                               partition, source)
                    for path, chrom, start, end, options, partition, source in jobs]
         reads = []
         parts = [[] for _ in jobs] if retain_packed else None

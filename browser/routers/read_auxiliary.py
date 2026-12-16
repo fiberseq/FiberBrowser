@@ -207,7 +207,7 @@ async def get_coverage(
     lift_hap: Optional[str] = Query(None, description="Live lift: one haplotype's coverage (a split panel)"),
     lift_correspondence_only: bool = Query(False, description="Live lift: map correspondence only, without decoding BAM records"),
     include_qcfail: bool = Query(False, description="Include SAM QC-fail reads (0x200)"),
-    hide_uncalled: bool = Query(True, description="Leave out BAM reads without footprint calls, as the read panel does"),
+    hide_uncalled: Optional[bool] = Query(None, description="Leave out BAM reads without footprint calls, as the read panel does (absent: the request's rule; min_footprints=-1 shows them)"),
     state=Depends(get_state),
 ):
     """Return binned read counts across a region (duplicate-flagged molecules

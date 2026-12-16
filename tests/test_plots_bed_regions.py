@@ -87,7 +87,7 @@ def _region_route(monkeypatch, n_reads=8):
     built = []
 
     def from_request(_state, **k):
-        def build(_s, ds, chrom, start, end):
+        def build(_s, ds, chrom, start, end, **_kw):
             built.append((ds, chrom, start, end))
             reads = [{"id": f"{ds}{i}", "intervals": [[0, 50, 50], [50, 100, -50]], "aligned_blocks": [[start, end]],
                       "layers": {"nuc": {"intervals": [[0, 50, 50]]}, "tf": {"intervals": []}}} for i in range(n_reads)]
@@ -231,7 +231,7 @@ def test_region_reads_send_whole_footprints_with_their_sizes_for_histograms(monk
     genomic = [(950, 1050, 100), (810, 1110, 300)]
 
     def from_request(_state, **k):
-        def build(_s, ds, chrom, start, end):
+        def build(_s, ds, chrom, start, end, **_kw):
             built.append((start, end))
             # As the loaders do: intervals clipped to the fetched span, the size kept.
             ivs = [[max(a, start) - start, min(b, end) - start, s] for a, b, s in genomic if min(b, end) > max(a, start)]
@@ -272,7 +272,7 @@ def test_a_footprint_across_a_large_deletion_cut_by_the_fetch_is_listed_as_cut(m
     genomic = [(400, 2500, 200), (1720, 1780, 60)]
 
     def from_request(_state, **k):
-        def build(_s, ds, chrom, start, end):
+        def build(_s, ds, chrom, start, end, **_kw):
             ivs = [[max(a, start) - start, min(b, end) - start, s] for a, b, s in genomic if min(b, end) > max(a, start)]
             return SimpleNamespace(reads=[{"id": "r1", "intervals": ivs, "aligned_blocks": [[400, 2600]]}], start=start)
         return SimpleNamespace(dataset_ids=["d1"], sample_seed="s", build_working_set=build)
@@ -291,3 +291,31 @@ def test_a_footprint_across_a_large_deletion_cut_by_the_fetch_is_listed_as_cut(m
     src, sizes, cut = row[2], row[7], row[8]
     assert [x + 1700 for x in src] == [900, 2500, 1720, 1780] and sizes == [200, 60] and cut == [0]
     assert pr.cut_by_fetch([0, 50, 10, 20], 0, 100) == []  # a fetch from 0 cuts nothing on the left
+
+
+def test_spanning_is_decided_per_window_not_per_block(monkeypatch):
+    """Audit 63 B-H13: two nearby windows share one fetch; a read spanning only the first window is kept there (and
+    not in the second), and the block itself is fetched by overlap."""
+    import routers.files as files_router
+    from services import analysis_query
+    calls = []
+
+    def from_request(_state, **k):
+        def build(_s, ds, chrom, start, end, spanning=None, **_kw):
+            calls.append(spanning)
+            reads = [{"id": "first", "intervals": [[0, 10, 10]], "aligned_blocks": [[900, 1300]]},
+                     {"id": "both", "intervals": [[0, 10, 10]], "aligned_blocks": [[900, 3300]]}]
+            return SimpleNamespace(reads=reads, start=start)
+        return SimpleNamespace(dataset_ids=["d1"], sample_seed="s", build_working_set=build, spanning=True)
+
+    monkeypatch.setattr(analysis_query.AnalysisReadQuery, "from_request", staticmethod(from_request))
+    app = FastAPI()
+    app.include_router(files_router.router)
+    app.dependency_overrides[files_router.get_state] = lambda: SimpleNamespace()
+    client = TestClient(app)
+    sets = [{"id": "a", "regions": [["chrT", 1000, 1200, "+", ""], ["chrT", 3000, 3200, "+", ""]]}]
+    body = client.post("/api/plots/region_reads", json={"sets": sets, "dataset_ids": ["d1"], "subsample": "all",
+                                                       "anchor": "centre", "flank_bp": 100, "source": "nuc"}).json()
+    names = {r["index"]: sorted(row[5] for row in r["reads"]["d1"]) for r in body["regions"]}
+    assert names == {0: ["both", "first"], 1: ["both"]}
+    assert calls and all(c is False for c in calls)

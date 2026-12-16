@@ -82,6 +82,10 @@ def loader_options(state=None) -> dict:
     options = {**LOADER_OPTIONS, "hide_uncalled": hide, "min_footprints": request_min_footprints() if hide else 0,
                "min_fp_quality": request_min_fp_quality(),
                "include_duplicates": request_include_duplicates(), "include_qcfail": request_include_qcfail()}
+    # Hide terminal gaps / Max gap (request; default on, 500 bp): each composed record's membership, in the key.
+    from services.signal_evidence import request_max_terminal_gap
+    if request_max_terminal_gap() != 500:     # off its default only: default identities (fitted models) unchanged
+        options["terminal_gap_rule"] = request_max_terminal_gap()
     if state is not None:
         from services.compact_read_loader import short_terminal_footprint_bp_for
         options.update(ml_threshold=int(getattr(state, "ml_threshold", 125) or 125),

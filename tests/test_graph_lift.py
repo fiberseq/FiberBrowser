@@ -10,6 +10,7 @@ import os
 
 import pysam
 import pytest
+from services.signal_evidence import analysis_min_footprints_default
 
 from services import compact_read_loader, graph_lift
 from services.bam_tags import legacy_tag_frame_report
@@ -197,16 +198,26 @@ def test_inference_inputs_exclude_hidden_records(tmp_path):
                     for r in bam.fetch("chr1", 0, CHROM_LEN)]
 
     from types import SimpleNamespace
+    # Hide terminal gaps off: m1's one MA nucleosome is its row's only call, and the terminal-gap rule hides it as the
+    # read track does (audit 63 B-3 Max gap). This test is about the lift rule.
+    from services.signal_evidence import max_terminal_gap_for_request
+    gap_off = max_terminal_gap_for_request(0)
+    gap_off.__enter__()
     loaded = load_signal_region_evidence(records, path, "chr1", 0, CHROM_LEN)
     assert sorted((r.name, r.start) for r in loaded) == [("m1", 1_000), ("m1", 16_000), ("m2", 2_000)]
     assert {r.library_id for r in loaded} == {str((tmp_path / "infer.bam").resolve())}
     # The payload route (all-BAM consensus) gets the same filtered inputs.
     with filtered_bam_inputs([dict(dataset_id="d", paths=[path])], region) as (inputs, replacements):
         assert replacements and len(records(inputs[0]["paths"][0])) == 3
-    # A file that is not an unrepaired lift is handed over untouched.
+    # A file that is not an unrepaired lift is handed over untouched when FiberHMM's loader reads the records the view
+    # shows (every record: audit 63 B-H8); otherwise its displayed records are selected like any other input.
+    from services.read_policy import ReadPolicy
     plain = _write_bam(tmp_path / "infer_plain.bam", REPAIRED_PGS, _split_molecule_specs())
-    with filtered_bam_inputs([dict(dataset_id="d", paths=[plain])], region) as (inputs, replacements):
+    every = ReadPolicy(hide_uncalled=False, min_footprints=0, include_duplicates=True, include_qcfail=True,
+                       max_terminal_gap=0)
+    with filtered_bam_inputs([dict(dataset_id="d", paths=[plain])], region, every) as (inputs, replacements):
         assert replacements == {} and inputs[0]["paths"] == [plain]
+    gap_off.__exit__(None, None, None)
 
 
 def test_clustering_sample_skips_hidden_records(tmp_path, monkeypatch):
@@ -223,6 +234,61 @@ def test_clustering_sample_skips_hidden_records(tmp_path, monkeypatch):
     sample = prepare_cluster_sample(state, "reads", "chr1", 0, CHROM_LEN, 2, DEFAULT_SAMPLE_SEED)
     assert sample is not None and sample.total == 3
     assert len(sample.names) == 2 and sample.names <= {"v0", "v1", "v2"}
+    # The default colormap's FIRE aq rule removes no footprints: the sample stays in use at the defaults.
+    from services.read_quality_filters import quality_filters_for_request
+    with quality_filters_for_request([dict(layer="fire", quality_name="aq", min_value=230)]):
+        fired = prepare_cluster_sample(state, "reads", "chr1", 0, CHROM_LEN, 2, DEFAULT_SAMPLE_SEED)
+    assert fired is not None and fired.total == 3
+
+
+def test_clustering_sample_leaves_hidden_reads_out_before_ranking(tmp_path, monkeypatch):
+    """Audit 63 B-M1: a read hidden in the panel never takes a sample slot (the next eligible read does), the
+    exclusions are part of the selection's key, and a one-strand panel takes the full cohort."""
+    from services.cluster_sample import prepare_cluster_sample
+    from services.read_metrics import DEFAULT_SAMPLE_SEED
+    from state.browser_state import BrowserState
+    monkeypatch.setenv("FIBERBROWSER_LIBRARY_NO_STARTUP_SCAN", "1")
+    monkeypatch.setenv("FIBERBROWSER_SETTINGS", str(tmp_path / "settings.json"))
+    specs = [((f"v{i}", 1_200 + 50 * i, 3_000), {"tags": [("Yf", 0, "i")]}) for i in range(4)]
+    path = _write_bam(tmp_path / "cluster_x.bam", [], specs)
+    state = BrowserState(None, reference_only=True)
+    state.add_dataset("reads", [path])
+    first = prepare_cluster_sample(state, "reads", "chr1", 0, CHROM_LEN, 1, DEFAULT_SAMPLE_SEED)
+    assert first is not None and len(first.names) == 1
+    (top,) = first.names
+    again = prepare_cluster_sample(state, "reads", "chr1", 0, CHROM_LEN, 1, DEFAULT_SAMPLE_SEED, exclude_ids=[top])
+    assert again is not None and len(again.names) == 1 and top not in again.names and again.total == 3
+    assert prepare_cluster_sample(state, "reads", "chr1", 0, CHROM_LEN, 1, DEFAULT_SAMPLE_SEED, strand="CT") is None
+
+
+def test_clustering_sample_leaves_out_reads_a_layer_rule_empties(tmp_path, monkeypatch):
+    """Codex r3 M3 / r4 H1: a read the layer rule leaves undrawn never takes an early sample slot: under a layer
+    rule the early sample is not used."""
+    from array import array
+    from services.cluster_sample import prepare_cluster_sample
+    from services.read_metrics import DEFAULT_SAMPLE_SEED
+    from services.read_quality_filters import quality_filters_for_request
+    from state.browser_state import BrowserState
+    monkeypatch.setenv("FIBERBROWSER_LIBRARY_NO_STARTUP_SCAN", "1")
+    monkeypatch.setenv("FIBERBROWSER_SETTINGS", str(tmp_path / "settings.json"))
+
+    def calls(q):
+        return [("ns", array("I", [10]), None), ("nl", array("I", [8]), None), ("nq", array("B", [q]), None)]
+    specs = [((f"lo{i}", 1_000 + 50 * i, 3_000), {"tags": calls(10)}) for i in range(3)]
+    specs += [((f"hi{i}", 1_200 + 50 * i, 3_000), {"tags": calls(220)}) for i in range(3)]
+    path = _write_bam(tmp_path / "cluster_q.bam", [], specs)
+    state = BrowserState(None, reference_only=True)
+    state.add_dataset("reads", [path])
+    from services.signal_evidence import max_terminal_gap_for_request
+    # (Hide terminal gaps off: each read's lone call lies far inside it; this test is about the layer rule)
+    with analysis_min_footprints_default(0), max_terminal_gap_for_request(0):
+        every = prepare_cluster_sample(state, "reads", "chr1", 0, CHROM_LEN, 2, DEFAULT_SAMPLE_SEED)
+        with quality_filters_for_request([dict(layer="nuc", quality_name="nq", min_value=190)]):
+            gated = prepare_cluster_sample(state, "reads", "chr1", 0, CHROM_LEN, 2, DEFAULT_SAMPLE_SEED)
+    assert every is not None and every.total == 6
+    # Under a layer rule the early per-record sample cannot tell what each window draws: the full cohort decides
+    # (Codex r4 H1).
+    assert gated is None
 
 
 def test_coverage_skips_hidden_ex_supplementaries(tmp_path):

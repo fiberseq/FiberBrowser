@@ -85,8 +85,11 @@ export interface JupyterState {
     active_colormap?: Colormap | null;
     cluster_method?: string | null;
     cluster_k?: number | null;
+    cluster_order_scope?: 'shared' | 'per-panel' | null;
     small_footprint_threshold_bp?: number | null;
     accessibility_threshold?: number | null;
+    cluster_refill?: boolean | null;
+    cluster_refill_max_distance?: number | null;
     capture_regions?: CaptureRegion[];
     capture_padding?: number | null;
     catalog?: CatalogEntry[];
@@ -165,8 +168,11 @@ export interface BrowserSettingsSnapshot {
   active_quality_filters?: Array<Record<string, unknown>>;
   cluster_method?: string | null;
   cluster_k?: number | null;
+  cluster_order_scope?: 'shared' | 'per-panel' | null;
   small_footprint_threshold_bp?: number | null;
   accessibility_threshold?: number | null;
+  cluster_refill?: boolean | null;
+  cluster_refill_max_distance?: number | null;
   selected_peak_count?: number | null;
   capture_regions?: CaptureRegion[];
   capture_padding?: number | null;

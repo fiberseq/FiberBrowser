@@ -20,7 +20,9 @@ def test_summary_cohort_is_reused_and_invalidated(computed, monkeypatch):
     import services.nuc.observations as observations
     from services.nuc.inputs import browser_read_policy
     from services.nuc.store import STORE
-    policy = browser_read_policy(computed)
+    # The population the fixture was analysed under (Min footprints 5, uncalled reads hidden): outputs answer only
+    # a request under the same calibration population (Codex r5 H3).
+    policy = browser_read_policy(computed, hide_uncalled=True, min_footprints=5)
     computed.__dict__.pop('_nuc_cohorts', None)
     first = observations.observation_cohort(computed, OBS, policy)
     original = observations.resolve
@@ -33,7 +35,7 @@ def test_summary_cohort_is_reused_and_invalidated(computed, monkeypatch):
     assert not calls
     observations.observation_cohort(computed, {**OBS, 'readIds': []}, policy)
     observations.observation_cohort(computed, {**OBS, 'strand': 'CT'}, policy)
-    observations.observation_cohort(computed, OBS, browser_read_policy(computed, include_duplicates=True))
+    observations.observation_cohort(computed, OBS, browser_read_policy(computed, include_duplicates=True, hide_uncalled=True, min_footprints=5))
     assert len(calls) == 3
     rec, row = first[4][0]
     cfg = first[3].config_for(rec.path)
@@ -148,18 +150,31 @@ def test_region_discovery_and_patch_scores_equal_without_reuse(computed, tmp_pat
                 for kind in ('regular','disordered','undersized','missing')
                 for i,(a,b) in enumerate(((21000,22500),(22000,23500),(24000,25000)))]
     obs = {**OBS, 'start':0, 'end':LENGTH}
-    cohort = observation_cohort(computed, obs, browser_read_policy(computed))
+    # The population the dataset's active configuration was made under (earlier tests in this module re-analyse it
+    # under another one): the comparison runs on real computed molecules (Codex r6 L3).
+    from services.nuc.jobs import active_config
+    made = (active_config(computed, 'ds0').policy.get('filters') or {})
+    hide, mf = made.get('uncalled') == 'exclude', int(made.get('min_footprints') or 0)
+    cohort = observation_cohort(computed, obs, browser_read_policy(computed, hide_uncalled=hide, min_footprints=mf))
     import services.nuc.patches as patch_module
     original = patch_module.molecule_track
     live = {id(row): STORE.get_result(rec.path,rec.sha,rec.occ,cohort[3].config_for(rec.path))
             for rec,row in cohort[4]}
+    assert cohort[4], 'the comparison needs computed molecules under the fixture population (Codex r6 L3)'
+    reference_calls = []
+
     def reference_track(row, mol=None, blocks=(), result=None):
+        reference_calls.append(1)
         hit = live[id(row)]
         return original(row, hit[0], blocks, hit[1])
-    with monkeypatch.context() as m:
+    from services.read_policy import ReadPolicy
+    analysed = ReadPolicy(hide_uncalled=hide, min_footprints=mf if hide else -1, max_terminal_gap=0)   # that population (Codex r5 H3)
+    with monkeypatch.context() as m, analysed.applied(computed):
         m.setattr(patch_module, 'molecule_track', reference_track)
         expected = patch_scores(computed, [obs], patches)
-    assert patch_scores(computed, [obs], patches) == expected
+    assert reference_calls   # the reference path was exercised, not two empty cohorts (Codex r6 L3)
+    with analysed.applied(computed):
+        assert patch_scores(computed, [obs], patches) == expected
     # Changing settings or the read policy must decline live reuse.
     incompatible = copy.deepcopy(module)
     incompatible['settings']['params']['min_nucs'] = 999
@@ -264,3 +279,41 @@ def test_compact_convolution_preserves_tail_reduction_and_underflow():
         assert tail_probability(pmfs, obs) == float(min(1., expected[obs:].sum()))
 
 
+
+
+def test_outputs_answer_only_their_calibration_population(computed):
+    """Codex r5 H1-H3 (r6 L3: positive outputs asserted): outputs fitted under the active configuration's population
+    answer a request under it, and not one under another population, in the records endpoint (outputs and
+    failures) and the summary (calibration, window metrics)."""
+    from services.nuc.jobs import active_config
+    from services.nuc.observations import record_rows, summarize
+    from services.read_policy import ReadPolicy
+    made = (active_config(computed, 'ds0').policy.get('filters') or {})
+    hide, mf = made.get('uncalled') == 'exclude', int(made.get('min_footprints') or 0)
+    with ReadPolicy(hide_uncalled=hide, min_footprints=mf, max_terminal_gap=0).applied(computed):
+        same = record_rows(computed, 'ds0', CONTIG, 0, LENGTH)
+        same_summary = summarize(computed, [OBS])['observations'][0]
+    with ReadPolicy(hide_uncalled=True, min_footprints=mf + 3, max_terminal_gap=0).applied(computed):
+        other = record_rows(computed, 'ds0', CONTIG, 0, LENGTH)
+        other_summary = summarize(computed, [OBS])['observations'][0]
+    assert any(r['outputs'] is not None for r in same['records'])
+    assert same_summary['computed'] > 0 and same_summary['calibration'] is not None
+    assert all(r['outputs'] is None for r in other['records'])
+    assert other_summary['calibration'] is None and other_summary.get('windowMetrics') is None
+    from services.nuc.observations import population_matches
+    five = {'filters': {'uncalled': 'exclude', 'min_footprints': 5}}
+    assert population_matches(five, {'filters': {'uncalled': 'exclude', 'min_footprints': 5}})
+    assert not population_matches(five, {'filters': {'uncalled': 'exclude', 'min_footprints': 1}})
+    assert not population_matches(None, five)
+
+
+def test_records_endpoint_follows_spanning_reads_only(computed):
+    """Codex r6 H4: the records endpoint lists only the records spanning the view under Spanning reads only."""
+    from services.nuc.observations import record_rows
+    from services.read_policy import ReadPolicy
+    a, b = 20000, 27000
+    with ReadPolicy(hide_uncalled=True, min_footprints=5, max_terminal_gap=0).applied(computed):
+        every = record_rows(computed, 'ds0', CONTIG, a, b)
+    with ReadPolicy(hide_uncalled=True, min_footprints=5, spanning=True, max_terminal_gap=0).applied(computed):
+        spanning = record_rows(computed, 'ds0', CONTIG, a, b)
+    assert every['records'] and len(spanning['records']) + spanning['withoutCalls'] < len(every['records']) + every['withoutCalls']

@@ -138,10 +138,14 @@ def build_session_export_for_request(state, req, *, now: datetime | None = None,
     clustering_data = {}
     for dataset_id, dataset in state.datasets.items():
         if dataset.cluster_assignments:
+            from services.clustering_endpoint import fit_assignments
             clustering_data[dataset_id] = {
-                "assignments": dataset.cluster_assignments,
+                # The fit's labels only: a refill's are live state (the reopened view runs its pass again).
+                "assignments": fit_assignments(dataset),
                 "peak_regions": dataset.cluster_peak_regions,
                 "feature_settings": getattr(dataset, "cluster_feature_settings", None),
+                # The fit that numbered it: datasets of separate fits never share a cluster order (render_endpoint).
+                **({"fit_id": dataset.cluster_fit_id} if getattr(dataset, "cluster_fit_id", None) else {}),
                 **({"preparation_sampling": dataset.cluster_preparation_sampling}
                    if getattr(dataset, "cluster_preparation_sampling", None) else {}),
             }
@@ -603,6 +607,8 @@ def _import_session(state, req, *, dafc_state=None) -> dict:
                 state.datasets[dataset_id].cluster_peak_regions = cluster_data.get("peak_regions")
                 state.datasets[dataset_id].cluster_feature_settings = cluster_data.get("feature_settings")
                 state.datasets[dataset_id].cluster_preparation_sampling = cluster_data.get("preparation_sampling")
+                # (A session from before 3.1.4 has none: its datasets are one fit, as they were drawn.)
+                state.datasets[dataset_id].cluster_fit_id = cluster_data.get("fit_id")
                 results["clustering_restored"] = True
 
     annotations = session.get("annotations", {})

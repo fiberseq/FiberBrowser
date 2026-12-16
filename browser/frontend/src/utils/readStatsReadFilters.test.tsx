@@ -41,6 +41,9 @@ describe('Read Stats read filters', () => {
       'Duplicates: 12 hidden', 'QC-fail: 3 hidden', 'Min footprints: 1,200 uncalled · 40 with < 5 footprints hidden',
       'Quality filters: 2 reads with no calls left hidden']);
     expect(readStatsFilterParts({})).toEqual([]);
+    // Hide terminal gaps (Max gap), after Min footprints: its own reason (3.1.4)
+    expect(readStatsFilterParts({ max_terminal_gap: 200, n_hidden_terminal_gap: 3 }))
+      .toEqual(['Max gap: 3 with a terminal gap > 200 bp hidden']);
     expect(readStatsQualityText({ min_fp_quality: 50, quality_filters: [
       { layer: 'nuc', quality_name: 'nq', min_value: 100, label: 'nq ≥ 100 (nuc)', calls: 40, removed: 12 }] }))
       .toBe('nq ≥ 100 (nuc): 12 of 40 calls removed · footprint quality ≥ 50');

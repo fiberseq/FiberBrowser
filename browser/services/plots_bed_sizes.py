@@ -84,7 +84,8 @@ def count_windows(state, query, jobs, windows, members, sets, *, dataset_ids, la
     accs: Dict[str, Acc] = {}
     names: Dict[str, Dict[str, int]] = {}
     for ds in dataset_ids:
-        ws = query.build_working_set(state, ds, chrom=chrom, start=bstart, end=bend)
+        # Overlap over the block; Spanning reads only per window below (audit 63 B-H13).
+        ws = query.build_working_set(state, ds, chrom=chrom, start=bstart, end=bend, spanning=False)
         spans = []
         for r in ws.reads:
             sp = read_span(r, ws.start)
@@ -99,6 +100,8 @@ def count_windows(state, query, jobs, windows, members, sets, *, dataset_ids, la
             _c, w0, w1 = windows[j]
             width = w1 - w0
             hits = [x for x in spans[:bisect_left(starts, w1)] if x[1] > w0]
+            if getattr(query, "spanning", False):
+                hits = [x for x in hits if x[0] <= w0 and x[1] >= w1]
             if per_region > 0 and len(hits) > per_region:
                 hits = lowest_k(hits, per_region, key=lambda x: stable_key(seed, ds, x[2]), ident=lambda x: x[2])
             if ds in key_max:
