@@ -182,6 +182,9 @@ function schedule(plan: Plan): void {
 
 export function prefetchReadRegion(params: URLSearchParams, generation: number, data: ReadsResponse): void {
   if (marginFraction === 0 || generation !== readRegionGeneration()) return;
+  // A headless render never pans: warming the neighbours only keeps the server
+  // busy and delays the work the render waits for (the automatic peak scan).
+  if (typeof window !== 'undefined' && window.__FIBERBROWSER_RENDER_MODE) return;
   const span = spanOf(params);
   if (span.end <= span.start || span.end - span.start > 100000 || !data?.reads?.length
     || ['filter_ids', 'filter_set', 'cluster_focus', 'strand', 'fill_gap_size'].some(key => params.has(key))) return;

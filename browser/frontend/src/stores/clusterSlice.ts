@@ -2661,8 +2661,8 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
 
   syncPeaksToBackend: async () => {
     const state = get();
-    // No notebook to mirror peaks to on a public server.
-    if (state.publicMode || isPublicServerPage()) return;
+    // No notebook to mirror peaks to on a public server, and a headless render must not replace the live view's.
+    if (state.publicMode || isPublicServerPage() || (typeof window !== 'undefined' && window.__FIBERBROWSER_RENDER_MODE)) return;
     const { chrom, selectedPeaks } = state;
     const rulesById = new Map(state.peakRules.map(rule => [rule.id, rule]));
     const allPeaks = state.getAllPeaks().filter(p => !p.match).map(p => ({

@@ -53,6 +53,9 @@ if (inRenderMode()) {
   window.__FIBERBROWSER_RENDER_MODE = true;
   window.__FIBERBROWSER_RENDER_READY = false;
   window.__FIBERBROWSER_PENDING_FETCHES = 0;
+  // Background work the render waits for (utils/renderWork.ts).
+  window.__FIBERBROWSER_PENDING_WORK = 0;
+  window.__FIBERBROWSER_WORK_DONE = 0;
 
   // The worker may inject state and call the marker more than once (e.g. on
   // a setState that adds a new dataset and triggers another fetch). The

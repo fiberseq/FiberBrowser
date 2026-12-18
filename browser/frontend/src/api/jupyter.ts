@@ -258,8 +258,10 @@ export async function syncBrowserReadOrder(
   datasetId: string,
   readIds: string[],
 ): Promise<{ success: boolean; dataset_id: string; count: number }> {
-  // No notebook link on a public server.
-  if (isPublicServerPage()) return { success: false, dataset_id: datasetId, count: 0 };
+  // No notebook link on a public server; a headless render must not replace the live view's order.
+  if (isPublicServerPage() || (typeof window !== 'undefined' && window.__FIBERBROWSER_RENDER_MODE)) {
+    return { success: false, dataset_id: datasetId, count: 0 };
+  }
   return fetchJson(`${API_BASE}/jupyter/browser_order`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

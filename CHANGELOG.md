@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.1.6 — 2026-12-18
+
+- **Headless renders wait for the automatic peak scan.** Renders and figure
+  exports drawn by the headless browser (`/api/render`, and in Python
+  `render`, `save_figure`, `render_view`, `save_view` and
+  `figure(engine="browser")`) now wait for the automatic peak scan before they
+  capture. They include the peak colouring the browser shows, and two renders
+  of the same request with the same `sample_seed` are identical. Before, a
+  render could be taken before or after the scan landed. Renders no longer
+  load the neighbouring regions' reads, and a render no longer replaces the
+  live session's peaks or read order in the notebook API.
+
 ## 3.1.5 — 2026-12-18
 
 - **Hiding a cluster is faster.** Once a clustering lands, the browser fills

@@ -294,10 +294,17 @@ async function renderOne(req) {
     // pass — so the worker would screenshot a half-loaded page. We now also
     // wait for renderMode.ts's __FIBERBROWSER_PENDING_FETCHES counter to drop
     // to 0 and stay there for FETCH_IDLE_STABILIZE_MS.
+    //
+    // Background work that changes the drawing after the fetches settle (the
+    // automatic peak scan, which recolours footprints; src/utils/renderWork.ts)
+    // counts as pending too, from when it is scheduled until its result is
+    // applied. Without it the capture raced that work and two renders of the
+    // same request could differ.
     let lastCount = -1;
     let canvasStableSince = 0;
     let fetchIdleSince = 0;
     let lastPending = -1;
+    let lastWork = { pending: 0, done: 0 };
     let lastReadsReady = false;
     const readyTimeoutMs = timeoutMs;
     const deadline = Date.now() + readyTimeoutMs;
@@ -310,7 +317,12 @@ async function renderOne(req) {
         return {
           ready: Boolean(window.__FIBERBROWSER_RENDER_READY),
           canvases: document.querySelectorAll('canvas').length,
-          pending: Number(window.__FIBERBROWSER_PENDING_FETCHES ?? 0),
+          pending: Number(window.__FIBERBROWSER_PENDING_FETCHES ?? 0)
+            + Number(window.__FIBERBROWSER_PENDING_WORK ?? 0),
+          work: {
+            pending: Number(window.__FIBERBROWSER_PENDING_WORK ?? 0),
+            done: Number(window.__FIBERBROWSER_WORK_DONE ?? 0),
+          },
           readsReady: tracks.every(track => track.dataset.readTrackLoading === 'false'
             && track.querySelector('canvas[data-copilot-track="reads"]')?.dataset.readTrackReady === 'true'),
           readError: tracks.find(track => track.dataset.readTrackError && track.dataset.readTrackLoading !== 'true')?.dataset.readTrackError,
@@ -318,6 +330,7 @@ async function renderOne(req) {
       });
       if (probe.readError) throw new Error(probe.readError);
       lastReadsReady = probe.readsReady;
+      lastWork = probe.work;
       const now = Date.now();
       if (probe.canvases !== lastCount) {
         lastCount = probe.canvases;
@@ -341,7 +354,7 @@ async function renderOne(req) {
         ready = true;
         break;
       }
-      lastReason = !probe.ready ? 'ready_flag' : (!probe.readsReady ? 'read_tracks' : (!canvasStable ? 'canvas_count' : (!fetchIdle ? `pending=${probe.pending}` : 'no_canvas')));
+      lastReason = !probe.ready ? 'ready_flag' : (!probe.readsReady ? 'read_tracks' : (!canvasStable ? 'canvas_count' : (!fetchIdle ? (probe.work.pending > 0 ? `background_work=${probe.work.pending} (automatic peak scan)` : `pending=${probe.pending}`) : 'no_canvas')));
       await new Promise(r => setTimeout(r, READY_POLL_MS));
     }
     markTiming('settle_ms');
@@ -382,6 +395,8 @@ async function renderOne(req) {
           duration_ms: Date.now() - startMs,
           canvas_count: lastCount,
           pending_fetches_at_capture: lastPending,
+          pending_work_at_capture: lastWork.pending,
+          work_done_at_capture: lastWork.done,
           timings,
         },
       };
@@ -401,6 +416,8 @@ async function renderOne(req) {
       canvas_count: lastCount,
       target_anchor_found: targetCount > 0,
       pending_fetches_at_capture: lastPending,
+      pending_work_at_capture: lastWork.pending,
+      work_done_at_capture: lastWork.done,
       store_wait_ms: storeWaitMs,
       timings,
     };

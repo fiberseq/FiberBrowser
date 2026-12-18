@@ -964,6 +964,21 @@ def test_diagnostics_reports_zero_pending_fetches_at_capture(server):
     )
 
 
+def test_capture_waits_for_the_automatic_peak_scan(server):
+    """REGRESSION (CI flake of test_sample_seed_reproducible, Dec 2026): the
+    automatic peak scan starts behind a debounce and an idle wait after the
+    reads load, then recolours footprints inside the peaks it finds. The
+    worker captured once fetches were idle, so a render could be taken before
+    or after the scan landed and two same-seed renders differed. Background
+    work is now counted until applied; the capture must come after it."""
+    r = _render(server["base_url"], sample_seed="abc-123", spanning_only=False)
+    assert r.status_code == 200
+    diag = json.loads(r.headers.get("x-render-diagnostics", "{}"))
+    assert diag.get("pending_work_at_capture") == 0, diag
+    assert diag.get("work_done_at_capture", 0) >= 1, (
+        f"captured before the automatic peak scan finished: {diag}")
+
+
 def test_diagnostics_store_wait_scales_with_timeout_ms(server):
     """REGRESSION (Bug 4 — store-hook wait was hardcoded 5000ms, ignored
     request body's timeoutMs). With timeoutMs=12000, store_wait_ms should

@@ -13,25 +13,36 @@ export function markReadViewDrawn(): void {
   }));
 }
 
-/** Wait for the first view and a quiet API interval; cancellation always wakes it. */
-export function waitForViewIdle(signal: AbortSignal, readsOnly = false): Promise<void> {
+/**
+ * Wait for the first view and a quiet API interval; cancellation always wakes it.
+ * Resolves true once both hold, false when cancelled. With `paintDeadlineMs`
+ * (headless renders only), it also gives up, resolving false, if no read view
+ * has been drawn by then: a view without a linear read track (a graph host)
+ * never draws one, and the render would otherwise wait out its timeout. The
+ * quiet-API wait itself is not bounded.
+ */
+export function waitForViewIdle(signal: AbortSignal, readsOnly = false, paintDeadlineMs?: number): Promise<boolean> {
   return new Promise(resolve => {
     const idleToken = readsOnly ? readIdleToken : apiIdleToken;
+    const started = Date.now();
     let token = idleToken();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
+    const finish = (idle: boolean) => {
       if (timer !== undefined) clearTimeout(timer);
-      signal.removeEventListener('abort', finish);
-      resolve();
+      signal.removeEventListener('abort', onAbort);
+      resolve(idle);
     };
+    const onAbort = () => finish(false);
     const check = () => {
       const current = idleToken();
-      if (signal.aborted || (painted && current !== undefined && current === token)) return finish();
+      if (signal.aborted) return finish(false);
+      if (painted && current !== undefined && current === token) return finish(true);
+      if (!painted && paintDeadlineMs !== undefined && Date.now() - started >= paintDeadlineMs) return finish(false);
       token = current;
       timer = setTimeout(check, 750);
     };
-    signal.addEventListener('abort', finish, { once: true });
-    if (signal.aborted) finish();
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) finish(false);
     else timer = setTimeout(check, 750);
   });
 }

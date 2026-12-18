@@ -8,6 +8,7 @@ import { scanEquivalentRegions, scanUnsharedRegions } from '../utils/equivalentS
 import { peakScanScope } from '../utils/peakScanScope';
 import { waitForViewIdle } from '../utils/viewIdle';
 import { AUTO_SCAN_BUDGET_MS, armScanBudget, scanStoppedNote } from '../utils/scanBudget';
+import { beginRenderWork, RENDER_SCAN_PAINT_WAIT_MS } from '../utils/renderWork';
 import { clusterBasisRunner } from '../utils/clusterRunExtensions';
 import { clusterRunReporter } from '../utils/clusterRunReporter';
 import { hasOrdinaryPeakSelection, isScannedRule } from '../utils/matchedRegions';
@@ -938,7 +939,8 @@ export function Browser() {
   }, []);
 
   const lastScanRegionRef = useRef<string>('');
-  type AutoScanJob = { key: string; controller: AbortController; timer: ReturnType<typeof setTimeout> | null; idle: number | null };
+  // endWork: a headless render waits for the job (it recolours footprints) from scheduling to its result (utils/renderWork).
+  type AutoScanJob = { key: string; controller: AbortController; timer: ReturnType<typeof setTimeout> | null; idle: number | null; endWork: () => void };
   const autoScanRef = useRef<AutoScanJob | null>(null);
   const cancelAutoScan = useCallback(() => {
     const job = autoScanRef.current;
@@ -949,6 +951,7 @@ export function Browser() {
       const w = window as unknown as { cancelIdleCallback?: (handle: number) => void };
       w.cancelIdleCallback?.(job.idle);
     }
+    job.endWork();
     autoScanRef.current = null;
   }, []);
   useEffect(() => cancelAutoScan, [cancelAutoScan]); // on unmount
@@ -1012,9 +1015,10 @@ export function Browser() {
     cancelAutoScan();
 
     const controller = new AbortController();
-    const job: AutoScanJob = { key: regionKey, controller, timer: null, idle: null };
+    const job: AutoScanJob = { key: regionKey, controller, timer: null, idle: null, endWork: beginRenderWork() };
     autoScanRef.current = job;
-    const debounceMs = datasetIds.length > 1 ? 1200 : 900;
+    // A headless render never navigates, so it doesn't wait out a pan (the render waits for the scan itself).
+    const debounceMs = window.__FIBERBROWSER_RENDER_MODE ? 0 : (datasetIds.length > 1 ? 1200 : 900);
     job.timer = setTimeout(() => {
       const run = () => {
         if (controller.signal.aborted) return;
@@ -1023,9 +1027,12 @@ export function Browser() {
         // so "Scanning peaks..." never stays up. It is not retried automatically for this view (no loop of
         // minute-long attempts); Scan runs it again.
         let disarm: (() => void) | null = null;
-        waitForViewIdle(controller.signal)
-          .then(() => {
+        // A headless render whose read view is never drawn (a graph host only) gives up instead of waiting out its
+        // timeout, and has no automatic scan, as before 3.1.6.
+        waitForViewIdle(controller.signal, false, window.__FIBERBROWSER_RENDER_MODE ? RENDER_SCAN_PAINT_WAIT_MS : undefined)
+          .then(idle => {
             if (controller.signal.aborted) return;
+            if (!idle) { lastScanRegionRef.current = regionKey; return; }
             disarm = armScanBudget(controller, () => {
               console.warn(`Automatic peak scan of ${chrom}:${start}-${end} stopped after ${AUTO_SCAN_BUDGET_MS / 1000} s; press Scan to run it.`);
               lastScanRegionRef.current = regionKey;
@@ -1041,6 +1048,7 @@ export function Browser() {
           .finally(() => {
             disarm?.();
             if (autoScanRef.current === job) autoScanRef.current = null;
+            job.endWork();
           });
       };
       const w = window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };

@@ -249,6 +249,32 @@ it('fills overlapping neighborhoods outward and shares the queue across batch me
   }
 });
 
+it('does not warm neighbouring regions in a headless render', async () => {
+  const { getCompactReadsAll, setReadPrefetchMargin } = await import('./readOperations');
+  const { markReadViewDrawn } = await import('../utils/viewIdle');
+  vi.useFakeTimers();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+  const data = { datasets: { a: { reads: [{ id: 'one' }] } } };
+  const fetch = vi.fn(async () => ({ ok: true, json: async () => data }) as Response);
+  vi.stubGlobal('fetch', fetch);
+  window.__FIBERBROWSER_RENDER_MODE = true;
+  setReadPrefetchMargin(1, 20);
+  const params = new URLSearchParams({ dataset_ids: 'a', chrom: 'chr1', start: '20000', end: '20100', max_reads: '500' });
+  try {
+    await getCompactReadsAll(params);
+    markReadViewDrawn();
+    while (frames.length) frames.shift()!(0);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    delete window.__FIBERBROWSER_RENDER_MODE;
+    setReadPrefetchMargin(0.5);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('preserves an unfinished nearby fill through pans and cancels it on a distant jump', async () => {
   const { getCompactReads, setReadPrefetchMargin } = await import('./readOperations');
   const { clearLoadedReadRegions } = await import('./loadedReadRegion');

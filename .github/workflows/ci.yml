@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       FIBERHMM_PAIR_REPO: https://github.com/fiberseq/FiberHMM
-      # FiberHMM 3.3.2 (tag v3.3.2), the release FiberBrowser 3.1.4 and 3.1.5 bundle (Max gap in scans needs it; audit 63 B-M12).
+      # FiberHMM 3.3.2 (tag v3.3.2), the release FiberBrowser 3.1.4 to 3.1.6 bundle (Max gap in scans needs it; audit 63 B-M12).
       FIBERHMM_PAIR_REF: 350a77b42b302efc1142a3c5f9953fc62ae51d44
       FIBERHMM_PAIR_VERSION: "3.3.2"
       FIBERHMM_NO_UPDATE_CHECK: "1"
