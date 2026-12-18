@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { PanelBusy } from '../ActivityFeedback';
 
 /** The header never scrolls. Measure the remaining flex space for canvas-based track bodies. */
-export function DatasetPanelLayout({ panelId, style, attrs, header, initialBodyHeight, children, onMouseEnter, onMouseLeave }: {
+export function DatasetPanelLayout({ panelId, style, attrs, header, initialBodyHeight, children, onMouseEnter, onMouseLeave, busyKey }: {
   panelId: string;
+  /** The panel's state key: its loading feedback (components/ActivityFeedback.tsx PanelBusy). */
+  busyKey?: string | null;
   style: CSSProperties;
   /** Extra attributes on the panel's root (full view in place: inert / aria-hidden on the hidden panels). */
   attrs?: Record<string, unknown>;
@@ -28,6 +31,7 @@ export function DatasetPanelLayout({ panelId, style, attrs, header, initialBodyH
       style={{ ...style, boxSizing: 'border-box', overflow: 'hidden', minHeight: 0 }}
       onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave}>
       <div data-panel-header style={{ flexShrink: 0 }}>{header}</div>
+      {busyKey && <PanelBusy stateKey={busyKey} bodyRef={body} />}
       <div ref={body} data-panel-body style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0%', minHeight: 0, overflow: 'hidden' }}>
         {children(Math.max(0, measured ?? initialBodyHeight))}
       </div>

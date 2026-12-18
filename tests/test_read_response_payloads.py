@@ -314,11 +314,14 @@ def test_display_quality_filters_only_keep_requested_payload_layers():
         {"layer": "nuc", "quality_name": "nq", "min_value": 0},
     ]
 
+    # A wildcard filter applies to every layer, the requested ones included (as analyses apply it; 3.1.5).
     assert quality_filters_for_display_layers(filters, ("tf",)) == [
         {"layer": "tf", "quality_name": "tq", "min_value": 128},
+        {"layer": "*", "quality_name": "aq", "min_value": 128},
     ]
     assert quality_filters_for_display_layers(filters, ("fire",)) == [
         {"layer": "fire", "quality_name": "aq", "min_value": 230},
+        {"layer": "*", "quality_name": "aq", "min_value": 128},
         {"layer": "msp", "quality_name": "aq", "min_value": 200},
     ]
     assert quality_filters_for_display_layers(filters, None) == [

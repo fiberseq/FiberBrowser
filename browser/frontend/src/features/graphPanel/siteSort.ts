@@ -7,6 +7,7 @@ import { recordKey } from '../../utils/recordKeys';
 import { placementAt, type Scene } from './scene';
 import type { GraphTopology } from './types';
 import { onPackageError } from './statusStore';
+import { trackedFetch } from '../../api/trackedFetch';
 
 export interface GraphSortSite { binding: string; occurrence: string; node: string; offset: number; target_position?: number | null }
 export interface GraphSiteSort { site: GraphSortSite; order: string[]; registrationId: string }
@@ -51,7 +52,7 @@ export async function sortGraphSite(hostId: string, site: GraphSortSite, sortBy:
     { kind: 'peaks', regions: [{ chrom: view.chrom, start: view.start, end: view.end, mode: 'accessibility' }] });
   if (!plan || plan.host.id !== hostId || plan.refusal) throw new Error(plan?.refusal ?? 'This graph has no comparable read paths');
   const body = { ...graphRequestBody(before, plan), site, sort_by: sortBy, rule, layer };
-  const response = await fetch(signalFilterUrl('/api/graph/sort_site'), { method: 'POST', credentials: 'include',
+  const response = await trackedFetch(signalFilterUrl('/api/graph/sort_site'), { method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const result = await response.json();
   if (!response.ok) {

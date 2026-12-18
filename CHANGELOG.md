@@ -1,5 +1,56 @@
 # Changelog
 
+## 3.1.5 — 2026-12-18
+
+- **Hiding a cluster is faster.** Once a clustering lands, the browser fills
+  the server's caches for the first hide's refill pass in the background, so
+  hiding a cluster a moment later fills the display from all reads in a few
+  seconds instead of a full cold pass. A hide during the warm-up waits for it
+  rather than starting a second load. Named read loads also seek straight to
+  their records once the region has been read.
+- **Loading feedback for slow steps.** Reading, analysis and export requests
+  now show feedback when they take longer than a quarter of a second: a thin bar and a short label on
+  the panel it is for ("Loading reads…", "Updating reads…", "Filling from all
+  reads…", "Clustering…", "Scanning peaks…", "Exporting…" and so on), and a dot
+  in the toolbar listing every running job with its elapsed time. Panels stay
+  visible while they update. Background syncs, status polls and warm-ups are
+  not listed.
+- **Sort with a focused cluster is faster.** A Sort clicked while a refill pass
+  is still running now waits for it and sorts what the panel shows; before, it
+  could do nothing or leave the refilled reads unsorted. Sorting a focused
+  cluster reuses the reads it decoded, and the projection under a refill is laid
+  out from the fit's members with the other reads placed on it, so it takes
+  seconds rather than minutes on large sets. After a refill pass lands, the chosen sort and the
+  projection are warmed in the background (never ahead of anything you ask for),
+  so the first Sort after a hide is quick; in Python,
+  `sort_reads(..., warm=True)` and `map_read_ids` on `get_cluster_projection`
+  and `sort_by_projection`.
+- **New Window and New Independent Workspace work again.** In the Mac and
+  Windows apps, File > New Window and File > New Independent Workspace (and
+  About on Windows and Linux) had not opened anything since 3.0.0. They now open in about
+  half a second. The sidebar's New Window opens its tab at once and points it at
+  the new window when that is ready.
+- **Quality filters are shared across windows.** A newly opened window or tab
+  takes the workspace's quality filters, layer inference and read-end footprint
+  setting instead of resetting them to its own defaults. Open windows follow
+  each other's changes to these within about five seconds, or at once when
+  focused. Min footprints, Max gap and the other read toggles stay per window.
+- **Wildcard filters apply to the display.** A `*` quality filter (for example
+  `*/tq >= 200`) now hides reads and footprints in the read track exactly as
+  it does for analyses, whichever way the reads are loaded.
+- **Nucleosome layers in large and background loads.** Reads decoded by the
+  server's worker processes (first paint by name, a view's full set, loads for
+  analyses, pooled files and meta-locus chunks) now carry the live nucleosome
+  layers and per-molecule values, as reads decoded in the main process do.
+- **Merging and deleting clusters wait for the fit.** While a refill pass's
+  labels are shown, Merge similar clusters, Delete, and Copilot's dissolve and
+  auto-cull are disabled and say why; before, they could store the refilled
+  labels as the fit.
+- **Cluster exports keep the fit.** The cluster TSV and saved clusterings
+  record the clustering's own assignments, not the labels a refill pass added
+  for display; in Python, the cluster TSV asks for the fit
+  (`/api/jupyter/clusters?fit_only=true`).
+
 ## 3.1.4 — 2026-12-16
 
 - **Hidden clusters refill the display.** With a cluster hidden, the visible

@@ -150,6 +150,7 @@ REMOTE_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     (_GET, "/api/reads/top_windows"), (_GET, "/api/reads/info"), (_GET, "/api/working_set_info"),
     (_GET, "/api/reference_pairs"), (_GET, "/api/insertions/clusters"), (_GET, "/api/insertions/lens"),
     (_GET, "/api/quality_filters"), (_GET, "/api/legacy_layer_inference"), (_GET, "/api/read_end_footprints"),
+    (_GET, "/api/read_settings"),
     (_GET, "/api/tracks"), (_GET, "/api/tracks/{track_idx}"), (_GET, "/api/tracks/{track_idx}/annotations"),
     (_GET, "/api/tracks/{track_idx}/export"), (_POST, "/api/tracks/batch"), (_POST, "/api/tracks/export"),
     (_GET, "/api/overlays"), (_GET, "/api/overlays/{overlay_id}/marks"),
@@ -172,6 +173,7 @@ REMOTE_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     (_POST, "/api/footprint/consensus/lattice"),
     # view settings and per-view analysis (the one shared view on a personal server)
     (_POST, "/api/quality_filters"), (_POST, "/api/legacy_layer_inference"), (_POST, "/api/read_end_footprints"),
+    (_POST, "/api/read_settings/join"),
     (_POST, "/api/tracks/{track_idx}/filter"),
     (_POST, "/api/annotations/activate"), (_POST, "/api/annotations/deactivate"),
     (_POST, "/api/annotations/filter"), (_POST, "/api/annotations/set_threshold"),

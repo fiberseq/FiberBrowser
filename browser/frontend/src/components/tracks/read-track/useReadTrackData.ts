@@ -12,11 +12,14 @@ import {
   compactReadsQueryKey,
   getCompactReads,
   getCompactReadsAll,
+  getDeferredSvSummary,
   fullSetParams,
   isPartialReadsAll,
   getLinkedCompactReads,
   linkedCompactReadsQueryKey,
 } from '../../../api/readOperations';
+import { releaseReadRegions } from '../../../api/loadedReadRegion';
+import { READ_TRACK_ACTIVITY } from '../../../api/trackedFetch';
 import { getCoverage, type CoverageLiftOptions, type LiveLiftCoverage } from '../../../api/coverage';
 import { getOverlayMarks } from '../../../api/overlays';
 import { registerReadSet } from '../../../api/readSets';
@@ -335,6 +338,13 @@ export function discoveredLayerDefault(key: string): boolean | null {
   return key === 'nuc' || key === 'tf' || key === 'nucsz' || key === 'nucseg';
 }
 
+/** A deferred SV summary's follow-up: the load's request, its summary key, and how to register its read set again. */
+interface DeferredSvRequest {
+  params: URLSearchParams;
+  key: string | null;
+  reregister: (() => Promise<string>) | null;
+}
+
 export function useReadTrackData(params: UseReadTrackDataParams) {
   const {
     stateKey, readStrand, liftHap,
@@ -438,6 +448,12 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   const [serverMetaprofile, setServerMetaprofile] = useState<ReadsResponse['metaprofile'] | null>(null);
   /** SV clusters across the reads in view (server-side, before display sampling). */
   const [svSummary, setSvSummary] = useState<SvSummary | null>(null);
+  /** The SV summary a large named load left out (sv_summary_deferred), fetched next by its own effect: a re-run of
+   * the read effect for the same request (a height change when the band goes) never abandons it. */
+  const [deferredSv, setDeferredSv] = useState<DeferredSvRequest | null>(null);
+  /** That follow-up is in flight (exports wait for it). */
+  const [svSummaryPending, setSvSummaryPending] = useState(false);
+  const staleSvReloadRef = useRef<string | null>(null);
   /** A partial first paint is shown: the rest of the view's reads are loading. */
   const [firstPaint, setFirstPaint] = useState<FirstPaintInfo | null>(null);
   /** The request whose first paint is shown while its full set loads (a re-run for it goes straight to the full set). */
@@ -630,6 +646,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         let data: ReadsResponse;
         let completedRequestKey: string | null = null;
         let requestKind: 'single' | 'batch' | 'linked' = 'single';
+        let singleParams: URLSearchParams | null = null;   // the single request's (a deferred SV summary follows it)
         let requestMs: number | null = null;
         let batchServerMs: number | undefined;
         // A partial first paint (services/first_paint.py) is applied like a response, then the full set replaces it.
@@ -702,6 +719,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           setDataViewportKey(requestViewportKey);
           setServerMetaprofile(data.metaprofile ?? null);
           setSvSummary(data.sv_summary ?? null);
+          setDeferredSv(null);   // a newer response: an older follow-up is abandoned (set again below if this defers)
           // Generic layer auto-detection: any layer name in the response gets
           // an enabledModTypes entry + is stamped onto the dataset so the UI
           // can gate toggles on actual data presence. Supports arbitrary custom
@@ -782,7 +800,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           }
 
           const requestStarted = nowMs();
-          data = await getLinkedCompactReads<ReadsResponse>(fetchParams, { signal: controller.signal });
+          data = await getLinkedCompactReads<ReadsResponse>(fetchParams, { signal: controller.signal, activity: READ_TRACK_ACTIVITY });
           requestMs = nowMs() - requestStarted;
           completedRequestKey = requestKey;
 
@@ -863,6 +881,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             fetchParams.set('filter_set', await registerReadSet(largeFilterIds, largeFilterKey));
             if (cancelled()) return;
           }
+          // A large named load (a cluster refill's visible clusters) draws its reads first; the SV band follows.
+          if (svSummaryEnabled && (requestFilterIdsParam || largeFilterIds)) fetchParams.set('defer_sv_summary', 'true');
           // A read gone to by name stays in the server's display sample.
           if (pinnedKey) {
             fetchParams.set('pin_ids', pinnedKey);
@@ -954,7 +974,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             if (!resumeFullSet && !sameView && !loadAllReads && exportMatchedReadFetchCount == null && !useBrowserStore.getState().exportInProgress) {
               firstPaintParams.set('first_paint', 'true');
             }
-            let batch = await getCompactReadsAll<CompactAllReadsResponse>(firstPaintParams, { signal: controller.signal });
+            let batch = await getCompactReadsAll<CompactAllReadsResponse>(firstPaintParams, { signal: controller.signal, activity: READ_TRACK_ACTIVITY });
             if (isPartialReadsAll(batch)) {
               const partialData = batch.datasets?.[datasetId];
               if (partialData && !cancelled()) {
@@ -965,7 +985,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
                 partialRequestKeyRef.current = requestKey;
                 setLoading(false);
               }
-              batch = await getCompactReadsAll<CompactAllReadsResponse>(fullSetParams(batchParams), { signal: controller.signal });
+              batch = await getCompactReadsAll<CompactAllReadsResponse>(fullSetParams(batchParams), { signal: controller.signal, activity: READ_TRACK_ACTIVITY });
             }
             requestMs = nowMs() - requestStarted;
             batchServerMs = batch.server_elapsed_ms;
@@ -979,10 +999,11 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             };
           } else {
             requestKind = 'single';
+            singleParams = fetchParams;
             const requestStarted = nowMs();
             try {
               data = await getCompactReads<ReadsResponse>(fetchParams, {
-                signal: controller.signal,
+                signal: controller.signal, activity: READ_TRACK_ACTIVITY,
                 onReadProgress: partial => {
                   if (cancelled()) return;
                   const limit = Number(fetchParams.get('max_reads') || 0);
@@ -997,7 +1018,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
               // A read set the server no longer holds (a restart, many panels): register it again, once.
               if (!largeFilterIds || cancelled()) throw error;
               fetchParams.set('filter_set', await registerReadSet(largeFilterIds, largeFilterKey, true));
-              data = await getCompactReads<ReadsResponse>(fetchParams, { signal: controller.signal });
+              data = await getCompactReads<ReadsResponse>(fetchParams, { signal: controller.signal, activity: READ_TRACK_ACTIVITY });
             }
             requestMs = nowMs() - requestStarted;
           }
@@ -1010,6 +1031,15 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
 
         if (!cancelled()) {
           await applyReadsData(data, false);
+          if (data.sv_summary_deferred && requestKind === 'single' && singleParams && !cancelled()) {
+            const ids = largeFilterIds, idsKey = largeFilterKey;
+            setDeferredSv({
+              params: new URLSearchParams(singleParams),
+              key: data.sv_summary_key ?? null,
+              // A read set the server dropped since (a restart): registered again, once, as the load does.
+              reregister: ids ? async () => registerReadSet(ids, idsKey, true) : null,
+            });
+          }
         } else {
           if (DEBUG) console.log(`[FETCH ${datasetId}] Data arrived but cancelled: seq=${thisSequence}`);
         }
@@ -1038,6 +1068,47 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     fetchReads();
     return () => { controller.abort(); };
   }, [chrom, start, end, datasetId, needsMethylation, needsLayers, requestedLayersKey, needsLayerQualities, batchNeedsMethylation, batchRequestedLayersKey, batchNeedsLayerQualities, useServerMetaprofile, serverMetaprofileLayersKey, needsCigar, needsMismatches, fillSmallGaps, fillGapSize, hideTerminalGaps, terminalGapThreshold, legacyLayerInference, legacyNucMinSize, showDuplicateReads, showQcFailReads, hideUncalledReads, isBAM, minFpQuality, minFootprints, spanningOnly, readDisplayMode, downsampleCount, allReadsDisplayCap, backgroundReadCap, height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, exportMatchedReadFetchCount, hasPushedReads, jupyterPushedReads, requestFilterIdsParam, requestFilterKey, rootClusterFocusReadIdsKey, clusteredReadIdsKey, linkedSessionId, linkedRegion, linkedSortBy, panelLabel, refreshGeneration, maxRegionForReads, sampleSeed, batchDatasetIds, batchSourceIdentity, batchNeedsSvSummary, readStrand, liftHap, showsMainView, readEndFootprints, pinnedKey, minSvLen, svSummaryEnabled, conflictOptionsKey, loadAllReads, insertionIds, associationRevision, revealTick]);
+
+  // The deferred SV summary (above): its own request, abandoned only when a newer response replaces it.
+  useEffect(() => {
+    if (!deferredSv) { setSvSummaryPending(false); return; }
+    const controller = new AbortController();
+    setSvSummaryPending(true);
+    (async () => {
+      const params = new URLSearchParams(deferredSv.params);
+      let result;
+      try {
+        result = await getDeferredSvSummary(params, deferredSv.key, controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted || !deferredSv.reregister) throw error;
+        params.set('filter_set', await deferredSv.reregister());
+        result = await getDeferredSvSummary(params, deferredSv.key, controller.signal);
+      }
+      if (controller.signal.aborted) return;
+      if (result.stale) {
+        // The reads or their filters changed since the load (another window): reload, rows and summary together;
+        // once per request (a second stale answer for it says so instead of reloading again).
+        setSvSummary(null);
+        const request = `${datasetId}|${deferredSv.key ?? deferredSv.params.toString()}`;
+        if (staleSvReloadRef.current !== request) {
+          staleSvReloadRef.current = request;
+          releaseReadRegions(datasetId);
+          useBrowserStore.getState().triggerRefresh();
+        } else {
+          setWarning('The SV band is out of date for these reads. Reload the region to try again.');
+        }
+      } else {
+        setSvSummary(result.summary);
+      }
+    })().catch(error => {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
+      console.error('SV summary failed:', error);
+      setWarning('The SV band could not be computed for these reads. Reload the region to try again.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setSvSummaryPending(false);
+    });
+    return () => controller.abort();
+  }, [deferredSv, datasetId]);
 
   // Fetch coverage data when zoomed out past maxRegionForReads
   useEffect(() => {
@@ -1265,5 +1336,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     serverMetaprofile,
     fulfilledReadFetchCount,
     svSummary,
+    /** A large named load's SV summary is still coming (the band fills in when it arrives). */
+    svSummaryPending,
   };
 }

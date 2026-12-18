@@ -98,6 +98,16 @@ export function rememberExactReadResponse(url: string, data: unknown, startedGen
   retainedBytes += bytes;
 }
 
+/** A deferred SV summary arrived (getDeferredSvSummary): the kept response of its load, if it is still that load's
+ * (same summary key), carries it from now on. */
+export function completeExactReadSvSummary(url: string, key: string | null, summary: unknown): void {
+  const entry = entries.get(`exact:${url}`);
+  const data = entry?.data as (ReadsResponse & { sv_summary_deferred?: boolean; sv_summary_key?: string }) | undefined;
+  if (!entry || !data?.sv_summary_deferred || (data.sv_summary_key ?? null) !== key) return;
+  const { sv_summary_deferred: _deferred, sv_summary_key: _key, ...rest } = data;
+  entry.data = { ...rest, sv_summary: summary } as typeof entry.data;
+}
+
 export function lookupExactReadResponse<T>(url: string): T | undefined {
   const id = `exact:${url}`, entry = entries.get(id);
   if (!entry) return;

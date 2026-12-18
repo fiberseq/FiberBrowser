@@ -10,6 +10,8 @@ import { useReadActionsStore } from '../../stores/readActionsStore';
 import type { HiddenReads } from '../../utils/panelDisplayScope';
 import { refillIsCurrent, refillStatusText } from './clusterRefill';
 import { panelTargetLabel } from '../../utils/clusterTargets';
+import { useVisibleActivitiesWithId } from '../../hooks/useActivities';
+import { activityText } from '../../stores/activityStore';
 
 export function ClusterRefillControl() {
   const { enabled, maxDistance, setEnabled, setMaxDistance } = useBrowserStore(useShallow(s => ({
@@ -43,10 +45,10 @@ export function ClusterRefillControl() {
     }
     return out;
   }));
-  const filling = useBrowserStore(s => s.clusterRefill && Object.entries(s.clusterFocus).some(([key, focus]) => {
-    const requestKey = focus?.size ? refillRequestKey(s, key, hidden) : null;
-    return requestKey != null && !refillIsCurrent(s.clusterRefillInfo[key], requestKey, s.clusterAssignments[key]);
-  }));
+  // A pass running for 250 ms or more (its progress when the pass reports it): the same feedback as on the panel.
+  // (Never in a figure capture, as all loading feedback.)
+  const exporting = useBrowserStore(s => s.exportInProgress);
+  const refill = useVisibleActivitiesWithId('m:refill:')[0] ?? null;
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-gray-300" data-testid="cluster-refill-row">
       <label className="inline-flex items-center gap-1"
@@ -62,7 +64,9 @@ export function ClusterRefillControl() {
             className="w-14 rounded border border-gray-300 bg-white px-1 py-0 text-[11px] dark:border-gray-600 dark:bg-gray-800" />
         </label>
       )}
-      {enabled && filling && <span data-testid="cluster-refill-busy">filling from all reads…</span>}
+      {enabled && refill && !exporting && <span data-testid="cluster-refill-busy" className="inline-flex items-center gap-1">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500 motion-reduce:animate-none" aria-hidden="true" />
+        {activityText(refill)}</span>}
       {enabled && lines.map(line => <span key={line} data-testid="cluster-refill-status">{line}</span>)}
     </span>
   );

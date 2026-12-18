@@ -905,10 +905,11 @@ def _decode_records(dataset, contig: str, size: int, windows: list, binding: str
     if filters is None:
         filters = display_quality_filters(state)
     if filters:
-        from services.read_quality_filters import apply_quality_filters
+        from services.read_quality_filters import apply_quality_filters, quality_filters_apply_to
         kept_rows = []
         for row in rows:
-            out_row = apply_quality_filters(row, filters) if "layers" in row else row
+            # The same test as the linear display and analyses (3.1.5 integration audit r2 #5).
+            out_row = apply_quality_filters(row, filters) if quality_filters_apply_to(row) else row
             if out_row is None:
                 gone = compact_full(row, a, dataset.id, binding)
                 quality_dropped.add(ident(gone["lib"], gone["q"], gone["s"], gone["e"], gone["sup"]))

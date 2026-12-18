@@ -96,9 +96,19 @@ def decode_bam_partition(path, chrom, start, end, options, partition):
     binary = binary_read_context.set(options.pop('_binary_transport', False))
     # Only these read names (a first paint's drawn reads, services/first_paint.py): the server's explicit scope.
     only_ids = options.pop('_only_ids', None)
-    from services.read_sampling import Sampler, sampling
+    # A named load's scope (read_endpoint.named_decode_scope): its aliases, and the decode passing over other names.
+    raw_aliases = options.pop('_raw_aliases', None)
+    exact_ids = options.pop('_exact_ids', True)
+    named = options.pop('_named_decode', False)
+    # The named records' seek points from the parent's region index (services/record_offsets).
+    offsets = options.pop('_named_offsets', None)
+    from services.read_sampling import Sampler, sampling, named_decode
     from contextlib import nullcontext
-    scope = sampling(Sampler(1, only_ids=frozenset(only_ids), exact_ids=True)) if only_ids is not None else nullcontext()
+    scope = sampling(Sampler(1, only_ids=frozenset(only_ids), raw_aliases=frozenset(raw_aliases or ()),
+                             exact_ids=bool(exact_ids))) if only_ids is not None else nullcontext()
+    named_token = named_decode.set(bool(named))
+    from services.record_offsets import named_record_offsets
+    offsets_token = named_record_offsets.set(offsets if named else None)
     compact = packed_decode.set(True)
     part = decode_partition.set(partition)
     try:
@@ -108,6 +118,8 @@ def decode_bam_partition(path, chrom, start, end, options, partition):
         from services.bam_handles import discard_bam_handle
         discard_bam_handle(path)
         binary_read_context.reset(binary)
+        named_decode.reset(named_token)
+        named_record_offsets.reset(offsets_token)
         decode_partition.reset(part)
         packed_decode.reset(compact)
         packed_display.reset(indexed)
@@ -137,6 +149,17 @@ def _gap_rule(options) -> dict:
                                                              options.get('terminal_gap_threshold', 500))}
 
 
+def _finished_display_block(part, finish):
+    """A worker's display block ``(block, index, size)`` with ``finish`` run on its rows, re-indexed and re-encoded
+    (the added layers enter the display index's geometry, as they do for a block built in this process)."""
+    from services.packed_reads import ReadDisplayIndex, _encode_block, _iter_block
+    from services.byte_cache import retained_size
+    reads = list(_iter_block(part[0]))
+    for read in reads:
+        finish(read)
+    return _encode_block(reads), ReadDisplayIndex(reads), retained_size(reads)
+
+
 def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
     from services.background_work import checkpoint
     from services.packed_reads import _iter_block
@@ -148,6 +171,13 @@ def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
     shared = {'_binary_transport': binary_read_context.get(), '_signal_filters': active_signal_filters()}
     if retain_packed:
         shared['_packed_display'] = True
+    # The in-process steps of each source's rows (services/nuc/layers.worker_row_finisher): the nucleosome layers and
+    # scalars this process computed live where only this process has them, never in a spawned worker.
+    from services.nuc.layers import worker_row_finisher
+    finishers = {}
+    for path, chrom, start, end, options, partition, source in jobs:
+        if source not in finishers:
+            finishers[source] = worker_row_finisher(path, start, end, **options)
     _enter_pool(workers, capacity)
     messages = cancel = pool = None
     try:
@@ -177,11 +207,16 @@ def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
                                 window.publish()
                         break
                 continue
+            finish = finishers.get(source)
             if retain_packed:
+                if finish is not None:
+                    block = _finished_display_block(block, finish)
                 parts[source].append(block)
                 received += len(block[1].bounds)
                 continue
             for read in _iter_block(block):
+                if finish is not None:
+                    finish(read)
                 read['_fiberbrowser_source_file'] = source
                 reads.append(read)
                 if stream is not None:

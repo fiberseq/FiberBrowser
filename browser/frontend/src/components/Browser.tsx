@@ -1,7 +1,7 @@
 import { idSetHas, recordKey } from '../utils/recordKeys';
 import { startupDatasetsGuard } from '../utils/startupDatasets';
 import { adoptLinearSources } from '../features/graphPanel/linearSources';
-import { beginProgressiveAnalysis, cancelProgressiveAnalysis, displayedScope, needsDisplayPreview } from '../utils/progressiveAnalysis';
+import { activeProgressiveRun, beginProgressiveAnalysis, cancelProgressiveAnalysis, warmRun, displayedScope, needsDisplayPreview } from '../utils/progressiveAnalysis';
 import { AnalysisProgressLine } from './controls/AnalysisProgressLine';
 import { useLiveJobs } from '../stores/liveJobsStore';
 import { scanEquivalentRegions, scanUnsharedRegions } from '../utils/equivalentScanning';
@@ -45,7 +45,7 @@ import { CANONICAL_CLUSTER_METHODS, carryPreviewClusterState, matchRefinedLabels
 import { adoptClusterFit } from '../utils/adoptClusterFit';
 import { fitSignature, modelAfterMatch, referenceForRun } from '../utils/referenceFitMatch';
 import { useReadActionsStore } from '../stores/readActionsStore';
-import { projectionMapAssignments } from '../utils/panelDisplayScope';
+import { projectionMapAssignments, projectionMapReadIds } from '../utils/panelDisplayScope';
 import { performanceSamplingNote } from '../utils/performanceProfile';
 import { mergeClusterOrder, oneLabelSpace, pooledClusterOrderInformative as pooledOrderInformative, pooledClusterOrders } from '../utils/clusterOrder';
 import { dominantLabelSpace, labelSpaceOf, modelReassignmentKeys, newLabelSpace, sharedSortOrders } from '../stores/sharedClusterOrder';
@@ -74,6 +74,9 @@ import { MetaLocusControls, MetaLocusProgressStrip } from '../features/metaLocus
 import { SessionExpiredBanner } from './controls/SessionExpiredBanner';
 import { isMetaChrom } from '../features/metaLocus/metaChrom';
 import { useClusterRefill } from '../features/clusterRefill/useClusterRefill';
+import { refillPendingKeys, sortWaitInvalidated, waitForRefill } from '../features/clusterRefill/awaitRefill';
+import { watchRefillLandings } from '../features/clusterRefill/sortWarm';
+import type { HiddenReads } from '../utils/panelDisplayScope';
 import { HistoryQuickControls } from './controls/HistoryQuickControls';
 import { BarChart, X } from './ui/Icons';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -106,14 +109,14 @@ import { analysisFilterLabel, analysisRuleTermProblem, filterRuleRequestFields, 
 import { filterRegionGroups, groupStillShown } from '../utils/filterScopes';
 import { logPerfTiming, nowMs } from '../utils/perfDebug';
 import { clusterBranchDynamicScopeKey, isClusterBranchAtViewport } from '../utils/clusterBranches';
-import { drawsNotebookOrder, liftHapsForRound, resolveSortRequestScope, selectedPeakWindowsForSort, sortRounds, sortViewGroups, mergeScopedSortOrder, sortStateStillCurrent, sortMovesVisibleReads, displayedSortScope, displayedAssignments, datasetPathKeepsHiddenReads } from '../utils/sortScope';
+import { drawsNotebookOrder, liftHapsForRound, resolveSortRequestScope, selectedPeakWindowsForSort, sortRounds, sortViewGroups, mergeScopedSortOrder, mergeScopedReadOrder, sortStateStillCurrent, sortMovesVisibleReads, displayedSortScope, displayedAssignments, datasetPathKeepsHiddenReads } from '../utils/sortScope';
 import { clusterChartRunPeaks } from './controls/cluster-detail/clusterChartScope';
 import { sameChrom } from '../utils/chromAliases';
 import { formatCoordinates } from '../utils/coordinates';
 import { isCurrentSortRequest, nextSortRequest } from '../utils/sortRequests';
 import { installRenderFigureBridge } from '../utils/renderFigureBridge';
 import { useQualityFilterSync } from '../hooks/useQualityFilterSync';
-import { useLegacyLayerInferenceSync, useReadEndFootprintsSync } from '../hooks/useReadSettingsSync';
+import { useLegacyLayerInferenceSync, useReadEndFootprintsSync, useReadSettingsWatch } from '../hooks/useReadSettingsSync';
 import { SessionRestoreHost } from './controls/sidebar/file/SessionRestoreHost';
 import { ConnectClusterHost } from './controls/sidebar/file/ConnectClusterDialog';
 import { isLabServerPage } from '../utils/labServer';
@@ -129,6 +132,8 @@ import { panelTraits } from '../utils/panelExtensions';
 import { isSandboxPage, isWorkspacePage } from '../utils/sandbox';
 import { qualityGatesPayload } from '../utils/ruleMatching';
 import { nucConditionsPayload, ruleTermPayload, type RuleTermPayload } from '../actions/ruleTermPayload';
+import { useActivityFlag, useActivityMirrors } from '../hooks/useActivityMirrors';
+import { trackActivity } from '../stores/activityStore';
 
 const DEBUG = FRONTEND_DIAGNOSTICS;
 
@@ -258,6 +263,11 @@ export function Browser() {
   const [scanStopped, setScanStopped] = useState<string | null>(null);
   useEffect(() => { setScanStopped(null); }, [chrom, start, end]);
   const [clustering, setClustering] = useState(false);
+  /** The panels a clustering run fits (their loading feedback); none known: the toolbar only. */
+  const [clusteringScope, setClusteringScope] = useState<string[]>([]);
+  useEffect(() => { if (!clustering) setClusteringScope([]); }, [clustering]);
+  // (Its request is listed too, under the same name: the toolbar shows one "Clustering…" per name.)
+  useActivityFlag('clustering', clustering, { label: 'Clustering…', scope: clusteringScope, rank: 2 });
 
   // Export panel state
   const [showExportPanel, setShowExportPanel] = useState(false);
@@ -327,6 +337,7 @@ export function Browser() {
   // (graph rows reload on them, not on the local edit).
   useLegacyLayerInferenceSync(legacyLayerInference, legacyNucMinSize, !isRenderMode);
   useReadEndFootprintsSync(hideShortEndFootprints, !isRenderMode);
+  useReadSettingsWatch(!isRenderMode);
 
   // Fetch available tracks, datasets, and config on mount
   useEffect(() => {
@@ -469,6 +480,8 @@ export function Browser() {
 
   // Hidden clusters fill the display from the whole working set (features/clusterRefill).
   useClusterRefill();
+  // Loading feedback (components/ActivityFeedback.tsx): the stores' running states as activities.
+  useActivityMirrors();
 
   // Dynamic re-clustering when the viewport changes. Combinatorial uses binary
   // patterns; other methods (kmeans, etc.) use per-cluster centroids.
@@ -567,7 +580,8 @@ export function Browser() {
         }));
 
         const useCentroids = Object.keys(clusterPatterns).length === 0 && Object.keys(clusterCentroids).length > 0;
-        const res = await assignToClusters(
+        // Loading feedback on the panels it reassigns (the request alone would say only "Assigning reads…").
+        const res = await trackActivity('Reassigning reads to clusters…', () => assignToClusters(
           chrom, start, end,
           peakRegionsWithMode,
           clusterPatterns,
@@ -591,7 +605,7 @@ export function Browser() {
             // The fit's molecule metric cohort: a scalar-defined cluster keeps its reads when the view changes.
             metricCohort: clusterMetricCohort,
           }
-        );
+        ), { scope: dynamicWindows.map(w => w.result_key) });
 
         for (const [datasetId, result] of Object.entries(res.results)) {
           if (DEBUG) console.log(`[DynamicCluster] Result for ${datasetId}:`, {
@@ -1252,6 +1266,11 @@ export function Browser() {
     const targetPlan = clusterRunPlan(useBrowserStore.getState(), referenceName);
     const report = clusterRunReporter(resultRun, targetPlan.advice);
     const { basis } = targetPlan;
+    // The panels the run clusters show it (every kind of run; the K-means run narrows this to its windows below).
+    setClusteringScope(targetPlan.rows.filter(r => r.inRun).flatMap(r => {
+      const p = useBrowserStore.getState().panels.find(panel => panel.id === r.panelId);
+      return p?.datasetId ? [p.stateKey ?? p.datasetId] : [];
+    }));
     // Refused before any request (the feature path too) rather than clustering other panels than the targeted ones.
     if (basis.regions.length > 0 && targetPlan.refusal) {
       report('error', targetPlan.refusal);
@@ -1504,6 +1523,7 @@ export function Browser() {
     let previewApplied = false;
     /** The preview's assignments: the refit's clusters take their numbers (utils/clusterLabelMatch). */
     let previewAssignments: Record<string, Record<string, number>> | null = null;
+    setClusteringScope(clusterWindows.map(view => view.result_key));
     setClustering(true);
     try {
       for (const isPreview of preview ? [true, false] : [false]) {
@@ -1748,19 +1768,28 @@ export function Browser() {
 
   // Each sort takes a number; a newer sort supersedes a pending one.
   // Unified sort handler
+  // The Sort request that last turned the busy flag on (a sort that waited for a refill pass clears it only if no
+  // newer Sort has taken it since).
+  const sortingOwner = useRef(0);
   const handleSort = useCallback(async (
     sortBy: string,
     rule?: import('../types').ColorRule,
     analysisSortRule?: AnalysisSortRule,
-    options?: { preserveClusterOrder?: boolean },
+    options?: { preserveClusterOrder?: boolean; warm?: AbortSignal },
   ) => {
-    const request = nextSortRequest();
-    const sortRun = beginRun('sort');
-    const reportSort = (tone: 'error' | 'note' | 'done', text: string) => setRunResult('sort', { tone, text, alwaysShow: tone === 'note' }, sortRun);
+    // A warm-up (3.1.5, after a refill pass lands): the very requests this sort would send, answered by the server as
+    // a background cache fill. It takes no sort turn, run or progress, shows nothing and applies nothing.
+    const warm = options?.warm;
+    const request = warm ? 0 : nextSortRequest();
+    const sortRun = warm ? 0 : beginRun('sort');
+    const reportSort = (tone: 'error' | 'note' | 'done', text: string) => {
+      if (!warm) setRunResult('sort', { tone, text, alwaysShow: tone === 'note' }, sortRun);
+    };
     const branch = useBrowserStore.getState().activeClusterTreeNodeId ?? null;
     // A late answer for another branch or sort doesn't apply; a view whose
     // panels moved meanwhile (checked per view below) neither.
     const superseded = () => {
+      if (warm) return warm.aborted;
       if (!isCurrentSortRequest(request)) return true;
       if ((useBrowserStore.getState().activeClusterTreeNodeId ?? null) !== branch) {
         reportSort('error', 'The cluster branch changed while sorting. Sort again on the current branch.');
@@ -1777,6 +1806,32 @@ export function Browser() {
     // Each target panel is sorted at its own locus and reference.
     const stateKeyToDs: Record<string, string> = {};
     for (const dsId of datasetIds) for (const sk of (keyMap[dsId]?.length ? keyMap[dsId] : [dsId])) stateKeyToDs[sk] = dsId;
+    // Clusters just hidden: their refill pass relabels the panel's working set. Sort the labels it will show, not the
+    // fit's alone (a sort sent before the pass lands is discarded by it, or leaves the reads it adds unsorted).
+    if (refillPendingKeys(useBrowserStore.getState(), Object.keys(stateKeyToDs),
+      useReadActionsStore.getState().excludedReadIds as HiddenReads).length) {
+      if (warm) return;   // (warmed once the pass lands)
+      const asked = useBrowserStore.getState();
+      const runAsked = activeProgressiveRun();
+      sortingOwner.current = request;
+      setSorting(true);
+      const waited = await waitForRefill(Object.keys(stateKeyToDs), () => !isCurrentSortRequest(request));
+      // (Busy again below once the sort itself starts.)
+      if (sortingOwner.current === request) setSorting(false);
+      if (waited === 'stopped') return;
+      if (waited === 'timeout' || waited === 'failed') {
+        reportSort('error', waited === 'failed'
+          ? 'Fill from all reads failed for the hidden clusters, so nothing was sorted. Show the clusters again or turn Fill from all reads off, then sort.'
+          : 'Fill from all reads has not finished for the hidden clusters, so nothing was sorted. Sort again once it has.');
+        return;
+      }
+      // What this sort was asked with (the view, filters, selections, undo position) still holds, and no other
+      // analysis started meanwhile (starting this one would stop it).
+      const changed = sortWaitInvalidated(asked, useBrowserStore.getState(), Object.keys(stateKeyToDs))
+        ?? (activeProgressiveRun() && activeProgressiveRun() !== runAsked
+          ? 'Another analysis started while the hidden clusters were filling, so nothing was sorted. Sort again.' : null);
+      if (changed) { reportSort('error', changed); return; }
+    }
     const groups = sortViewGroups({
       stateKeys: Object.keys(stateKeyToDs),
       stateKeyToDs,
@@ -1862,7 +1917,7 @@ export function Browser() {
     const initial = useBrowserStore.getState();
     let expected = initial;
     const changedPanels = new Set<string>();
-    const progressive = beginProgressiveAnalysis('sort', Object.keys(stateKeyToDs));
+    const progressive = warm ? warmRun(warm) : beginProgressiveAnalysis('sort', Object.keys(stateKeyToDs));
     // Similarity/projection order cluster centroids or a shared map, whose
     // definition must use the complete fitted cohort.
     const preview = !['similarity', 'projection'].includes(backendSortBy)
@@ -1870,7 +1925,10 @@ export function Browser() {
     // Where each view's panels are when Sort is asked (before any request, preview or full): checked again just
     // before each round's orders are applied, so a panel moved during the preview gets neither.
     const sentViews = groups.map(group => captureRunViews(initial, Object.values(group.stateKeysByDataset).flat()));
-    setSorting(true);
+    if (!warm) {
+      sortingOwner.current = request;
+      setSorting(true);
+    }
     try {
       for (const isPreview of preview ? [true, false] : [false]) {
       if (!progressive.current()) return;
@@ -1922,6 +1980,8 @@ export function Browser() {
           }
           // A split lifted panel sorts its own haplotype's rows (one state key per dataset in a round).
           const liftHapByDataset = liftHapsForRound(round, targetPanels);
+          const projectionMap = backendSortBy === 'projection'
+            ? projectionMapAssignments(sortState, hiddenByPanel, round, sentAssignments) : {};
           const res = await sortReads(group.chrom, group.start, group.end, spanningOnly, roundIds, backendSortBy, {
             ...(Object.keys(liftHapByDataset).length ? { liftHapByDataset } : {}),
             rule: sortRulePayload ?? (rule ? {
@@ -1964,14 +2024,18 @@ export function Browser() {
               // The map is of every clustered read (as the Projection tab draws it),
               // even when only selected or focused clusters are sorted.
               // The reads each panel shows, never narrowed to the selected clusters (Codex round 3 #12).
-              clusterAssignments: projectionMapAssignments(sortState, hiddenByPanel, round, sentAssignments),
+              clusterAssignments: projectionMap,
+              // Under cluster refill: laid out from the fit's members, the refilled reads placed on it (3.1.5).
+              mapReadIds: projectionMapReadIds(sortState.clusterRefillInfo, round, sentAssignments, projectionMap),
               // Metric columns rank against the fit's cohort, as the Projection tab's map does.
               metricCohort: sortState.clusterMetricCohort,
             } : undefined,
             // A panel on another assembly: its reference (chromosomes, genes).
             panelGenome: group.genome ?? null,
+            ...(warm ? { warm: true } : {}),
           });
           if (superseded() || !progressive.current()) return;
+          if (warm) continue;
           if (res.error) { responseError = true; reportSort('error', res.error); continue; }
           for (const [dsId, result] of Object.entries(res.results)) {
             if (round[dsId]) {
@@ -1983,6 +2047,7 @@ export function Browser() {
       }
 
       if (superseded() || !progressive.current()) return;
+      if (warm) continue;
       // No preview request was needed: straight to the full sort.
       if (isPreview && results.length === 0 && !responseError) continue;
       // Only the orders for panels still showing the view they were asked for
@@ -2035,7 +2100,7 @@ export function Browser() {
         const oldReads = nowState.readSortOrder[sk] ?? [];
         // Similarity only orders clusters; keep the order within each cluster.
         const reads = result.read_sort_order?.length
-          ? mergeScopedSortOrder(oldReads, result.read_sort_order, scoped) : oldReads;
+          ? mergeScopedReadOrder(oldReads, result.read_sort_order, scoped) : oldReads;
         const same = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((v, i) => v === b[i]);
         if (order.length) targetOrders[sk] = order;
         if (same(order, oldClusters) && same(reads, oldReads) && !drawsNotebookOrder(nowState, sk)) return [];
@@ -2084,17 +2149,26 @@ export function Browser() {
       } else progressive.complete();
       }
     } catch (err) {
-      if (!isCurrentSortRequest(request) || progressive.signal.aborted) return;
+      if (warm || !isCurrentSortRequest(request) || progressive.signal.aborted) return;
       progressive.cancel();
       console.error('Sort failed:', err);
       reportSort('error', `Sort failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       progressive.dispose();
-      if (isCurrentSortRequest(request)) setSorting(false);
+      // (Its own busy flag: a Copilot sort supersedes this one without taking it.)
+      if (!warm && sortingOwner.current === request) setSorting(false);
     }
   }, [chrom, start, end, datasets, selectedDatasets, panels, spanningOnly,
       selectedPeaks, peakModes, selectedGenes, analysisSampleSeed, layerFromSortTerm, rulePayloadFromSortTerm,
       transcriptionStateFromTerm, geneIdsForAnalysisRule]);
+
+  // The first sort after a refill pass, warmed (3.1.5; features/clusterRefill/sortWarm.ts): once per landed pass, the
+  // chosen sort's and the projection's requests as background warm-ups. A newer pass, the clusters shown again or
+  // leaving the browser stops it; the server runs it behind every read load and analysis (a Sort clicked meanwhile).
+  const handleSortRef = useRef(handleSort);
+  handleSortRef.current = handleSort;
+  useEffect(() => watchRefillLandings((sortBy, signal) =>
+    handleSortRef.current(sortBy, undefined, undefined, { warm: signal })), []);
 
   const handleFilter = useCallback(async (analysisFilterRule: AnalysisFilterRule) => {
     if (datasets.length === 0) return;

@@ -428,3 +428,75 @@ def test_a_min_footprints_in_the_url_decides_the_uncalled_rule():
     assert "hide_uncalled" not in params
     _url, params, _body = bc._with_read_policy("/api/assign_to_clusters?chrom=chr1", None, {})
     assert params.get("hide_uncalled") == "false" and params.get("min_footprints") == "-1"
+
+
+def test_python_cluster_tsv_keeps_the_fit_not_a_refill_pass():
+    """3.1.4 merge Codex #10: /api/jupyter/clusters?fit_only=true (the client's cluster TSV) leaves out the labels a
+    live refill pass added; without it the live labels, as before."""
+    from types import SimpleNamespace
+    from services.jupyter_endpoint import get_clusters_payload
+    stored = {"a": 0, "b": 1, "n": 0}
+    ds = SimpleNamespace(cluster_assignments=stored, cluster_refill_added=None)
+    ds.cluster_refill_added = (stored, {"n": 0})
+    state = SimpleNamespace(get_dataset=lambda i: ds if i == "d" else None, datasets={"d": ds})
+    import services.jupyter_endpoint as je
+    orig = je.resolve_dataset_id
+    je.resolve_dataset_id = lambda st, i: i
+    try:
+        assert set(get_clusters_payload(state, "d", fit_only=True)["assignments"]) == {"a", "b"}
+        assert set(get_clusters_payload(state, "d")["assignments"]) == {"a", "b", "n"}
+    finally:
+        je.resolve_dataset_id = orig
+
+
+def test_python_dissolve_and_auto_cull_never_make_refill_labels_the_fit(monkeypatch):
+    """3.1.5 integration audit #2: a client sending the live labels (Python get_clusters() while a refill pass's
+    labels are stored) to dissolve_cluster or auto_cull_clusters acts on the fit; the refill-only read never becomes
+    part of the stored fit, also when the feature rows match it by another name (Codex r2 #2). Labels that are not
+    the live map (a fit the browser restored locally) are used as sent (Codex r2 #1)."""
+    from types import SimpleNamespace
+    import services.clustering_endpoint as ce
+
+    feats = {"a": [1.0, 0.0], "b": [0.0, 1.0], "c": [0.0, 0.9], "n": [1.0, 0.1]}
+
+    def rows(*, assignments_by_dataset, **_kw):
+        labels = assignments_by_dataset.get("d", {})
+        # A row for every read in the window, as the collector does when it matches a read by another name: a read
+        # it has no label for comes back as -1.
+        ids = list(feats)
+        return ["d"], [], {}, ([feats[r] for r in ids], [("d", r) for r in ids], [labels.get(r, -1) for r in ids]), None
+
+    monkeypatch.setattr(ce, "assigned_cluster_feature_rows", rows)
+
+    def fresh(fit=None):
+        fit = fit or {"a": 0, "b": 1, "c": 2}
+        stored = {**fit, "n": 0}
+        ds = SimpleNamespace(cluster_assignments=stored, cluster_refill_added=(stored, {"n": 0}))
+        return ds, SimpleNamespace(get_dataset=lambda i: ds if i == "d" else None, datasets={"d": ds}), stored
+
+    def cull(state, labels):
+        req = SimpleNamespace(sample_seed=None, current_assignments={"d": dict(labels)}, min_fraction=0.0,
+                              max_cosine_similarity=1.0, merge_strategy=None, merge_threshold=None)
+        return ce.run_auto_cull_clusters_endpoint(state=state, req=req, chrom="chr1", start=0, end=100, spanning=False)
+
+    ds, state, live = fresh()
+    req = SimpleNamespace(sample_seed=None, cluster_to_dissolve=2, current_assignments={"d": dict(live)})
+    out = ce.run_dissolve_cluster_endpoint(state=state, req=req, chrom="chr1", start=0, end=100, spanning=False)
+    assert set(ce.fit_assignments(ds)) == {"a", "b", "c"}
+    assert "n" not in out["results"]["d"]["assignments"]
+
+    ds, state, live = fresh()
+    out = cull(state, live)
+    assert set(ce.fit_assignments(ds)) == {"a", "b", "c"}
+    assert "n" not in out["results"]["d"]["assignments"]
+
+    # A fit restored in the browser (other labels than the server's live map, n a member of it): used as sent.
+    ds, state, _live = fresh({"a": 1, "b": 0, "c": 2})
+    cull(state, {"a": 0, "b": 1, "c": 2, "n": 0})
+    assert ce.fit_assignments(ds).get("n") == 0
+
+    # Without a live refill the client's labels are used as sent.
+    ds, state, live = fresh()
+    ds.cluster_refill_added = None
+    cull(state, live)
+    assert set(ce.fit_assignments(ds)) == {"a", "b", "c", "n"}

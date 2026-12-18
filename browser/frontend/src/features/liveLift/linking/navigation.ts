@@ -7,6 +7,8 @@
  * background, and `onNavigationData` listeners hear when it arrives (the link then applies one exact correction).
  */
 
+import { trackedFetch } from '../../../api/trackedFetch';
+
 export type Strand = '+' | '-';
 /** `[target, t_start, t_end, source, q_start, q_end, strand, hap, primary_span_bp, aligned_bp]`; index = chain. */
 export type SummaryRow = [string, number, number, string, number, number, Strand, string, number, number];
@@ -158,12 +160,12 @@ type Fetcher = {
 };
 const defaultFetcher: Fetcher = {
   json: async url => {
-    const r = await fetch(url);
+    const r = await trackedFetch(url);
     if (!r.ok) throw new Error(`${r.status}`);
     return r.json();
   },
   bytes: async url => {
-    const r = await fetch(url);
+    const r = await trackedFetch(url);
     if (!r.ok) throw new Error(`${r.status}`);
     return new Uint8Array(await r.arrayBuffer());
   },

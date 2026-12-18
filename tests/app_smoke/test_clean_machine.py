@@ -145,8 +145,16 @@ def test_headless_figures_and_exports(packaged_app, smoke_inputs):
         names = [r.query_name for r in bam.fetch("chrA")][:2]
     datasets = app.call("GET", "/api/datasets")
     did = (datasets.get("datasets") or [{}])[0].get("id")
+    body = json.dumps({"dataset_id": did, "chrom": "chrA", "start": 0, "end": 20000, "read_ids": names}).encode()
+    # The synthetic Hia5 reads carry no footprint calls. Since 3.1.4 a BAM export writes only the reads the view shows,
+    # so at the default Min footprints (5) the export is an empty result that says why; All reads (-1) writes the BAM.
     req = urllib.request.Request(app.base + "/api/reads/export_bam", method="POST", headers={"Content-Type": "application/json"},
-                                 data=json.dumps({"dataset_id": did, "chrom": "chrA", "start": 0, "end": 20000, "read_ids": names}).encode())
+                                 data=body)
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=120) as r:
+        empty = json.loads(r.read())
+    assert empty.get("empty") is True and empty.get("hidden") == len(names), empty
+    req = urllib.request.Request(app.base + "/api/reads/export_bam?min_footprints=-1", method="POST",
+                                 headers={"Content-Type": "application/json"}, data=body)
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=120) as r:
         assert r.read(2) == b"\x1f\x8b"   # BGZF
 

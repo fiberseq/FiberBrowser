@@ -383,6 +383,7 @@ class DesktopApp:
         self._ready = False
         self._queued_links: list[str] = []
         self._url_handler = None
+        self._gui_running = False  # set just before webview.start (create_window)
 
     # --- server -----------------------------------------------------------------
     def start_server(self) -> None:
@@ -429,6 +430,15 @@ class DesktopApp:
         return with_token(self.base + path, self.token)
 
     def create_window(self, url: Optional[str] = None, title: str = APP_NAME, html: Optional[str] = None):
+        """A new app window. Once the GUI runs, pywebview shows a window only when
+        ``webview.create_window`` is called off the main thread: on the main thread
+        it registers the window and never shows it. Menu items, keyboard shortcuts
+        and macOS Apple events (fiberbrowser:// links) run on the main thread, so
+        there the window is created from a worker thread (returns None)."""
+        if self._gui_running and threading.current_thread() is threading.main_thread():
+            threading.Thread(target=self.create_window, args=(url, title, html),
+                             name="fiberbrowser-window", daemon=True).start()
+            return None
         import webview
         self._window_count += 1
         offset = 28 * ((self._window_count - 1) % 8)
@@ -824,6 +834,7 @@ class DesktopApp:
         for arg in self.link_args:
             self.handle_open_url(arg)
         icon = icons_dir() / "fiberbrowser-512.png"
+        self._gui_running = True
         try:
             webview.start(self._boot, (first,), menu=[] if sys.platform == "darwin" else self.menu(),
                           private_mode=False,

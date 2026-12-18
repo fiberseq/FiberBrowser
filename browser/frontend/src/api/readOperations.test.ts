@@ -5,6 +5,7 @@ import {
   compactReadsQueryKey,
   filterReads,
   filterReadsByAnalysisRule,
+  getDeferredSvSummary,
   getWorkingSetInfo,
   linkedCompactReadsQueryKey,
   sortReads,
@@ -395,4 +396,49 @@ it('never remembers a first paint; its full set answers the view (and its first-
     vi.unstubAllGlobals();
     clearLoadedReadRegions();
   }
+});
+
+describe('deferred SV summary', () => {
+  it('asks with the same request, for the summary only', async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => ({
+      ok: true, json: async () => ({ sv_summary: { clusters: [] }, dataset_id: 'ds1' }),
+    }) as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const p = new URLSearchParams({ chrom: 'chr1', start: '1', end: '9', dataset_id: 'ds1', filter_set: 's1',
+      min_footprints: '5', defer_sv_summary: 'true' });
+    expect(await getDeferredSvSummary(p, 'k1')).toEqual({ summary: { clusters: [] }, stale: false });
+    const url = new URL(String(fetchMock.mock.calls[0][0]), 'http://x');
+    expect(url.pathname).toBe('/api/reads/compact');
+    expect(url.searchParams.get('sv_summary_only')).toBe('true');
+    expect(url.searchParams.get('sv_summary_key')).toBe('k1');
+    expect(url.searchParams.has('defer_sv_summary')).toBe(false);
+    for (const k of ['chrom', 'start', 'end', 'dataset_id', 'filter_set', 'min_footprints']) expect(url.searchParams.get(k)).toBe(p.get(k));
+    expect(p.get('defer_sv_summary')).toBe('true');   // the caller's request is left as it is
+    vi.unstubAllGlobals();
+  });
+  it('a stale answer (other reads or filters since the load) gives no summary', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ sv_summary_stale: true, dataset_id: 'ds1' }) }) as Response));
+    const p = new URLSearchParams({ chrom: 'chr1', start: '1', end: '9', dataset_id: 'ds1', filter_set: 's2' });
+    expect(await getDeferredSvSummary(p, 'k2')).toEqual({ summary: null, stale: true });
+    vi.unstubAllGlobals();
+  });
+  it('the kept response of the load carries the summary once it arrives (an exact revisit asks no follow-up)', async () => {
+    const { getCompactReads } = await import('./readOperations');
+    const { clearLoadedReadRegions } = await import('./loadedReadRegion');
+    clearLoadedReadRegions();
+    const p = new URLSearchParams({ chrom: 'chr1', start: '1', end: '9', dataset_id: 'ds1', filter_ids: 'a,b',
+      max_reads: '50', defer_sv_summary: 'true' });
+    const load = { reads: [{ id: 'a' }], dataset_id: 'ds1', total: 1, sv_summary_deferred: true, sv_summary_key: 'k3' };
+    const summary = { clusters: [{ id: 'D:5:100' }] };
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => ({ ok: true,
+      json: async () => (String(url).includes('sv_summary_only') ? { sv_summary: summary } : load) }) as Response));
+    const first = await getCompactReads<any>(p);
+    expect(first.sv_summary_deferred).toBe(true);
+    await getDeferredSvSummary(p, 'k3');
+    const again = await getCompactReads<any>(p);
+    expect(again.sv_summary).toEqual(summary);
+    expect(again.sv_summary_deferred).toBeUndefined();
+    vi.unstubAllGlobals();
+    clearLoadedReadRegions();
+  });
 });

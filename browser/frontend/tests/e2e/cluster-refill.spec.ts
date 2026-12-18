@@ -205,3 +205,239 @@ test('read filters apply before assignment; a later pass starts from the fit; re
   const fittedMembers = Object.keys(fitted).filter(id => fitted[id] === c).length;
   await expect.poll(async () => (await displayed(page, key)).ids.length, { timeout: 30_000 }).toBe(fittedMembers);
 });
+
+/** 3.1.5: a sort with hidden clusters only reorders the reads already labelled. It starts no refill pass and no read
+ * refetch, keeps the labels, and orders the reads of every visible cluster by the sort; refill on and off, one cluster
+ * focused or one hidden among several, and nothing hidden. Each sort's wall-clock is logged and bounded. */
+test('sorting with hidden clusters starts no refill pass or refetch and orders each visible cluster', async ({ page, server }) => {
+  test.setTimeout(300_000);
+  const region = server.defaultRegion!;
+  const { key, fitted } = await previewFit(page, server.baseUrl, region, 4);
+  const bySize = [...new Set(Object.values(fitted))].filter(c => c >= 0)
+    .sort((a, b) => Object.values(fitted).filter(c => c === b).length - Object.values(fitted).filter(c => c === a).length);
+  const select = page.locator('[data-testid="toolbar-group-sort"] select');
+  if (!await select.isVisible()) await page.getByTestId('toolbar-group-toggle-sort').click();
+  const occupancy = (await select.locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value)))
+    .filter(v => v.startsWith('occupancy@')).slice(0, 2);
+  expect(occupancy.length).toBeGreaterThan(0);
+  const settled = async () => {
+    await expect.poll(() => page.locator('[data-read-track-loading="true"]').count(), { timeout: 60_000 }).toBe(0);
+    await page.waitForTimeout(300);
+  };
+  const rows: unknown[] = [];
+  const sortAndCheck = async (label: string, mode: string) => {
+    await select.selectOption(mode);
+    const before = await page.evaluate(k => {
+      const s = window.__FIBERBROWSER_STORE__!.getState() as any;
+      (window as any).__sortKeep = { a: s.clusterAssignments[k], info: s.clusterRefillInfo[k] };
+      return { requestKey: s.clusterRefillInfo[k]?.requestKey ?? null };
+    }, key);
+    const started: string[] = [];
+    const onRequest = (r: any) => { const u: string = r.url(); if (/\/api\/(assign_to_clusters|reads\/compact|cluster_all)/.test(u)) started.push(u.replace(/\?.*/, '')); };
+    let sorts = 0;
+    const answers: any[] = [];
+    // (The pass's sort warm-ups answer no results: only the sorts the button sent.)
+    const onResponse = (r: any) => { if (r.url().includes('/api/sort_reads') && !r.url().includes('warm=true')) { sorts += 1; answers.push(r.json().catch(() => null)); } };
+    page.on('request', onRequest); page.on('response', onResponse);
+    const t0 = Date.now();
+    await page.getByTestId('sort-run-button').click();
+    await expect.poll(() => sorts, { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect(page.getByTestId('sort-run-button')).not.toHaveAttribute('aria-busy', 'true', { timeout: 60_000 });
+    await expect(page.getByTestId('analysis-progress').getByRole('button', { name: 'Stop refinement' })).toHaveCount(0, { timeout: 60_000 });
+    const ms = Date.now() - t0;
+    await settled();
+    page.off('request', onRequest); page.off('response', onResponse);
+    const after = await page.evaluate(k => {
+      const s = window.__FIBERBROWSER_STORE__!.getState() as any;
+      const keep = (window as any).__sortKeep;
+      const rank = new Map<string, number>((s.readSortOrder[k] ?? []).map((id: string, i: number) => [id, i]));
+      const shown: string[] = s.activeReadIds[k] ?? [];
+      const a = s.clusterAssignments[k] ?? {};
+      // Within each visible cluster the displayed reads follow the sort (reads it did not order go after).
+      let inversions = 0;
+      for (let i = 1; i < shown.length; i++) {
+        if (a[shown[i]] !== a[shown[i - 1]]) continue;
+        if ((rank.get(shown[i - 1]) ?? Infinity) > (rank.get(shown[i]) ?? Infinity)) inversions += 1;
+      }
+      const focus = s.clusterFocus[k];
+      return { sameLabels: s.clusterAssignments[k] === keep.a, sameInfo: s.clusterRefillInfo[k] === keep.info,
+        requestKey: s.clusterRefillInfo[k]?.requestKey ?? null, shown: shown.length, ordered: shown.filter(id => rank.has(id)).length,
+        inversions, outside: focus?.size ? shown.filter(id => !focus.has(a[id])).length : 0,
+        members: focus?.size ? Object.keys(a).filter(id => focus.has(a[id])).length : Object.keys(a).length,
+        working: s.clusterRefillInfo[k]?.total ?? null };
+    }, key);
+    // Against the server's own answer (the full sort, the last one): every displayed read it ordered is in its order
+    // within each cluster, and (a read-ordering sort) it ordered every displayed read.
+    const full = (await Promise.all(answers)).filter(Boolean).at(-1);
+    const serverOrder: string[] = Object.values(full?.results ?? {}).flatMap((r: any) => r.read_sort_order ?? []);
+    const shownNow = await page.evaluate(k => {
+      const s = window.__FIBERBROWSER_STORE__!.getState() as any;
+      return (s.activeReadIds[k] ?? []).map((id: string) => [id, s.clusterAssignments[k]?.[id]]);
+    }, key) as Array<[string, number]>;
+    const serverRank = new Map(serverOrder.map((id, i) => [id, i]));
+    let serverInversions = 0;
+    for (let i = 1; i < shownNow.length; i++) {
+      const [a, ca] = shownNow[i - 1], [b, cb] = shownNow[i];
+      if (ca === cb && serverRank.has(a) && serverRank.has(b) && serverRank.get(a)! > serverRank.get(b)!) serverInversions += 1;
+    }
+    const unordered = serverOrder.length ? shownNow.filter(([id]) => !serverRank.has(id)).length : 0;
+    const row = { label, mode, ms, started, ...after, serverOrdered: serverOrder.length, serverInversions, unordered };
+    rows.push(row); console.log('SORT_REFILL', JSON.stringify(row));
+    expect(serverInversions).toBe(0);
+    expect(unordered).toBe(0);
+    expect(started, `${label} ${mode}: a sort started a refill pass or a read refetch`).toEqual([]);
+    expect(after.sameLabels && after.sameInfo).toBe(true);
+    expect(after.requestKey).toBe(before.requestKey);
+    expect(after.outside).toBe(0);
+    expect(after.inversions).toBe(0);
+    // The demo view's sort answers in well under a second or two; a refill pass or a refetch would not. (Projection is
+    // only logged: its t-SNE map over a refilled cluster's whole-set members is its own cost; FIX_SORT_SLOW.md.)
+    if (mode !== 'projection') expect(ms).toBeLessThan(15_000);
+  };
+  const modes = [...occupancy, 'similarity', 'projection'];
+
+  // One cluster focused, refill on (the largest: its whole-set members are many more than the fit's).
+  await showOnly(page, key, [bySize[0]]);
+  await expect(page.getByTestId('cluster-refill-status')).toHaveCount(1, { timeout: 30_000 });
+  await settled();
+  for (const m of modes) await sortAndCheck('one focused, refill on', m);
+  // Several shown, one hidden.
+  await showOnly(page, key, bySize.slice(0, -1));
+  await expect.poll(() => page.evaluate(k => !!window.__FIBERBROWSER_STORE__!.getState().clusterRefillInfo[k]?.written, key), { timeout: 30_000 }).toBe(true);
+  await settled();
+  for (const m of occupancy) await sortAndCheck('one hidden, refill on', m);
+  // Refill off.
+  await showOnly(page, key, [bySize[0]]);
+  await page.getByTestId('cluster-refill-toggle').uncheck();
+  await expect(page.getByTestId('cluster-refill-status')).toHaveCount(0, { timeout: 30_000 });
+  await settled();
+  for (const m of occupancy) await sortAndCheck('one focused, refill off', m);
+  // Nothing hidden.
+  await page.evaluate(k => window.__FIBERBROWSER_STORE__!.getState().setClusterFocus(k, null), key);
+  await settled();
+  for (const m of occupancy) await sortAndCheck('nothing hidden', m);
+  console.log('SORT_REFILL_ALL', JSON.stringify(rows));
+});
+
+/** A Sort clicked while the refill pass of a hide is still running (held here) waits for the pass and sorts the labels
+ * it gives: every displayed read of the visible cluster in sort order. Before 3.1.5 the sort went out at once with the
+ * fit's members only; the pass then discarded it, or (landing after it) left the reads it added unsorted. */
+test('a sort clicked while the refill pass runs waits for it and sorts every visible read', async ({ page, server }) => {
+  test.setTimeout(300_000);
+  const region = server.defaultRegion!;
+  const { key, fitted } = await previewFit(page, server.baseUrl, region, 4);
+  const largest = [...new Set(Object.values(fitted))].filter(c => c >= 0)
+    .sort((a, b) => Object.values(fitted).filter(c => c === b).length - Object.values(fitted).filter(c => c === a).length)[0];
+  const fittedMembers = Object.keys(fitted).filter(id => fitted[id] === largest).length;
+  const select = page.locator('[data-testid="toolbar-group-sort"] select');
+  if (!await select.isVisible()) await page.getByTestId('toolbar-group-toggle-sort').click();
+  const mode = (await select.locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value))).find(v => v.startsWith('occupancy@'))!;
+  await select.selectOption(mode);
+  let release: (() => Promise<void>) | null = null;
+  await page.route('**/api/assign_to_clusters?*', async route => { release = () => route.continue(); });
+  const sent: number[] = [];
+  const answers: Array<Promise<any>> = [];
+  // (The pass's sort warm-ups answer no results: only the sorts the button sent.)
+  page.on('response', r => { if (r.url().includes('/api/sort_reads') && !r.url().includes('warm=true')) answers.push(r.json().catch(() => null)); });
+  page.on('request', r => {
+    if (!r.url().includes('/api/sort_reads') || r.url().includes('warm=true')) return;
+    const ids = r.postDataJSON()?.read_ids;
+    sent.push(ids ? (Object.values(ids)[0] as string[]).length : -1);
+  });
+  await showOnly(page, key, [largest]);
+  await expect.poll(() => !!release, { timeout: 30_000 }).toBe(true);
+  await page.getByTestId('sort-run-button').click();
+  // The sort waits (busy) and sends nothing while the pass is out.
+  await expect(page.getByTestId('sort-run-button')).toHaveAttribute('aria-busy', 'true');
+  await page.waitForTimeout(2000);
+  expect(sent).toEqual([]);
+  await release!();
+  await expect.poll(() => sent.length, { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect(page.getByTestId('sort-run-button')).not.toHaveAttribute('aria-busy', 'true', { timeout: 60_000 });
+  await expect(page.getByTestId('analysis-progress').getByRole('button', { name: 'Stop refinement' })).toHaveCount(0, { timeout: 60_000 });
+  await expect.poll(() => page.locator('[data-read-track-loading="true"]').count(), { timeout: 60_000 }).toBe(0);
+  await page.waitForTimeout(500);
+  const after = await page.evaluate(k => {
+    const s = window.__FIBERBROWSER_STORE__!.getState() as any;
+    const rank = new Map<string, number>((s.readSortOrder[k] ?? []).map((id: string, i: number) => [id, i]));
+    const shown: string[] = s.activeReadIds[k] ?? [];
+    let inversions = 0;
+    for (let i = 1; i < shown.length; i++) if ((rank.get(shown[i - 1]) ?? Infinity) > (rank.get(shown[i]) ?? Infinity)) inversions += 1;
+    const a = s.clusterAssignments[k];
+    return { shown: shown.length, ranked: shown.filter(id => rank.has(id)).length, inversions,
+      members: Object.keys(a).filter(id => s.clusterFocus[k].has(a[id])).length, refilled: !!s.clusterRefillInfo[k]?.written };
+  }, key);
+  // The display follows the server's full answer (the largest request), not only the browser's stored order.
+  const full = (await Promise.all(answers)).filter(Boolean).sort((x, y) =>
+    (Object.values(y.results ?? {})[0] as any)?.read_sort_order?.length - (Object.values(x.results ?? {})[0] as any)?.read_sort_order?.length)[0];
+  const serverRank = new Map<string, number>(((Object.values(full.results)[0] as any).read_sort_order as string[]).map((id, i) => [id, i]));
+  const shownNow: string[] = await page.evaluate(k => [...((window.__FIBERBROWSER_STORE__!.getState() as any).activeReadIds[k] ?? [])], key);
+  const serverInversions = shownNow.filter((id, i) => i > 0 && (serverRank.get(shownNow[i - 1]) ?? -1) > (serverRank.get(id) ?? -1)).length;
+  const unordered = shownNow.filter(id => !serverRank.has(id)).length;
+  console.log('SORT_DURING_PASS', JSON.stringify({ sent, fittedMembers, ...after, serverInversions, unordered }));
+  expect(unordered).toBe(0);
+  expect(serverInversions).toBe(0);
+  expect(after.refilled).toBe(true);
+  // The full sort covered the refilled members, not the fit's.
+  expect(Math.max(...sent)).toBe(after.members);
+  expect(after.members).toBeGreaterThan(fittedMembers);
+  expect(after.shown).toBeGreaterThan(fittedMembers);
+  expect(after.ranked).toBe(after.shown);
+  expect(after.inversions).toBe(0);
+});
+
+/** 3.1.5: once the pass of a hide lands, the chosen sort and the projection are sent as warm-ups, exactly the requests
+ * the Sort button then sends (so the server's caches it fills are the ones the sort reads); each answers no results. */
+test('a landed refill pass warms the chosen sort and the projection with the requests Sort sends', async ({ page, server }) => {
+  test.setTimeout(300_000);
+  const region = server.defaultRegion!;
+  const { key, fitted } = await previewFit(page, server.baseUrl, region, 4);
+  // The smallest cluster: a focused part of the working set (a warm-up is only sent for one; sortWarm.ts).
+  const smallest = [...new Set(Object.values(fitted))].filter(c => c >= 0)
+    .sort((a, b) => Object.values(fitted).filter(c => c === a).length - Object.values(fitted).filter(c => c === b).length)[0];
+  const select = page.locator('[data-testid="toolbar-group-sort"] select');
+  if (!await select.isVisible()) await page.getByTestId('toolbar-group-toggle-sort').click();
+  const mode = (await select.locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value))).find(v => v.startsWith('occupancy@'))!;
+  await select.selectOption(mode);
+  type Sent = { url: string; body: string; warm: boolean };
+  const sent: Sent[] = [];
+  const warmAnswers: Array<Promise<any>> = [];
+  page.on('request', r => {
+    if (!r.url().includes('/api/sort_reads')) return;
+    const warm = r.url().includes('warm=true');
+    sent.push({ url: r.url().replace(/[?&]warm=true/, ''), body: r.postData() ?? '', warm });
+  });
+  page.on('response', r => { if (r.url().includes('/api/sort_reads') && r.url().includes('warm=true')) warmAnswers.push(r.json().catch(() => null)); });
+  await showOnly(page, key, [smallest]);
+  await expect.poll(() => page.evaluate(k => !!window.__FIBERBROWSER_STORE__!.getState().clusterRefillInfo[k]?.written, key), { timeout: 60_000 }).toBe(true);
+  // Both warm-ups (the chosen sort's preview and full requests, then the projection's) are sent and answered.
+  await expect.poll(() => sent.filter(s => s.warm && JSON.parse(s.body).sort_by === 'projection').length, { timeout: 60_000 }).toBe(1);
+  await expect.poll(async () => (await Promise.all(warmAnswers)).length === sent.filter(s => s.warm).length
+    && sent.filter(s => s.warm).length >= 2, { timeout: 120_000 }).toBe(true);
+  for (const answer of await Promise.all(warmAnswers)) expect(answer).toEqual({ success: true, warmed: true });
+  const warmSent = sent.filter(s => s.warm).map(s => `${s.url}\n${s.body}`);
+  // Nothing was applied by the warm-ups.
+  const orderBefore = await page.evaluate(k => (window.__FIBERBROWSER_STORE__!.getState() as any).readSortOrder[k] ?? [], key);
+  expect(orderBefore).toEqual([]);
+  const sortOnce = async (by: string) => {
+    await select.selectOption(by);
+    const from = sent.length;
+    const t0 = Date.now();
+    await page.getByTestId('sort-run-button').click();
+    await expect.poll(() => sent.length, { timeout: 60_000 }).toBeGreaterThan(from);
+    await expect(page.getByTestId('sort-run-button')).not.toHaveAttribute('aria-busy', 'true', { timeout: 120_000 });
+    await expect(page.getByTestId('analysis-progress').getByRole('button', { name: 'Stop refinement' })).toHaveCount(0, { timeout: 120_000 });
+    const ms = Date.now() - t0;
+    const mine = sent.slice(from).filter(s => !s.warm);
+    console.log('SORT_WARM', JSON.stringify({ by, ms, requests: mine.length, warmed: mine.filter(s => warmSent.includes(`${s.url}\n${s.body}`)).length }));
+    return mine;
+  };
+  for (const by of [mode, 'projection']) {
+    const mine = await sortOnce(by);
+    expect(mine.length).toBeGreaterThan(0);
+    // The full request (the last one) is exactly a warm-up's.
+    expect(warmSent).toContain(`${mine.at(-1)!.url}\n${mine.at(-1)!.body}`);
+  }
+  const sorted = await page.evaluate(k => ((window.__FIBERBROWSER_STORE__!.getState() as any).readSortOrder[k] ?? []).length, key);
+  expect(sorted).toBeGreaterThan(0);
+});

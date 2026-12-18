@@ -369,3 +369,111 @@ def test_jobs_run_in_the_requests_context():
 
     assert _run(main()) is True
     assert current_request_is_remote() is False
+
+
+# --- run_speculative: the sort warm-up after a refill pass (3.1.5) -------------------------------------------------
+
+def test_a_warm_up_waits_for_jobs_in_flight_and_needs_no_worker_slot(monkeypatch):
+    from services.read_stream import is_prefetch
+    monkeypatch.setenv("FIBERBROWSER_BACKGROUND_WORKERS", "1")
+    monkeypatch.setattr(BW, "_executor", None)
+    order, seen = [], {}
+    busy, release = threading.Event(), threading.Event()
+
+    def analysis():
+        busy.set()
+        release.wait(5)
+        order.append("analysis")
+        return "a"
+
+    def warm():
+        seen["prefetch"] = is_prefetch()
+        order.append("warm")
+        return "w"
+
+    async def main():
+        first = asyncio.ensure_future(BW.run_background(None, ("t-warm-busy",), analysis, wait_for_reads=False))
+        while not busy.is_set():
+            await asyncio.sleep(0.01)
+        warming = asyncio.ensure_future(BW.run_speculative(None, warm))
+        await asyncio.sleep(0.2)
+        assert order == []          # it waits for the job in flight
+        release.set()
+        assert await first == "a"
+        assert await warming == "w"
+        # With the analysis pool's only worker taken by a long job, a warm-up still runs (its own thread).
+        hold = threading.Event()
+        long_job = asyncio.ensure_future(BW.run_background(None, ("t-warm-long",), lambda: hold.wait(5), wait_for_reads=False))
+        await asyncio.sleep(0.1)
+        hold.set()
+        await long_job
+        assert await BW.run_speculative(None, lambda: "again") == "again"
+
+    try:
+        _run(main())
+    finally:
+        BW._pool().shutdown(wait=True)
+        monkeypatch.setattr(BW, "_executor", None)
+    assert order == ["analysis", "warm"]
+    assert seen["prefetch"] is True
+
+
+def test_a_warm_up_pauses_while_a_user_job_runs():
+    progress = []
+    started, user_running, user_done = threading.Event(), threading.Event(), threading.Event()
+
+    def warm():
+        started.set()
+        assert user_running.wait(5)
+        BW.checkpoint()               # paused here until the user's job has finished
+        progress.append(("warm resumed", user_done.is_set()))
+        return "w"
+
+    def user():
+        user_running.set()
+        time.sleep(0.3)
+        user_done.set()
+        return "u"
+
+    async def main():
+        warming = asyncio.ensure_future(BW.run_speculative(None, warm))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        assert await BW.run_background(None, ("t-warm-user",), user, wait_for_reads=False) == "u"
+        assert await warming == "w"
+
+    _run(main())
+    assert progress == [("warm resumed", True)]
+
+
+def test_a_warm_up_stops_when_its_client_goes():
+    progress = {"steps": 0, "cancelled": False}
+    started = threading.Event()
+
+    def warm():
+        started.set()
+        try:
+            for _ in range(500):
+                BW.checkpoint()
+                progress["steps"] += 1
+                time.sleep(0.01)
+        except BW.Cancelled:
+            progress["cancelled"] = True
+            raise
+        return "finished"
+
+    async def main():
+        request = _Request()
+        task = asyncio.ensure_future(BW.run_speculative(request, warm))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        request.gone.set()
+        with pytest.raises(BW.Cancelled):
+            await task
+
+    _run(main())
+    deadline = time.time() + 5
+    while not progress["cancelled"] and time.time() < deadline:
+        time.sleep(0.01)
+    assert progress["cancelled"] and progress["steps"] < 500

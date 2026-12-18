@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { SANDBOX_EXPIRED_EVENT, isWorkspacePage, sandboxExpired, sandboxId } from '../../utils/sandbox';
+import { trackedFetch } from '../../api/trackedFetch';
 
 /** In a tour tab (sandbox) or an independent workspace: says this tab can't
  * change the user's other tabs, and when it has ended. */
@@ -18,7 +19,7 @@ export function SandboxBanner() {
     const id = sandboxId();
     // Free the sandbox (or workspace) now rather than when it times out.
     const route = workspace ? '/api/workspaces/' : '/api/sandbox/';
-    if (id) fetch(`${route}${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+    if (id) trackedFetch(`${route}${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
     window.close();
   };
 

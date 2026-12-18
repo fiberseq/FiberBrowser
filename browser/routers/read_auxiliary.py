@@ -15,7 +15,9 @@ from services.read_auxiliary_endpoint import (
     get_fire_payload,
     get_genes_payload,
     get_legacy_layer_inference_payload,
-    read_end_footprints_payload,
+    get_read_end_footprints_payload,
+    join_read_settings_payload,
+    get_read_settings_payload,
     get_meta_all_payload,
     get_meta_payload,
     get_quality_filters_payload,
@@ -113,8 +115,20 @@ async def set_read_end_footprints(request: Request, state=Depends(get_state)):
 
 @router.get("/api/read_end_footprints")
 async def get_read_end_footprints(state=Depends(get_state)):
-    """Whether read-end footprints under the cutoff are hidden."""
-    return read_end_footprints_payload(state)
+    """Whether read-end footprints under the cutoff are hidden (``set``: a client set it on this workspace)."""
+    return get_read_end_footprints_payload(state)
+
+
+@router.get("/api/read_settings")
+async def get_read_settings(state=Depends(get_state)):
+    """The workspace's read settings and their revision (an open window checks it on focus and on a poll)."""
+    return get_read_settings_payload(state)
+
+
+@router.post("/api/read_settings/join")
+async def join_read_settings(request: Request, state=Depends(get_state)):
+    """A page opening on this workspace: keep the read settings a client already set, else take the page's."""
+    return join_read_settings_payload(state, await json_object_body(request))
 
 
 @router.get("/api/legacy_layer_inference")

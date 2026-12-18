@@ -298,10 +298,10 @@ export function OverviewTabContent({
           </AnalysisButton>
           <AnalysisButton
             onClick={handleDeleteSelected}
-            disabled={selectedCount !== 1 || allClusterIds.length <= 1 || selectedOnlyUnassigned || dissolving !== null}
+            disabled={selectedCount !== 1 || allClusterIds.length <= 1 || selectedOnlyUnassigned || dissolving !== null || refillHolds}
             variant="dangerOutline"
             className="px-1.5 py-0"
-            title={selectedOnlyUnassigned ? 'Unassigned reads can be hidden but are not a fitted cluster' : allClusterIds.length <= 1 ? 'At least two clusters are required before deleting one' : selectedCount === 1 ? 'Delete selected cluster by reassigning reads to nearest remaining cluster' : 'Select exactly one cluster to delete'}
+            title={refillHolds ? REFILL_MERGE_REFUSAL : selectedOnlyUnassigned ? 'Unassigned reads can be hidden but are not a fitted cluster' : allClusterIds.length <= 1 ? 'At least two clusters are required before deleting one' : selectedCount === 1 ? 'Delete selected cluster by reassigning reads to nearest remaining cluster' : 'Select exactly one cluster to delete'}
           >
             {dissolving !== null ? 'Deleting...' : 'Delete'}
           </AnalysisButton>

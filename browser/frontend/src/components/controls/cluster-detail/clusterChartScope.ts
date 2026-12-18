@@ -10,6 +10,7 @@ import {
   type PanelView,
 } from '../../../utils/panelScope';
 import { mainGenomeKey } from '../../../utils/regionNavigation';
+import { REFILL_MERGE_REFUSAL, refillHoldsAssignments, type ClusterRefillInfo } from '../../../features/clusterRefill/clusterRefill';
 import { clusterOperationRounds, roundStillCurrent, type ClusterOperationRound } from './clusterOperationRounds';
 import type { FirePeak, PeakMode } from '../../../types';
 import type { ClusterWindowPeaks } from '../../../types/clustering';
@@ -108,6 +109,13 @@ export function chartRoundStillCurrent<S extends PanelScopeState & { clusterAssi
   round: ClusterOperationRound, sent: PanelView, s: S,
 ): boolean {
   if (!roundStillCurrent(round, sent, currentChartView(s, sent))) return false;
+  // A refill pass's labels live meanwhile on a panel of this round: the answer would be stored as the fit (3.1.4
+  // merge Codex #4). Only the round's own panels: a refill landing on another panel meanwhile does not drop an
+  // answer the server has already stored (3.1.5 integration audit #1).
+  const keys = new Set(Object.values(round.keyByDataset));
+  const info = (s as unknown as { clusterRefillInfo?: Record<string, ClusterRefillInfo> }).clusterRefillInfo ?? {};
+  if (refillHoldsAssignments({ clusterRefillInfo: Object.fromEntries(Object.entries(info).filter(([k]) => keys.has(k))),
+    clusterAssignments: s.clusterAssignments as Record<string, Record<string, number>> })) return false;
   const id = viewId(sent);
   return Object.values(round.keyByDataset).every(key => {
     const panels = s.panels.filter(p => p.contentType === 'dataset' && !!p.datasetId && (p.stateKey ?? p.datasetId) === key);
@@ -156,6 +164,7 @@ export type ClusterMergeState = PanelScopeState & {
   selectedPeaks: Set<number>;
   peakModes: Record<number, string | undefined>;
   getAllPeaks: () => FirePeak[];
+  clusterRefillInfo?: Record<string, ClusterRefillInfo>;
 };
 
 /**
@@ -193,6 +202,8 @@ export function clusterMergePeaks(
 export interface ClusterMergeInputs extends ClusterChartScope {
   peakRegions: Array<{ start: number; end: number; mode: PeakMode }>;
   rounds: ClusterOperationRound[];
+  /** Why nothing is sent (a refill pass holds the labels: REFILL_MERGE_REFUSAL), else null. */
+  refused: string | null;
 }
 
 export function clusterMergeInputs(
@@ -203,10 +214,14 @@ export function clusterMergeInputs(
   // One fit's panels (Codex round 3 #10): another fit's C0 is another pattern; it is never pooled into this merge.
   const oneFit = keysInOneLabelSpace(s as Parameters<typeof keysInOneLabelSpace>[0], clusteredKeys);
   const scope = clusterChartScope(s, oneFit);
+  // Every merge and Delete (buttons and Copilot) is refused while a refill pass's labels are live: they would be
+  // merged and stored as the fit's (3.1.4 merge Codex #4; the manual merge's guard, final audit #3).
+  const refused = refillHoldsAssignments(s as unknown as Parameters<typeof refillHoldsAssignments>[0]) ? REFILL_MERGE_REFUSAL : null;
   return {
     ...scope,
     peakRegions: clusterMergePeaks(s, scope.keys, scope.view),
-    rounds: clusterOperationRounds(scope.keys, stateKeyToDs, s.clusterAssignments),
+    rounds: refused ? [] : clusterOperationRounds(scope.keys, stateKeyToDs, s.clusterAssignments),
+    refused,
   };
 }
 

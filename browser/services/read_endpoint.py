@@ -1,6 +1,7 @@
 """Shared assembly helpers for compact read endpoints."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import replace
 import time
 from typing import Optional
@@ -54,7 +55,7 @@ from services.read_selection import (
     read_matches_id_filter,
     cohort_read_id,
 )
-from services.read_quality_filters import active_quality_filters, apply_quality_filters
+from services.read_quality_filters import active_quality_filters, apply_quality_filters, quality_filters_apply_to
 from services.query_params import parse_csv_int_set, parse_csv_set
 from services.working_sets import (
     _broad_cache_sync,
@@ -251,7 +252,7 @@ def apply_quality_filters_to_reads(reads: list[dict], filters) -> list[dict]:
         return reads
     out: list[dict] = []
     for read in reads:
-        if "layers" in read:
+        if quality_filters_apply_to(read):
             read = apply_quality_filters(read, filters)
             if read is None:
                 continue
@@ -330,6 +331,25 @@ def named_rows_working_set(state, key, ids: set, build, chrom, start, end):
 
 
 NAMED_SV_MEMO_MAX = 32
+# Named reads from which a load asking for it (defer_sv_summary) answers before its SV summary.
+NAMED_SV_DEFER_MIN_READS = 3000
+
+
+def sv_reads_digest(reads) -> str:
+    """The rows an SV summary counts, by record (library, analysis id, alignment): two libraries' reads that share a
+    QNAME are different reads."""
+    import hashlib
+    h = hashlib.blake2b(digest_size=16)
+    for ident in sorted(repr((str(r.get('library_id', '')), str(r.get('analysis_id') or r.get('id')),
+                              r.get('reference_start'), r.get('reference_end'), r.get('alignment_occurrence')))
+                        for r in reads):
+        h.update(ident.encode()); h.update(b'\0')
+    return h.hexdigest()
+
+
+# The SV summary key of the named load being built (compact_reads_payload_for_request: a deferred load says it, and
+# its follow-up checks it, so the follow-up never counts other reads or another policy than the load it follows).
+_sv_key_sink: ContextVar = ContextVar('_sv_key_sink', default=None)
 
 
 def named_sv_summary(state, key, reads, compute):
@@ -337,16 +357,18 @@ def named_sv_summary(state, key, reads, compute):
     before counts the same reads again)."""
     import hashlib
     from collections import OrderedDict
-    h = hashlib.blake2b(digest_size=16)
-    for rid in sorted(str(r.get('id')) for r in reads):
-        h.update(rid.encode()); h.update(b'\0')
-    memo_key = (key, len(reads), h.hexdigest())
+    memo_key = (key, len(reads), sv_reads_digest(reads))
+    sink = _sv_key_sink.get()
+    if sink is not None and 'key' not in sink:
+        sink['key'] = hashlib.blake2b(repr(memo_key).encode(), digest_size=16).hexdigest()
     cache_lock, _inflight = _broad_cache_sync(state)
     with cache_lock:
         memo = state.__dict__.setdefault('_named_sv_memo', OrderedDict())
         if memo_key in memo:
             memo.move_to_end(memo_key)
             return memo[memo_key], True
+    if compute is None:   # a peek: kept or not
+        return None, False
     summary = compute()
     with cache_lock:
         memo[memo_key] = summary
@@ -565,7 +587,10 @@ def quality_filters_for_display_layers(filters, layer_key) -> list[dict]:
     if layer_key is None:
         return [dict(filt) for filt in filters if filt.get("min_value", 0) > 0]
     if layer_key == ():
-        return []
+        # No layers: a nucleosome-quality filter still applies to the read's own footprints (their nq), as analyses
+        # apply it (3.1.5; it was dropped here). Other filters touch only layers.
+        return [dict(filt) for filt in filters if filt.get("min_value", 0) > 0
+                and str(filt.get("layer", "*") or "*") in {"*", "nuc"} and filt.get("quality_name") == "nq"]
 
     requested = set(layer_key)
     out: list[dict] = []
@@ -574,8 +599,16 @@ def quality_filters_for_display_layers(filters, layer_key) -> list[dict]:
             continue
         layer = str(filt.get("layer", "*") or "*")
         if layer == "*":
+            # Every layer, the requested ones included: analyses apply it to them, so the display must too
+            # (3.1.5; it was skipped here, and a Python-client ``*/tq >= 200`` showed calls analyses dropped).
+            out.append(dict(filt))
             continue
         if layer in requested:
+            out.append(dict(filt))
+            continue
+        if layer == "nuc" and filt.get("quality_name") == "nq":
+            # Also judges the read's own footprints (their nq), whichever layers the view asked for, as analyses
+            # apply it (3.1.5 integration audit r2 #4).
             out.append(dict(filt))
             continue
         if (layer == "fire" and "msp" in requested) or (layer == "msp" and "fire" in requested):
@@ -653,6 +686,7 @@ def _compact_reads_payload(
     viewport_start: Optional[int] = None,
     viewport_end: Optional[int] = None,
     lift_hap: Optional[str] = None,
+    defer_sv_summary: bool = False,
 ) -> dict:
     """Build the `/api/reads/compact` payload for one dataset.
 
@@ -662,6 +696,7 @@ def _compact_reads_payload(
     min_sv_len = normalize_min_sv_len(unwrap_query_default(min_sv_len, SV_MIN_LEN_DEFAULT))
     include_sv_seq = query_bool(include_sv_seq, False)
     include_sv_summary = query_bool(include_sv_summary, True)
+    defer_sv_summary = query_bool(defer_sv_summary, False)
     lift_hap = unwrap_query_default(lift_hap, None) or None
     sv_floor = sv_extraction_floor(min_sv_len)
     from services.read_strand import cached_read_strand, filter_reads_by_strand, normalize_strand, strand_calls, strand_totals
@@ -755,6 +790,10 @@ def _compact_reads_payload(
     requested_layers = query.requested_layers
     layer_key = make_layer_key(query.include_layers, requested_layers)
     include_layers = layer_key_has_payload(layer_key)
+    if include_layers and quality_filters_for_display_layers(active_quality_filters(state), layer_key):
+        # The display applies these filters to the layers it loads: without their quality values a wildcard
+        # filter would pass every call (as if the layer had no such quality) while analyses drop them (3.1.5).
+        include_layer_qualities = True
 
     from services.read_stream import is_prefetch
     if not is_prefetch():
@@ -1140,6 +1179,22 @@ def _compact_reads_payload(
             elapsed,
         )
 
+        # A named load's SV summary: kept per view and reads, and deferred when asked (as on the working-set path).
+        direct_sv_reads = None if view_wraps else reads_to_sample
+        direct_sv, direct_sv_deferred = None, False
+        if named_request and include_sv_summary and direct_sv_reads is not None and not active_consensus:
+            defer = defer_sv_summary and len(direct_sv_reads) >= NAMED_SV_DEFER_MIN_READS
+            direct_sv, sv_memo_hit = named_sv_summary(
+                state, ('direct', full_cache_key, int(min_sv_len), repr(sv_conflict_options), strand,
+                        tuple(sorted(map(str, focus_clusters or ()))),
+                        repr(quality_filters_for_display_layers(active_quality_filters(state), layer_key))),
+                direct_sv_reads,
+                None if defer else (lambda: sv_summary_for_reads(direct_sv_reads, start, end, min_sv_len, scope="all",
+                                                                 chrom=chrom, conflict_options=sv_conflict_options)))
+            if sv_memo_hit:
+                server_timings["named_sv_memo_hit"] = 1.0
+            direct_sv_deferred = defer and not sv_memo_hit
+            direct_sv_reads = None
         payload = _attach_sv(compact_reads_response_payload(
             multi_library=len(getattr(dataset, "paths", None) or ()) > 1,
             display_reads=display_reads,
@@ -1163,8 +1218,11 @@ def _compact_reads_payload(
             metaprofile=metaprofile,
             metaprofile_read_count=metaprofile_read_count,
             profile_max_reads=profile_max_reads if include_metaprofile else None,
-        ), summary_reads=None if view_wraps else reads_to_sample, chrom=chrom, start=start, end=end,
-            min_sv_len=min_sv_len, include_summary=include_sv_summary, conflict_options=sv_conflict_options)
+        ), summary_reads=direct_sv_reads, chrom=chrom, start=start, end=end,
+            min_sv_len=min_sv_len, include_summary=include_sv_summary, conflict_options=sv_conflict_options,
+            precomputed=direct_sv)
+        if direct_sv_deferred:
+            payload["sv_summary_deferred"] = True
         from services.read_binary import binary_read_context
         if binary_read_context.get():
             payload['_region_reuse_safe'] = (
@@ -1239,14 +1297,19 @@ def _compact_reads_payload(
                 tokens = (selected_analysis.set(True), named_decode.set(True)) if named else None
                 # A lifted panel's haplotype rule applies inside the build, before its working-read cap.
                 try:
-                    with lift_display_hap(lift_hap):
-                        return query.build_working_set(
-                            state,
-                            dataset_id,
-                            read_ids=ids,
-                            include_layer_qualities=include_layer_qualities,
-                            quality_filters=display_quality_filters,
-                        )
+                    from services.working_sets import display_layers_only
+                    only = display_layers_only.set(True)  # a wildcard filter loads no layers the view didn't ask for
+                    try:
+                        with lift_display_hap(lift_hap):
+                            return query.build_working_set(
+                                state,
+                                dataset_id,
+                                read_ids=ids,
+                                include_layer_qualities=include_layer_qualities,
+                                quality_filters=display_quality_filters,
+                            )
+                    finally:
+                        display_layers_only.reset(only)
                 finally:
                     if tokens is not None:
                         named_decode.reset(tokens[1])
@@ -1338,6 +1401,14 @@ def _compact_reads_payload(
                 )
                 if adjusted_read is None:
                     continue
+                # The scan overlay and quality filters before any count: a read the filters drop is not in the
+                # totals, as in a cold load's working set (3.1.5 integration audit r2 #6).
+                if scan_overlay is not None:
+                    adjusted_read = scan_overlay(adjusted_read)
+                if display_quality_filters and quality_filters_apply_to(adjusted_read):
+                    adjusted_read = apply_quality_filters(adjusted_read, display_quality_filters)
+                    if adjusted_read is None:
+                        continue
 
                 # A one-strand panel's counts are that strand's reads.
                 if strand and cached_read_strand(read, calls) != strand:
@@ -1361,13 +1432,6 @@ def _compact_reads_payload(
 
                 if not matches_cluster(read):
                     continue
-
-                if scan_overlay is not None:
-                    adjusted_read = scan_overlay(adjusted_read)
-                if display_quality_filters and "layers" in adjusted_read:
-                    adjusted_read = apply_quality_filters(adjusted_read, display_quality_filters)
-                    if adjusted_read is None:
-                        continue
 
                 reads_to_sample.append(adjusted_read)
 
@@ -1542,15 +1606,20 @@ def _compact_reads_payload(
     if sampling:
         log_read_request(f"  /api/reads/compact: sampled {sampling['kept']:,} of {sampling['total']:,} reads "
                          f"(level {sampling['level']})", elapsed)
-    if named_key is not None and sv_summary_reads is not None and include_sv_summary:
+    sv_deferred = False
+    if named_key is not None and sv_summary_reads is not None and include_sv_summary and not sv_wraps:
         sv_scope = _sv_summary_scope(state, working_count)
+        # A large named load asked to (defer_sv_summary: the browser's read track) answers without its SV summary
+        # when it is not kept yet; the summary of the same reads follows (sv_summary_only), so the reads draw first.
+        defer = defer_sv_summary and len(sv_summary_reads) >= NAMED_SV_DEFER_MIN_READS
         precomputed_sv, sv_memo_hit = named_sv_summary(
             state, (named_key, int(min_sv_len), repr(sv_conflict_options), sv_scope, strand, lift_hap,
                     tuple(sorted(map(str, focus_clusters or ())))), sv_summary_reads,
-            lambda: sv_summary_for_reads(sv_summary_reads, start, end, min_sv_len, scope=sv_scope, chrom=chrom,
-                                         conflict_options=sv_conflict_options))
+            None if defer else (lambda: sv_summary_for_reads(sv_summary_reads, start, end, min_sv_len, scope=sv_scope,
+                                                             chrom=chrom, conflict_options=sv_conflict_options)))
         if sv_memo_hit:
             server_timings["named_sv_memo_hit"] = 1.0
+        sv_deferred = defer and not sv_memo_hit
         sv_summary_reads = None
     payload = _attach_sv(compact_reads_response_payload(
         multi_library=len(getattr(dataset, "paths", None) or ()) > 1,
@@ -1575,6 +1644,8 @@ def _compact_reads_payload(
     ), summary_reads=sv_summary_reads, chrom=chrom, start=start, end=end, min_sv_len=min_sv_len,
         include_summary=include_sv_summary and not sv_wraps, scope=_sv_summary_scope(state, working_count),
         precomputed=precomputed_sv, conflict_options=sv_conflict_options)
+    if sv_deferred:
+        payload["sv_summary_deferred"] = True
     if sampling and isinstance(payload, dict):
         # The panel says "N of M reads (sampled)" and offers to load them all.
         payload["working_sampling"] = sampling
@@ -1612,7 +1683,9 @@ def _store_direct_reads_cache(cache, key, value, max_reads=100_000):
     cache[key] = value
 
 
-def compact_reads_payload_for_request(state, *, pin_ids: Optional[str] = None, insertion_ids: Optional[str] = None, **kwargs) -> dict:
+def compact_reads_payload_for_request(state, *, pin_ids: Optional[str] = None, insertion_ids: Optional[str] = None,
+                                      sv_summary_only: bool = False, sv_summary_key: Optional[str] = None,
+                                      **kwargs) -> dict:
     """Build the `/api/reads/compact` payload for one dataset.
 
     When the "Min footprints" filter leaves no read in view, the payload says
@@ -1628,12 +1701,28 @@ def compact_reads_payload_for_request(state, *, pin_ids: Optional[str] = None, i
     reads it hid by reason (``uncalled_hidden``, ``min_footprints_hidden``).
     """
     kwargs = normalize_min_footprints_choice(kwargs)
+    summary_only = query_bool(sv_summary_only, False)
+    if summary_only:
+        kwargs = {**kwargs, "defer_sv_summary": False, "include_sv_summary": True, "max_reads": 1}
     from services.read_pins import parse_pin_ids, pinned_reads
     from services.lift.reads import lift_display_hap
-    with pinned_reads(parse_pin_ids(unwrap_query_default(pin_ids, None))), lift_display_hap(
-            unwrap_query_default(kwargs.get("lift_hap"), None),
-            sample=not query_bool(kwargs.get("full_working_set"), False)):
-        payload = _compact_reads_payload(state, **kwargs)
+    sv_key = {}
+    sink = _sv_key_sink.set(sv_key)
+    try:
+        with pinned_reads(parse_pin_ids(unwrap_query_default(pin_ids, None))), lift_display_hap(
+                unwrap_query_default(kwargs.get("lift_hap"), None),
+                sample=not query_bool(kwargs.get("full_working_set"), False)):
+            payload = _compact_reads_payload(state, **kwargs)
+    finally:
+        _sv_key_sink.reset(sink)
+    if payload.get("sv_summary_deferred") and sv_key.get("key"):
+        payload["sv_summary_key"] = sv_key["key"]
+    expected_key = unwrap_query_default(sv_summary_key, None)
+    if summary_only and expected_key and sv_key.get("key") != expected_key:
+        # The reads or policy changed since the load this follows (a read filter set in another window): no
+        # summary of other reads; the client reloads the view.
+        return {"dataset_id": payload.get("dataset_id"), "sv_summary_stale": True,
+                "server_timings": payload.get("server_timings") or {}}
     if insertion_ids:
         from services.lift.reads import enrich_display_insertions
         payload = enrich_display_insertions(state, payload, insertion_ids, kwargs)
@@ -1670,6 +1759,9 @@ def compact_reads_payload_for_request(state, *, pin_ids: Optional[str] = None, i
     payload.setdefault('server_timings', {})['signal_counts_ms'] = round(signal_ms, 1)
     if 'server_elapsed_ms' in payload:
         payload['server_elapsed_ms'] += signal_ms
+    if summary_only:
+        # The SV summary a deferred load left out (defer_sv_summary): the same reads' (kept rows and summary).
+        return {key: payload[key] for key in ("dataset_id", "sv_summary", "server_timings") if key in payload}
     return payload
 
 
@@ -1834,6 +1926,10 @@ def compact_all_dataset_result(
     effective_requested_layers = requested_layers
     effective_include_layers = include_layers
     effective_include_layer_qualities = include_layer_qualities
+    if include_layers and active_quality_filters(state):
+        # The quality filters apply to the layers loaded: without their quality values a wildcard filter would pass
+        # every call while analyses drop them (3.1.5).
+        effective_include_layer_qualities = True
     # Consensus overlays project onto the source TF/nuc/MSP layers; load them
     # on every path (the working-set path also does this in build_working_set).
     from services.consensus_workflow import active as consensus_active

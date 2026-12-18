@@ -125,15 +125,36 @@ export function SessionPersistenceControls({ setError }: SessionPersistenceContr
 
   const handleNewWindow = async () => {
     setLaunching(true);
+    // The tab is opened now, during the click: a browser blocks a popup opened after
+    // the launch (which can take many seconds) as unrequested. In the app the shim
+    // stands in for it.
+    // about:blank, not '': a workspace tab rewrites '' to its own address (utils/sandbox.ts), which would load
+    // another copy of the workspace while this one starts.
+    const tab = window.open('about:blank', '_blank');
+    if (tab) {
+      try { tab.opener = null; } catch { /* read-only here: harmless */ }
+      try {
+        tab.document.title = 'FiberBrowser';
+        tab.document.body.textContent = 'Starting a new FiberBrowser window…';
+      } catch { /* not scriptable: the tab stays blank */ }
+    }
     try {
       const response = await fetchApiResponse('/api/new-window', { method: 'POST' });
       const data = await response.json();
       if (data.url) {
-        setTimeout(() => window.open(data.url, '_blank'), 1500);
+        // The server answers once the new instance listens (ready); an older server answered at once.
+        const go = () => {
+          if (tab && !tab.closed) tab.location.href = data.url;
+          else window.open(data.url, '_blank');
+        };
+        if (data.ready) go();
+        else setTimeout(go, 1500);
       } else {
+        tab?.close();
         setError(data.error || 'Failed to launch new window');
       }
     } catch (error: any) {
+      tab?.close();
       setError(error.message || 'Failed to launch new window');
     } finally {
       setLaunching(false);
@@ -208,6 +229,7 @@ export function SessionPersistenceControls({ setError }: SessionPersistenceContr
       <button
         onClick={handleNewWindow}
         disabled={launching}
+        data-testid="new-window"
         className="w-full text-left px-2 py-1 text-[13px] text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 rounded flex items-center gap-1.5 disabled:opacity-50"
         title="Open a new independent browser instance"
       >

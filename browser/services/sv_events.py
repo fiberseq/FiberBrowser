@@ -14,6 +14,8 @@ retain complete evidence bundles. See docs/reference/sv-evidence.md.
 """
 from __future__ import annotations
 
+import contextvars
+
 import bisect
 import json
 import re
@@ -958,6 +960,15 @@ def other_insertion_at(read: dict, ref: int, length: int, uncertainty=None) -> b
                for ev in read.get('sv_evidence') or read.get('sv') or ())
 
 
+# A summary's reads' large deletion spans, computed once per read (sv_summary_for_reads): {id(read): (read, spans)}.
+_deletion_memo = contextvars.ContextVar('sv_deletion_memo', default=None)
+
+
+def _large_deletions(read: dict) -> list:
+    return [(start, end) for start, end in deletion_spans(read.get('sv_evidence') or read.get('sv') or [])
+            if end - start > SV_EVIDENCE_FLOOR]
+
+
 def read_spans(read: dict, a: int, b: int) -> Optional[bool]:
     """Whether a read's alignment covers ``[a, b)`` (None: no alignment bounds)."""
     rs, re_ = read.get("reference_start"), read.get("reference_end")
@@ -966,7 +977,13 @@ def read_spans(read: dict, a: int, b: int) -> Optional[bool]:
     if 'aligned_blocks' in read:
         return any(int(s) <= a and int(e) >= b for s, e in read['aligned_blocks'])
     # Legacy compact records still expose large deletion gaps as events.
-    if any(end - start > SV_EVIDENCE_FLOOR and start < b and end > a for start, end in deletion_spans(read.get('sv_evidence') or read.get('sv') or [])):
+    memo = _deletion_memo.get()
+    entry = memo.get(id(read)) if memo is not None else None
+    if entry is not None and entry[0] is read:
+        large = entry[1]
+    else:
+        large = _large_deletions(read)
+    if any(start < b and end > a for start, end in large):
         return False
     spans = read.get("alignment_spans")
     if spans:
@@ -1060,8 +1077,10 @@ def classify_molecules(entries, *, t: str, ref: int, length: int, margin: int = 
 
 
 def sv_summary_for_reads(reads: Sequence[dict], start: int, end: int, min_len: int, *,
-                         margin: int = SV_SPAN_MARGIN, scope: str = "all", chrom: Optional[str] = None, conflict_options=None) -> Optional[dict]:
-    """Classify final targets with the split/lens rule, counting QNAMEs.
+                         margin: int = SV_SPAN_MARGIN, scope: str = "all", chrom: Optional[str] = None, conflict_options=None,
+                         fast: bool = True) -> Optional[dict]:
+    """Classify final targets with the split/lens rule, counting QNAMEs. ``fast=False`` classifies every candidate
+    one by one (the reference the fast count is tested against).
 
     The index only selects possible carriers/reference records; classification
     and molecule reduction are shared. No original cluster membership is trusted.
@@ -1075,7 +1094,15 @@ def sv_summary_for_reads(reads: Sequence[dict], start: int, end: int, min_len: i
         reads, start, end, min(min_len, SV_MIN_LEN_DEFAULT), reconcile_members=False)[0]
     starts, ends, plain, special, event_items, event_ranges = [], [], [], [], [], []
     molecule_indices = {}
+    try:
+        from services.background_work import checkpoint as _checkpoint
+    except ImportError:   # pragma: no cover - the SV module alone
+        _checkpoint = None
+    if _checkpoint is not None:
+        _checkpoint()
     for i, read in enumerate(reads):
+        if _checkpoint is not None and not i & 1023:
+            _checkpoint()   # a follow-up whose client went (hide/show) stops here
         molecule_indices.setdefault(read.get('id'), []).append(i)
         rs, re_ = read.get("reference_start"), read.get("reference_end")
         if isinstance(rs, int) and isinstance(re_, int):
@@ -1100,6 +1127,27 @@ def sv_summary_for_reads(reads: Sequence[dict], start: int, end: int, min_len: i
     starts, ends, plain = np.asarray(starts), np.asarray(ends), np.asarray(plain, dtype=int)
     range_starts, range_ends, range_rows = (np.asarray(values, dtype=int)
         for values in zip(*event_ranges)) if event_ranges else (np.array([], dtype=int),) * 3
+    # One-row molecules (classified directly below).
+    single = [len(molecule_indices[read.get('id')]) == 1 and not read.get('sv_alignments') for read in reads] if fast else None
+    memo_token = _deletion_memo.set({id(read): (read, _large_deletions(read)) for read in reads}) if fast else None
+    try:
+        return _summarize_clusters(reads, clusters, clips, competition, molecule_indices, single, starts, ends, plain,
+                                   special, event_items, event_refs, range_starts, range_ends, range_rows,
+                                   margin=margin, scope=scope, min_len=min_len, chrom=chrom,
+                                   conflict_options=conflict_options, fast=fast)
+    finally:
+        if memo_token is not None:
+            _deletion_memo.reset(memo_token)
+
+
+def _summarize_clusters(reads, clusters, clips, competition, molecule_indices, single, starts, ends, plain, special,
+                        event_items, event_refs, range_starts, range_ends, range_rows, *, margin, scope, min_len, chrom,
+                        conflict_options, fast):
+    """sv_summary_for_reads' per-target classification over its indexes."""
+    try:
+        from services.background_work import checkpoint
+    except ImportError:   # pragma: no cover - the SV module alone
+        checkpoint = None
     out_clusters = []
     for c in clusters:
         t, ref, length, cend = c["t"], c["ref"], c["len"], c["end"]
@@ -1119,8 +1167,27 @@ def sv_summary_for_reads(reads: Sequence[dict], start: int, end: int, min_len: i
             candidates.update(i for _r, i in event_items[lo:hi])
         # A selected segment brings its molecule's other local alignments too.
         candidates.update(j for i in tuple(candidates) for j in molecule_indices[reads[i].get('id')])
-        calls = classify_molecules(((reads[i], None) for i in sorted(candidates)),
-                                   t=t, ref=ref, length=length, margin=margin, chrom=chrom, targets=competition, target_end=cend, include_putative=False, conflict_options=conflict_options)
+        if checkpoint is not None:
+            checkpoint()
+        # A one-row molecule (no other alignment) is its own winner: classified directly, without
+        # classify_molecules' bundle bookkeeping (most reads of a deep view; the call is classify_molecules' own).
+        single_rows = [i for i in candidates if single[i]] if fast else []
+        calls = {}
+        if single_rows:
+            candidates.difference_update(single_rows)
+            bounds = [target.get('uncertainty', (target['ref'], target['ref'])) for target in competition
+                      if target['t'] == t and events_match(t, target['ref'], target['len'], ref, length)]
+            u = (min([ref] + [b[0] for b in bounds]), max([ref] + [b[1] for b in bounds]))
+            for n, i in enumerate(sorted(single_rows)):
+                if checkpoint is not None and not n & 511:
+                    checkpoint()
+                read = reads[i]
+                allele, evidence = classify_allele_evidence(
+                    read, t, ref, length, margin, chrom=read.get('file_chrom', chrom), targets=competition,
+                    include_putative=False, conflict_options=conflict_options, target_end=cend, uncertainty=u)
+                calls[read.get('id')] = {'allele': allele, 'evidence': evidence}
+        calls.update(classify_molecules(((reads[i], None) for i in sorted(candidates)),
+                                        t=t, ref=ref, length=length, margin=margin, chrom=chrom, targets=competition, target_end=cend, include_putative=False, conflict_options=conflict_options))
         carriers = [call for call in calls.values() if call["allele"] == 0]
         out_clusters.append({
             **{key: c[key] for key in ('ref_len', 'alt_len', 'raw_ref', 'uncertainty') if key in c},
@@ -1134,6 +1201,8 @@ def sv_summary_for_reads(reads: Sequence[dict], start: int, end: int, min_len: i
             "clip_support": sum(call["evidence"]["kind"] == "clip" for call in carriers),
         })
     out_clusters.sort(key=lambda c: (c["ref"], c["t"]))
+    if checkpoint is not None:
+        checkpoint()   # a cancelled pass publishes nothing
     return {
         "min_len": int(min_len), "margin": int(margin), "scope": scope,
         "conflict_options": normalize_conflict_options(conflict_options),

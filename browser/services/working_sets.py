@@ -25,7 +25,7 @@ from services.circular_genome import (
     shift_compact_read,
 )
 from services.diagnostics import env_flag_enabled, log_if_enabled
-from services.read_quality_filters import active_quality_filters, apply_quality_filters
+from services.read_quality_filters import active_quality_filters, apply_quality_filters, quality_filters_apply_to
 from services.read_metrics import (
     DEFAULT_SAMPLE_SEED,
     compute_compact_metaprofile_payload,
@@ -381,13 +381,19 @@ def _has_msp_payload(reads: Iterable[dict]) -> bool:
     return False
 
 
-def layer_key_for_quality_filters(layer_key: LayerKey, quality_filters: Iterable[dict]) -> LayerKey:
-    """Ensure quality-filtered layers are loaded without forcing all layers."""
+def layer_key_for_quality_filters(layer_key: LayerKey, quality_filters: Iterable[dict], *,
+                                  expand_wildcard: bool = True) -> LayerKey:
+    """Ensure quality-filtered layers are loaded without forcing all layers.
+
+    ``expand_wildcard=False`` (the read display): a wildcard filter applies to the layers requested, and loads no
+    others (it doesn't decide which layers a display shows)."""
     needed: set[str] = set()
     for filt in quality_filters or []:
         if filt.get("min_value", 0) <= 0:
             continue
         layer = str(filt.get("layer", "*") or "*")
+        if layer == "*" and not expand_wildcard:
+            continue
         if layer == "*":
             # Every layer, unless the request names on-demand layers (NAMED_ONLY_LAYERS): a load of every layer
             # never computes them, so the named layers stay (a wildcard filter applies to the layers loaded).
@@ -1443,6 +1449,21 @@ def _project_deam_events(events, viewport_offset: int, region_width: int) -> lis
     return adjusted
 
 
+def _stacked_rows(starts, ends, sizes) -> list:
+    """``[[start, end, size], ...]`` as Python ints: the rows ``zip`` of the three arrays' lists gives, in one pass."""
+    import numpy as np
+    return np.stack((starts, ends, sizes), axis=1).tolist() if len(starts) else []
+
+
+def _whole_track(track, n: int) -> list:
+    """A quality track for intervals ``0..n-1`` all kept: the values the per-index loop takes (0 past a short track).
+    A list or ``IntColumn`` slices to a list of the same values; any other track takes the loop."""
+    head = track[:n]
+    if type(head) is not list:
+        return [track[idx] if idx < len(track) else 0 for idx in range(n)]
+    return head + [0] * (n - len(head)) if len(head) < n else head
+
+
 def _project_layer_intervals(
     layer: dict,
     viewport_offset: int,
@@ -1460,7 +1481,7 @@ def _project_layer_intervals(
     column = _column_view(intervals, viewport_offset, region_width, calls)
     if column is not None:
         kept, starts, ends, sizes = column
-        adjusted_intervals = [list(iv) for iv in zip(starts.tolist(), ends.tolist(), sizes.tolist())]
+        adjusted_intervals = _stacked_rows(starts, ends, sizes)
         kept_indices = kept.tolist()
         visible_range = ()
     elif index_intervals and not calls:
@@ -1505,9 +1526,11 @@ def _project_layer_intervals(
         ]
     qualities = layer.get("qualities")
     if include_qualities and qualities is not None:
+        every = len(kept_indices) == len(intervals) and (not kept_indices or kept_indices[-1] == len(kept_indices) - 1)
         adjusted_layer["qualities"] = [
             # Malformed short AQ tracks fail closed at the missing interval
             # instead of compressing later values onto the wrong calls.
+            _whole_track(track, len(kept_indices)) if every else
             [track[idx] if idx < len(track) else 0 for idx in kept_indices]
             for track in qualities
         ]
@@ -1553,11 +1576,14 @@ def project_broad_read_to_viewport(
     layer_key: LayerKey,
     include_layer_qualities: bool = True,
     index_intervals: bool = True,
+    bounds=False,
 ) -> tuple[Optional[dict], bool]:
-    """Project a broad-cache read into viewport-relative compact coordinates."""
+    """Project a broad-cache read into viewport-relative compact coordinates.
+    ``bounds``: this read's ``_read_viewport_bounds`` for the same view and layers, when the caller has them."""
     from services.background_work import checkpoint
     checkpoint()
-    bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key)
+    if bounds is False:
+        bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key)
     if bounds is None:
         return None, False
     _read_start, _read_end, is_spanning = bounds
@@ -1613,7 +1639,7 @@ def project_broad_read_to_viewport(
         column = _column_view(read["fire"], viewport_offset, region_width, calls)
         if column is not None:
             _kept, starts, ends, sizes = column
-            adjusted_fire = [list(iv) for iv in zip(starts.tolist(), ends.tolist(), sizes.tolist())]
+            adjusted_fire = _stacked_rows(starts, ends, sizes)
         for i, iv in enumerate(read["fire"] if column is None else ()):
             clipped = _clip_interval_to_viewport(iv, viewport_offset, region_width,
                                                  call=calls[i] if i < len(calls) else None)
@@ -1797,6 +1823,7 @@ def _viewport_reads_from_broad(
                 layer_key=layer_key,
                 include_layer_qualities=include_layer_qualities,
                 index_intervals=index_intervals,
+                bounds=bounds,
             )
             if adjusted_read is not None and overlay is not None:
                 adjusted_read = overlay(adjusted_read)
@@ -1818,7 +1845,7 @@ def _viewport_reads_from_broad(
         if overlay is not None:
             adjusted_read = overlay(adjusted_read)
 
-        if quality_filters and "layers" in adjusted_read:
+        if quality_filters and quality_filters_apply_to(adjusted_read):
             if (
                 quality_filters == list(getattr(state, "quality_filters", None) or [])
                 and hasattr(state, "_apply_quality_filters")
@@ -1955,7 +1982,7 @@ def build_sampled_display_working_set(
         else quality_filters
     )
     if quality_filters:
-        layer_key = layer_key_for_quality_filters(layer_key, quality_filters)
+        layer_key = layer_key_for_quality_filters(layer_key, quality_filters, expand_wildcard=False)
         include_layer_qualities = True
     include_methylation = bool(include_methylation)
     region_width = end - start
@@ -2300,6 +2327,9 @@ class WorkingSetNotCached(Exception):
 # alone (services/first_paint.py): a build that would load reads raises
 # ``WorkingSetNotCached`` instead.
 working_set_probe: ContextVar[bool] = ContextVar("working_set_probe", default=False)
+# Set while the read display builds a working set (named reads): a wildcard quality filter applies to the layers the
+# view asked for and loads no others (layer_key_for_quality_filters expand_wildcard=False).
+display_layers_only: ContextVar[bool] = ContextVar("display_layers_only", default=False)
 
 
 def _build_working_set(
@@ -2345,6 +2375,9 @@ def _build_working_set(
         else getattr(state, "legacy_nuc_min_size", 90)
     )
 
+    # The source's generation before the dataset is looked up: a dataset removed and re-added under this id
+    # meanwhile moves it, and the rows loaded here are then cached under neither tier (3.1.5 audit).
+    generation = dataset_generation(state, dataset_id)
     dataset = state.get_dataset(dataset_id)
     if not dataset:
         return WorkingSet([], 0, 0, chrom, start, end)
@@ -2430,13 +2463,12 @@ def _build_working_set(
         else quality_filters
     )
     if quality_filters:
-        layer_key = layer_key_for_quality_filters(layer_key, quality_filters)
+        layer_key = layer_key_for_quality_filters(layer_key, quality_filters, expand_wildcard=not display_layers_only.get())
         include_layer_qualities = True
     include_layers = layer_key_has_payload(layer_key)
     region_width = end - start
     now = time.time()
     cacheable = read_ids is None
-    generation = dataset_generation(state, dataset_id)
     epoch = layer_epoch(state, dataset_id, layer_key)
     from services.compact_read_loader import short_terminal_footprint_bp_for
     terminal_bp = short_terminal_footprint_bp_for(state)
@@ -2479,17 +2511,29 @@ def _build_working_set(
         topology=topology if lift_display is None else (*topology, lift_display),
         hide_uncalled=hide_uncalled,
     ) + ((('scan-overlay', overlay_key),) if overlay_key else ())
-    if cacheable and not force_reload:
+    # Named reads (a sort or analysis of selected reads: under cluster refill, the focused clusters' members): kept
+    # under the same key plus their ids, so a repeat neither decodes them again nor filters the broad cohort for them
+    # again (3.1.5). Every invalidation of the unscoped entries (dataset, layers, filters, clear_cache) drops these.
+    scoped_key = None
+    if read_ids is not None and _scoped_cacheable(state, dataset, read_ids, low_memory, cluster_sample):
+        from services.scoped_read_analysis import selected_analysis
+        from services.nuc.store import nuc_identity
+        # (A selected analysis counts its totals over its own reads: its entries are its own.)
+        from services.cluster_sample import assigned_cluster_scope
+        scoped_key = working_cache_key + (('scoped-read-ids', _read_ids_digest(read_ids), bool(selected_analysis.get()),
+                                           bool(assigned_cluster_scope.get()), nuc_identity(dataset)),)
+    lookup_key = working_cache_key if cacheable else scoped_key
+    if not force_reload and lookup_key is not None:
         cache_lock, _inflight = _broad_cache_sync(state)
         with cache_lock:
-            cached = state._working_set_cache.get(working_cache_key)
+            cached = state._working_set_cache.get(lookup_key)
             if cached:
                 working_set, timestamp = cached
                 timeout = state._working_set_cache_timeout
                 if timeout is None or now - timestamp <= timeout:
-                    state._working_set_cache.move_to_end(working_cache_key)
-                    return working_set
-                state._working_set_cache.pop(working_cache_key, None)
+                    state._working_set_cache.move_to_end(lookup_key)
+                    return working_set if cacheable else _own_reads(working_set)
+                state._working_set_cache.pop(lookup_key, None)
 
     if broad_prefetch_multiplier is None:
         broad_prefetch_multiplier = configured_prefetch_multiplier(state)
@@ -2545,10 +2589,11 @@ def _build_working_set(
             return WorkingSet([], 0, 0, chrom, start, end)
         from services.lift.cohort import raw_qnames
         raw_ids = raw_qnames(read_ids, dataset) if dataset.data_type == "bam_livelift" else set(map(str, read_ids))
+        # (Kept under the scoped key: looked up above; 3.1.5.)
         scope = decode_read_scope.set(dict(only_ids=raw_ids,
             raw_aliases={re.sub(r'_\d+$', '', str(name)) for name in raw_ids}))
         try:
-            return _build_working_set(state, dataset_id, chrom, start, end,
+            scoped_set = _build_working_set(state, dataset_id, chrom, start, end,
                 spanning=spanning, min_footprints=min_footprints, hide_uncalled=hide_uncalled, read_ids=read_ids,
                 include_methylation=include_methylation, include_layers=include_layers,
                 requested_layers=requested_layers, include_layer_qualities=include_layer_qualities,
@@ -2559,6 +2604,10 @@ def _build_working_set(
                 broad_prefetch_multiplier=1, force_reload=True)
         finally:
             decode_read_scope.reset(scope)
+        if scoped_key is not None and scoped_set.reads:
+            _store_working_set(state, scoped_key, _own_reads(scoped_set), dataset_id, generation, layer_key, epoch,
+                               pack=False)
+        return scoped_set
     if all_reads is None:
         if working_set_probe.get():
             # Asked only whether the view is cached (services/first_paint.py): it is not.
@@ -2686,25 +2735,78 @@ def _build_working_set(
         working_set.lift_cohort = {**cohort_description, "scope": "broad load before viewport filters",
                                    "overlapping_rows": total_overlapping, "used_rows": len(viewport_reads)}
     if cacheable:
-        if isinstance(state._working_set_cache, ByteCache) and len(viewport_reads) >= 4096:
-            import copy
-            retained = copy.copy(working_set)
-            # Packing yields to navigation. Never pause while holding the
-            # cache lock the new visible request needs to look up its reads.
-            # This exact-viewport cache serves analyses by sequential iteration.
-            # The broad cohort owns the spatial index used for navigation.
-            retained.reads = pack_reads(viewport_reads, display_index=False)
-        else:
-            retained = working_set
-        cache_lock, _inflight = _broad_cache_sync(state)
-        with cache_lock:
-            if dataset_generation(state, dataset_id) == generation and layer_epoch(state, dataset_id, layer_key) == epoch:
-                state._working_set_cache[working_cache_key] = (retained, t1)
-                state._working_set_cache.move_to_end(working_cache_key)
-                while not isinstance(state._working_set_cache, ByteCache) and len(state._working_set_cache) > state._working_set_cache_max:
-                    state._working_set_cache.popitem(last=False)
+        _store_working_set(state, working_cache_key, working_set, dataset_id, generation, layer_key, epoch, t1)
+    elif scoped_key is not None and not force_reload and not served_sampled and viewport_reads:
+        # (Only a whole-cohort answer: never one served from a sampled load, nor an empty one.)
+        _store_working_set(state, scoped_key, _own_reads(working_set), dataset_id, generation, layer_key, epoch, t1,
+                           pack=False)
 
     return working_set
+
+
+def _scoped_cacheable(state, dataset, read_ids, low_memory: bool, cluster_sample) -> bool:
+    """Whether a named-read working set may be kept (3.1.5): an ordinary load of an ordinary dataset. Not in Low
+    memory, nor under a cluster sample (sampled cohorts), nor for a lifted dataset (its rows' strands follow the
+    session's cross-window calls), nor for one with qualified molecule rows (multi-library native ids), nor inside an
+    outer decode scope."""
+    from services.read_sampling import decode_read_scope
+    from services.lift.reads import is_lifted
+    if low_memory or cluster_sample is not None or decode_read_scope.get() is not None:
+        return False
+    if getattr(dataset, "data_type", None) == "bam_livelift" or is_lifted(dataset) or getattr(dataset, "molecule_groups", None):
+        return False
+    return True
+
+
+def _own_reads(working_set: WorkingSet) -> WorkingSet:
+    """The working set with its own list of reads and its own derived caches (a scoped entry is shared between the
+    requests it serves; before 3.1.5 each got a new one)."""
+    if not isinstance(working_set.reads, list):
+        return working_set
+    import copy
+    from services.byte_cache import shared_cache
+    out = copy.copy(working_set)
+    out.reads = list(working_set.reads)
+    out._read_by_id = None
+    out._interval_table_cache = shared_cache()
+    return out
+
+
+def _read_ids_digest(read_ids) -> str:
+    """An order-free digest of a set of read ids (a scoped working set's part of its cache key); each id is length-
+    prefixed, so no two sets share one."""
+    import hashlib
+    h = hashlib.blake2b(digest_size=16)
+    for name in sorted({str(r) for r in read_ids}):
+        raw = name.encode('utf-8', 'surrogatepass')
+        h.update(len(raw).to_bytes(8, 'little'))
+        h.update(raw)
+    return h.hexdigest()
+
+
+def _store_working_set(state, key: tuple, working_set: WorkingSet, dataset_id: str, generation, layer_key, epoch,
+                       stamp: Optional[float] = None, pack: bool = True) -> None:
+    """Keep a built working set under ``key``, unless its source or layers changed while it was built. ``pack``:
+    large sets are kept compressed (expanded again on every use); a scoped set (a repeated sort of named reads) is
+    kept as objects, its bytes still counted against the cache's budget."""
+    viewport_reads = working_set.reads
+    if pack and isinstance(state._working_set_cache, ByteCache) and len(viewport_reads) >= 4096:
+        import copy
+        retained = copy.copy(working_set)
+        # Packing yields to navigation. Never pause while holding the
+        # cache lock the new visible request needs to look up its reads.
+        # This exact-viewport cache serves analyses by sequential iteration.
+        # The broad cohort owns the spatial index used for navigation.
+        retained.reads = pack_reads(viewport_reads, display_index=False)
+    else:
+        retained = working_set
+    cache_lock, _inflight = _broad_cache_sync(state)
+    with cache_lock:
+        if dataset_generation(state, dataset_id) == generation and layer_epoch(state, dataset_id, layer_key) == epoch:
+            state._working_set_cache[key] = (retained, time.time() if stamp is None else stamp)
+            state._working_set_cache.move_to_end(key)
+            while not isinstance(state._working_set_cache, ByteCache) and len(state._working_set_cache) > state._working_set_cache_max:
+                state._working_set_cache.popitem(last=False)
 
 
 from functools import wraps

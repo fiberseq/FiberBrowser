@@ -130,6 +130,69 @@ def injector(bam_path, region_start: int, region_end: int, *, include_layers: bo
     return inject
 
 
+def worker_row_finisher(bam_path, region_start: int, region_end: int, *, include_layers=True, requested_layers=None,
+                        include_layer_qualities=True, include_lift_meta=False, **_ignored) -> Optional[Callable[[dict], None]]:
+    """The in-process steps of a row the compact-read loader built in a spawned decode worker (``parallel_reads``,
+    ``meta_locus_decode``), run in the server process on the row as the worker sent it; None when there is nothing to
+    do. A worker has none of this process's nucleosome state: the store's outputs (``injector``), the regularity
+    tiles, references and patch geometry. So it sends rows without the live ``nucsz``/``nucseg``/``nucreg``/
+    ``nucpatch`` layers and molecule scalars, and an annotated ``nucreg`` layer with the fallback lane scale. This
+    attaches them exactly as the loader does in this process (same region, same layer request), so a row decoded on a
+    worker equals the row decoded here. Arguments: the loader's own (``build_compact_reads_from_bam``)."""
+    if not isinstance(bam_path, str) or '://' in bam_path:
+        return None
+    from services.compact_read_loader import normalize_layer_request
+    include_layers, requested = normalize_layer_request(include_layers, requested_layers)
+    if not include_layers:
+        return None
+    inject = injector(bam_path, region_start, region_end, include_layers=include_layers, requested_layers=requested,
+                      include_qualities=include_layer_qualities, include_lift_meta=include_lift_meta)
+    rescale = _rescales_annotated(bam_path, requested_layers)
+    if inject is None and not rescale:
+        return None
+
+    def finish(read_data: dict) -> None:
+        reg = (read_data.get('layers') or {}).get('nucreg') if rescale else None
+        if isinstance(reg, dict) and not reg.get('nuc_live'):
+            attach_regularity_scale(read_data, reg, bam_path, str(reg.get('params_digest') or ''))
+        if inject is not None:
+            inject(read_data)
+            if include_lift_meta:
+                # the loader's integer columns for lifted rows (it runs them right after injecting): the injected
+                # layers' intervals only, the rest of the row was converted in the worker
+                from services.compact_read_loader import _lift_columns
+                layers = read_data.get('layers') or {}
+                _lift_columns({'layers': {g: layers[g] for g in LAYER_GROUPS + ON_DEMAND_GROUPS if g in layers}})
+    return finish
+
+
+def _rescales_annotated(bam_path, requested_layers) -> bool:
+    """Whether the loader re-scales an annotated BAM's own nucreg group here (``scalars.drop_stale_nuc_groups``, run
+    on the loader's own layer request) and this process has a registered reference that could change its scale."""
+    from .scalars import NUC_MA_GROUPS
+    asked = requested_layers is None or bool(NUC_MA_GROUPS.intersection(requested_layers))
+    return asked and has_regularity_reference(bam_path)
+
+
+def worker_rows_need_finishing(bam_path, *, include_layers=True, requested_layers=None, **_ignored) -> bool:
+    """Whether ``worker_row_finisher`` may have work for this file's rows (a cheap check with no side effects)."""
+    if not isinstance(bam_path, str) or '://' in bam_path:
+        return False
+    from services.compact_read_loader import normalize_layer_request
+    include_layers, requested = normalize_layer_request(include_layers, requested_layers)
+    if not include_layers:
+        return False
+    # the injector's own request rule: its groups, the molecule scalars (nucmol), on-demand patches
+    live = requested is None or bool(requested.intersection(LAYER_GROUPS + ON_DEMAND_GROUPS + ('nucmol',)))
+    return bool((live and STORE.has_rows(bam_path)) or _rescales_annotated(bam_path, requested_layers))
+
+
+def has_regularity_reference(bam_path) -> bool:
+    """Whether this process registered a regularity reference for the file (any parameters)."""
+    from .reference import registered_for_path
+    return registered_for_path(bam_path)
+
+
 def attach_regularity_scale(read_data: dict, payload: dict, bam_path, params_digest: str) -> None:
     """The lane's colour scale on a ``nucreg`` layer (``scale``: zero at the dataset's random-packing reference
     median, top at its observed 95th percentile) and the reference median as the row's internal field."""

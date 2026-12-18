@@ -4,6 +4,7 @@ import { isPublicServerPage } from '../utils/publicServerFlag';
 import { isCopilotIncluded } from '../utils/copilotIncluded';
 import { getActivityLog, logActivity, logError } from '../utils/activityLog';
 import { readStoredFlag, writeStoredFlag } from '../utils/copilotSettings';
+import { trackedFetch } from '../api/trackedFetch';
 
 // State keys whose changes we treat as user actions worth logging. Excludes
 // transient/derived fields (loading, error, panOffset, crosshair) and
@@ -307,7 +308,7 @@ function flush(sessionId: string, startedAt: number, useBeacon: boolean, explici
     console.warn('[copilot] sendBeacon refused payload, falling back to fetch+keepalive');
   }
 
-  return fetch('/api/nl/log_session', {
+  return trackedFetch('/api/nl/log_session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: text,
@@ -353,7 +354,7 @@ export function useSessionLog() {
     }
     const sessionId = sessionIdRef.current;
     const startedAt = startedAtRef.current;
-    fetch('/api/nl/share_status')
+    trackedFetch('/api/nl/share_status')
       .then(response => (response.ok ? response.json() : null))
       .then(status => { serverUsageLogging = Boolean(status?.local_logging); })
       .catch(() => { /* logging stays off */ });

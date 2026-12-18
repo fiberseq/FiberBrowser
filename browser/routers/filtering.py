@@ -90,10 +90,14 @@ async def sort_reads(
     start: int = Query(...),
     end: int = Query(...),
     spanning: bool = Query(False),
+    warm: bool = Query(False, description="Cache warm-up: compute in the background, keep only the caches"),
     request: Request = None,
     state=Depends(get_state)):
     """
     Generalized read/cluster sorting.
+
+    ``warm``: the same request as a speculative cache fill (the browser's first sort after a refill pass):
+    it yields to every read load and analysis, stops when its client goes, and answers ``{"warmed": true}``.
 
     sort_by modes:
     - 'rule': Count footprints matching a colormap rule (size range + conditions)
@@ -107,8 +111,12 @@ async def sort_reads(
     - 'feature_hub': the number of the given hub hits where the read is in the given state
     """
     # Every mode loads the working set (and a t-SNE map can take seconds): off the event loop.
-    from services.background_work import Cancelled, cancelled_response, run_background
+    from services.background_work import Cancelled, cancelled_response, run_background, run_speculative
     try:
+        if warm is True:   # (called directly, as tests do, the default is FastAPI's Query object)
+            await run_speculative(request, sort_reads_for_request,
+                state, req, chrom=chrom, start=start, end=end, spanning=spanning)
+            return {"success": True, "warmed": True}
         return await run_background(request, object(), sort_reads_for_request,
             state, req, chrom=chrom, start=start, end=end, spanning=spanning)
     except Cancelled:

@@ -1,3 +1,4 @@
+import { fitAssignments } from '../features/clusterRefill/clusterRefill';
 /**
  * The data exports themselves, as functions of the store: the Export dialog's
  * Data tab, the Export data… dialog and the panels call these, so each file is
@@ -311,7 +312,8 @@ export function formatClusterAssignmentsForState(state: BrowserState): string {
   const views = clusteredViews(state);
   const first = views[0] ?? { chrom: state.chrom, start: state.start, end: state.end, genomeKey: mainGenomeKey(state) };
   return formatClusterAssignmentsTsv({
-    clusterAssignments: state.clusterAssignments,
+    // The fit's labels, as a session keeps them (a live refill pass's are not the fit: 3.1.4 merge Codex #10).
+    clusterAssignments: fitAssignments(state.clusterAssignments, state.clusterRefillInfo),
     clusterPatterns: state.clusterPatterns,
     datasets: state.datasets,
     panels: state.panels,

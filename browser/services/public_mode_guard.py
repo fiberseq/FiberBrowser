@@ -83,7 +83,7 @@ PUBLIC_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     (_POST, "/api/datasets/{dataset_id}/chemistry"),  # never saved to the BAM (checked in the route)
     (_POST, "/api/datasets/{dataset_id}/refresh_capabilities"),
     (_POST, "/api/quality_filters"), (_POST, "/api/legacy_layer_inference"), (_POST, "/api/clear_cache"),
-    (_POST, "/api/read_end_footprints"),
+    (_POST, "/api/read_end_footprints"), (_POST, "/api/read_settings/join"), (_GET, "/api/read_settings"),
     (_POST, "/api/tracks/batch"), (_POST, "/api/tracks/export"), (_POST, "/api/tracks/reorder"),
     (_POST, "/api/tracks/{track_idx}/filter"), (_DELETE, "/api/tracks/{track_idx}"),
     (_POST, "/api/tracks/add_motif_sequence"), (_POST, "/api/tracks/add_motif_pwm"),

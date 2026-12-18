@@ -42,7 +42,9 @@ import { findTopLocus, isTopLocusStep } from '../utils/topLoci';
 import { runUiCluster, runUiScan } from '../utils/clusterRunner';
 import { invalidateFilterRequests, isCurrentFilterRequest, nextFilterRequest } from '../utils/filterRequests';
 import { isCurrentSortRequest, nextSortRequest } from '../utils/sortRequests';
+import { refillPendingKeys, sortWaitInvalidated, waitForRefill } from '../features/clusterRefill/awaitRefill';
 import { useReadActionsStore } from '../stores/readActionsStore';
+import type { HiddenReads } from '../utils/panelDisplayScope';
 import { fitSignature } from '../utils/referenceFitMatch';
 import { displayedSortScope, liftHapsForRound, resolveSortRequestScope, sortRounds } from '../utils/sortScope';
 import { registerBackendMotifTrack, registerTrack, removeTrackAtIndex, setTrackNameFilter } from '../utils/trackLoader';
@@ -1417,8 +1419,9 @@ export async function executeBrowserAction(
       : getTargetDatasetIds(store.selectedDatasets, store.panels, store.datasets);
     if (datasetIds.length === 0) return 'dissolve_cluster: no dataset available.';
     // As the Clusters panel's Delete: the panels at the charts' view, with its locus, reference and peaks.
-    const { keys, leftOut: skippedOtherLoci, view, peakRegions, rounds } = copilotMergeInputs(datasetIds);
+    const { keys, leftOut: skippedOtherLoci, view, peakRegions, rounds, refused } = copilotMergeInputs(datasetIds);
     if (keys.length === 0) return 'dissolve_cluster: no clustered panel to act on.';
+    if (refused) return `dissolve_cluster: ${refused}`;
     if (peakRegions.length === 0) return 'dissolve_cluster: no cluster peak regions are available.';
     store.openAnalysisPanel?.('cluster-detail');
     let dissolvedAny = false;
@@ -1644,6 +1647,17 @@ export async function executeBrowserAction(
           : sortRule.metric === 'rate'
             ? 'fp_rate'
             : sortRule.metric;
+      // Clusters just hidden: wait for their refill pass, as the Sort button does (features/clusterRefill/awaitRefill.ts).
+      const sortKeys = datasetIds.flatMap(id => keyMap[id] ?? []);
+      if (refillPendingKeys(useBrowserStore.getState(), sortKeys, useReadActionsStore.getState().excludedReadIds as HiddenReads).length) {
+        const asked = useBrowserStore.getState();
+        const waited = await waitForRefill(sortKeys, () => !isCurrentSortRequest(requestSeq));
+        if (waited === 'stopped') return 'apply_sort_rule: a newer sort replaced this one.';
+        if (waited === 'timeout') return 'apply_sort_rule: Fill from all reads has not finished for the hidden clusters, so nothing was sorted.';
+        if (waited === 'failed') return 'apply_sort_rule: Fill from all reads failed for the hidden clusters, so nothing was sorted.';
+        const changed = sortWaitInvalidated(asked, useBrowserStore.getState(), sortKeys);
+        if (changed) return `apply_sort_rule: ${changed}`;
+      }
       // Each panel sorts its own clusters and read scope (as the Sort button
       // does): one request per round, each round at most one panel per dataset.
       const rounds = sortRounds(datasetIds, keyMap);
@@ -1811,8 +1825,9 @@ export async function executeBrowserAction(
     const datasetIds = getTargetDatasetIds(store.selectedDatasets, store.panels, store.datasets);
     if (datasetIds.length === 0) return 'auto_cull_clusters: no dataset available.';
     // As the Clusters panel's Merge: the panels at the charts' view, with its locus, reference and peaks.
-    const { keys, leftOut: skippedOtherLoci, view, peakRegions, rounds } = copilotMergeInputs(datasetIds);
+    const { keys, leftOut: skippedOtherLoci, view, peakRegions, rounds, refused } = copilotMergeInputs(datasetIds);
     if (keys.length === 0) return 'auto_cull_clusters: no clustered panel to act on.';
+    if (refused) return `auto_cull_clusters: ${refused}`;
     if (peakRegions.length === 0) return 'auto_cull_clusters: no cluster peak regions are available.';
     seedHistoryBaseline(store, 'Before auto-cull', 'clustering');
     const branch = store.activeClusterTreeNodeId ?? null;

@@ -83,6 +83,19 @@ function graphPanel(id: string, graphView?: PanelConfig['graphView']): PanelConf
   return { id, contentType: 'graph-view', datasetId: null, subTracks: [], collapsed: false, linkGroup: null, layoutRow: 0, ...(graphView ? { graphView } : {}) };
 }
 
+/** A page's first read-settings sync is a join (hooks/readSettingsJoin.ts): answer it as a fresh workspace, through
+ *  the test's own handler for that setting's POST route. */
+function joinThrough() {
+  const impl = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+    if (!String(url).startsWith('/api/read_settings/join')) return impl(url, init);
+    const [name, value] = Object.entries(JSON.parse(String(init!.body)))[0] as [string, Record<string, unknown>];
+    return Promise.resolve(impl(`/api/${name}`, { method: 'POST', body: JSON.stringify(value) })).then(async (r: Response) => {
+      const body = await r.json();
+      return respond({ [name]: { ...value, ...body, adopted: false } });
+    });
+  });
+}
 function respond(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
@@ -418,6 +431,7 @@ describe('GraphPanel', () => {
       }
       return fallback(url, init);
     });
+    joinThrough();
     useHubData.setState({ scans: [] });
     const colormap = useBrowserStore.getState().activeColormap;
     useBrowserStore.setState({ panels: [graphPanel('g1')], activeColormap: { ...colormap, qualityFilters: [] },
@@ -478,6 +492,7 @@ describe('GraphPanel', () => {
       }
       return fallback(url, init);
     });
+    joinThrough();
     useHubData.setState({ scans: [] });
     useConfirmedReadSettings.setState({ legacy: null, readEnd: null, revision: 0 });
     const colormap = useBrowserStore.getState().activeColormap;
@@ -520,6 +535,7 @@ describe('GraphPanel', () => {
           m6a_density_reads: 0, calls_omitted_reads: 0, truncated: false, omitted: {}, shared_qnames: 0 }, timings: { total_ms: 1 } }));
       return fallback(url, init);
     });
+    joinThrough();
     useHubData.setState({ scans: [] });
     const colormap = useBrowserStore.getState().activeColormap;
     useBrowserStore.setState({ panels: [graphPanel('g1')], activeColormap: { ...colormap, qualityFilters: [] },
@@ -565,6 +581,7 @@ describe('GraphPanel', () => {
       }
       return fallback(url, init);
     });
+    joinThrough();
     useHubData.setState({ scans: [] });
     const colormap = useBrowserStore.getState().activeColormap;
     useBrowserStore.setState({ panels: [graphPanel('g1')], activeColormap: { ...colormap, qualityFilters: [] }, legacyNucMinSize: 90,

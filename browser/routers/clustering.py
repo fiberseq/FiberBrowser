@@ -321,6 +321,7 @@ async def do_cluster_molecules(
 @router.post("/api/assign_to_clusters")
 async def do_assign_to_clusters(
     req: AssignToClustersRequest,
+    request: Request,
     chrom: str = Query(...),
     start: int = Query(...),
     end: int = Query(...),
@@ -331,7 +332,22 @@ async def do_assign_to_clusters(
     This is used when panning/zooming with dynamic clustering enabled. Instead of
     re-clustering from scratch, we compute each read's binary pattern at the stored
     peak locations and match it to the existing cluster patterns.
+
+    ``publish: false`` changes no cluster state (a notebook's refill, the headless figure's, the browser's refill
+    warm-up after a fit): it runs beside cluster-state changes, not after them, and stops when its client goes.
     """
+    if req.publish is False:
+        from services.background_work import Cancelled, cancelled_response, run_background
+        from services.background_work import configure_worker_threads
+
+        def unpublished(**kwargs):
+            configure_worker_threads()
+            return _clustering_endpoint().run_assign_to_clusters_endpoint(**kwargs)
+        try:
+            return await run_background(request, object(), unpublished, state=state, req=req, chrom=chrom,
+                                        start=start, end=end, spanning=spanning)
+        except Cancelled:
+            return cancelled_response()
     return await _cluster_state_change(
         _clustering_endpoint().run_assign_to_clusters_endpoint,
         state=state,

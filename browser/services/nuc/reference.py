@@ -502,6 +502,13 @@ def cached_for_path(path: str, d8: str) -> Optional[dict]:
     return hit
 
 
+def registered_for_path(path: str) -> bool:
+    """Whether a reference was registered for this file under any parameters (a read load's cheap pre-check)."""
+    rp = real(path)
+    with _LOCK:
+        return any(p == rp for p, _d8 in _PATH_KEY)
+
+
 #: start a dataset's reference for its current regularity parameters when an Analyse makes its configuration active
 #: (the population decode then runs beside the job's molecules, not after it). Off by default: on a live test
 #: the panel's regularity rows came ~9 s sooner, but the decode competed with the job's own work in the server

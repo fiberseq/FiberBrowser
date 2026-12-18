@@ -1,4 +1,5 @@
 import { KeepWorkspaceFull } from '../../features/metaLocus/KeepWorkspaceFull';
+import { noteSortChoice } from '../../features/clusterRefill/sortWarm';
 import { clusterIdsOf } from '../../stores/sharedClusterOrder';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { sampledFitCount } from '../../utils/clusterPreparation';
@@ -383,6 +384,8 @@ export function ClusterPanel({
   useEffect(() => {
     setSortBy(sortSelection ?? 'occupancy@nuc');
   }, [sortSelection]);
+  // The choice a refill pass's sort warm-up warms (features/clusterRefill/sortWarm.ts).
+  useEffect(() => { noteSortChoice(sortBy); }, [sortBy]);
   const enabledAnalysisSortRules = useMemo(
     () => analysisSortRules.filter(rule => rule.enabled && rule.terms.length > 0),
     [analysisSortRules],
@@ -573,6 +576,7 @@ export function ClusterPanel({
   // own Merge button sends (clusterMergeInputs): the clustered panels showing
   // the charts' view, that view's locus, reference and peaks.
   const autoCullPeakCount = useBrowserStore(s => clusterMergeInputs(s, clusteredStateKeys, stateKeyToDs).peakRegions.length);
+  const autoCullRefused = useBrowserStore(s => clusterMergeInputs(s, clusteredStateKeys, stateKeyToDs).refused);
   const totalPeaks = allPeaks.length;
   const customRuleId = useBrowserStore(s => s.getCustomRuleId());
   const mergeSummary = useBrowserStore(s => describeMergeSettings(currentMergeSettings(s)));
@@ -607,7 +611,7 @@ export function ClusterPanel({
     return [head, ...runPlan.notes].join(' · ');
   })();
   const currentMethod = CLUSTER_METHODS.find(m => m.id === clusterMethod) || CLUSTER_METHODS[0];
-  const canAutoCull = clusteredStateKeys.length > 0 && autoCullPeakCount > 0 && !autoCulling;
+  const canAutoCull = clusteredStateKeys.length > 0 && autoCullPeakCount > 0 && !autoCulling && !autoCullRefused;
 
   const handleAutoCull = useCallback(async () => {
     if (!canAutoCull) return;
@@ -624,7 +628,8 @@ export function ClusterPanel({
       // (one assignment map per dataset per request), and each round's result
       // goes back to its own panel only if that panel still shows that view and
       // its clusters are still the ones sent (not cleared, switched or merged meanwhile).
-      const { view, peakRegions: mergePeaks, rounds, leftOut } = clusterMergeInputs(useBrowserStore.getState(), clusteredStateKeys, stateKeyToDs);
+      const { view, peakRegions: mergePeaks, rounds, leftOut, refused } = clusterMergeInputs(useBrowserStore.getState(), clusteredStateKeys, stateKeyToDs);
+      if (refused) { setAutoCullResult(refused); setTimeout(() => setAutoCullResult(null), 6000); return; }
       let small = 0;
       let stale = false;
       let snapshotSeeded = false;
@@ -986,7 +991,7 @@ export function ClusterPanel({
           variant="soft"
           size="sm"
           className="inline-flex items-center gap-1 px-2.5"
-          title={clusteredStateKeys.length === 0
+          title={autoCullRefused ? autoCullRefused : clusteredStateKeys.length === 0
             ? 'Run clustering first'
             : `Merge clusters ${mergeSummary}: the smaller of two alike clusters goes, its reads to the nearest remaining cluster. Change the settings and preview on the map in Clusters → Overview. Unmerge (in Clusters) switches back.`}
         >

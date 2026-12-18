@@ -15,6 +15,7 @@ import type { PanelConfig } from '../../../types';
 import { useLiftHover } from './hover';
 import { linearX, ribbonGeometry, type LiftPiecesResponse } from './ribbon';
 import { mapSpan } from './navigation';
+import { trackedFetch } from '../../../api/trackedFetch';
 
 export const LIFT_RIBBON_HEIGHT = 44;
 const MINUS_COLOUR = { light: '#7c3aed', dark: '#c4b5fd' };
@@ -72,7 +73,7 @@ export function LiftRibbonStrip({ panel, width, height, sidebarWidth }: { panel:
     const params = new URLSearchParams({ dataset_id: dataset.id, chrom, start: String(Math.max(0, Math.floor(start))),
       end: String(Math.ceil(end)), hap: link.hap, key: dataset.live_lift.key, min_bp: String(Math.max(0, Math.floor(bpPerPx / 2))) });
     const timer = setTimeout(() => {
-      fetch(`/api/lift/pieces?${params}`, { signal: controller.signal })
+      trackedFetch(`/api/lift/pieces?${params}`, { signal: controller.signal })
         .then(async r => { if (!r.ok) throw new Error(r.status === 413 ? 'Zoom in to see the ribbon' : `ribbon: ${r.status}`); return r.json(); })
         .then((r: LiftPiecesResponse) => { setPieces(r); setError(null); })
         .catch(e => { if (!controller.signal.aborted) setError(String(e.message ?? e)); });

@@ -527,6 +527,49 @@ async def run_background(request, key: Hashable, fn: Callable, *args,
             work.add_done_callback(lambda f: f.cancelled() or f.exception())
 
 
+_warm_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+
+
+def _warm_pool() -> concurrent.futures.ThreadPoolExecutor:
+    global _warm_executor
+    with _executor_lock:
+        if _warm_executor is None:
+            _warm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="fiberbrowser-warm")
+        return _warm_executor
+
+
+async def run_speculative(request, fn: Callable, *args, **kwargs):
+    """``fn(*args, **kwargs)`` as a cache warm-up (3.1.5: the first sort after a refill pass): on a one-thread
+    pool of its own, never a worker slot. It starts once no read load or background job is in flight, and as a
+    speculative prefetch it pauses at every checkpoint while one is; a foreground load never waits for its
+    in-flight loads (``is_prefetch`` keys them apart). It stops when its client goes (``Cancelled``), and with
+    the other prefetches on a resource-policy change. Only its caches are kept; the caller drops the result."""
+    from services.read_stream import prefetch_scope
+    cancel = threading.Event()
+
+    def job():
+        with cancel_scope(cancel), prefetch_scope(cancel):
+            yield_to_foreground()
+            return fn(*args, **kwargs)
+
+    loop = asyncio.get_running_loop()
+    work = loop.run_in_executor(_warm_pool(), contextvars.copy_context().run, job)
+    watcher = asyncio.ensure_future(_client_gone(request)) if request is not None else None
+    try:
+        if watcher is None:
+            return await work
+        done, _pending = await asyncio.wait({work, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        if work in done:
+            return work.result()
+        raise Cancelled()
+    finally:
+        if watcher is not None:
+            watcher.cancel()
+        if not work.done():
+            cancel.set()
+            work.add_done_callback(lambda f: f.cancelled() or f.exception())
+
+
 def cancelled_response():
     """What a route returns for a client that has gone (nobody reads it)."""
     from utils.responses import ORJSONResponse

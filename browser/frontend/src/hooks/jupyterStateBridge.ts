@@ -12,6 +12,7 @@ import {
 } from '../plugins/registry';
 import type { ParsedPeakBedEntry } from '../utils/peakBed';
 import { normalizeAnnotationLayer, normalizeLayerToggleMap } from '../utils/layerAliases';
+import { adoptIntoStore, checkServerReadSettings } from './readSettingsJoin';
 import { applyDefaultMetaprofileToggles } from '../utils/defaultMetaprofile';
 import { keepPickedSourceColors } from '../stores/compositeTracksSlice';
 import { applyFollowFirst, applyParitySettings } from './jupyterParityBridge';
@@ -223,11 +224,16 @@ export function applySettingsUpdate(update: SettingsUpdate): void {
         cachedLayerTypes: { ...store.cachedLayerTypes, ...(cachedLayerTypes ?? {}) },
       } as any);
     }
-    if (typeof update.legacy_layer_inference === 'boolean') {
-      store.setLegacyLayerInference(update.legacy_layer_inference);
-    }
-    if (update.legacy_nuc_min_size != null) {
-      store.setLegacyNucMinSize(update.legacy_nuc_min_size);
+    // Legacy inference: the notebook client sets the workspace's own setting itself (browser_client
+    // set_display_settings), so this tab shows it without sending it back (a stale tab would send its other half,
+    // e.g. an old nuc cutoff); the read-settings check reconciles anything else.
+    if (typeof update.legacy_layer_inference === 'boolean' || update.legacy_nuc_min_size != null) {
+      adoptIntoStore(st => ({
+        ...(typeof update.legacy_layer_inference === 'boolean' ? { legacyLayerInference: update.legacy_layer_inference } : {}),
+        ...(update.legacy_nuc_min_size != null ? { legacyNucMinSize: Math.max(1, Number(update.legacy_nuc_min_size) || 90) } : {}),
+        refreshGeneration: st.refreshGeneration + 1,
+      }));
+      void checkServerReadSettings();
     }
     if ('click_target_layer' in update) {
       store.setClickTargetLayer(normalizeAnnotationLayer(update.click_target_layer));

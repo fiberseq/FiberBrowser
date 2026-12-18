@@ -6,6 +6,7 @@ import { fetchJson } from '../../api/sharedFetch';
 import { readPolicyParams } from '../../utils/readPolicyParams';
 import { getCoverage, type CoverageResponse } from '../../api/coverage';
 import type { DifferencesResponse, DifferenceReadsResponse } from './differenceTypes';
+import { trackedFetch } from '../../api/trackedFetch';
 
 export interface DifferencesQuery {
   datasetId: string; liftKey: string; chrom: string; start: number; end: number;
@@ -72,7 +73,7 @@ export async function liveLiftEnabled(): Promise<boolean> {
   // Live lift is off on public servers and in tour tabs (public-mode rules refuse the route): not asked there.
   if (isPublicMode() || isSandboxPage()) return false;
   try {
-    const r = await fetch('/api/lift/enabled');
+    const r = await trackedFetch('/api/lift/enabled');
     if (!r.ok) return false;
     return Boolean((await r.json()).enabled);
   } catch {

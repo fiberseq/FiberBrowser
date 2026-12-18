@@ -166,6 +166,17 @@ class _CombinedWindow:
         return counts
 
 
+def window_published(path, chrom, start, end, regions=None) -> bool:
+    """Whether the complete fetch of exactly this file version and region was published already: a load of the
+    same region would rebuild the same arrays (they hold every record the fetch returns, whatever the filters)."""
+    identity = _identity(path)
+    if identity is None:
+        return False
+    regions = tuple((left, right) for left, right in regions) if regions is not None else ((start, end),)
+    with _windows._lock:
+        return (identity, chrom, start, end, regions) in _windows
+
+
 def find_signal_source(path):
     identity = _identity(path)
     with _sources._lock:

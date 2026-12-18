@@ -85,6 +85,13 @@ def _layer_fields(layer: dict) -> dict:
     return {k: v for k, v in layer.items() if not isinstance(v, list) or k in _WHOLE_LAYER_LISTS}
 
 
+def quality_filters_apply_to(read: dict) -> bool:
+    """Whether a compact row carries what the quality filters judge: its layers, or the primary footprints' quality
+    values (a row loaded without layers). The read display and analyses use the same test, so a ``*`` filter drops
+    the same footprints and reads on every load shape (3.1.5 integration audit #3)."""
+    return "layers" in read or bool(read.get("qualities"))
+
+
 def apply_quality_filters(read: dict, quality_filters: Iterable[dict]) -> Optional[dict]:
     """Return a filtered compact read, or None when no intervals survive."""
     original_read = read

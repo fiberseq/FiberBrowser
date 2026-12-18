@@ -2,11 +2,14 @@ import { prefetchReadRegion, prepareReadNavigation } from './readPrefetch';
 export { cancelReadPrefetch, setReadPrefetchMargin } from './readPrefetch';
 import { signalFilterParams } from '../utils/signalFilters';
 import { readPolicyParams } from '../utils/readPolicyParams';
-import { canProjectReadRegion, lookupReadRegion, rememberReadRegion, readRegionGeneration, lookupExactReadResponse, rememberExactReadResponse } from './loadedReadRegion';
-import type { ReadsResponse } from '../components/tracks/read-track/types';
+import { canProjectReadRegion, lookupReadRegion, rememberReadRegion, readRegionGeneration, lookupExactReadResponse, rememberExactReadResponse, completeExactReadSvSummary } from './loadedReadRegion';
+import type { ReadsResponse, SvSummary } from '../components/tracks/read-track/types';
 import { READ_STREAM_TYPE } from './readStream';
 import type { ReadRequestOptions } from './sharedFetch';
 import { readBinaryBytes, READ_BINARY_TYPE } from './readBinary';
+
+/** The routes a read panel loads its reads from (loading feedback: hooks/useActivityMirrors.ts). */
+export const READ_TRACK_ROUTES = ['/api/reads/compact', '/api/reads/compact_all', '/api/linked/reads/compact'];
 import type { ClusterMetricCohort, FireResponse, FilterMode, MetaResponse } from '../types';
 import { fetchJson, fetchJsonSharedGet, withSortedParams } from './sharedFetch';
 import type { QualityGatePayload } from '../utils/ruleMatching';
@@ -43,7 +46,7 @@ export function linkedCompactReadsQueryKey(params: URLSearchParams): string {
   return withSortedParams(`${API_BASE}/linked/reads/compact`, readPolicyParams(params));
 }
 
-function readTransportOptions(params: URLSearchParams, options?: RequestInit): RequestInit | undefined {
+function readTransportOptions(params: URLSearchParams, options?: ReadRequestOptions): ReadRequestOptions | undefined {
   // Small display samples cost less to parse as JSON. Dense cohorts benefit
   // from keeping their evidence in columns until rows are actually accessed.
   const count = params.get('max_reads');
@@ -78,6 +81,24 @@ export async function getCompactReads<T = any>(params: URLSearchParams, options?
   return data;
 }
 
+/** The SV summary a large named load left out (`sv_summary_deferred`; services/read_endpoint.py defer_sv_summary):
+ * the same request's reads (kept on the server), only their summary. */
+export async function getDeferredSvSummary(params: URLSearchParams, key: string | null, signal?: AbortSignal):
+    Promise<{ summary: SvSummary | null; stale: boolean }> {
+  const only = new URLSearchParams(params);
+  only.delete('defer_sv_summary');
+  only.set('sv_summary_only', 'true');
+  // The load's summary key: the server answers sv_summary_stale if these reads or their filters changed since.
+  if (key) only.set('sv_summary_key', key);
+  const data = await fetchJson<{ sv_summary?: SvSummary; sv_summary_stale?: boolean }>(
+    withSortedParams(`${API_BASE}/reads/compact`, signalFilterParams(only)), { signal });
+  if (data?.sv_summary_stale) return { summary: null, stale: true };
+  const summary = data?.sv_summary ?? null;
+  // The load's own response, kept for an exact revisit, carries its summary from now on (no second follow-up).
+  if (!signal?.aborted) completeExactReadSvSummary(compactReadsQueryKey(signalFilterParams(params)), key, summary);
+  return { summary, stale: false };
+}
+
 /** Whether a compact_all response is a first paint: some dataset has only its drawn reads (services/first_paint.py). */
 export function isPartialReadsAll(data: unknown): boolean {
   const datasets = (data as { datasets?: Record<string, ReadsResponse> } | null)?.datasets;
@@ -100,7 +121,7 @@ function plainReadsParams(params: URLSearchParams): URLSearchParams {
   return plain;
 }
 
-export async function getCompactReadsAll<T = any>(params: URLSearchParams, options?: RequestInit): Promise<T> {
+export async function getCompactReadsAll<T = any>(params: URLSearchParams, options?: ReadRequestOptions): Promise<T> {
   if (options?.signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
   const plain = plainReadsParams(params);
   const ids = (params.get('dataset_ids') || params.get('dataset_id') || '').split(',');
@@ -139,7 +160,7 @@ export async function getCompactReadsAll<T = any>(params: URLSearchParams, optio
   return data;
 }
 
-export async function getLinkedCompactReads<T = any>(params: URLSearchParams, options?: RequestInit): Promise<T> {
+export async function getLinkedCompactReads<T = any>(params: URLSearchParams, options?: ReadRequestOptions): Promise<T> {
   return fetchJsonSharedGet<T>(linkedCompactReadsQueryKey(params), options);
 }
 
@@ -283,12 +304,18 @@ export async function sortReads(
       clusterAssignments?: Record<string, Record<string, number>>;
       /** The fit's molecule metric cohort (as the Projection tab sends it); empty: none sent. */
       metricCohort?: ClusterMetricCohort;
+      /** The reads the map is laid out from, by request id (a refilled panel: the fit's members); the rest are placed
+       * on that map. Absent: every read of clusterAssignments (3.1.4). */
+      mapReadIds?: Record<string, string[]>;
     };
     /** A panel on another assembly: its reference's key (genes and chromosomes are that reference's). */
     panelGenome?: string | null;
     /** Live lift: a split panel's haplotype by dataset (absent: every haplotype of the dataset). */
     liftHapByDataset?: Record<string, string>;
     signal?: AbortSignal;
+    /** A cache warm-up (the first sort after a refill pass): the server computes it in the background, yielding to
+     * every other request, and keeps only its caches (the answer has no results). */
+    warm?: boolean;
   }
 ): Promise<{ results: Record<string, SortReadsResult>; error?: string }> {
   const params = new URLSearchParams({
@@ -298,8 +325,11 @@ export async function sortReads(
     spanning: spanning.toString()
   });
   if (opts?.panelGenome) params.set('panel_genome', opts.panelGenome);
+  if (opts?.warm) params.set('warm', 'true');
   return fetchJson(`${API_BASE}/sort_reads?${params}`, {
     signal: opts?.signal,
+    // A warm-up runs in the background (nobody waits for it): not listed in the loading feedback.
+    ...(opts?.warm ? { activity: { quiet: true, background: true } } : {}),
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -327,6 +357,8 @@ export async function sortReads(
           ...(opts.projection.clusterAssignments && { cluster_assignments: opts.projection.clusterAssignments }),
           ...(opts.projection.metricCohort && Object.keys(opts.projection.metricCohort).length
             && { cluster_metric_cohort: opts.projection.metricCohort }),
+          ...(opts.projection.mapReadIds && Object.keys(opts.projection.mapReadIds).length
+            && { map_read_ids: opts.projection.mapReadIds }),
         },
       }),
       sample_seed: opts?.sampleSeed ?? null,

@@ -4,6 +4,7 @@
  * Plain fetches, not sharedFetch's: the GitHub token a person pastes must never reach the activity log.
  */
 
+import { trackedFetch } from './trackedFetch';
 export interface FiberhmmSelection {
   pip_command?: string;
   packaged: boolean;
@@ -97,7 +98,7 @@ export interface DownloadStatus {
 }
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...(init ?? {}), credentials: 'include', cache: 'no-store' });
+  const response = await trackedFetch(url, { ...(init ?? {}), credentials: 'include', cache: 'no-store' });
   let body: unknown = null;
   try { body = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) {

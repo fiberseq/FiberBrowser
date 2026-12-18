@@ -1,9 +1,10 @@
 import { reportAuthStatus } from '../stores/sessionExpiredStore';
 import { signalFilterUrl } from '../utils/signalFilters';
 import { decodeReadStream, READ_STREAM_TYPE, type ReadProgress } from './readStream';
-export type ReadRequestOptions = RequestInit & { onReadProgress?: ReadProgress };
+export type ReadRequestOptions = RequestInit & { onReadProgress?: ReadProgress; activity?: ActivityHint };
 import { clearLoadedReadRegions } from './loadedReadRegion';
 import { decodeReadBinary, READ_BINARY_TYPE } from './readBinary';
+import { beginRequestActivity, trackedFetch, type ActivityHint } from './trackedFetch';
 // Shared fetch helpers for API modules. Compact-read GETs use the abort-aware
 // shared path so identical viewport requests coalesce instead of stampeding.
 const _pendingRequests = new Map<string, Promise<unknown>>();
@@ -16,6 +17,7 @@ const backgroundSyncPaths = new Set([
   '/api/render/live_state', '/api/tabs/heartbeat', '/api/jupyter/settings/sync',
   '/api/jupyter/browser_order', '/api/jupyter/sync_peaks', '/api/regions/catalog',
   '/api/preferences/analysis',
+  '/api/new-window',  // waits while another instance starts: not a read of this view
 ]);
 
 /** A stable token means no foreground request has started or finished. */
@@ -49,6 +51,8 @@ export function waitForReadRequests(signal: AbortSignal): Promise<void> {
 
 async function withApiActivity<T>(work: () => Promise<T>, options?: RequestInit, url = ''): Promise<T> {
   if ((options as RequestInit & { priority?: string })?.priority === 'low') return work();
+  // A background warm-up (the sort and refill warm-ups) is not foreground work.
+  if ((options as ReadRequestOptions | undefined)?.activity?.background) return work();
   const path = new URL(url || '/', 'http://localhost').pathname;
   const isRead = /\/api\/(reads\/compact(?:_all)?|linked\/reads\/compact)(?:\?|$)/.test(url)
     || (!!options?.method && !['GET', 'HEAD'].includes(options.method.toUpperCase()) && !backgroundSyncPaths.has(path));
@@ -196,14 +200,16 @@ export function fetchApiResponse(input: RequestInfo | URL, options?: RequestInit
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   const path = new URL(url, 'http://localhost').pathname;
   if (options?.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())
+    && !(options as ReadRequestOptions).activity?.background
     && !['/api/render/live_state', '/api/tabs/heartbeat', '/api/jupyter/settings/sync',
       '/api/jupyter/browser_order', '/api/jupyter/sync_peaks', '/api/scan_peaks',
-      '/api/regions/catalog', '/api/preferences/analysis', '/api/quality_filters',
+      '/api/regions/catalog', '/api/preferences/analysis', '/api/quality_filters', '/api/read_settings/join',
       // Read-only counts of the view (the toolbar's Quality group): never a reason to drop loaded reads.
       '/api/quality/impact',
       ...READ_SAFE_NUC_POSTS].includes(path)) clearLoadedReadRegions();
   return withApiActivity(async () => {
-    const response = await fetch(input, { ...(options ?? {}), credentials: 'include' });
+    // Loading feedback (api/trackedFetch.ts): fetchJson lists the request itself (until its body is read).
+    const response = await trackedFetch(input, { ...(options ?? {}), credentials: 'include' });
     // 401: the server no longer accepts this tab (its token changed): say so, never fail silently.
     if (response.status === 401) reportAuthStatus(401);
     if (path === '/api/quality_filters' && options?.method?.toUpperCase() === 'POST' && response.ok) {
@@ -213,11 +219,20 @@ export function fetchApiResponse(input: RequestInfo | URL, options?: RequestInit
       try { changed = (await response.clone().json())?.changed !== false; } catch { /* old response */ }
       if (changed) clearLoadedReadRegions();
     }
+    if (path === '/api/read_settings/join' && options?.method?.toUpperCase() === 'POST' && response.ok) {
+      // A page joining its workspace (hooks/readSettingsJoin.ts): loaded reads go only when the server changed.
+      let changed = false;
+      try {
+        const body = await response.clone().json();
+        changed = ['quality_filters', 'legacy_layer_inference', 'read_end_footprints'].some(k => body?.[k]?.changed === true);
+      } catch { changed = true; }
+      if (changed) clearLoadedReadRegions();
+    }
     return response;
   }, options, url);
 }
 
-export async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+export async function fetchJson<T>(url: string, options?: ReadRequestOptions): Promise<T> {
   url = signalFilterUrl(url);
   // Only deduplicate GET requests (no body, no signal that would differ).
   const canDedup = !options?.method || options.method === 'GET';
@@ -317,7 +332,18 @@ export async function fetchJsonSharedGet<T>(url: string, options?: ReadRequestOp
 async function fetchJsonImpl<T>(url: string, options?: ReadRequestOptions): Promise<T> {
   // Include the response body: visible read streams remain foreground work
   // after their headers arrive. Direct response callers track through headers.
-  return withApiActivity(() => fetchJsonBody<T>(url, options), options, url);
+  // Loading feedback lasts as long (the body is most of a read stream's time); the inner fetch is not listed again.
+  const handle = beginRequestActivity(url, options);
+  const progress = options?.onReadProgress;
+  const inner: ReadRequestOptions = { ...(options ?? {}), activity: { ...(options?.activity ?? {}), quiet: true },
+    ...(progress ? { onReadProgress: data => {
+      // Reads received so far (of the first paint's estimate when the server sent one).
+      const total = data.first_paint?.total_estimate;
+      handle?.update({ progress: { done: data.reads.length, ...(typeof total === 'number' ? { total } : {}), unit: 'reads' } });
+      progress(data);
+    } } : {}) };
+  try { return await withApiActivity(() => fetchJsonBody<T>(url, inner), options, url); }
+  finally { handle?.end(); }
 }
 
 async function fetchJsonBody<T>(url: string, options?: ReadRequestOptions): Promise<T> {

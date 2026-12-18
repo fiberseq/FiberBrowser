@@ -998,30 +998,41 @@ def test_build_working_set_keeps_modes_in_separate_broad_caches():
     assert rich.reads[0]["fire"] == [[30, 40, 128]]
 
 
-def test_read_id_filtered_working_sets_are_not_cached():
+def test_read_id_filtered_working_sets_are_cached_only_under_their_ids():
+    """3.1.5: a read-id working set is kept under the unscoped key plus its ids (never the unscoped key itself), and
+    a repeat is served from it with the same reads and totals."""
     state = FakeState()
     calls = []
     load_bam = _bam_loader_factory(calls)
 
-    ws = build_working_set(
-        state,
-        "primary",
-        "chr1",
-        1000,
-        1200,
-        read_ids=["r2"],
-        include_methylation=False,
-        include_layers=False,
-        build_bam_reads=load_bam,
-        build_bigbed_reads=_unused_bigbed_loader,
-        load_bigbed_marks=_unused_mark_loader,
-        stable_sampler=_stable_sampler,
-    )
+    def build():
+        return build_working_set(
+            state,
+            "primary",
+            "chr1",
+            1000,
+            1200,
+            read_ids=["r2"],
+            include_methylation=False,
+            include_layers=False,
+            build_bam_reads=load_bam,
+            build_bigbed_reads=_unused_bigbed_loader,
+            load_bigbed_marks=_unused_mark_loader,
+            stable_sampler=_stable_sampler,
+        )
 
+    ws = build()
     assert [read["id"] for read in ws.reads] == ["r2"]
     assert ws.total_overlapping == 2
     assert ws.total_spanning == 1
-    assert len(state._working_set_cache) == 0
+    keys = list(state._working_set_cache)
+    assert len(keys) == 1 and keys[0][-1][0] == "scoped-read-ids"
+    state._broad_cache.clear()
+    loads = len(calls)
+    again = build()
+    assert len(calls) == loads  # served from the scoped entry, not loaded again
+    assert again.reads == ws.reads and again.reads is not ws.reads
+    assert (again.total_overlapping, again.total_spanning) == (2, 1)
 
 
 def test_read_id_filtered_working_sets_bypass_backend_cap():

@@ -42,6 +42,7 @@ import { hostShowsGraph } from './hostHeader';
 import { useGraphBindingsStore } from './bindingsStore';
 import { useGraphStatusStore } from './statusStore';
 import type { GraphRegistration, GraphRevisions } from './types';
+import { trackedFetch } from '../../api/trackedFetch';
 
 export type GraphObservationSpec = GraphRunObservation;
 
@@ -289,7 +290,7 @@ interface GraphClusterResponse {
 }
 
 async function post<T>(url: string, body: unknown): Promise<T> {
-  const response = await fetch(signalFilterUrl(url), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+  const response = await trackedFetch(signalFilterUrl(url), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body) });
   const text = await response.text();
   let json: any = null;

@@ -1,5 +1,6 @@
 import { getDatasetLayerLabel } from '../../utils/layerColors';
 import { ClusterRefillControl } from '../../features/clusterRefill/ClusterRefillControl';
+import { REFILL_MERGE_REFUSAL, refillHoldsAssignments } from '../../features/clusterRefill/clusterRefill';
 import { keysInOneLabelSpace } from '../../stores/sharedClusterOrder';
 import { usePanelDisplayScopes } from '../../hooks/usePanelDisplayScopes';
 import { assignmentsInScope, scopeDigestOf } from '../../utils/panelDisplayScope';
@@ -251,6 +252,7 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
   const [dissolving, setDissolving] = useState<number | null>(null);
   const [culling, setCulling] = useState(false);
   const [cullResult, setCullResult] = useState<string | null>(null);
+  const refillHolds = useBrowserStore(s => refillHoldsAssignments(s));
   const runResult = useRunResult('cluster');
   const matchedGroupIds = useBrowserStore(useShallow(s => s.peakRules.filter(r => r.source === 'matched').map(r => r.id)));
   const [activeTab, setActiveTab] = useRememberedState<ClusterDetailTab>('cluster-detail:tab', consumeRequestedClusterDetailTab, CLUSTER_DETAIL_TAB_STORAGE_KEY);
@@ -772,8 +774,9 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
 
 
   const handleDissolve = useCallback(async (clusterToDissolve: number) => {
-    const { keys, leftOut: skipped, view, peakRegions: mergePeaks, rounds } = mergeInputsNow();
+    const { keys, leftOut: skipped, view, peakRegions: mergePeaks, rounds, refused } = mergeInputsNow();
     if (keys.length === 0) return;
+    if (refused) { setCullResult(refused); return; }
 
     setDissolving(clusterToDissolve);
     const before = clusteringBeforeMerge();
@@ -841,8 +844,9 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
       setClusterOrder, setClusterFocus, setDynamicClustering]);
 
   const handleAutoCull = useCallback(async () => {
-    const { keys, leftOut: skipped, view, peakRegions: mergePeaks, rounds } = mergeInputsNow();
+    const { keys, leftOut: skipped, view, peakRegions: mergePeaks, rounds, refused } = mergeInputsNow();
     if (keys.length === 0) return;
+    if (refused) { setCullResult(refused); return; }
 
     setCulling(true);
     setCullResult(null);
@@ -1346,9 +1350,9 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
                   <AnalysisButton
                     variant={cullResult ? 'success' : 'warning'}
                     onClick={handleAutoCull}
-                    disabled={culling || dissolving !== null}
+                    disabled={culling || dissolving !== null || refillHolds}
                     data-copilot-anchor="cluster-panel-auto-cull"
-                    title={`Merge clusters ${describeMergeSettings(mergeSettings)}: the smaller of two alike clusters goes, its reads to the nearest remaining cluster. Unmerge switches back.`}
+                    title={refillHolds ? REFILL_MERGE_REFUSAL : `Merge clusters ${describeMergeSettings(mergeSettings)}: the smaller of two alike clusters goes, its reads to the nearest remaining cluster. Unmerge switches back.`}
                   >
                     {culling ? 'Merging…' : cullResult || 'Merge similar clusters'}
                   </AnalysisButton>

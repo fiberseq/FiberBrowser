@@ -168,6 +168,65 @@ export function applyRefillResult(job: RefillJob, res: { results?: Record<string
   useBrowserStore.setState({ clusterRefillInfo: info });
 }
 
+/** After a fit lands, how long the view rests before the refill warm-up runs (ms; 0: no warm-up). The warm-up
+ * sends the pass the first hide would send, unpublished (it changes no labels): the server keeps that pass's working
+ * set, so the first hide's pass is a warm one. Once per fit (its model signature), at the view the fit landed in. */
+export const REFILL_WARMUP_MS = 1500;
+
+/** The passes the first hide of a cluster would run, for the panels that hide none now. Pure. */
+export function warmRefillJobs(s: BrowserState, hidden: HiddenReads = NO_HIDDEN, gate: QualityGate = qualityGate(s)): RefillJob[] {
+  if (!s.clusterRefill || !REFILL_WARMUP_MS) return [];
+  const focus: Record<string, Set<number>> = { ...(s.clusterFocus as Record<string, Set<number>>) };
+  const keys: string[] = [];
+  for (const panel of s.panels) {
+    const key = panel.stateKey ?? panel.datasetId;
+    if (!key || panel.contentType !== 'dataset' || hidesClusters(focus[key])) continue;
+    const label = Object.values(s.clusterAssignments[key] ?? {}).find(v => v >= 0);
+    if (label == null) continue;
+    focus[key] = new Set([label]);
+    keys.push(key);
+  }
+  if (!keys.length) return [];
+  // (the pass does not depend on which clusters are hidden: the request key holds no focus)
+  return refillJobs({ ...s, clusterFocus: focus } as BrowserState, hidden, gate).filter(j => j.keys.every(k => keys.includes(k)));
+}
+
+/** Marks (``on``) or clears the panels of a refill pass in ``clusterRefillRunning``. */
+export function markRefillRunning(keys: string[], on: boolean): void {
+  const current = useBrowserStore.getState().clusterRefillRunning ?? {};
+  if (on ? keys.every(k => k in current) : !keys.some(k => k in current)) return;
+  const next = { ...current };
+  for (const k of keys) {
+    if (on) next[k] = {};
+    else delete next[k];
+  }
+  useBrowserStore.setState({ clusterRefillRunning: next });
+}
+
+/** The /api/assign_to_clusters request of a refill pass (``publish: false``: a warm-up). */
+export function sendRefillPass(s: BrowserState, job: RefillJob, signal: AbortSignal, publish = true) {
+  const key = job.keys[0];
+  const patterns = s.clusterPatterns ?? {};
+  const useCentroids = Object.keys(patterns).length === 0;
+  return assignToClusters(
+    s.chrom, s.start, s.end,
+    (s.clusterPeakRegions ?? []).map(p => ({ start: p.start, end: p.end, mode: (p.mode || 'accessibility') as PeakMode })),
+    patterns, [job.datasetId], s.spanningOnly, s.subnucleosomalThreshold, s.accessibilityThreshold,
+    {
+      sampleSeed: s.analysisSampleSeed, clusterFeatureRules: s.clusterFeatureRules, signal,
+      // One window: this panel's view and displayed reads apart from focus; labels in the model's fit.
+      viewports: [{ dataset_id: job.datasetId, result_key: key, chrom: s.chrom, start: s.start, end: s.end,
+        ...(job.scope.read_ids ? { read_ids: job.scope.read_ids } : {}),
+        ...(job.scope.exclude_read_ids ? { exclude_read_ids: job.scope.exclude_read_ids } : {}) }],
+      labelSpace: job.modelSpace,
+      overlapMode: s.dynamicOverlapMode, metricCohort: s.clusterMetricCohort,
+      maxDistance: s.clusterRefillMaxDistance,
+      ...(publish ? {} : { publish: false }),
+      ...(useCentroids ? { centroids: s.clusterCentroids, peakWidths: s.clusterPeakWidths } : {}),
+    },
+  );
+}
+
 export function useClusterRefill(): void {
   // Recomputed only when something a job depends on changes (never on reads or pans of other state).
   const hidden = useReadActionsStore(s => s.excludedReadIds) as HiddenReads;
@@ -177,7 +236,52 @@ export function useClusterRefill(): void {
   const stale = useBrowserStore(useShallow(s => staleRefills(s, hidden, qualityGate(s, confirmed))));
   // One request per pass: a pass still wanted keeps running while other panels' passes start or finish.
   const running = useRef(new Map<string, AbortController>());
-  useEffect(() => () => { for (const c of running.current.values()) c.abort(); running.current.clear(); }, []);
+  const runningKeys = useRef(new Map<string, string[]>());
+  const settle = (requestKey: string, controller: AbortController) => {
+    if (running.current.get(requestKey) !== controller) return;
+    running.current.delete(requestKey);
+    markRefillRunning(runningKeys.current.get(requestKey) ?? [], false);
+    runningKeys.current.delete(requestKey);
+  };
+  // Refill warm-ups (REFILL_WARMUP_MS): the pass the first hide would send, unpublished, by its request key; `done`
+  // settles (never rejects) when it lands, fails or is aborted.
+  const warmJobs = useBrowserStore(useShallow(s => warmRefillJobs(s, hidden, qualityGate(s, confirmed))
+    .map(j => `${j.requestKey}\u0000${s.clusterModelSignature ?? ''}`)));
+  const warming = useRef(new Map<string, { controller: AbortController; done: Promise<void> }>());
+  const warmed = useRef(new Set<string>());
+  const warmedFits = useRef(new Set<string>());
+  useEffect(() => () => {
+    for (const [requestKey, c] of running.current) { c.abort(); settle(requestKey, c); }
+    running.current.clear();
+    for (const w of warming.current.values()) w.controller.abort();
+    warming.current.clear();
+  }, []);
+  useEffect(() => {
+    // A warm-up no longer wanted (the view, fit or filters changed) stops, unless it is now a hide's pass.
+    const wanted = new Set([...warmJobs.map(k => k.slice(0, k.lastIndexOf('\u0000'))), ...refillJobs(useBrowserStore.getState(), hidden).map(j => j.requestKey),
+      ...running.current.keys()]);
+    for (const [requestKey, w] of warming.current) {
+      if (!wanted.has(requestKey)) { w.controller.abort(); warming.current.delete(requestKey); }
+    }
+    if (!warmJobs.length) return;
+    const timer = setTimeout(() => {
+      const s = useBrowserStore.getState();
+      // Once per fit, at the view it landed in: a pan or zoom later warms nothing (each warm-up is a whole
+      // working-set load beside the display's).
+      const fit = s.clusterModelSignature;
+      if (!fit || warmedFits.current.has(fit)) return;
+      warmedFits.current.add(fit);
+      for (const job of warmRefillJobs(s, hidden)) {
+        if (warmed.current.has(job.requestKey) || warming.current.has(job.requestKey)) continue;
+        warmed.current.add(job.requestKey);
+        const controller = new AbortController();
+        const done = sendRefillPass(s, job, controller.signal, false).then(() => undefined, () => undefined)
+          .finally(() => { if (warming.current.get(job.requestKey)?.controller === controller) warming.current.delete(job.requestKey); });
+        warming.current.set(job.requestKey, { controller, done });
+      }
+    }, REFILL_WARMUP_MS);
+    return () => clearTimeout(timer);
+  }, [warmJobs]);  // eslint-disable-line react-hooks/exhaustive-deps -- hidden reads are in the job keys
   useEffect(() => {
     if (!stale.length) return;
     restoreRefilledPanels(stale);
@@ -187,36 +291,26 @@ export function useClusterRefill(): void {
     const wanted = refillJobs(s, hidden);
     const wantedKeys = new Set(wanted.map(j => j.requestKey));
     for (const [requestKey, controller] of running.current) {
-      if (!wantedKeys.has(requestKey)) { controller.abort(); running.current.delete(requestKey); }
+      if (!wantedKeys.has(requestKey)) { controller.abort(); settle(requestKey, controller); }
     }
     for (const job of wanted) {
       if (running.current.has(job.requestKey)) continue;
       const controller = new AbortController();
       running.current.set(job.requestKey, controller);
-      const key = job.keys[0];
-      const patterns = s.clusterPatterns ?? {};
-      const useCentroids = Object.keys(patterns).length === 0;
-      void assignToClusters(
-        s.chrom, s.start, s.end,
-        (s.clusterPeakRegions ?? []).map(p => ({ start: p.start, end: p.end, mode: (p.mode || 'accessibility') as PeakMode })),
-        patterns, [job.datasetId], s.spanningOnly, s.subnucleosomalThreshold, s.accessibilityThreshold,
-        {
-          sampleSeed: s.analysisSampleSeed, clusterFeatureRules: s.clusterFeatureRules, signal: controller.signal,
-          // One window: this panel's view and displayed reads apart from focus; labels in the model's fit.
-          viewports: [{ dataset_id: job.datasetId, result_key: key, chrom: s.chrom, start: s.start, end: s.end,
-            ...(job.scope.read_ids ? { read_ids: job.scope.read_ids } : {}),
-            ...(job.scope.exclude_read_ids ? { exclude_read_ids: job.scope.exclude_read_ids } : {}) }],
-          labelSpace: job.modelSpace,
-          overlapMode: s.dynamicOverlapMode, metricCohort: s.clusterMetricCohort,
-          maxDistance: s.clusterRefillMaxDistance,
-          ...(useCentroids ? { centroids: s.clusterCentroids, peakWidths: s.clusterPeakWidths } : {}),
-        },
-      ).then(res => {
-        if (running.current.get(job.requestKey) === controller) running.current.delete(job.requestKey);
+      runningKeys.current.set(job.requestKey, job.keys);
+      markRefillRunning(job.keys, true);
+      const send = () => sendRefillPass(s, job, controller.signal);
+      // A warm-up of this pass still running: this pass follows it (and finds its working set kept).
+      const warm = warming.current.get(job.requestKey);
+      const pass = warm
+        ? warm.done.then(() => (controller.signal.aborted ? Promise.reject(new DOMException('aborted', 'AbortError')) : send()))
+        : send();
+      void pass.then(res => {
+        settle(job.requestKey, controller);
         if (controller.signal.aborted) return;
         applyRefillResult(job, res);
       }).catch(error => {
-        if (running.current.get(job.requestKey) === controller) running.current.delete(job.requestKey);
+        settle(job.requestKey, controller);
         if (!(error instanceof DOMException && error.name === 'AbortError')) console.error('Cluster refill failed:', error);
       });
     }

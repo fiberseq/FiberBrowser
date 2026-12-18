@@ -1,5 +1,6 @@
 import type { BrowserState } from '../stores/browserStore';
 import { clusterWindows } from './clusterTargets';
+import { readSettingsEpoch } from '../hooks/readSettingsJoin';
 
 /** Only changes to scan inputs invalidate an in-flight result, not panel styling or layout. */
 export function peakScanScope(s: BrowserState, ruleId: string): string {
@@ -13,5 +14,7 @@ export function peakScanScope(s: BrowserState, ruleId: string): string {
     targeted: [...s.selectedDatasets], selected: [...s.selectedPeaks],
     rule: s.peakRules.find(r => r.id === ruleId),
     maps: s.peakRules.filter(r => r.source === 'matched').map(r => s.peaksByRule[r.id]),
+    // The read settings: a scan made under older ones (this window's own change, or another window's it adopted).
+    readSettings: readSettingsEpoch(),
   });
 }

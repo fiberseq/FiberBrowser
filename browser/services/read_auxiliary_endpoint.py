@@ -112,22 +112,82 @@ def clear_cache_payload(state) -> dict:
     return {"success": True, "message": "Cache cleared"}
 
 
+# The workspace read settings a page (or the API) has set. A page opened later on the same
+# workspace (another window, a reload) adopts the server's values for these on load instead of
+# sending its own defaults, which would change what every other open window shows.
+READ_SETTINGS = ("quality_filters", "legacy_layer_inference", "read_end_footprints")
+
+
+def read_settings_set(state) -> set:
+    """The names (READ_SETTINGS) a client has set on this workspace's state (a fresh
+    workspace or visitor state starts with none). Stored with a normal attribute write,
+    so a genome view (panel_genome=...) writes it through to its workspace."""
+    held = getattr(state, "read_settings_set_by_client", None)
+    if held is None:
+        held = set()
+        state.read_settings_set_by_client = held
+    return held
+
+
+def _workspace(state):
+    """The workspace state itself for a genome view (panel_genome=...): a view's attributes are a copy made when
+    the request started, so settings are read from the workspace, never from that copy."""
+    return state.__dict__.get("_genome_base", state)
+
+
+def _revision_counter(state) -> dict:
+    """The workspace's one counter object. Shared by reference, so a genome view (panel_genome=..., a shallow copy
+    of the state's attributes) counts on the same one; created with a normal attribute write (through to the
+    workspace from a view). Forked sessions and workspaces start their own."""
+    counter = getattr(state, "read_settings_counter", None)
+    if not isinstance(counter, dict):
+        counter = {"revision": 0}
+        state.read_settings_counter = counter
+    return counter
+
+
+def read_settings_revision(state) -> int:
+    """Counts changes to this workspace's read settings (READ_SETTINGS). Open windows compare it on focus and on a
+    poll, and adopt the server's settings when another window changed them (3.1.5)."""
+    return int(_revision_counter(state)["revision"])
+
+
+def _bump_revision(state) -> int:
+    counter = _revision_counter(state)
+    counter["revision"] += 1
+    return counter["revision"]
+
+
+def _normalized_filter_layer(layer) -> str:
+    """A filter's layer as pages name it ('nucleosome' -> 'nuc', 'msp' -> 'fire'; '*' or unknown -> '*'),
+    so a page that adopts the server's filters confirms exactly what the server applies."""
+    from services.layer_aliases import normalize_annotation_layer
+    raw = "*" if layer is None else str(layer).strip()
+    if raw == "*":
+        return "*"
+    return normalize_annotation_layer(raw) or raw
+
+
 def set_quality_filters_payload(state, body: dict) -> dict:
     filters = body.get("filters", [])
     valid = []
     for quality_filter in filters:
         if quality_filter.get("min_value", 0) > 0:
             valid.append({
-                "layer": quality_filter.get("layer", "*"),
+                "layer": _normalized_filter_layer(quality_filter.get("layer", "*")),
                 "quality_name": quality_filter.get("quality_name", "nq"),
                 "min_value": int(quality_filter["min_value"]),
             })
-    changed = state.set_quality_filters(valid)
-    return {"success": True, "active_filters": len(valid), "changed": changed is not False}
+    changed = state.set_quality_filters(valid) is not False
+    read_settings_set(state).add("quality_filters")
+    if changed:
+        _bump_revision(state)
+    return {"success": True, "active_filters": len(valid), "changed": changed, "revision": read_settings_revision(state)}
 
 
 def get_quality_filters_payload(state) -> dict:
-    return {"filters": state.quality_filters}
+    # ``set``: a client has set them on this workspace (a page joining it adopts them).
+    return {"filters": state.quality_filters, "set": "quality_filters" in read_settings_set(state)}
 
 
 def set_legacy_layer_inference_payload(state, body: dict) -> dict:
@@ -136,10 +196,14 @@ def set_legacy_layer_inference_payload(state, body: dict) -> dict:
         nuc_min_size = int(body.get("nuc_min_size", 90))
     except (TypeError, ValueError):
         nuc_min_size = 90
-    changed = state.set_legacy_layer_inference(enabled, nuc_min_size)
+    changed = state.set_legacy_layer_inference(enabled, nuc_min_size) is not False
+    read_settings_set(state).add("legacy_layer_inference")
+    if changed:
+        _bump_revision(state)
     return {
         "success": True,
-        "changed": changed is not False,
+        "changed": changed,
+        "revision": read_settings_revision(state),
         "enabled": state.infer_legacy_layers,
         "nuc_min_size": state.legacy_nuc_min_size,
     }
@@ -157,14 +221,64 @@ def read_end_footprints_payload(state) -> dict:
 def set_read_end_footprints_payload(state, body: dict) -> dict:
     """Drop (hide_short=true, the default) or keep read-end footprints shorter
     than the cutoff, for display and analyses (clears the read caches)."""
-    changed = state.set_short_terminal_footprints(_query_bool(body.get("hide_short", True), True))
-    return {"success": True, "changed": changed, **read_end_footprints_payload(state)}
+    changed = bool(state.set_short_terminal_footprints(_query_bool(body.get("hide_short", True), True)))
+    read_settings_set(state).add("read_end_footprints")
+    if changed:
+        _bump_revision(state)
+    return {"success": True, "changed": changed, **read_end_footprints_payload(state), "revision": read_settings_revision(state)}
+
+
+def join_read_settings_payload(state, body: dict) -> dict:
+    """A page opening on this workspace (3.1.5): for each setting it sends (``quality_filters``:
+    {filters}, ``legacy_layer_inference``: {enabled, nuc_min_size}, ``read_end_footprints``:
+    {hide_short}), keep the value a client already set, else apply the page's. One step on the
+    server, so a value set by another window meanwhile is never replaced. Answers what the
+    server applies for each, with ``adopted`` (the page takes the server's) and ``changed``."""
+    state = _workspace(state)
+    held = read_settings_set(state)
+    out: dict = {}
+    if isinstance(body.get("quality_filters"), dict):
+        if "quality_filters" in held:
+            out["quality_filters"] = {"filters": state.quality_filters, "adopted": True, "changed": False}
+        else:
+            result = set_quality_filters_payload(state, body["quality_filters"])
+            out["quality_filters"] = {"filters": state.quality_filters, "adopted": False, "changed": result["changed"]}
+    if isinstance(body.get("legacy_layer_inference"), dict):
+        if "legacy_layer_inference" in held:
+            out["legacy_layer_inference"] = {**get_legacy_layer_inference_payload(state), "adopted": True, "changed": False}
+        else:
+            result = set_legacy_layer_inference_payload(state, body["legacy_layer_inference"])
+            out["legacy_layer_inference"] = {**result, "adopted": False}
+    if isinstance(body.get("read_end_footprints"), dict):
+        if "read_end_footprints" in held:
+            out["read_end_footprints"] = {**read_end_footprints_payload(state), "adopted": True, "changed": False}
+        else:
+            result = set_read_end_footprints_payload(state, body["read_end_footprints"])
+            out["read_end_footprints"] = {**result, "adopted": False}
+    out["revision"] = read_settings_revision(state)
+    return out
+
+
+def get_read_settings_payload(state) -> dict:
+    """The workspace's read settings with their revision, for an open window to check it still shows them."""
+    state = _workspace(state)
+    return {
+        "revision": read_settings_revision(state),
+        "quality_filters": get_quality_filters_payload(state),
+        "legacy_layer_inference": get_legacy_layer_inference_payload(state),
+        "read_end_footprints": get_read_end_footprints_payload(state),
+    }
+
+
+def get_read_end_footprints_payload(state) -> dict:
+    return {**read_end_footprints_payload(state), "set": "read_end_footprints" in read_settings_set(state)}
 
 
 def get_legacy_layer_inference_payload(state) -> dict:
     return {
         "enabled": getattr(state, "infer_legacy_layers", True),
         "nuc_min_size": getattr(state, "legacy_nuc_min_size", 90),
+        "set": "legacy_layer_inference" in read_settings_set(state),
     }
 
 

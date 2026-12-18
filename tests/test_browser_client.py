@@ -2682,10 +2682,14 @@ def test_jupyter_and_pol2_frontend_aliases_map_current_shapes(tmp_path):
     assert params == {}
 
     client.set_legacy_layer_inference(False, 120)
-    _, endpoint, body, params = client.calls[-1]
+    # The tab's queued update, then the workspace's own setting (analyses and every window use it; 3.1.5).
+    _, endpoint, body, params = client.calls[-3]
     assert endpoint == "/api/jupyter/settings"
     assert body == {"legacy_layer_inference": False, "legacy_nuc_min_size": 120}
     assert params == {}
+    assert client.calls[-2][:2] == ("GET", "/api/legacy_layer_inference")
+    _, endpoint, body, _ = client.calls[-1]
+    assert (endpoint, body) == ("/api/legacy_layer_inference", {"enabled": False, "nuc_min_size": 120})
 
     client.set_visible_layers(tf=True, nuc=True, msp=False, deam=False)
     _, endpoint, body, params = client.calls[-1]

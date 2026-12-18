@@ -414,6 +414,19 @@ def test_client_projection_table_and_sort_requests(tmp_path):
     assert endpoint == "/api/sort_reads" and body["sort_by"] == "projection"
     assert body["projection"] == {"peak_regions": [{"start": 0, "end": 300, "mode": "nuc"}],
                                   "subnucleosomal_threshold": 90}
+    # The map laid out from given reads (the fit's members after a refill), in both calls.
+    client.sort_by_projection(chrom="chr1", start=0, end=300, dataset_ids=["ds1"], map_read_ids={"ds1": ["read001"]})
+    assert client.calls[-1][1]["projection"]["map_read_ids"] == {"ds1": ["read001"]}
+    # A warm-up (3.1.5): the same request, flagged in the query; without it, no flag.
+    client.sort_reads("occupancy", chrom="chr1", start=0, end=300, warm=True, layer="fire", read_ids={"ds1": ["read001"]})
+    endpoint, body, params = client.calls[-1]
+    assert params["warm"] == "true" and body["layer"] == "fire" and "warm" not in body
+    client.sort_reads("occupancy", chrom="chr1", start=0, end=300, layer="fire")
+    assert "warm" not in client.calls[-1][2]
+    client.get_cluster_projection(peak_regions=[], chrom="chr1", start=0, end=300, map_read_ids={"ds1": ["read001"]})
+    assert client.calls[-1][1]["map_read_ids"] == {"ds1": ["read001"]}
+    client.get_cluster_projection(peak_regions=[], chrom="chr1", start=0, end=300)
+    assert "map_read_ids" not in client.calls[-1][1]
 
 
 def test_client_and_browser_exports_share_columns():
@@ -579,3 +592,168 @@ def test_maps_do_not_depend_on_thread_settings_in_a_fresh_process(tmp_path):
         assert out.returncode == 0, out.stderr[-2000:]
         digests.append(out.stdout.strip().splitlines()[-1])
     assert digests[0] == digests[1]
+
+
+# ── 3.1.5: a refilled panel's map is laid out from the fit's members ───────
+
+def test_given_map_rows_are_laid_out_and_the_rest_placed_on_them():
+    X, truth = planted()
+    keys = [f"ds::r{i:03d}" for i in range(len(X))]
+    rng = np.random.default_rng(4)
+    fit = np.zeros(len(X), dtype=bool)
+    fit[rng.choice(len(X), 45, replace=False)] = True
+    out = read_projection.compute_tsne_map(X, random_state=5, keys=keys, embed=fit)
+    np.testing.assert_array_equal(out["embedded"], fit)
+    assert out["n_embedded"] == 45 and out["map_restricted"]
+    # Its own cache entry, reproducible, and the laid-out rows are the map of those rows alone.
+    plain = read_projection.compute_tsne_map(X, random_state=5, keys=keys)
+    assert not plain["cache_hit"] and not plain["map_restricted"]
+    alone = read_projection.compute_tsne_map(X[fit], random_state=5, keys=[k for k, f in zip(keys, fit) if f])
+    np.testing.assert_array_equal(out["coords"][fit], alone["coords"])
+    read_projection.clear_tsne_cache()
+    again = read_projection.compute_tsne_map(X, random_state=5, keys=keys, embed=fit)
+    np.testing.assert_array_equal(out["coords"], again["coords"])
+    # Placed reads land among their own group.
+    emb, placed = np.flatnonzero(fit), np.flatnonzero(~fit)
+    hits = sum(truth[emb[np.argmin(((out["coords"][emb] - out["coords"][i]) ** 2).sum(axis=1))]] == truth[i] for i in placed)
+    assert hits / len(placed) > 0.9
+    # Over the cap: a seeded subsample of the given rows only.
+    capped = read_projection.compute_tsne_map(X, random_state=5, keys=keys, embed=fit, max_reads=20)
+    assert capped["n_embedded"] == 20 and not (capped["embedded"] & ~fit).any()
+
+
+def test_too_few_or_featureless_map_rows_give_the_whole_map():
+    X, _ = planted()
+    keys = [f"ds::r{i:03d}" for i in range(len(X))]
+    whole = read_projection.compute_tsne_map(X, random_state=5, keys=keys)
+    for embed in (np.zeros(len(X), dtype=bool), np.arange(len(X)) < 3, np.ones(len(X), dtype=bool)):
+        out = read_projection.compute_tsne_map(X, random_state=5, keys=keys, embed=embed)
+        assert not out["map_restricted"]
+        np.testing.assert_array_equal(out["coords"], whole["coords"])
+    same = X.copy()
+    same[:10] = same[0]
+    flat = np.arange(len(X)) < 10
+    out = read_projection.compute_tsne_map(same, random_state=5, keys=keys, embed=flat)
+    assert not out["map_restricted"] and out["embedded"].all()
+
+
+def test_sort_by_projection_with_map_reads_places_the_rest_and_orders_every_read():
+    from services.filtering_endpoint import sort_reads_for_request
+    from models.requests import ProjectionSortSettings
+
+    state = PlantedState()
+    full = dict(state.datasets["ds1"].cluster_assignments)
+    fit = sorted(full)[::4]
+    focused = {r: c for r, c in full.items() if c == 0}
+    req = lambda **kw: SortReadsRequest(dataset_ids=["ds1"], sort_by="projection", cluster_assignments={"ds1": full},
+                                        read_ids={"ds1": sorted(focused)},
+                                        projection=ProjectionSortSettings(cluster_assignments={"ds1": focused}, **kw))
+    restricted = sort_reads_for_request(state, req(map_read_ids={"ds1": [r for r in fit if r in focused]}),
+                                        chrom="chr1", start=0, end=300)
+    plain = sort_reads_for_request(state, req(), chrom="chr1", start=0, end=300)
+    assert sorted(restricted["results"]["ds1"]["read_sort_order"]) == sorted(focused)
+    assert restricted["projection_params"]["n_embedded"] == len([r for r in fit if r in focused])
+    assert restricted["projection_params"]["map_reads"] == "given (fit members)"
+    # Without map reads: the 3.1.4 map (every read laid out), and the field absent from its parameters.
+    assert plain["projection_params"]["n_embedded"] == len(focused) and "map_reads" not in plain["projection_params"]
+    none = sort_reads_for_request(state, req(map_read_ids=None), chrom="chr1", start=0, end=300)
+    assert none["results"] == plain["results"]
+    drop = lambda p: {k: v for k, v in p.items() if k not in ("seconds", "cache_hit")}
+    assert drop(none["projection_params"]) == drop(plain["projection_params"])
+
+
+@pytest.mark.parametrize("kind", ["uniform", "clumped", "grid-ties", "duplicates", "line", "placed", "placed-skewed", "near-underflow"])
+def test_tree_nearest_neighbour_path_is_exactly_the_scan(kind, monkeypatch):
+    """3.1.5: large clusters take their path from a k-d tree; it must be the 3.1.4 full-scan path, ties included."""
+    rng = np.random.default_rng(len(kind))
+    n = 3500
+    if kind == "uniform":
+        pts = rng.random((n, 2)) * 50
+    elif kind == "clumped":
+        centres = rng.random((12, 2)) * 100
+        pts = centres[rng.integers(0, 12, n)] + rng.normal(0, 0.7, (n, 2))
+    elif kind == "grid-ties":
+        pts = rng.integers(0, 40, (n, 2)).astype(np.float64)  # many equal distances and repeated points
+    elif kind == "duplicates":
+        pts = np.repeat(rng.random((n // 7, 2)), 7, axis=0)
+    elif kind == "line":
+        pts = np.column_stack([np.arange(n, dtype=np.float64) % 97, np.zeros(n)])
+    elif kind == "placed":
+        # Reads placed at the mean of their nearest laid-out reads: few positions, each shared by many reads.
+        laid = rng.random((60, 2)) * 30
+        sets = np.sort(rng.integers(0, 60, (150, 10)), axis=1)
+        pts = laid[sets[rng.integers(0, 150, n)]].mean(axis=1)
+    elif kind == "placed-skewed":
+        laid = rng.random((60, 2)) * 30
+        sets = np.sort(rng.integers(0, 60, (12, 10)), axis=1)
+        w = rng.pareto(1.2, 12) + 1
+        pts = laid[sets[rng.choice(12, n, p=w / w.sum())]].mean(axis=1)
+    else:
+        # Positions closer than the distance arithmetic can tell apart (squared distance underflows to 0).
+        base = np.repeat(rng.random((n // 5, 2)) * 10, 5, axis=0)
+        base[:40] = 0.0
+        base[40:80] = [1e-170, 0.0]
+        pts = base
+        assert len(np.unique(pts[:80], axis=0)) == 2 and ((pts[40] - pts[0]) ** 2).sum() == 0.0
+    pts = np.ascontiguousarray(pts, dtype=np.float64)
+    start = read_projection._extreme_point(pts)
+    assert read_projection._nn_path(pts, start) == read_projection._nn_path_scan(pts, start)
+    # And under the threshold (the scan itself), and through order_by_projection with a lowered threshold.
+    small = pts[:600]
+    assert read_projection._nn_path(small, 0) == read_projection._nn_path_scan(small, 0)
+    labels = rng.integers(0, 3, n)
+    keys = [f"ds::r{i:05d}" for i in range(n)]
+    tree_order = read_projection.order_by_projection(pts, labels, keys=keys)
+    monkeypatch.setattr(read_projection, "NN_PATH_SCAN_MAX", 10 ** 9)
+    assert read_projection.order_by_projection(pts, labels, keys=keys) == tree_order
+
+
+def test_nearest_neighbour_path_keeps_the_scan_for_unusual_inputs():
+    """Other precisions, underflowing positions and tiny scales stay on the scan (3.1.5 audit)."""
+    n = 2049
+    pts32 = np.zeros((n, 2), dtype=np.float32)
+    pts32[1] = (1e-25, 0)
+    assert read_projection._nn_path(pts32, 0) == read_projection._nn_path_scan(pts32, 0)
+    tiny = np.column_stack([np.arange(3000) * 1e-110, np.zeros(3000)])
+    tiny = np.vstack([tiny, tiny[:1]])
+    assert read_projection._nn_path(tiny, 0) == read_projection._nn_path_scan(tiny, 0)
+
+
+def test_map_reads_for_another_dataset_leave_this_one_whole():
+    state = PlantedState()
+    plain = _project(state)
+    other = _project(state, map_read_ids={"elsewhere": ["read001", "read002", "read003", "read004"]})
+    assert other["coords_x"] == plain["coords_x"] and other["projection_params"]["n_embedded"] == plain["projection_params"]["n_embedded"]
+    assert "map_reads" not in other["projection_params"]
+
+
+def test_a_map_laid_out_while_waiting_for_the_lock_is_not_laid_out_again(monkeypatch):
+    """3.1.5: a sort waiting on a warm-up's map (one map at a time) takes that map when the lock frees, identical."""
+    import threading
+    X, _ = planted()
+    read_projection.clear_tsne_cache()
+    cold = read_projection.compute_tsne_map(X, random_state=11)
+    read_projection.clear_tsne_cache()
+    runs, entered, release = [], threading.Event(), threading.Event()
+    real = read_projection._embed
+
+    def slow(*a, **k):
+        runs.append(1)
+        entered.set()
+        assert release.wait(10)
+        return real(*a, **k)
+    monkeypatch.setattr(read_projection, "_embed", slow)
+    out = {}
+    first = threading.Thread(target=lambda: out.setdefault("warm", read_projection.compute_tsne_map(X, random_state=11)))
+    first.start()
+    assert entered.wait(10)
+    second = threading.Thread(target=lambda: out.setdefault("user", read_projection.compute_tsne_map(X, random_state=11)))
+    second.start()
+    second.join(0.3)
+    assert second.is_alive()          # waiting for the lock
+    release.set()
+    first.join(30); second.join(30)
+    assert runs == [1]
+    assert out["user"]["cache_hit"] and not out["warm"]["cache_hit"]
+    np.testing.assert_array_equal(out["user"]["coords"], cold["coords"])
+    np.testing.assert_array_equal(out["warm"]["coords"], cold["coords"])

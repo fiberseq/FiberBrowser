@@ -92,9 +92,10 @@ async def jupyter_queue_browser_actions(req: BrowserActionsRequest,
 
 @router.get("/api/jupyter/clusters")
 async def jupyter_get_clusters(dataset_id: Optional[str] = Query(None),
+                               fit_only: bool = Query(False, description="the fit's labels without a live cluster refill's"),
                                state=Depends(get_state)):
     """Get cluster assignments for reads."""
-    return get_clusters_payload(state, dataset_id)
+    return get_clusters_payload(state, dataset_id, fit_only=fit_only)
 
 
 # ── Reads ───────────────────────────────────────────────────────────────────

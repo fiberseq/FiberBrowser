@@ -620,7 +620,7 @@ export function ReadTrack({
     workingReads, hiddenByMinFootprints, workingSampling, inScopeBeforeFilters, firstPaint, readScoped, warning, fetchFailed,
     displayReads: payloadDisplayReads, profileReads, displaySampleCount, fetchSequenceRef, currentDataSequenceRef, dataPolicyRef, dataSequence,
     coverageData, coverageMax, coverageReads, coverageLiveLift, dataViewportKey, serverMetaprofile, fulfilledReadFetchCount,
-    overlayMarks, svSummary: payloadSvSummary,
+    overlayMarks, svSummary: payloadSvSummary, svSummaryPending,
   } = useReadTrackData({
     stateKey, readStrand, liftHap,
     chrom, start, end, datasetId, spanningOnly, width, isBAM,
@@ -1286,7 +1286,8 @@ export function ReadTrack({
       panning: isPanning,
     }, 16);
 
-    canvas.dataset.readTrackReady = String(!loading && !fetchFailed && !isDataViewportStale
+    // A large named load's SV band is part of the drawn view: exports and checks wait for its follow-up too.
+    canvas.dataset.readTrackReady = String(!loading && !fetchFailed && !isDataViewportStale && !svSummaryPending
       && currentDataSequenceRef.current !== 0 && currentDataSequenceRef.current === fetchSequenceRef.current);
     if (!loading && !isPanning && currentDataSequenceRef.current !== 0 && currentDataSequenceRef.current === fetchSequenceRef.current) {
       markReadViewDrawn();
@@ -1294,7 +1295,7 @@ export function ReadTrack({
       const { panOffset: currentPanOffset, panScope: currentPanScope, setPanOffset } = useEphemeralStore.getState();
       if (currentPanOffset !== 0 && currentPanScope === panScope) setPanOffset(0);
     }
-  }, [loading, dataSequence, isDataViewportStale, displayReads, width, renderHeight, regionWidth, chrom, start, end, hasCluster, myClusterAssignments, myClusterOrder, drawLoadingState, hasStaleDisplayReads, fetchFailed, genes, allPeaks, hasFilter, myFilteredReadIds, datasetLabel, datasetColor, sidebarWidth, enabledModTypes, enabledCigarTypes, isBAM, layerType, modificationOverlays, overlayMarks, jupyterReadHighlights, jupyterFootprintColorMap, allJupyterMarkers, hasClusterFocus, myClusterFocus, mySelectedClusters, linkedBoundsStart, linkedHighlightIds, liftHoverRows, liveLiftBadgeMode, clusterStateConsensus, isReversed, activeColormap, drawColormap, orthogonalTracksForRules, renderFillReadHeight, renderReadRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, renderReadScrollOffset, selectedReadIds, showCoverageHistogram, maxRegionForReads, selectedFootprints, footprintCrossHighlight, footprintGroups, selectedFamilyGroupId, footprintAnalysisLayer, coverageData, coverageMax, coverageLiveLift, myAnnotationOverlays, annotationColors, enabledAnnotationTypes, annotationOpacityMin, annotationOpacityMax, annotationThresholds, layerColors, isPanning, canvasRenderVersion, consensusView, highlightedConsensusFamilies, nativeLattice, exportInProgress, readHighlightMode, readHighlightIds, uncertainSvIds, svDisplayEnabled, svShown, svMinLen, svBand, svVisibleSummary, zoomedOutBannerShown, fiberhmmLayers.svActive, fiberhmmLayers.settings.linkSplit, liftCorrespondence, liftHap, liveLiftAxis, nucGeoFocus, nucPatchLabelsVersion, panelActive]);
+  }, [loading, dataSequence, isDataViewportStale, displayReads, width, renderHeight, regionWidth, chrom, start, end, hasCluster, myClusterAssignments, myClusterOrder, drawLoadingState, hasStaleDisplayReads, fetchFailed, genes, allPeaks, hasFilter, myFilteredReadIds, datasetLabel, datasetColor, sidebarWidth, enabledModTypes, enabledCigarTypes, isBAM, layerType, modificationOverlays, overlayMarks, jupyterReadHighlights, jupyterFootprintColorMap, allJupyterMarkers, hasClusterFocus, myClusterFocus, mySelectedClusters, linkedBoundsStart, linkedHighlightIds, liftHoverRows, liveLiftBadgeMode, clusterStateConsensus, isReversed, activeColormap, drawColormap, orthogonalTracksForRules, renderFillReadHeight, renderReadRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, renderReadScrollOffset, selectedReadIds, showCoverageHistogram, maxRegionForReads, selectedFootprints, footprintCrossHighlight, footprintGroups, selectedFamilyGroupId, footprintAnalysisLayer, coverageData, coverageMax, coverageLiveLift, myAnnotationOverlays, annotationColors, enabledAnnotationTypes, annotationOpacityMin, annotationOpacityMax, annotationThresholds, layerColors, isPanning, canvasRenderVersion, consensusView, highlightedConsensusFamilies, nativeLattice, exportInProgress, readHighlightMode, readHighlightIds, uncertainSvIds, svDisplayEnabled, svShown, svMinLen, svBand, svVisibleSummary, svSummaryPending, zoomedOutBannerShown, fiberhmmLayers.svActive, fiberhmmLayers.settings.linkSplit, liftCorrespondence, liftHap, liveLiftAxis, nucGeoFocus, nucPatchLabelsVersion, panelActive]);
 
   // What this panel loaded and shows, for Copilot's troubleshooting diagnostics.
   useEffect(() => {

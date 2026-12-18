@@ -13,6 +13,7 @@
     "tests/e2e/s3-remote.spec.ts": "an S3 endpoint (FIBERBROWSER_TEST_S3_*)",
     "tests/e2e/performance.spec.ts": "measurement only (FIBERBROWSER_RUN_PERF_E2E)",
     "tests/e2e/performance-modes.spec.ts": "timing measurements; noisy on shared CI runners",
+    "tests/e2e/sort-focus-perf.spec.ts": "timing measurement on a large local BAM and its FASTA (FIBERBROWSER_TEST_SORT_PERF_BAM, FIBERBROWSER_TEST_SORT_PERF_FASTA); skips without them",
     "tests/e2e/ui-capture-webkit.spec.ts": "a WebKit executable (FIBERBROWSER_PLAYWRIGHT_EXECUTABLE)",
     "tests/e2e/footprint-panel-position.spec.ts": "real data (FIBERBROWSER_POSITION_REAL)",
     "tests/e2e/signal-filter.spec.ts": "real signal data (FIBERBROWSER_SIGNAL_DATA)",

@@ -187,20 +187,33 @@ async def cancel_shutdown(request: Request):
 
 @router.post("/api/new-window")
 async def launch_new_window(state=Depends(get_state), dafc_state=Depends(get_dafc_state)):
-    """Spawn a new FiberBrowser instance on a different port."""
-    import subprocess as _sp
-
+    """Spawn a new FiberBrowser instance on a different port; answer once it listens."""
     # 1. Find free port
     new_port = None
     # Set by the CLI launcher; a server started another way (uvicorn, tests,
     # a per-session state) has none.
     base_port = int(getattr(state, "port", None) or 8000)
     for candidate in range(base_port + 1, base_port + 100):
-        if check_port_in_use(candidate) is None:
+        # A port another launch has picked but its server hasn't bound yet is taken too.
+        if candidate not in _STARTING_PORTS and check_port_in_use(candidate) is None:
             new_port = candidate
             break
     if new_port is None:
         return {"error": "No available port found"}
+    _STARTING_PORTS.add(new_port)
+    try:
+        return await _launch_new_window(state, dafc_state, new_port)
+    finally:
+        _STARTING_PORTS.discard(new_port)
+
+
+# Ports of /api/new-window launches whose server is still starting.
+_STARTING_PORTS: set[int] = set()
+
+
+async def _launch_new_window(state, dafc_state, new_port: int):
+    import asyncio
+    import subprocess as _sp
 
     # 2. Reconstruct command from current state
     cmd = [sys.executable, sys.argv[0]]
@@ -237,7 +250,11 @@ async def launch_new_window(state=Depends(get_state), dafc_state=Depends(get_daf
     import secrets as _secrets
     from services.local_auth import auth_enabled, tokened_url
     env = dict(_os.environ)
+    # Only this port: a child that found it taken would move to the next one, and the page would open this
+    # address on whatever server holds it. Taken: the child exits, and this answers with the error.
+    env["FIBERBROWSER_PORT_MIN"] = env["FIBERBROWSER_PORT_MAX"] = str(new_port)
     url = f"http://localhost:{new_port}/"
+    child_token = None
     if auth_enabled():
         child_token = _secrets.token_urlsafe(32)
         env["FIBERBROWSER_TOKEN"] = child_token
@@ -247,4 +264,78 @@ async def launch_new_window(state=Depends(get_state), dafc_state=Depends(get_daf
     proc = _sp.Popen(cmd, start_new_session=True, env=env,
                       stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
 
-    return {"url": url, "port": new_port, "pid": proc.pid}
+    # 4. Answer once the new server listens, so the page opens a window that loads
+    # (a fixed delay opened it before a slow start had bound the port).
+    ready, code = await wait_for_new_window_server(proc, new_port, token=child_token)
+    if code is not None:
+        return {"error": f"The new window's server stopped while starting (exit code {code})."}
+    if not ready:
+        # Not opened: the address may now be another server's (it took the port first). The child is stopped
+        # before its port is released, so a retry can't start a second server on it.
+        await asyncio.to_thread(_stop_child, proc)
+        return {"error": f"The new window's server did not answer within {int(NEW_WINDOW_READY_TIMEOUT_S)} s "
+                         f"(port {new_port}, process {proc.pid}).", "port": new_port, "pid": proc.pid,
+                "ready": False}
+    return {"url": url, "port": new_port, "pid": proc.pid, "ready": True}
+
+
+NEW_WINDOW_READY_TIMEOUT_S = 90.0
+
+
+def _stop_child(proc, timeout: float = 5.0) -> None:
+    """Stop a child that never answered (and reap it)."""
+    try:
+        proc.terminate()
+        proc.wait(timeout)
+    except Exception:  # noqa: BLE001 - already gone, or a fake process in tests
+        try:
+            proc.kill()
+            proc.wait(timeout)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _child_answers(port: int, token: str | None) -> bool:
+    """The server on ``port`` is the child: it accepts the child's own token (any
+    listener, for a child started without one)."""
+    from utils.ports import something_listens
+    if not something_listens(port):
+        return False
+    if not token:
+        return True
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None  # the token goes to this port only
+
+    # No proxy (an HTTP proxy without a loopback exemption would see the token), no redirects.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/status",
+                                     headers={"X-FiberBrowser-Token": token})
+    try:
+        with opener.open(request, timeout=2) as response:
+            return response.status == 200
+    except Exception:  # noqa: BLE001 - refused, 401/3xx, or not HTTP at all: not the child
+        return False
+
+
+async def wait_for_new_window_server(proc, port: int, timeout: float | None = None,
+                                     interval: float = 0.25, token: str | None = None) -> tuple[bool, int | None]:
+    """(ready, exit code): wait until the child answers on ``port`` (with ``token``,
+    when it has one: another server on the port doesn't count), the process exits
+    (its code), or ``timeout`` (default NEW_WINDOW_READY_TIMEOUT_S) passes."""
+    import asyncio
+    import time as _time
+    deadline = _time.monotonic() + (NEW_WINDOW_READY_TIMEOUT_S if timeout is None else timeout)
+    while True:
+        # Exit first: a listener on the port after the child exited is someone else's.
+        poll = getattr(proc, "poll", None)
+        code = poll() if callable(poll) else None
+        if code is not None:
+            return False, code
+        if await asyncio.to_thread(_child_answers, port, token):
+            return True, None
+        if _time.monotonic() >= deadline:
+            return False, None
+        await asyncio.sleep(interval)

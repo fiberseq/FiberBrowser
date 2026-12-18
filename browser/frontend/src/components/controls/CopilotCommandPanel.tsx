@@ -48,6 +48,7 @@ import { useBrowserStore } from '../../stores/browserStore';
 import type { CommandHistoryActionRecord, CommandHistoryEntry } from '../../stores/historySlice';
 import { AnalysisButton, AnalysisStatus } from './shared';
 import { Check, CheckCircle, ClipboardList, Lightbulb, Pin, Play, SkipForward, Sliders, Sparkles, ThumbsDown, ThumbsUp, Wrench } from '../ui/Icons';
+import { trackedFetch } from '../../api/trackedFetch';
 
 /** The executor's result prefixes (kept in the stored, exportable history) drawn as icons. */
 const MESSAGE_MARKERS: [string, typeof Pin, string][] = [
@@ -871,7 +872,7 @@ export function CopilotCommandPanel() {
     setFeedbackRating(rating);
     setFeedbackSending(true);
     try {
-      await fetch('/api/nl/feedback', {
+      await trackedFetch('/api/nl/feedback', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },

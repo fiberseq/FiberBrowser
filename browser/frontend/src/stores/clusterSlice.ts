@@ -1,5 +1,5 @@
 import { capturePeakSelection, peakTransaction, projectPeakSelection } from '../features/hub/peakMigration';
-import { DEFAULT_CLUSTER_REFILL_MAX_DISTANCE, clampRefillDistance, refillHoldsAssignments, type ClusterRefillInfo } from '../features/clusterRefill/clusterRefill';
+import { DEFAULT_CLUSTER_REFILL_MAX_DISTANCE, clampRefillDistance, fitAssignments, refillHoldsAssignments, type ClusterRefillInfo } from '../features/clusterRefill/clusterRefill';
 import { clusterSelectionKeys, type ClusterMatchedRun, type GraphRunObservation } from '../utils/clusterMatchedRun';
 import { matchedModeIndices, keepMatched } from '../utils/matchedRegions';
 import { loadPinnedMotifs, normalizePinnedMotifs, type PinnedMotifs } from '../utils/pinnedMotifs';
@@ -555,6 +555,9 @@ export interface ClusterSlice {
   clusterRefillMaxDistance: number;
   /** The last refill per state key: its request identity, the working set's size and each cluster's reads in it. */
   clusterRefillInfo: Record<string, ClusterRefillInfo>;
+  /** Refill passes running now, per state key (set when a pass starts; removed when it lands, fails or is aborted):
+   * for progress feedback. ``scanned`` / ``total``: reads, when known (not reported yet: empty). */
+  clusterRefillRunning: Record<string, { scanned?: number; total?: number }>;
   /** Cluster views: the metaprofile channels, the map's colour and its input features (utils/clusterViewChannels). */
   clusterViewSettings: ClusterViewSettings;
   setClusterViewSettings: (patch: Partial<ClusterViewSettings>) => void;
@@ -980,6 +983,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   clusterRefill: true,
   clusterRefillMaxDistance: DEFAULT_CLUSTER_REFILL_MAX_DISTANCE,
   clusterRefillInfo: {},
+  clusterRefillRunning: {},
   dynamicOverlapMode: 'aggressive',  // Default: a read is Unassigned only if it overlaps NO clustering peak; partial overlaps still get reassigned
   clusterViewSettings: DEFAULT_CLUSTER_VIEW_SETTINGS,
   readSortOrder: {},
@@ -2488,6 +2492,8 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     // Remap stateKey-keyed data to datasetId-keyed for portability (the panel
     // showing the main view wins), and keep each panel's own result too.
     const panels = (state as BrowserState).panels || [];
+    // The fit's own labels (a live refill pass's are a display projection, run again on restore: 3.1.4 merge Codex #10).
+    const fitOf = fitAssignments(state.clusterAssignments, (state as BrowserState).clusterRefillInfo);
     const assignments: Record<string, Record<string, number>> = {};
     const order: Record<string, number[]> = {};
     const labelSpaces: Record<string, string> = {};
@@ -2502,7 +2508,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       const sk = p.stateKey ?? p.datasetId;
       if (seenKeys.has(sk)) continue;
       seenKeys.add(sk);
-      const own = state.clusterAssignments[sk];
+      const own = fitOf[sk];
       if (!own || Object.keys(own).length === 0) continue;
       panelResults.push({
         stateKey: sk,
@@ -2521,7 +2527,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     }
     // Fallback: include any entries not matched by panels (a panel's own
     // result is in panelResults, with its locus and reference).
-    for (const [key, val] of Object.entries(state.clusterAssignments)) {
+    for (const [key, val] of Object.entries(fitOf)) {
       if (!assignments[key] && !seenKeys.has(key) && Object.keys(val).length > 0) {
         assignments[key] = val;
         if (state.clusterOrder[key]) order[key] = state.clusterOrder[key];

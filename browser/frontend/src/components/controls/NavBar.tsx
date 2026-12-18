@@ -13,6 +13,7 @@ import { QuitButton, useQuitAvailable } from './QuitButton';
 import { useAppCommand } from '../../hooks/useAppCommand';
 import { CommandPaletteButton } from './CommandPalette';
 import { OpenSplitButton } from './OpenMenu';
+import { ToolbarActivity } from '../ActivityFeedback';
 
 interface NavBarProps {
   loading: boolean;
@@ -175,14 +176,11 @@ export function NavBar({ loading, scanning, clustering, history, children, onExp
         {/* Status floats under the toolbar's right edge: it comes and goes on
             every navigation, and taking space in the row made the toolbar
             wrap and the whole browser jump. */}
-        {(loading || scanning || clustering || reopening.length > 0) && (
-          <span
-            data-testid="nav-status"
-            className="pointer-events-none absolute right-2 top-full z-50 mt-1 hidden whitespace-nowrap rounded bg-white/90 px-2 py-0.5 text-xs text-tool-400 shadow-sm animate-pulse sm:inline dark:bg-gray-800/90"
-          >
-            {reopening.length > 0 ? `Reopening ${reopening.join(', ')}…` : clustering ? 'Clustering...' : scanning ? 'Scanning peaks...' : 'Loading...'}
-          </span>
-        )}
+        {/* Loading feedback (components/ActivityFeedback.tsx): every running request or job after 250 ms, listed on
+            hover; the old status ("Clustering...") keeps its place in it. */}
+        <ToolbarActivity legacy={(loading || scanning || clustering || reopening.length > 0)
+          ? (reopening.length > 0 ? `Reopening ${reopening.join(', ')}…` : clustering ? 'Clustering...' : scanning ? 'Scanning peaks...' : 'Loading...')
+          : null} />
 
         {/* Contact map button: opens the in-window Contacts panel, which
             follows the browser viewport (the old /dafc pop-up had its own

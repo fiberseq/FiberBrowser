@@ -523,6 +523,8 @@ export async function assignToClusters(
     overlapMode?: 'conservative' | 'aggressive';
     // Cluster refill: a read farther than this from every cluster (0-1) stays Unassigned (undefined: no cutoff).
     maxDistance?: number;
+    // false: change no cluster state (the refill warm-up after a fit); the server stops it when it is aborted.
+    publish?: boolean;
   }
 ): Promise<{ results: Record<string, ClusterResponse & { working_count?: number }> }> {
   const params = new URLSearchParams({
@@ -549,6 +551,7 @@ export async function assignToClusters(
       // Applies to pattern and centroid reassignment alike.
       ...(options?.overlapMode ? { overlap_mode: options.overlapMode } : {}),
       ...(options?.maxDistance != null ? { max_distance: options.maxDistance } : {}),
+      ...(options?.publish === false ? { publish: false } : {}),
       ...(useCentroids ? {
         cluster_centroids: options!.centroids,
         cluster_peak_widths: options!.peakWidths ?? [],
@@ -556,6 +559,8 @@ export async function assignToClusters(
       ...metricCohortField(options?.metricCohort),
     }),
     signal: options?.signal,
+    // The refill warm-up (publish: false) runs in the background: not listed in the loading feedback.
+    ...(options?.publish === false ? { activity: { quiet: true, background: true } } : {}),
   });
 }
 

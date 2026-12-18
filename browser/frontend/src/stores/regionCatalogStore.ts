@@ -10,6 +10,7 @@ import {
   updateEntry as updateEntryIn, type NewEntry,
 } from '../utils/regionCatalog';
 import { parseRegionBed } from '../utils/regionBed';
+import { trackedFetch } from '../api/trackedFetch';
 
 /**
  * The Regions panel's catalog: every reference's named regions in categories
@@ -228,7 +229,7 @@ export function flushRegionCatalogSavesOnUnload(): void {
     const base = synced.get(genome);
     const body = JSON.stringify({ genome, catalog: current, base_revision: base?.revision ?? 0, ...(base?.identity != null ? { identity: base.identity } : {}) });
     try {
-      void fetch('/api/regions/catalog', {
+      void trackedFetch('/api/regions/catalog', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body, credentials: 'include', keepalive: body.length < 60_000,
       }).catch(() => undefined);
     } catch { /* the page is closing */ }

@@ -12,6 +12,8 @@ type Progress = { kind: Kind; text: string; refining: boolean };
 export const useAnalysisProgress = create<{ progress: Progress | null }>(() => ({ progress: null }));
 let active: { cancel: () => void } | null = null;
 export function cancelProgressiveAnalysis() { active?.cancel(); }
+/** The preview/refinement run now in progress (identity; null: none). */
+export function activeProgressiveRun(): object | null { return active; }
 
 /** What the progress line says when a run is stopped (`locus`: a panel it ran for moved meanwhile). */
 export function stoppedText(kind: Kind, refining: boolean, reason?: 'locus' | 'changed'): string {
@@ -69,6 +71,20 @@ export function sameDatasetIntent(a: BrowserState['datasets'], b: BrowserState['
  * Display refetches are allowed. Navigation, filters, selection, edits, restore,
  * or a newer operation abort network work and prevent stale publication.
  */
+/** A sort warm-up's stand-in for a run (3.1.5, features/clusterRefill/sortWarm.ts): it takes no turn (a user's
+ * analysis is never stopped by it), shows no progress and commits nothing; only its signal stops it. */
+export function warmRun(signal: AbortSignal) {
+  return {
+    signal,
+    current: () => !signal.aborted,
+    cancel: (_reason?: 'locus' | 'changed') => {},
+    commit: (_apply: () => void) => false,
+    refine: () => {},
+    complete: () => {},
+    dispose: () => {},
+  };
+}
+
 export function beginProgressiveAnalysis(kind: Kind, keys: string[]) {
   cancelProgressiveAnalysis();
   const controller = new AbortController();

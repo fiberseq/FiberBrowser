@@ -371,6 +371,10 @@ class ProjectionRequest(BaseModel):
     # fitted reads. Absent: the stored clustering's (no explicit peaks), else the reads of this request.
     cluster_metric_cohort: Optional[Dict[str, Any]] = None
     cluster_assignments: Optional[Dict[str, Dict[str, int]]] = None
+    # The reads the map is laid out from (dataset -> read ids; a panel whose hidden clusters were filled from all
+    # reads: the fit's members). Every other read of cluster_assignments is placed on that map by its nearest laid-out
+    # reads (as reads over max_reads are). None: all of them (3.1.4).
+    map_read_ids: Optional[Dict[str, List[str]]] = None
     # Build the map from another cluster mode (a layer, or a nuc.* mode) at the same peaks: every peak's mode becomes
     # this one. None: the modes the clustering used (the default; the merge preview then matches Merge).
     feature_mode: Optional[str] = None
@@ -410,6 +414,9 @@ class ProjectionSortSettings(BaseModel):
     cluster_assignments: Optional[Dict[str, Dict[str, int]]] = None
     # The fit's molecule metric cohort, as the Projection tab sends it (ProjectionRequest.cluster_metric_cohort).
     cluster_metric_cohort: Optional[Dict[str, Any]] = None
+    # The reads the map is laid out from (ProjectionRequest.map_read_ids): under cluster refill, the fit's members;
+    # the refilled reads are placed on it. None: every read of cluster_assignments (3.1.4).
+    map_read_ids: Optional[Dict[str, List[str]]] = None
 
 
 class SortReadsRequest(BaseModel):

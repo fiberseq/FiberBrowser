@@ -150,6 +150,11 @@ def test_new_window_children_get_their_own_token(client, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     monkeypatch.setattr(utility, "check_port_in_use", lambda port: None)
+
+    async def listening(proc, port, timeout=None, interval=0.25, token=None):
+        return True, None
+
+    monkeypatch.setattr(utility, "wait_for_new_window_server", listening)
     body = client.post("/api/new-window").json()
     child_token = spawned["env"]["FIBERBROWSER_TOKEN"]
     assert child_token and child_token != local_auth.get_token()

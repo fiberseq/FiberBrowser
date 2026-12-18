@@ -219,6 +219,30 @@ export function perPanelAssignments(st: DisplayScopeState, hidden: HiddenReads, 
  * the panel (its filter, split, notebook filter, branch, focus, without hidden reads), never narrowed to the
  * selected clusters, which are only the reads sorted (Codex round 3 #12).
  */
+/**
+ * The reads a projection map is laid out from, per request id, for panels whose labels are a refill pass's (the
+ * pass's `written` map is the one sent): the fit's own members among the map's reads. The pass's other reads are
+ * placed on that map, so its cost follows the fit, not the refilled working set (3.1.5). Panels without a live pass:
+ * absent (the map of all their reads, as in 3.1.4).
+ */
+export function projectionMapReadIds(refillInfo: Record<string, { base?: Record<string, number>; written?: Record<string, number> }> | undefined,
+  round: Record<string, string>, sent: Record<string, Record<string, number> | undefined>,
+  map: Record<string, Record<string, number>>): Record<string, string[]> | undefined {
+  const out: Record<string, string[]> = {};
+  const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+  for (const [id, assignments] of Object.entries(sent)) {
+    const info = refillInfo?.[round[id] ?? id];
+    if (!assignments || !info?.base || info.written !== assignments || !map[id]) continue;
+    const base = info.base;
+    const ids = Object.keys(map[id]).filter(r => own(base, r));
+    if (ids.length) out[id] = ids;
+  }
+  if (!Object.keys(out).length) return undefined;
+  // A request with an ordinary panel beside a refilled one: that panel's map is all of its reads.
+  for (const id of Object.keys(map)) if (!out[id]) out[id] = Object.keys(map[id]);
+  return out;
+}
+
 export function projectionMapAssignments(st: DisplayScopeState, hidden: HiddenReads, round: Record<string, string>,
   sent: Record<string, Record<string, number> | undefined>): Record<string, Record<string, number>> {
   return Object.fromEntries(Object.entries(sent)

@@ -45,6 +45,8 @@ ALLOWED = {
     "services/random_window.py::_first_read": "a random place to go (navigation; the window search filters)",
     "services/read_locate.py::_scan_bam_records": "go to a read by name (the user names the read)",
     "services/read_edge_cache.py::iter_edge_records": "loader internals: the callers pass the filters",
+    "services/record_offsets.py::capturing_fetch": "loader internals (byte offsets; compact_read_loader filters the records)",
+    "services/record_offsets.py::region_records": "loader internals (byte offsets; compact_read_loader filters the records)",
     "services/parallel_reads.py::decode_bam_partition": "loader internals: the callers pass the filters",
     "services/read_route_helpers.py::build_direct_bam_reads": "the display loader: the read routes pass the filters",
     "services/lift/live_lift.py::lookup_primary": "live-lift internals: a named record's primary",

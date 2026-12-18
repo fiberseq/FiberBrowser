@@ -52,6 +52,18 @@ def _compact_reads_with_priority(binary=False, **kwargs):
         binary_read_context.reset(token)
 
 
+def _workspace_legacy(state, infer_legacy_layers, legacy_nuc_min_size):
+    """A request's legacy-layer inference, defaulting to the workspace's setting (what analyses and every window
+    use), not to a fixed True/90 (3.1.5: a headless read after set_legacy_layer_inference used the fixed default)."""
+    infer_legacy_layers = unwrap_query_default(infer_legacy_layers, None)
+    legacy_nuc_min_size = unwrap_query_default(legacy_nuc_min_size, None)
+    if infer_legacy_layers is None:
+        infer_legacy_layers = bool(getattr(state, "infer_legacy_layers", True))
+    if legacy_nuc_min_size is None:
+        legacy_nuc_min_size = int(getattr(state, "legacy_nuc_min_size", 90) or 90)
+    return infer_legacy_layers, legacy_nuc_min_size
+
+
 @router.get("/api/reads/compact")
 async def get_reads_compact(
     chrom: str = Query(...), start: int = Query(...), end: int = Query(...),
@@ -76,8 +88,8 @@ async def get_reads_compact(
     include_qcfail: bool = Query(False, description="Include SAM QC-fail reads (0x200)"),
     hide_terminal_gaps: bool = Query(True, description="Hide leading/trailing gaps in reads (before first footprint, after last footprint)"),
     terminal_gap_threshold: int = Query(500, description="Max terminal gap size (bp). Reads with leading/trailing gaps larger than this are filtered out. 0 = no filtering."),
-    infer_legacy_layers: bool = Query(True, description="Infer TF/nuc/FIRE layers from legacy primary footprints"),
-    legacy_nuc_min_size: int = Query(90, description="Footprint size cutoff for inferred legacy nucleosomes"),
+    infer_legacy_layers: Optional[bool] = Query(None, description="Infer TF/nuc/FIRE layers from legacy primary footprints (default: the workspace's setting)"),
+    legacy_nuc_min_size: Optional[int] = Query(None, description="Footprint size cutoff for inferred legacy nucleosomes (default: the workspace's setting)"),
     include_metaprofile: bool = Query(False, description="Include compact server-computed layer metaprofiles"),
     profile_max_reads: int = Query(1000, description="Read cap for server-computed metaprofiles. 0 disables the cap."),
     metaprofile_layers: Optional[str] = Query(None, description="Comma-separated layer-backed metaprofile sources to compute"),
@@ -90,6 +102,9 @@ async def get_reads_compact(
     include_sv_seq: bool = Query(False, description="Add the first 1,000 inserted bases to each `sv` insertion event"),
     sv_conflict_options: Optional[str] = Query(None, description="Advanced SV clip conflict thresholds (JSON)"),
     include_sv_summary: bool = Query(True, description="Add `sv_summary`: SV clusters across the reads in view"),
+    defer_sv_summary: bool = Query(False, description="A large named load (filter_ids / filter_set) may answer before its `sv_summary` (`sv_summary_deferred`); ask again with `sv_summary_only`"),
+    sv_summary_only: bool = Query(False, description="Only the `sv_summary` of these reads (after a deferred load)"),
+    sv_summary_key: Optional[str] = Query(None, description="With `sv_summary_only`: the deferred load's `sv_summary_key`; if these reads or their policy changed since, the answer is `sv_summary_stale` instead of a summary"),
     full_working_set: bool = Query(False, description="Load every read in view: no display sample on deep BAM views (`working_sampling` says when one applies)"),
     viewport_start: Optional[int] = Query(None, description="Visible start when prefetching a containing read span"),
     viewport_end: Optional[int] = Query(None, description="Visible end when prefetching a containing read span"),
@@ -153,8 +168,8 @@ async def get_reads_compact(
         include_duplicates=include_duplicates, include_qcfail=include_qcfail,
         hide_terminal_gaps=hide_terminal_gaps,
         terminal_gap_threshold=terminal_gap_threshold,
-        infer_legacy_layers=infer_legacy_layers,
-        legacy_nuc_min_size=legacy_nuc_min_size,
+        infer_legacy_layers=_workspace_legacy(state, infer_legacy_layers, legacy_nuc_min_size)[0],
+        legacy_nuc_min_size=_workspace_legacy(state, infer_legacy_layers, legacy_nuc_min_size)[1],
         include_metaprofile=include_metaprofile,
         profile_max_reads=profile_max_reads,
         metaprofile_layers=metaprofile_layers,
@@ -165,6 +180,9 @@ async def get_reads_compact(
         min_sv_len=min_sv_len,
         include_sv_seq=include_sv_seq,
         include_sv_summary=include_sv_summary,
+        defer_sv_summary=_query_bool(defer_sv_summary, False),
+        sv_summary_only=_query_bool(sv_summary_only, False),
+        sv_summary_key=unwrap_query_default(sv_summary_key, None),
         sv_conflict_options=unwrap_query_default(sv_conflict_options, None),
         full_working_set=full_working_set,
         viewport_start=unwrap_query_default(viewport_start, None),
@@ -233,8 +251,8 @@ async def get_reads_compact_all(
     coverage_sample: bool = Query(False),
     hide_terminal_gaps: bool = Query(True, description="Hide leading/trailing gaps in reads (before first footprint, after last footprint)"),
     terminal_gap_threshold: int = Query(500, description="Max terminal gap size (bp). Reads with leading/trailing gaps larger than this are filtered out. 0 = no filtering."),
-    infer_legacy_layers: bool = Query(True, description="Infer TF/nuc/FIRE layers from legacy primary footprints"),
-    legacy_nuc_min_size: int = Query(90, description="Footprint size cutoff for inferred legacy nucleosomes"),
+    infer_legacy_layers: Optional[bool] = Query(None, description="Infer TF/nuc/FIRE layers from legacy primary footprints (default: the workspace's setting)"),
+    legacy_nuc_min_size: Optional[int] = Query(None, description="Footprint size cutoff for inferred legacy nucleosomes (default: the workspace's setting)"),
     include_duplicates: bool = Query(False, description="Include BAM 0x400 / BigBed isDuplicate reads (hidden by default)"),
     include_qcfail: bool = Query(False, description="Include SAM QC-fail reads (0x200)"),
     sample_seed: Optional[str] = Query(None, description="Seed for reproducible sampling paths"),
@@ -259,6 +277,7 @@ async def get_reads_compact_all(
     t0 = time.time()
     first_paint = _query_bool(first_paint, False)
     background = _query_bool(background, False)
+    infer_legacy_layers, legacy_nuc_min_size = _workspace_legacy(state, infer_legacy_layers, legacy_nuc_min_size)
     infer_legacy_layers = _query_bool(infer_legacy_layers, True)
     include_duplicates = _query_bool(include_duplicates, False)
     include_qcfail = _query_bool(include_qcfail, False)

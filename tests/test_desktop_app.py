@@ -5,6 +5,7 @@ check_app.sh); these cover the logic around it."""
 from port_list import bind_test_port
 
 import socket
+import types as pytypes
 import sys
 from pathlib import Path
 
@@ -333,3 +334,85 @@ def test_about_says_which_fiberhmm_the_server_runs(monkeypatch):
     monkeypatch.setattr(app, "server_fiberhmm", lambda: None)
     assert app.about_text().splitlines()[1] == f"FiberHMM {desktop.fiberhmm_version()}"
     assert any(i.kind == "command" and i.target == "check-updates" for i in iter_items())
+
+
+# --- windows opened from the menu bar (FiberBrowser 3.1.5) -------------------------------------
+class _Hook:
+    def __iadd__(self, handler):
+        return self
+
+
+class _PywebviewWindow:
+    def __init__(self, title, url, html):
+        self.title, self.url, self.html = title, url, html
+        self.events = pytypes.SimpleNamespace(loaded=_Hook(), closed=_Hook())
+
+
+def _fake_pywebview(monkeypatch):
+    """pywebview's rule once the GUI runs: ``webview.create_window`` on the thread
+    named MainThread registers the window and never shows it; on any other thread it
+    shows it (pywebview/__init__.py, ``threading.current_thread().name != 'MainThread'``)."""
+    import threading
+    shown, hidden = [], []
+    module = pytypes.ModuleType("webview")
+
+    def create_window(title, url=None, html=None, **_kwargs):
+        window = _PywebviewWindow(title, url, html)
+        (hidden if threading.current_thread().name == "MainThread" else shown).append(window)
+        return window
+
+    module.create_window = create_window
+    monkeypatch.setitem(sys.modules, "webview", module)
+    return shown, hidden
+
+
+def _join_window_threads(timeout=5.0):
+    import threading
+    for thread in list(threading.enumerate()):
+        if thread.name == "fiberbrowser-window":
+            thread.join(timeout)
+
+
+@pytest.mark.parametrize("title", ["New Window", "New Independent Workspace", "About FiberBrowser"])
+def test_menu_bar_windows_open_while_the_app_runs(monkeypatch, title):
+    """File > New Window (Cmd+N), New Independent Workspace (Shift+Cmd+N) and About ran
+    on the main thread, where pywebview never showed their window (3.0.0 to 3.1.4)."""
+    import threading
+    from fiberbrowser import app_menu
+    assert threading.current_thread() is threading.main_thread()
+    shown, hidden = _fake_pywebview(monkeypatch)
+    app = desktop.DesktopApp([], port=8756)
+    monkeypatch.setattr(app, "about_text", lambda: "FiberBrowser")
+    monkeypatch.setitem(sys.modules, "AppKit", None)  # About: the window (as on Windows/Linux), not the Mac panel
+    app._gui_running = True  # as in run(), once webview.start is called
+    items = {i.title: i for i in app_menu.iter_items()}
+    app.menu_action(items[title])  # NSMenu actions arrive on the main thread
+    _join_window_threads()
+    assert hidden == []
+    assert len(shown) == 1 and shown[0] in app.windows
+    if title == "New Independent Workspace":
+        assert shown[0].url.startswith(f"{app.base}/?workspace=new&token=")
+    elif title == "New Window":
+        assert shown[0].url == app.url("/")
+
+
+def test_windows_before_the_gui_starts_are_created_at_once(monkeypatch):
+    """The splash window (run(), before webview.start) is created on the main thread and returned."""
+    shown, hidden = _fake_pywebview(monkeypatch)
+    app = desktop.DesktopApp([], port=8756)
+    window = app.create_window(html="<p>splash</p>")
+    assert window is not None and window in app.windows and hidden == [window]
+
+
+def test_a_link_from_the_os_opens_its_window_while_the_app_runs(monkeypatch):
+    """fiberbrowser:// links arrive as Apple events on the main thread."""
+    shown, hidden = _fake_pywebview(monkeypatch)
+    app = desktop.DesktopApp([], port=8756)
+    app._gui_running = app._ready = True
+    import fiberbrowser.open_link as open_link
+    monkeypatch.setattr(open_link, "parse_open_url", lambda url: object())
+    monkeypatch.setattr(open_link, "stage_on_server", lambda server, link: "staged")
+    monkeypatch.setattr(open_link, "review_url", lambda server, staged: app.url("/?review=1"))
+    app.handle_open_url("fiberbrowser://open?x=1")
+    _join_window_threads()
+    assert hidden == [] and len(shown) == 1

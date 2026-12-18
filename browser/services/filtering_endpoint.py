@@ -315,6 +315,8 @@ def _sort_projection_for_request(
             sample_seed=req.sample_seed,
             cluster_assignments=map_assignments,
             max_reads=settings.max_reads if settings else None,
+            # Under cluster refill: the map of the fit's members, the refilled reads placed on it.
+            map_read_ids=settings.map_read_ids if settings else None,
             # Metric columns rank against the fit's cohort, as on the Projection tab: the one sent, else (no
             # explicit peaks) the stored clustering's.
             cluster_metric_cohort=settings.cluster_metric_cohort if settings else None,

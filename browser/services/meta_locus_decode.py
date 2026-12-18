@@ -37,6 +37,8 @@ MAX_WORKERS = 8
 # Region-relative fields the clipper cannot place on the virtual locus: dropped from the answer.
 _DROP = ("cigar", "sv", "sv_segments", "_fiberbrowser_terminal_gaps", "_fiberbrowser_sequence", "_fiberbrowser_sequence_lead",
          "_fiberbrowser_md", "_fiberbrowser_call_bounds", "_fiberbrowser_source_order", "sequence_span", "lift")
+# A layer's per-interval lists besides its qualities: kept and reversed with their intervals.
+_PER_INTERVAL = ("annotation_names", "circular_ids", "_fiberbrowser_calls")
 _POSITION_LISTS = ("methyl", "methyl_m6a", "methyl_m5c", "possible_deam_ga", "possible_deam_ct")
 _EDGE_PAIRS = (("lq", "rq"), ("el", "er"))
 
@@ -153,8 +155,15 @@ def clip_compact_read(read: dict, shift: int, width: int) -> Optional[dict]:
             if layer.get("intervals") and not lv:
                 continue  # the loader leaves out a layer with nothing in the view
             nl = dict(layer, intervals=lv)
+            if _is_span(layer.get("reach")):
+                # a live nucreg layer's window-grid reach is region-relative like its intervals (nuc.layers.injector)
+                nl["reach"] = [int(layer["reach"][0]) + shift, int(layer["reach"][1]) + shift]
             if layer.get("qualities") is not None:
                 nl["qualities"] = [[col[i] for i in li if i < len(col)] if isinstance(col, list) else col for col in layer["qualities"]]
+            n = len(layer.get("intervals") or [])
+            for key in _PER_INTERVAL:
+                if isinstance(layer.get(key), list) and len(layer[key]) == n:
+                    nl[key] = [layer[key][i] for i in li]
             layers[name] = nl
         out["layers"] = layers
     if read.get("fire") is not None:
@@ -169,6 +178,10 @@ def clip_compact_read(read: dict, shift: int, width: int) -> Optional[dict]:
         if read.get(key) is not None:
             out[key] = [int(p) + shift for p in read[key] if 0 <= int(p) + shift < width]
     return out
+
+
+def _is_span(value) -> bool:
+    return isinstance(value, (list, tuple)) and len(value) == 2 and all(isinstance(v, (int, float)) for v in value)
 
 
 def _mirror_ivs(ivs, width: int):
@@ -189,6 +202,8 @@ def mirror_compact_read(read: dict, width: int) -> dict:
                 layers[name] = layer
                 continue
             nl = dict(layer, intervals=_mirror_ivs(layer.get("intervals"), width))
+            if _is_span(layer.get("reach")):
+                nl["reach"] = [width - int(layer["reach"][1]), width - int(layer["reach"][0])]
             if layer.get("qualities") is not None:
                 cols = [list(reversed(col)) if isinstance(col, list) else col for col in layer["qualities"]]
                 names = list(layer.get("quality_names") or [])
@@ -197,7 +212,17 @@ def mirror_compact_read(read: dict, width: int) -> dict:
                     if left in names and right in names and max(names.index(left), names.index(right)) < len(cols):
                         i, j = names.index(left), names.index(right)
                         cols[i], cols[j] = cols[j], cols[i]
+                if name == "nucpatch" and "flags" in names and names.index("flags") < len(cols) \
+                        and isinstance(cols[names.index("flags")], list):
+                    # open/snapped start and end change sides with the flip (nuc.layers.flip_patch_flags)
+                    from services.nuc.layers import flip_patch_flags
+                    k = names.index("flags")
+                    cols[k] = [flip_patch_flags(f) for f in cols[k]]
                 nl["qualities"] = cols
+            n = len(layer.get("intervals") or [])
+            for key in _PER_INTERVAL:
+                if isinstance(layer.get(key), list) and len(layer[key]) == n:
+                    nl[key] = list(reversed(layer[key]))
             layers[name] = nl
         out["layers"] = layers
     if read.get("fire") is not None:
@@ -231,9 +256,13 @@ def _batches(entries: list, index: DatasetIndex, sites: Sites, span: int, max_re
 
 def decode_entries(paths: list, index: DatasetIndex, sites: Sites, entries: list, *, loader_options: dict,
                    chrom_map: Optional[dict] = None, options: Optional[dict] = None, stats: Optional[dict] = None,
-                   cancelled: Optional[Callable[[], bool]] = None) -> dict:
+                   cancelled: Optional[Callable[[], bool]] = None, raw_batches: Optional[list] = None) -> dict:
     """{entry: virtual compact read} for the chosen entries of one dataset. Entries the read filters remove are
-    absent (``stats["filtered"]``), as are records that could not be found (``stats["undecodable"]``)."""
+    absent (``stats["filtered"]``), as are records that could not be found (``stats["undecodable"]``).
+
+    ``raw_batches`` (a decode worker's hand-off, ``_decode_chunk``): each batch's rows are appended to it unclipped,
+    ``(batch entries, r0, r1, {(file, read id): row})``, and nothing is placed; the server process finishes the rows
+    (``nuc.layers.worker_row_finisher``) and places them with ``place_batch``."""
     import pysam
     from services.compact_read_loader import build_compact_reads_from_bam
     from services.signal_windows import signal_window_sink
@@ -242,7 +271,6 @@ def decode_entries(paths: list, index: DatasetIndex, sites: Sites, entries: list
     opts = {**DECODE_DEFAULTS, **(options or {})}
     st = stats if stats is not None else {}
     st.setdefault("filtered", 0)
-    width = 2 * sites.flank
     out: dict = {}
     if not entries:
         return out
@@ -286,25 +314,43 @@ def decode_entries(paths: list, index: DatasetIndex, sites: Sites, entries: list
                 rows = rows[0] if isinstance(rows, tuple) else rows
                 for row in rows:
                     decoded.setdefault((fi, str(row.get("id"))), row)
-            for e in batch:
-                row = decoded.get((int(index.file[index.mol[e]]), index.names[index.mol[e]]))
-                if row is None:
-                    st["filtered"] += 1
-                    continue
-                s = int(index.site[e])
-                # Projected from the window's logical origin (the fetch start may be clamped at the contig start).
-                clipped = clip_compact_read(row, r0 - int(sites.origin[s]), width)
-                if clipped is None:
-                    st["filtered"] += 1
-                    continue
-                if sites.minus[s]:
-                    clipped = mirror_compact_read(clipped, width)
-                out[e] = clipped
+            if raw_batches is not None:
+                raw_batches.append((list(batch), int(r0), int(r1), decoded))
+                continue
+            place_batch(out, batch, decoded, r0, index, sites, st)
     finally:
         signal_window_sink.reset(sink)
         for h in handles:
             h.close()
     return out
+
+
+def place_batch(out: dict, batch: list, decoded: dict, r0: int, index: DatasetIndex, sites: Sites, st: dict) -> None:
+    """Each entry of a decoded batch as its window's read (clipped from the batch region's start ``r0``, mirrored on
+    minus-strand sites) into ``out``; an entry whose read the filters removed or that leaves its window is counted in
+    ``st["filtered"]``."""
+    width = 2 * sites.flank
+    for e in batch:
+        row = decoded.get((int(index.file[index.mol[e]]), index.names[index.mol[e]]))
+        if row is None:
+            st["filtered"] = st.get("filtered", 0) + 1
+            continue
+        s = int(index.site[e])
+        # Projected from the window's logical origin (the fetch start may be clamped at the contig start).
+        clipped = clip_compact_read(row, r0 - int(sites.origin[s]), width)
+        if clipped is None:
+            st["filtered"] = st.get("filtered", 0) + 1
+            continue
+        if sites.minus[s]:
+            clipped = mirror_compact_read(clipped, width)
+        out[e] = clipped
+
+
+def rows_need_this_process(paths: list, loader_options: dict) -> bool:
+    """Whether rows of these files decoded in a worker need this process's finishing step (live nucleosome outputs
+    or a registered regularity reference: ``nuc.layers.worker_row_finisher``)."""
+    from services.nuc.layers import worker_rows_need_finishing
+    return any(worker_rows_need_finishing(str(p), **loader_options) for p in paths)
 
 
 # ----------------------------------------------------------------------------------------------------- worker processes
@@ -449,16 +495,19 @@ def shutdown_workers(wait: bool = False, timeout: Optional[float] = None) -> Non
 
 
 def _decode_chunk(paths, dataset_id, names, site, start, file, voff, sites_payload, loader_options, chrom_map, options,
-                  signal_filters=None):
+                  signal_filters=None, raw=False):
     """Worker side: decode a chunk given as a small self-contained index (local entries 0..n-1, local sites).
-    ``signal_filters``: the request's signal predicate (a worker process has none of the request's context)."""
+    ``signal_filters``: the request's signal predicate (a worker process has none of the request's context).
+    ``raw``: hand back the batches' unclipped rows (``decode_entries(raw_batches=...)``) for the server process to
+    finish and place."""
     from services.signal_evidence import signal_filters_for_request
     with signal_filters_for_request(signal_filters):
         return _decode_chunk_here(paths, dataset_id, names, site, start, file, voff, sites_payload, loader_options,
-                                  chrom_map, options)
+                                  chrom_map, options, raw=raw)
 
 
-def _decode_chunk_here(paths, dataset_id, names, site, start, file, voff, sites_payload, loader_options, chrom_map, options):
+def _decode_chunk_here(paths, dataset_id, names, site, start, file, voff, sites_payload, loader_options, chrom_map, options,
+                       raw=False):
     n = len(names)
     # One molecule per local entry (a molecule shared by two sites of the chunk is simply read twice).
     index = DatasetIndex(dataset_id, np.asarray(site, np.uint32), np.arange(n, dtype=np.uint32), list(names),
@@ -466,9 +515,10 @@ def _decode_chunk_here(paths, dataset_id, names, site, start, file, voff, sites_
                          np.asarray(voff, np.int64))
     sites = Sites(**sites_payload)
     stats: dict = {}
+    batches: Optional[list] = [] if raw else None
     rows = decode_entries(paths, index, sites, list(range(n)), loader_options=loader_options, chrom_map=chrom_map,
-                          options={**(options or {}), "workers": 1}, stats=stats)
-    return rows, stats
+                          options={**(options or {}), "workers": 1}, stats=stats, raw_batches=batches)
+    return (batches if raw else rows), stats
 
 
 def decode_entries_parallel(paths: list, index: DatasetIndex, sites: Sites, entries: list, *, loader_options: dict,
@@ -483,7 +533,13 @@ def decode_entries_parallel(paths: list, index: DatasetIndex, sites: Sites, entr
         return decode_entries(paths, index, sites, entries, loader_options=loader_options, chrom_map=chrom_map,
                               options=opts, stats=st, cancelled=cancelled)
     from services.signal_evidence import active_signal_filters
+    from services.parallel_reads import _gap_rule
     signal_filters = active_signal_filters()
+    # The request's terminal-gap rule, resolved here: a worker has no request context (as parallel_reads does).
+    loader_options = {**loader_options, **_gap_rule(loader_options)}
+    # Live nucleosome layers (and regularity scales) exist only in this process: workers then send their rows
+    # unclipped and this process finishes and places them, exactly as decode_entries does here.
+    raw = rows_need_this_process(paths, loader_options)
     ordered = sorted(entries, key=lambda e: (sites.chrom[int(index.site[e])], int(sites.win_start[int(index.site[e])]), e))
     n_chunks = min(len(ordered), workers * max(1, int(opts["chunks_per_worker"])))
     size = -(-len(ordered) // n_chunks)
@@ -500,19 +556,48 @@ def decode_entries_parallel(paths: list, index: DatasetIndex, sites: Sites, entr
             workers, _decode_chunk, list(paths), index.dataset_id, [index.names[index.mol[e]] for e in chunk],
             [local[int(index.site[e])] for e in chunk], [int(index.start[index.mol[e]]) for e in chunk],
             [int(index.file[index.mol[e]]) for e in chunk], [int(index.voff[index.mol[e]]) for e in chunk], payload, loader_options,
-            chrom_map, {k: v for k, v in opts.items() if k in ("batch_span_bp", "batch_reads", "max_forward")}, signal_filters)))
+            chrom_map, {k: v for k, v in opts.items() if k in ("batch_span_bp", "batch_reads", "max_forward")}, signal_filters,
+            raw)))
     out: dict = {}
-    for chunk, future in futures:
+    for n, (chunk, future) in enumerate(futures):
         if cancelled and cancelled():
-            for _c, f in futures:
+            for _c, f in futures[n:]:
                 f.cancel()
             break
         rows, chunk_stats = future.result()
-        for local_i, row in rows.items():
-            out[chunk[local_i]] = row
+        # (a finished chunk's rows are released as soon as they are placed: unclipped raw batches are larger)
+        futures[n] = (chunk, None)
+        if raw:
+            if not _finish_raw_batches(out, chunk, rows, paths, index, sites, loader_options, st, cancelled):
+                for _c, f in futures[n + 1:]:
+                    f.cancel()
+                break
+        else:
+            for local_i, row in rows.items():
+                out[chunk[local_i]] = row
+        del rows
         for k, v in chunk_stats.items():
             st[k] = st.get(k, 0) + v
     return out
+
+
+def _finish_raw_batches(out: dict, chunk: list, batches: list, paths: list, index: DatasetIndex, sites: Sites,
+                        loader_options: dict, st: dict, cancelled: Optional[Callable[[], bool]] = None) -> bool:
+    """A worker's unclipped batches (local entries of ``chunk``): each row finished in this process for its batch
+    region, as the loader would have here, then placed in its windows. False when cancelled (between batches)."""
+    from services.nuc.layers import worker_row_finisher
+    while batches:
+        if cancelled and cancelled():
+            return False
+        local_batch, r0, r1, decoded = batches.pop(0)
+        finishers = {}
+        for (fi, _rid), row in decoded.items():
+            if fi not in finishers:
+                finishers[fi] = worker_row_finisher(str(paths[fi]), r0, r1, **loader_options)
+            if finishers[fi] is not None:
+                finishers[fi](row)
+        place_batch(out, [chunk[i] for i in local_batch], decoded, r0, index, sites, st)
+    return True
 
 
 def virtualize_read(read: dict, sites: Sites, site: int) -> dict:

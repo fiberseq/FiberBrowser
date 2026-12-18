@@ -138,6 +138,20 @@ export function mergeScopedSortOrder<T extends string | number>(previous: T[], s
   return [...previous.map(id => incoming.has(id) ? placed[next++] : id), ...sorted.filter(id => !existing.has(id))];
 }
 
+/**
+ * A sort's read order merged into a panel's order: the reads it sorted take, in its order, the slots those of them
+ * already ordered held (then the end), and every other read keeps its place. Unlike mergeScopedSortOrder, a read new
+ * to the order is ranked where the sort puts it among the others, not after them: a full sort after its preview of
+ * the displayed reads, or after a refill pass labelled more reads, orders all of them (3.1.5).
+ */
+export function mergeScopedReadOrder(previous: string[], sorted: string[], scoped: boolean): string[] {
+  if (!scoped) return sorted;
+  const incoming = new Set(sorted);
+  const slots = previous.filter(id => incoming.has(id)).length;
+  let next = 0;
+  return [...previous.map(id => incoming.has(id) ? sorted[next++] : id), ...sorted.slice(slots)];
+}
+
 /** A response must still belong to the same reads, filters and clustering. Display refetches don't invalidate it. */
 export function sortStateStillCurrent(before: BrowserState, now: BrowserState, key: string): boolean {
   return before.spanningOnly === now.spanningOnly

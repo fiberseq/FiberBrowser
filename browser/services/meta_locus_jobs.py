@@ -408,6 +408,17 @@ def drop_pool(pool_id: str) -> bool:
 # ----------------------------------------------------------------------------------------------------- working sets
 
 
+def _working_min_footprints(body: dict, opts: dict) -> int:
+    """Min footprints for a working set: the body's, else the one the request gave (the Python client's read
+    policy rides on every request), else the working-set default."""
+    if "min_footprints" not in body:
+        from services.signal_evidence import given_min_footprints
+        given = given_min_footprints()
+        if given is not None:
+            return max(0, int(given))
+    return max(0, int(opts["min_footprints"]))
+
+
 def working_set(pool: PoolState, body: dict, state=None, cancelled=None) -> dict:
     """Reads of the next ``count`` ranks per the seed and cursor (see the module docstring), decoded by stored file
     position with the display's read filters; a filtered read is replaced from the next ranks (``max_topup_rounds``)."""
@@ -421,7 +432,7 @@ def working_set(pool: PoolState, body: dict, state=None, cancelled=None) -> dict
     loader = dict(include_methylation=bool(opts["include_methylation"]), include_layers=bool(opts["include_layers"]),
                   requested_layers=body.get("requested_layers") or None, include_layer_qualities=bool(body.get("include_layer_qualities", True)),
                   hide_terminal_gaps=bool(opts["hide_terminal_gaps"]), terminal_gap_threshold=int(opts["terminal_gap_threshold"]),
-                  min_footprints=int(opts["min_footprints"]), min_fp_quality=int(opts["min_fp_quality"]),
+                  min_footprints=_working_min_footprints(body, opts), min_fp_quality=int(opts["min_fp_quality"]),
                   include_duplicates=bool(opts["include_duplicates"]),
                   # The request's Max gap, unless the body sets its own terminal-gap options (the Python client's
                   # per-call terminal_gap_threshold).
@@ -474,8 +485,11 @@ def working_set(pool: PoolState, body: dict, state=None, cancelled=None) -> dict
             return decoded, st
 
         if len(plan) > 1:
+            import contextvars
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(plan)) as ex:
-                futures = {d: ex.submit(run, d) for d in plan}
+                # each dataset's decode runs in a copy of this request's context: its signal filters, Max gap and
+                # read policy reach every dataset, as they reach a single one
+                futures = {d: ex.submit(contextvars.copy_context().run, run, d) for d in plan}
                 results = {d: f.result() for d, f in futures.items()}
         else:
             results = {d: run(d) for d in plan}
@@ -690,7 +704,11 @@ def _decode_view(pool: PoolState, dataset_id: str, loader_options: dict) -> list
     from services.signal_evidence import signal_filter_key
     hide = bool(loader_options.get("hide_uncalled", _hide_uncalled()))
     # The request's signal filters decide which reads decode (the loader drops the ones they hide): part of the key.
-    key = (pool.view_generation, dataset_id, hide, signal_filter_key(), _options_key(loader_options))
+    # The nucleosome outputs the rows carry (an Analyse, a re-Analyse, regularity tiles): part of the key too.
+    from types import SimpleNamespace
+    from services.nuc.store import nuc_identity
+    key = (pool.view_generation, dataset_id, hide, signal_filter_key(), _options_key(loader_options),
+           nuc_identity(SimpleNamespace(paths=[str(p) for p in pool.paths[dataset_id]])))
     hit = pool._decoded.get(key)
     if hit is not None:
         return hit

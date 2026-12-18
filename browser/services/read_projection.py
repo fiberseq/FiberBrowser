@@ -443,13 +443,17 @@ def _embed(Xc: np.ndarray, sub: Optional[np.ndarray], perplexity: float, random_
 
 
 def compute_tsne_map(features: np.ndarray, *, random_state: int, keys: Optional[Sequence[str]] = None,
-                     max_reads: Optional[int] = TSNE_MAX_READS) -> Dict[str, Any]:
+                     max_reads: Optional[int] = TSNE_MAX_READS, embed: Optional[np.ndarray] = None) -> Dict[str, Any]:
     """A reproducible 2-D t-SNE map of these rows.
 
     Returns coords (input order), embedded (False for reads placed by their
     nearest embedded reads because the set was over the cap), and the
     parameters that define the map (perplexity, n_neighbors, random_state,
-    feature_digest, cap). Raises ValueError for fewer than 4 rows or when
+    feature_digest, cap). ``embed`` (a boolean per row, input order): only
+    those rows are laid out (still capped at max_reads, by the same seeded
+    rule), every other row is placed by its nearest laid-out rows; None, or
+    fewer than 4 such rows: every row may be laid out (as before). Raises
+    ValueError for fewer than 4 rows or when
     every read has the same features (nothing to lay out; scikit-learn's
     PCA initialisation divides by zero there and crashes the process).
     """
@@ -459,7 +463,23 @@ def compute_tsne_map(features: np.ndarray, *, random_state: int, keys: Optional[
         raise ValueError("t-SNE needs at least 4 reads")
     order = canonical_order(keys, n)
     Xc = np.ascontiguousarray(X[order])
-    sub = subsample_indices(n, max_reads, random_state, None if keys is None else [str(keys[i]) for i in order])
+    names_c = None if keys is None else [str(keys[i]) for i in order]
+    candidates = None
+    if embed is not None:
+        mask_c = np.asarray(embed, dtype=bool)[order]
+        if 4 <= int(mask_c.sum()) < n:
+            candidates = np.flatnonzero(mask_c)
+    if candidates is None:
+        sub = subsample_indices(n, max_reads, random_state, names_c)
+    else:
+        # The map of the given rows (their own seeded cap); every other row is placed on it.
+        inner = subsample_indices(int(candidates.size), max_reads, random_state,
+                                  None if names_c is None else [names_c[i] for i in candidates])
+        sub = candidates if inner is None else candidates[inner]
+        if not (Xc[sub] != Xc[sub][0]).any():
+            # Nothing to lay out among them: the map of every row, as without them.
+            candidates = None
+            sub = subsample_indices(n, max_reads, random_state, names_c)
     n_embedded = n if sub is None else int(sub.size)
     embed_rows = Xc if sub is None else Xc[sub]
     if not (embed_rows != embed_rows[0]).any():
@@ -467,19 +487,25 @@ def compute_tsne_map(features: np.ndarray, *, random_state: int, keys: Optional[
     perplexity = tsne_perplexity(n_embedded)
     digest = feature_digest(Xc)
     cache_key = f"{digest}|tsne|{int(random_state)}|{perplexity}|{max_reads}|{TSNE_THREADS}"
+    if candidates is not None:
+        cache_key += f"|embed:{hashlib.sha1(np.ascontiguousarray(sub, dtype=np.int64).tobytes()).hexdigest()}"
     with _cache_lock:
         hit = _cache.get(cache_key)
         if hit is not None:
             _cache.move_to_end(cache_key)
+    cache_hit = hit is not None
     if hit is None:
         with _single_threaded():
-            coords_c, embedded_c = _embed(Xc, sub, perplexity, random_state)
-        hit = {"coords": coords_c, "embedded": embedded_c}
-        with _cache_lock:
-            _cache[cache_key] = hit
-        cache_hit = False
-    else:
-        cache_hit = True
+            # The same map laid out meanwhile (a sort warm-up holding the lock; 3.1.5): its result, not a second layout.
+            with _cache_lock:
+                hit = _cache.get(cache_key)
+            if hit is None:
+                coords_c, embedded_c = _embed(Xc, sub, perplexity, random_state)
+                hit = {"coords": coords_c, "embedded": embedded_c}
+                with _cache_lock:
+                    _cache[cache_key] = hit
+            else:
+                cache_hit = True
     coords = np.empty((n, 2), dtype=np.float32)
     coords[order] = hit["coords"]
     embedded = np.empty(n, dtype=bool)
@@ -492,6 +518,7 @@ def compute_tsne_map(features: np.ndarray, *, random_state: int, keys: Optional[
         "random_state": int(random_state),
         "feature_digest": digest,
         "max_reads": max_reads,
+        "map_restricted": candidates is not None,
         "n_embedded": n_embedded,
         "threads": TSNE_THREADS,
         "cache_hit": cache_hit,
@@ -505,8 +532,12 @@ def clear_tsne_cache() -> None:
 
 # ── Ordering reads along the map ────────────────────────────────────────────
 
-def _nn_path(points: np.ndarray, start: int) -> list[int]:
-    """Greedy nearest-neighbour path through the points from start (ties: lowest index)."""
+# Above this many points the path takes its candidates from a k-d tree (same path, see _nn_path).
+NN_PATH_SCAN_MAX = 2048
+
+
+def _nn_path_scan(points: np.ndarray, start: int) -> list[int]:
+    """Greedy nearest-neighbour path through the points from start (ties: lowest index), by full scans: O(m^2)."""
     m = points.shape[0]
     remaining = np.ones(m, dtype=bool)
     path = [start]
@@ -518,6 +549,91 @@ def _nn_path(points: np.ndarray, start: int) -> list[int]:
         current = int(cand[int(np.argmin(d))])
         path.append(current)
         remaining[current] = False
+    return path
+
+
+def _nn_path_tree(points: np.ndarray, start: int, rank: np.ndarray) -> list[int]:
+    """The scan's greedy path over distinct points, ties to the lowest ``rank``, by k-d tree (see _nn_path)."""
+    from scipy.spatial import cKDTree
+
+    m = points.shape[0]
+    visited = np.zeros(m, dtype=bool)
+    visited[start] = True
+    path = [start]
+    current = start
+    pool = np.flatnonzero(~visited)
+    tree = cKDTree(points[pool]) if pool.size else None
+    used_in_pool = 0
+    for _ in range(m - 1):
+        if used_in_pool * 2 > pool.size:
+            pool = np.flatnonzero(~visited)
+            tree = cKDTree(points[pool])
+            used_in_pool = 0
+        here = points[current]
+        # A nearby unvisited point (any): its distance bounds the nearest one's.
+        k = 16
+        while True:
+            kk = min(k, pool.size)
+            _dist, loc = tree.query(here, k=kk)
+            cand = pool[np.atleast_1d(loc)]
+            fresh = cand[~visited[cand]]
+            if fresh.size or kk == pool.size:
+                break
+            k *= 4
+        bound = ((points[fresh] - here) ** 2).sum(axis=1).min()
+        # Every point at most that far (and a little more): the nearest unvisited ones are all among them.
+        radius = float(np.sqrt(bound)) * (1.0 + 1e-7) + 1e-12
+        near = pool[np.asarray(tree.query_ball_point(here, radius), dtype=np.int64)]
+        near = near[~visited[near]]
+        d = ((points[near] - here) ** 2).sum(axis=1)
+        tied = near[d == d.min()]
+        chosen = int(tied[np.argmin(rank[tied])])
+        path.append(chosen)
+        visited[chosen] = True
+        used_in_pool += 1
+        current = chosen
+    return path
+
+
+def _nn_path(points: np.ndarray, start: int) -> list[int]:
+    """Greedy nearest-neighbour path through the points from start (ties: lowest index).
+
+    Exactly the full-scan path (_nn_path_scan). Above NN_PATH_SCAN_MAX points each step finds a nearby unvisited
+    point in a k-d tree of the points not yet on the path (rebuilt as they are used up), then takes every point
+    within that distance (a ball, with a margin for the tree's rounding) and chooses among them with the scan's own
+    distance arithmetic and tie rule: no unvisited point outside the ball can be as near. Reads placed on a map
+    often share one position: the scan, reaching one of them, takes the others next (distance 0) in index order, so
+    the path runs over the distinct positions (ties to a position's lowest index) and each position's reads follow
+    in index order. 3.1.5: the scan took seconds for one cluster of tens of thousands of reads.
+    """
+    m = points.shape[0]
+    if (m <= NN_PATH_SCAN_MAX or points.dtype != np.float64 or points.ndim != 2
+            or not np.isfinite(points).all() or float(np.abs(points).max()) < 1e-6):
+        # (Small sets; and, kept on the scan, other precisions, non-finite or vanishingly small coordinates, where
+        # the tree's margins can't stand in for the scan's arithmetic.)
+        return _nn_path_scan(points, start)
+    uniq, inverse = np.unique(points, axis=0, return_inverse=True)
+    inverse = np.asarray(inverse).reshape(-1)
+    from scipy.spatial import cKDTree
+    if uniq.shape[0] > 1:
+        nearest, _ = cKDTree(uniq).query(uniq, k=2)
+        if float(nearest[:, 1].min()) < 1e-100:
+            # Distinct positions the scan's arithmetic can't tell apart (distance underflows to 0): the scan.
+            return _nn_path_scan(points, start)
+    if uniq.shape[0] == m:
+        return _nn_path_tree(points, start, np.arange(m))
+    by_group = np.argsort(inverse, kind="stable")  # each position's reads in index order
+    bounds = np.searchsorted(inverse[by_group], np.arange(uniq.shape[0] + 1))
+    members = [by_group[bounds[g]:bounds[g + 1]] for g in range(uniq.shape[0])]
+    lowest = np.array([int(g[0]) for g in members])
+    path: list[int] = []
+    for g in _nn_path_tree(uniq, int(inverse[start]), lowest):
+        reads = members[g]
+        if g == inverse[start]:
+            path.append(int(start))
+            path.extend(int(r) for r in reads if r != start)
+        else:
+            path.extend(int(r) for r in reads)
     return path
 
 

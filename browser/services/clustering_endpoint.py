@@ -762,6 +762,45 @@ def run_scan_peaks_endpoint(
     return result
 
 
+def without_refill_labels(state, assignments_by_dataset) -> tuple[dict, dict]:
+    """The assignments a client sent, less the labels a live cluster refill added, when what it sent is that
+    refill's live map (``cluster_refill_added``, while the stored map is still the one that pass wrote, and the
+    client's labels for the dataset are exactly that map: Python ``get_clusters()``). Delete and Merge similar
+    clusters act on the fit, so refill-only labels never become the fit (3.1.5 integration audit #2). Any other
+    labels (the browser's fit, a fit restored locally) are used as sent. Returns (assignments, {dataset: the read
+    ids left out}); the results leave those reads out too (a read the feature rows match by another name is not
+    brought back)."""
+    out: dict = {}
+    stripped: dict = {}
+    for ds_id, labels in (assignments_by_dataset or {}).items():
+        labels = dict(labels or {})
+        dataset = state.get_dataset(ds_id) if state is not None else None
+        stored = getattr(dataset, "cluster_assignments", None)
+        written, added = getattr(dataset, "cluster_refill_added", None) or (None, {})
+        if (dataset is not None and added and stored is not None and written is stored
+                and {str(k): int(v) for k, v in labels.items()} == {str(k): int(v) for k, v in stored.items()}):
+            gone = {rid for rid, label in labels.items() if rid in added and int(added[rid]) == int(label)}
+            labels = {rid: label for rid, label in labels.items() if rid not in gone}
+            if gone:
+                stripped[ds_id] = gone
+        out[ds_id] = labels
+    return out, stripped
+
+
+def _leave_out_stripped(results: dict, stripped: dict, state) -> None:
+    """Drop the reads ``without_refill_labels`` left out from an edit's results and the stored map it wrote."""
+    for ds_id, gone in stripped.items():
+        result = results.get(ds_id)
+        if not result:
+            continue
+        kept = {rid: label for rid, label in result["assignments"].items() if rid not in gone}
+        result["assignments"] = kept
+        result["cluster_counts"] = {int(k): v for k, v in count_cluster_assignments(kept).items()}
+        dataset = state.get_dataset(ds_id) if state is not None else None
+        if dataset is not None:
+            dataset.cluster_assignments = kept
+
+
 def run_dissolve_cluster_endpoint(
     *,
     state,
@@ -776,6 +815,7 @@ def run_dissolve_cluster_endpoint(
     sample_seed = normalize_sample_seed(req.sample_seed)
     dissolve_id = req.cluster_to_dissolve
     log_clustering_diagnostic(f"Dissolving cluster {dissolve_id}")
+    current_assignments, stripped = without_refill_labels(state, req.current_assignments)
 
     dataset_ids, _peaks, _peak_modes, rows, _query = assigned_cluster_feature_rows(
         state=state,
@@ -785,7 +825,7 @@ def run_dissolve_cluster_endpoint(
         end=end,
         spanning=spanning,
         sample_seed=sample_seed,
-        assignments_by_dataset=req.current_assignments,
+        assignments_by_dataset=current_assignments,
     )
     if dataset_ids is None:
         return {"results": {}, **({"cohorts": _query.cohort_descriptions} if _query and _query.cohort_descriptions else {})}
@@ -820,9 +860,10 @@ def run_dissolve_cluster_endpoint(
         assignments=new_assignments,
         dataset_ids=dataset_ids,
         state=state,
-        base_assignments=req.current_assignments,
+        base_assignments=current_assignments,
         remap=remap,
     )
+    _leave_out_stripped(results, stripped, state)
 
     t1 = time.time()
     log_clustering_diagnostic(
@@ -866,7 +907,7 @@ def run_auto_cull_clusters_endpoint(
     """Run the shared `/api/auto_cull_clusters` endpoint implementation."""
     t0 = time.time()
     sample_seed = normalize_sample_seed(req.sample_seed)
-    current_assignments = {key: dict(value) for key, value in req.current_assignments.items()}
+    current_assignments, stripped = without_refill_labels(state, req.current_assignments)
 
     dataset_ids, _peaks, _peak_modes, rows, _query = assigned_cluster_feature_rows(
         state=state,
@@ -909,6 +950,7 @@ def run_auto_cull_clusters_endpoint(
         base_assignments=current_assignments,
         remap=merged_cluster_targets(dissolved_clusters),
     )
+    _leave_out_stripped(results, stripped, state)
 
     t1 = time.time()
     log_clustering_diagnostic(
@@ -1054,7 +1096,9 @@ def run_cluster_projection_endpoint(
             continue
 
         cohort_descriptions.update(working_query.cohort_descriptions)
-        reads_to_use = [read for read in working_set.reads if read_matches_id_filter(read, set(assigned))]
+        # (The id set built once, not per read: tens of thousands of refilled members took seconds; 3.1.5.)
+        assigned_ids = set(assigned)
+        reads_to_use = [read for read in working_set.reads if read_matches_id_filter(read, assigned_ids)]
         if not reads_to_use:
             continue
 
@@ -1122,12 +1166,24 @@ def run_cluster_projection_endpoint(
         # whatever order they arrive in (services/read_projection.py).
         from services.read_projection import TSNE_MAX_READS, compute_tsne_map
 
+        # The reads the map is laid out from (a refilled panel: the fit's members); the rest are placed on it.
+        map_ids = getattr(req, "map_read_ids", None)
+        embed = None
+        if map_ids:
+            from services.lift.cohort import record_key
+            from services.read_selection import with_graph_record_keys
+            # (Graph identities also name their records' linear rows.) A dataset without given reads is laid out
+            # whole: a joint request may mix a refilled panel with an ordinary one.
+            wanted = {ds: with_graph_record_keys(map(str, ids)) for ds, ids in map_ids.items()}
+            embed = np.array([ds not in wanted or rid in wanted[ds] or (record_key(rid) or "\0") in wanted[ds]
+                              for ds, rid in all_read_ids], dtype=bool)
         try:
             tsne_info = compute_tsne_map(
                 features,
                 random_state=projection_random_state,
                 keys=[f"{ds}::{rid}" for ds, rid in all_read_ids],
                 max_reads=getattr(req, "max_reads", None) or TSNE_MAX_READS,
+                embed=embed,
             )
         except Exception as exc:
             # Too few distinct reads (or another t-SNE failure): PCA, and say why.
@@ -1213,6 +1269,7 @@ def run_cluster_projection_endpoint(
                 "feature_digest": tsne_info["feature_digest"],
                 "max_reads": tsne_info["max_reads"],
                 "n_embedded": tsne_info["n_embedded"],
+                **({"map_reads": "given (fit members)"} if tsne_info.get("map_restricted") else {}),
                 "threads": tsne_info["threads"],
                 "init": "pca",
                 "learning_rate": "auto",

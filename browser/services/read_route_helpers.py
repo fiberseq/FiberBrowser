@@ -81,6 +81,40 @@ full_set_on_workers: ContextVar[int] = ContextVar("full_set_on_workers", default
 first_paint_on_workers: ContextVar[int] = ContextVar("first_paint_on_workers", default=0)
 
 
+# Named reads (read_sampling.named_decode) from which a load decodes on the decode workers (performance profile's
+# decode_workers > 1); fewer decode in the request's thread (spawning the workers costs more than it saves).
+NAMED_PARALLEL_MIN_IDS = 3000
+
+
+def _live_nuc_outputs(bam_path, kwargs) -> bool:
+    """Whether this load's rows take nucleosome outputs computed in this process (services/nuc/layers.injector):
+    a spawned decode worker has none of them, so such a load decodes here."""
+    from services.nuc.store import STORE
+    return STORE.has_rows(bam_path)
+
+
+def _named_decode_active() -> bool:
+    from services.read_sampling import named_decode
+    return bool(named_decode.get())
+
+
+def _named_offsets(bam_path, chrom, start, end, kwargs, scoped):
+    """The named records' seek points for the decode workers, when an earlier named load here noted the region's
+    record offsets (services/record_offsets); None otherwise (the workers scan the region)."""
+    if kwargs.get('fetch_regions') is not None or kwargs.get('include_lift_meta') or kwargs.get('include_supplementary'):
+        return None
+    try:
+        from services.record_offsets import lookup
+        from utils.chrom import resolve_reference_name
+        bam = get_bam_handle(bam_path)
+        actual = resolve_reference_name(chrom, bam.references, kwargs.get('chrom_map') or {},
+                                        links=kwargs.get('contig_links'))
+        region = lookup(bam_path, actual, start, end) if actual is not None else None
+        return region.named(scoped.keep) if region is not None else None
+    except Exception:
+        return None
+
+
 def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
     """Load BAM compact reads without routing through server compatibility wrappers."""
     kwargs = _bam_options(state, bam_path, chrom, kwargs)
@@ -101,6 +135,21 @@ def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
         options = {key: value for key, value in kwargs.items() if key != 'bam_handle_getter'}
         options['_only_ids'] = sorted(scoped.only_ids)
         return parallel_bam_reads(bam_path, chrom, start, end, options, min(workers, fp_workers), capacity=workers)
+    if (scoped is not None and scoped.only_ids is not None and scoped.max_records is None and workers > 1
+            and len(scoped.only_ids) >= NAMED_PARALLEL_MIN_IDS and _named_decode_active()
+            and not _live_nuc_outputs(bam_path, kwargs)
+            and os.path.isfile(bam_path) and not kwargs.get('circular') and not bounded_analysis.get()
+            and not _bam_requires_wrap(bam_path, chrom, kwargs)):
+        # A large named load (a cluster refill's visible clusters): the same named decode, split by name across
+        # worker processes (each passes over the other records on their names).
+        from services.parallel_reads import parallel_bam_reads
+        options = {key: value for key, value in kwargs.items() if key != 'bam_handle_getter'}
+        options.update(_only_ids=sorted(scoped.only_ids), _raw_aliases=sorted(scoped.raw_aliases or ()),
+                       _exact_ids=bool(scoped.exact_ids), _named_decode=True)
+        offsets = _named_offsets(bam_path, chrom, start, end, kwargs, scoped)
+        if offsets is not None:
+            options['_named_offsets'] = offsets
+        return parallel_bam_reads(bam_path, chrom, start, end, options, workers, capacity=workers)
     # Sampled first views still decompress every fetched BAM record. htslib's
     # bounded native threads accelerate that work without changing the sample.
     # Keep the reader request-local: pooled files must not leave one idle native

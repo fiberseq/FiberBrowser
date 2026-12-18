@@ -46,7 +46,9 @@ def test_scoped_cold_load_never_populates_full_cache_and_preserves_generic_total
     scoped = scoped_analysis(state.build_working_set)
     actual = scoped('reads', 'chrT', start, end, read_ids=wanted, **options)
     assert actual.reads == expected.reads
-    assert not state._broad_cache and not state._working_set_cache
+    # Never under an unfiltered key: only the scoped working set, under its read ids' key (3.1.5 scoped cache).
+    assert not state._broad_cache
+    assert all(key[-1][0] == 'scoped-read-ids' for key in state._working_set_cache)
     reloaded = state.build_working_set('reads', 'chrT', start, end, **options)
     assert reloaded.reads == full.reads
     assert reloaded.total_overlapping == full.total_overlapping

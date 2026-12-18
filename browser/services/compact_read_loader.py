@@ -2095,10 +2095,15 @@ def _build_compact_reads_from_bam_region(
         named_only = bool(named_decode.get()) and sampler is not None and sampler.only_ids is not None
         # A lifted source load (supplementaries, budget stops) never feeds the
         # shared per-window signal counts; nor does a named-read load (it sees the named records only).
+        from services.signal_windows import window_published
+        # A region whose complete fetch was published already (this file version) is not rebuilt: its arrays hold
+        # every record of the fetch, whatever the filters (a second analysis of the same view, a cluster fit after
+        # the display load), and counting each record's footprint calls is most of a scan's cost.
         signal_window = (SignalWindow(bam_path, actual_chrom, region_start, region_end,
             regions=fetch_regions, source={"header": signal_provenance, "references": tuple(references)})
             if (partition is None or partition == (0, 1)) and not (include_lift_meta or include_supplementary)
-            and not named_only else None)
+            and not named_only and not window_published(bam_path, actual_chrom, region_start, region_end,
+                                                         fetch_regions) else None)
         from services.read_edge_cache import iter_edge_records
         # An unrepaired graph lift (ft pg-lift) turned supplementaries into
         # extra primaries: hide those that carry evidence of it
@@ -2146,11 +2151,19 @@ def _build_compact_reads_from_bam_region(
                 if name_hash(name) % partition[1] != partition[0]:
                     return  # each worker counts only its own sampling decisions
             sampler.skip(start, end)
-        records = iter_edge_records(bam, actual_chrom, region_start, region_end, fetch_regions)
-        open_iterators.append(records)
         # Lift composition needs each source record's own calls and molecular
         # frame. Native SV loading instead collects the complete molecule bundle.
         record_scoped = include_lift_meta or include_supplementary
+        if named_only and fetch_regions is None and not record_scoped and not is_url(str(bam_path)):
+            # A named load reads its named records by seeking to them once the region's record offsets are known
+            # (services/record_offsets: the same records in the same order; the others are passed over on their
+            # names in eligible_segment before anything is counted), and notes them on its first scan.
+            from services.record_offsets import region_records
+            records = region_records(bam, bam_path, actual_chrom, region_start, region_end, named=True,
+                                     keep=sampler.keep, in_process=partition is None)
+        else:
+            records = iter_edge_records(bam, actual_chrom, region_start, region_end, fetch_regions)
+        open_iterators.append(records)
         records = (((record, None, ordinal) for ordinal, record in enumerate(records, 1))
                    if record_scoped else molecule_alignments(
                        records, eligible_segment, keep=keep_molecule,

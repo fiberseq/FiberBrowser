@@ -50,6 +50,7 @@ import { datasetBodyFor } from './datasetBodyExtensions';
 import { stackHeights, usePanelContentHeightStore } from '../../stores/panelContentHeightStore';
 import { PanelIcon } from '../ui/panelIcons';
 import { panelFrameStyle, panelGap, roundedPanels } from '../../theme/uiTheme';
+import { trackedFetch } from '../../api/trackedFetch';
 
 /** Catalog dataset picker for the onboarding empty state.
  *  Sets `hasCatalog` ref so the parent can hide the default "Load File" instructions. */
@@ -427,7 +428,7 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
   useEffect(() => {
     if (datasets.length > 0 || welcomeDismissed) return;
     let cancelled = false;
-    fetch('/api/version', { credentials: 'include' })
+    trackedFetch('/api/version', { credentials: 'include' })
       .then(r => r.ok ? r.json() : null)
       .then(data => { if (!cancelled && data) setVersionInfo(data); })
       .catch(() => { /* offline / unreachable — leave banner hidden */ });
@@ -893,6 +894,7 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
       <DatasetPanelLayout
         key={panel.id}
         panelId={panel.id}
+        busyKey={panel.datasetId ? (panel.stateKey ?? panel.datasetId) : null}
         onMouseEnter={() => { if (panel.regionPanelGroup) useEphemeralStore.setState({ hoveredMatchGroup: null, hoveredPanelRegion: { groupId: panel.regionPanelGroup.id, label: panel.regionPanelGroup.regionLabel } }); }}
         onMouseLeave={() => { if (panel.regionPanelGroup) useEphemeralStore.setState({ hoveredMatchGroup: null, hoveredPanelRegion: null }); }}
         style={{

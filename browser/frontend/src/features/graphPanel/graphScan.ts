@@ -12,6 +12,7 @@ import { signalFilterUrl } from '../../utils/signalFilters';
 import type { BrowserState } from '../../stores/browserStore';
 import { registerPeakScanRunner, type PeakScanCall, type PeakScanResult } from '../../utils/peakScanExtensions';
 import { graphClusterPlan } from './graphCluster';
+import { trackedFetch } from '../../api/trackedFetch';
 
 const wire = (o: Record<string, unknown>) => {
   const { label: _label, hap: _hap, ...rest } = o;
@@ -44,7 +45,7 @@ export function graphScanBody(state: BrowserState, call: PeakScanCall): Record<s
 export async function runGraphScan(state: BrowserState, call: PeakScanCall): Promise<PeakScanResult | null> {
   const body = graphScanBody(state, call);
   if (!body) return null;
-  const response = await fetch(signalFilterUrl('/api/graph/scan_peaks'), { method: 'POST', credentials: 'include', signal: call.signal,
+  const response = await trackedFetch(signalFilterUrl('/api/graph/scan_peaks'), { method: 'POST', credentials: 'include', signal: call.signal,
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const text = await response.text();
   let json: any = null;

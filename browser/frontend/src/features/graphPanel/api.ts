@@ -2,6 +2,7 @@
 import { signalFilterUrl } from '../../utils/signalFilters';
 import { readPolicyUrl } from '../../utils/readPolicyParams';
 import type { GraphApiError, GraphReadBinding, GraphReadsResponse, GraphRegistration, GraphStatus, GraphSubgraphResponse, GraphRevisions, Span } from './types';
+import { trackedFetch } from '../../api/trackedFetch';
 
 export class GraphRequestError extends Error {
   constructor(public status: number, public error: GraphApiError) {
@@ -11,7 +12,7 @@ export class GraphRequestError extends Error {
 
 async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
   // Read requests carry the read rules (hide_uncalled=false for "All reads, including uncalled"; signal filters).
-  const response = await fetch(signalFilterUrl(url), { credentials: 'include', ...init,
+  const response = await trackedFetch(signalFilterUrl(url), { credentials: 'include', ...init,
     headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers ?? {}) } });
   const text = await response.text();
   let body: any = null;
@@ -65,7 +66,7 @@ export function querySubgraph(q: SubgraphQuery, signal?: AbortSignal): Promise<G
 
 /** Tell the server this subscriber left (its last subscriber leaving kills the running helper job). */
 export function cancelSubgraph(requestId: string): void {
-  void fetch(`/api/graph/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE', credentials: 'include', keepalive: true })
+  void trackedFetch(`/api/graph/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE', credentials: 'include', keepalive: true })
     .catch(() => { /* the server may be gone */ });
 }
 

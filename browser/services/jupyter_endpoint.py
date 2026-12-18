@@ -142,13 +142,17 @@ def queue_browser_actions_for_request(state, jupyter_state, req: BrowserActionsR
     return {"success": True, "queued": len(queued), "label": req.label}
 
 
-def get_clusters_payload(state, dataset_id: Optional[str] = None) -> dict:
+def get_clusters_payload(state, dataset_id: Optional[str] = None, fit_only: bool = False) -> dict:
     resolved_id = resolve_dataset_id(state, dataset_id)
     dataset = state.get_dataset(resolved_id) if resolved_id else None
     if not dataset:
         return {"assignments": {}, "error": f"Dataset {resolved_id} not found"}
 
     assignments = getattr(dataset, "cluster_assignments", {})
+    if fit_only:
+        # The fit's own labels, without a live cluster refill's (what a session keeps; 3.1.4 merge Codex #10).
+        from services.clustering_endpoint import fit_assignments
+        assignments = fit_assignments(dataset)
     element_info = getattr(dataset, "cluster_element_info", None)
     peak_regions = getattr(dataset, "cluster_peak_regions", None)
 

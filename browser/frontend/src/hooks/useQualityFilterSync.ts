@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { fetchApiResponse } from '../api/sharedFetch';
 import { useBrowserStore } from '../stores/browserStore';
 import type { LayerQualityFilter } from '../types';
 import { readPolicyKeyOf } from '../utils/readPolicyKey';
+import { normalizeQualityFilterLayers } from '../utils/layerAliases';
+import { adoptIntoStore, explicitWrites, joinReadSetting, onServerReadSettings, settingsWrite, useExplicitWrites } from './readSettingsJoin';
 
 /** The quality filters the server confirmed it applies (``key``: the synced settings; ``revision``: counts the
  *  confirmations that changed the server's settings). Reads keyed on the settings (the graph panel) reload on the
@@ -16,26 +17,41 @@ export const useConfirmedQualityFilters = create<{ key: string | null; revision:
  *  and leave the server on B with A confirmed); ``pending`` counts the ones not yet answered. */
 let writeChain: Promise<unknown> = Promise.resolve();
 
-/** Keep read construction in sync without invalidating it for identical settings. */
+const JOIN_FAILED = '\u0000join-failed';
+
+/** The server-side key of quality filters: the enabled ones with a cutoff. */
+function qualityKey(filters: LayerQualityFilter[]): string {
+  return JSON.stringify(filters.filter(f => f.enabled && f.minValue > 0)
+    .map(f => ({ layer: f.layer, quality_name: f.qualityName, min_value: f.minValue })));
+}
+
+/** Keep read construction in sync without invalidating it for identical settings.
+ *
+ *  Joining a workspace (3.1.5, hooks/readSettingsJoin.ts): the quality filters are one per workspace on the server,
+ *  shared by every open window. A page's first sync joins: the server keeps the filters a client already set (the
+ *  page adopts them, unless an explicit change was made meanwhile: then that is sent) or applies the page's, in one
+ *  step. A join that fails is reported (``failed``), never replaced by sending the page's defaults. Later changes
+ *  (edits, session or link restores) are sent as before. */
 export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boolean): Promise<void> {
   const synced = useRef<string | null>(null);
+  const opened = useRef(filters);  // the filters this page opened with
+  const latest = useRef(filters);
+  latest.current = filters;
+  const joining = useRef(false);
   const initial = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   if (!initial.current) {
     let resolve!: () => void;
     const promise = new Promise<void>(done => { resolve = done; });
     initial.current = { promise, resolve };
   }
-  const key = JSON.stringify(filters.filter(f => f.enabled && f.minValue > 0)
-    .map(f => ({ layer: f.layer, quality_name: f.qualityName, min_value: f.minValue })));
-  useEffect(() => {
-    if (!enabled) { initial.current?.resolve(); return; }
-    if (synced.current === key) return;
-    synced.current = key;
+  const key = qualityKey(filters);
+  const writeCount = useExplicitWrites(w => w.quality_filters);
+  const sentWrites = useRef(0);  // the explicit writes already sent (or adopted over)
+
+  const send = (sendKey: string) => {
+    synced.current = sendKey;
     useConfirmedQualityFilters.setState(s => ({ pending: s.pending + 1 }));
-    const write = () => fetchApiResponse('/api/quality_filters', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filters: JSON.parse(key) }),
-    });
+    const write = () => settingsWrite('/api/quality_filters', { filters: JSON.parse(sendKey) });
     const sent = writeChain.then(write, write);
     writeChain = sent.catch(() => undefined);
     sent.then(response => {
@@ -44,9 +60,9 @@ export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boo
     }).then(body => {
       // This also covers the first sync: child tracks may have started their
       // reads before the parent's effect invalidated the cache generation.
-      if (synced.current !== key) return;
+      if (synced.current !== sendKey) return;
       const changed = body.changed !== false;
-      useConfirmedQualityFilters.setState(s => ({ key, revision: s.revision + (changed ? 1 : 0), failed: null }));
+      useConfirmedQualityFilters.setState(s => ({ key: sendKey, revision: s.revision + (changed ? 1 : 0), failed: null }));
       if (changed) useBrowserStore.getState().triggerRefresh();
     }).catch(error => {
       console.error('Failed to sync quality filters:', error);
@@ -55,7 +71,82 @@ export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boo
       useConfirmedQualityFilters.setState(s => ({ pending: Math.max(0, s.pending - 1) }));
       initial.current?.resolve();
     });
-  }, [enabled, key]);
+  };
+
+  // Another window changed the workspace (checkServerReadSettings, on focus and on a poll): take its filters. The
+  // confirmed revision moves on whenever the workspace changed (``invalidate``), even back to this page's filters.
+  useEffect(() => onServerReadSettings((server, invalidate) => {
+    const filters = server.quality_filters?.filters;
+    if (!Array.isArray(filters) || joining.current || synced.current === null) return false;
+    const adopted: LayerQualityFilter[] = normalizeQualityFilterLayers(filters.map(f => ({
+      layer: String(f.layer ?? '*'), qualityName: String(f.quality_name ?? 'nq'),
+      minValue: Number(f.min_value) || 0, enabled: true,
+    })));
+    const adoptedKey = qualityKey(adopted);
+    const changed = adoptedKey !== synced.current || useConfirmedQualityFilters.getState().failed !== null;
+    if (!changed && !invalidate) return false;
+    synced.current = adoptedKey;
+    sentWrites.current = explicitWrites('quality_filters');
+    useConfirmedQualityFilters.setState(s => ({ key: adoptedKey, revision: s.revision + 1, failed: null }));
+    if (adoptedKey !== qualityKey(latest.current)) {
+      adoptIntoStore(st => ({ activeColormap: { ...st.activeColormap, qualityFilters: adopted } }));
+    }
+    return changed;
+  }), []);
+
+  useEffect(() => {
+    if (!enabled) { initial.current?.resolve(); return; }
+    if (joining.current) return;  // the join is out: its answer adopts or sends
+    // Sent already, unless an explicit write (a restore of the same filters, after another window changed the
+    // workspace) came since: that one is sent too.
+    if (synced.current === key && sentWrites.current === writeCount) return;
+    if (synced.current !== null) { sentWrites.current = writeCount; send(key); return; }
+    joining.current = true;
+    const sentKey = key;
+    useConfirmedQualityFilters.setState(s => ({ pending: s.pending + 1 }));
+    void joinReadSetting<{ filters?: Array<{ layer?: unknown; quality_name?: unknown; min_value?: unknown }> }>(
+      'quality_filters', { filters: JSON.parse(sentKey) },
+    ).then(answer => {
+      joining.current = false;
+      useConfirmedQualityFilters.setState(s => ({ pending: Math.max(0, s.pending - 1) }));
+      const explicit = explicitWrites('quality_filters') > 0 || latest.current !== opened.current;
+      const now = qualityKey(latest.current);
+      sentWrites.current = explicitWrites('quality_filters');
+      if (!answer || !Array.isArray(answer.filters)) {
+        useConfirmedQualityFilters.setState({ failed: 'Could not read the workspace quality filters' });
+        if (explicit) { send(now); return; }  // an edit or restore made while it tried: this page's, sent
+        // Not joined: a later change in this page is an explicit one and is sent; the watcher takes the server's
+        // filters once it answers.
+        synced.current = JOIN_FAILED;
+        initial.current?.resolve();
+        return;
+      }
+      if (answer.adopted && !explicit) {
+        const adopted: LayerQualityFilter[] = normalizeQualityFilterLayers(answer.filters.map(f => ({
+          layer: String(f.layer ?? '*'), qualityName: String(f.quality_name ?? 'nq'),
+          minValue: Number(f.min_value) || 0, enabled: true,
+        })));
+        const adoptedKey = qualityKey(adopted);
+        synced.current = adoptedKey;
+        useConfirmedQualityFilters.setState({ key: adoptedKey, failed: null });
+        if (adoptedKey !== now) {
+          // The workspace's filters, as this page's own (not an undo step, not an explicit write).
+          adoptIntoStore(st => ({ activeColormap: { ...st.activeColormap, qualityFilters: adopted } }));
+        }
+        initial.current?.resolve();
+        return;
+      }
+      if (!answer.adopted) {
+        // The server took this page's filters (a fresh workspace).
+        synced.current = sentKey;
+        useConfirmedQualityFilters.setState(s => ({ key: sentKey, revision: s.revision + (answer.changed ? 1 : 0), failed: null }));
+        if (answer.changed) useBrowserStore.getState().triggerRefresh();
+      }
+      // An explicit change made while joining (or the page's own edit since): send it.
+      if (answer.adopted || now !== sentKey) send(now);
+      else initial.current?.resolve();
+    });
+  }, [enabled, key, writeCount]);
   return initial.current.promise;
 }
 

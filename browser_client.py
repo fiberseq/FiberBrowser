@@ -1038,12 +1038,13 @@ class BrowserClient:
         """Get browser status info."""
         return self._get("/api/status")
     
-    def get_clusters(self, dataset_id: str = None) -> Dict[str, Any]:
+    def get_clusters(self, dataset_id: str = None, fit_only: bool = False) -> Dict[str, Any]:
         """
         Get cluster assignments (if clustering was performed in browser).
         
         Args:
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
         
         Returns:
             dict with:
@@ -1060,6 +1061,9 @@ class BrowserClient:
                 - method: 'combinatorial' or other clustering method
         """
         params = {'dataset_id': dataset_id} if dataset_id else {}
+        if fit_only:
+            # the fit's labels, without those a live Fill from all reads pass added
+            params['fit_only'] = 'true'
         return self._get("/api/jupyter/clusters", params)
 
     @staticmethod
@@ -1233,7 +1237,9 @@ class BrowserClient:
         cluster_payloads = []
         has_patterns = False
         for ds_id in dataset_ids_list:
-            clusters = self.get_clusters(ds_id)
+            # The fit's labels, as the browser's cluster TSV (a live refill's are a display projection; 3.1.4 merge
+            # Codex #10).
+            clusters = self.get_clusters(ds_id, fit_only=True)
             assignments = clusters.get("assignments") or {}
             patterns = clusters.get("cluster_patterns") or {}
             if include_patterns and patterns:
@@ -1305,6 +1311,7 @@ class BrowserClient:
         
         Args:
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
         
         Returns:
             dict with:
@@ -1334,6 +1341,7 @@ class BrowserClient:
         Args:
             cluster_id: The cluster number to decode
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
         
         Returns:
             dict mapping element names (E1, E2, ...) to accessibility (True/False)
@@ -1368,6 +1376,7 @@ class BrowserClient:
         Args:
             element_idx: Element index (0-based) or element number (1-based if prefixed with 'E')
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
         
         Returns:
             List of read IDs where this element is accessible
@@ -1387,6 +1396,7 @@ class BrowserClient:
         
         Args:
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
             spanning: Only return reads that span the entire region (default: the client's read policy, else off)
         
         Returns:
@@ -1409,6 +1419,7 @@ class BrowserClient:
         Args:
             read_ids: List of read IDs to show (all others hidden)
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
         """
         return self._post("/api/jupyter/filter", {
             'read_ids': list(read_ids),
@@ -1882,6 +1893,7 @@ class BrowserClient:
             color: CSS color string (default: red)
             label: Label for this highlight group
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
         
         Returns:
             dict with 'highlight_id' that can be used to remove this highlight
@@ -1908,6 +1920,7 @@ class BrowserClient:
             color: CSS color string
             label: Label for this highlight group
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
         
         Example:
             client.highlight_footprints([
@@ -2226,7 +2239,16 @@ class BrowserClient:
             data["max_region_for_reads"] = int(max_region_for_reads)
         if show_genome_overview is not None:
             data["show_genome_overview"] = bool(show_genome_overview)
-        return self._post("/api/jupyter/settings", data)
+        result = self._post("/api/jupyter/settings", data)
+        if legacy_layer_inference is not None or legacy_nuc_min_size is not None:
+            # Also the workspace's own setting, which analyses and every open window use (and which open windows
+            # follow); the queued tab update above only reaches a tab, and figures drawn with none.
+            current = self._get("/api/legacy_layer_inference")
+            self._post("/api/legacy_layer_inference", {
+                "enabled": bool(current.get("enabled", True) if legacy_layer_inference is None else legacy_layer_inference),
+                "nuc_min_size": int(current.get("nuc_min_size", 90) if legacy_nuc_min_size is None else legacy_nuc_min_size),
+            })
+        return result
 
     def set_legacy_layer_inference(self, enabled: bool = True, nuc_min_size: int = 90) -> dict:
         """Configure inferred TF/nuc/FIRE layers for legacy footprint-only files."""
@@ -3399,6 +3421,7 @@ class BrowserClient:
             start: Start position
             end: End position
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
             read_ids: Optional subset of read IDs to compute the profile over.
                 Prefer this over a separate ``filter_reads()`` call — the
                 metaprofile is computed locally from the subset and gets its
@@ -3455,6 +3478,7 @@ class BrowserClient:
             start: Start position
             end: End position
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
             spanning: Only count spanning reads
             sample_seed: Optional seed for reproducible backend working-set caps
 
@@ -4254,6 +4278,7 @@ class BrowserClient:
             end: End position
             spanning: Only use spanning reads
             dataset_id: Dataset ID (default: browser's first/current dataset)
+            fit_only: the fit's labels, without those a live Fill from all reads pass added
             min_footprints: Min footprints per read, as the browser's control: reads with
                 fewer footprint calls are not clustered (default 5, the browser's; 0: every
                 called read; -1: all reads, including uncalled)
@@ -4796,7 +4821,7 @@ class BrowserClient:
 
     def sort_reads(self, sort_by: str = 'fp_count', chrom: str = None,
                    start: int = None, end: int = None,
-                   spanning: Optional[bool] = None, **kwargs) -> dict:
+                   spanning: Optional[bool] = None, warm: bool = False, **kwargs) -> dict:
         """
         Sort reads/clusters by a metric.
 
@@ -4808,16 +4833,26 @@ class BrowserClient:
             end: End position
             spanning: Only use spanning reads
             **kwargs: Additional SortReadsRequest fields (dataset_ids, rule,
-                      descending, linked, peak_regions, selected_peak_windows)
+                      descending, linked, peak_regions, selected_peak_windows,
+                      read_ids, cluster_assignments; sort_by='projection':
+                      projection={'peak_regions', 'cluster_assignments',
+                      'map_read_ids', ...}, map_read_ids laying the map out
+                      from those reads, e.g. the fit's members after a refill)
+            warm: Only fill the server's caches for this exact request (as the
+                  browser does once a refill pass lands): it runs behind every
+                  other request and answers {'warmed': True}, no results; the
+                  same call without warm then answers from those caches.
 
         Returns:
-            dict with 'results' keyed by dataset_id
+            dict with 'results' keyed by dataset_id ({'warmed': True} with warm)
         """
         if chrom is None:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         params = {'chrom': chrom, 'start': int(start), 'end': int(end),
                   'spanning': self._spanning_param(spanning)}
+        if warm:
+            params['warm'] = 'true'
         data = {'sort_by': sort_by}
         data.update(kwargs)
         return self._post("/api/sort_reads", data=data, params=params)
@@ -5389,7 +5424,8 @@ class BrowserClient:
                                sample_seed: str = None,
                                cluster_feature_rules: Sequence[dict] = None,
                                max_reads: int = None,
-                               include_strands: bool = False) -> dict:
+                               include_strands: bool = False,
+                               map_read_ids: Dict[str, List[str]] = None) -> dict:
         """Project clustered reads into t-SNE (default), PCA or UMAP coordinates.
 
         Mirrors the Cluster Detail projection tab and can optionally simulate
@@ -5397,7 +5433,10 @@ class BrowserClient:
         settings and sample_seed give the same t-SNE map; `projection_params`
         in the response records its seed, perplexity and feature digest.
         `max_reads` caps how many reads t-SNE embeds (the rest are placed by
-        their nearest embedded reads). Use `get_projection_table` for a
+        their nearest embedded reads). `map_read_ids` (dataset id -> read
+        ids) lays the t-SNE map out from those reads only (after cluster
+        refill: the fit's members, as the browser's projection sort does) and
+        places every other read on it. Use `get_projection_table` for a
         per-read DataFrame.
         """
         if chrom is None:
@@ -5422,6 +5461,8 @@ class BrowserClient:
             data['max_reads'] = int(max_reads)
         if include_strands:
             data['include_strands'] = True
+        if map_read_ids:
+            data['map_read_ids'] = {str(k): [str(r) for r in v] for k, v in map_read_ids.items()}
         rules = self._cluster_feature_rules_for_regions(peak_regions, cluster_feature_rules)
         if rules:
             data['cluster_feature_rules'] = rules
@@ -5504,13 +5545,17 @@ class BrowserClient:
                            sample_seed: str = None,
                            subnucleosomal_threshold: int = 90,
                            max_reads: int = None,
-                           cluster_feature_rules: Sequence[dict] = None) -> dict:
+                           cluster_feature_rules: Sequence[dict] = None,
+                           map_read_ids: Dict[str, List[str]] = None) -> dict:
         """Read order along the t-SNE map (the toolbar's Sort > By projection).
 
         Clusters follow a path through their centroids on the map and each
         cluster's reads a nearest-neighbour path, so neighbours on the map are
         next to each other. Returns {"results": {dataset: {"cluster_order",
         "read_sort_order"}}, "projection_params": ...}. Needs a clustering.
+        `map_read_ids` (dataset id -> read ids) lays the map out from those
+        reads only and places the rest on it (the browser sends the fit's
+        members when hidden clusters were filled from all reads).
         """
         if chrom is None:
             region = self.get_region()
@@ -5527,6 +5572,8 @@ class BrowserClient:
                 projection['cluster_feature_rules'] = rules
         if max_reads:
             projection['max_reads'] = int(max_reads)
+        if map_read_ids:
+            projection['map_read_ids'] = {str(k): [str(r) for r in v] for k, v in map_read_ids.items()}
         data['projection'] = projection
         if sample_seed:
             data['sample_seed'] = str(sample_seed)

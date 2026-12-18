@@ -12,6 +12,7 @@
 import { withRootPath } from './rootPath';
 import { isSandboxPage, validSandboxId } from './sandbox';
 import { buildDefaultPanelLauncher, usePanelLauncherStore } from '../stores/panelLauncherStore';
+import { trackedFetch } from '../api/trackedFetch';
 
 export interface TourTabOptions {
   /** Start the tour at this step (a TourStep id). */
@@ -55,7 +56,7 @@ export async function openTourTab(opts: TourTabOptions = {}): Promise<Window | n
     tab.document.body.textContent = 'Starting the tour…';
   } catch { /* not scriptable: it navigates below anyway */ }
   try {
-    const response = await fetch('/api/sandbox', { method: 'POST' });
+    const response = await trackedFetch('/api/sandbox', { method: 'POST' });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !validSandboxId(body?.id)) throw new Error(body?.detail || 'No sandbox');
     // Another window's location isn't covered by the page's URL-prefix layer.

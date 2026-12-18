@@ -325,6 +325,10 @@ export interface ReadsResponse {
   profile_max_reads?: number;
   /** SV clusters across every read in view (not only the display sample). */
   sv_summary?: SvSummary;
+  /** A large named load answered before its SV summary (defer_sv_summary): fetched next (getDeferredSvSummary). */
+  sv_summary_deferred?: boolean;
+  /** The deferred load's summary key (its follow-up sends it back: services/read_endpoint.py). */
+  sv_summary_key?: string;
 }
 
 // Layout computation result shared between canvas drawing and mouse interaction
