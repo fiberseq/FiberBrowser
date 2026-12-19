@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.1.7 — 2026-12-18
+
+- **Same-seed headless renders are byte-identical on Linux.** The headless
+  render worker now launches Chromium with
+  `--disable-font-subpixel-positioning`. On Linux, Chromium resolves font
+  subpixel positioning while a page loads and rounds a font's ascent and
+  descent differently with and without it, which could shift text baselines by
+  one pixel between renders of the same request. Headless renders and browser
+  figure exports (`/api/render`, and in Python `render`, `save_figure`,
+  `render_view`, `save_view` and `figure(engine="browser")`) are now
+  byte-identical for the same `sample_seed` on Linux as well. The interactive
+  app, default Python figures, and macOS/Windows rendering are unchanged.
+
 ## 3.1.6 — 2026-12-18
 
 - **Headless renders wait for the automatic peak scan.** Renders and figure

@@ -66,7 +66,17 @@ async function getBrowser() {
       headless: true,
       // GPU rasterization isn't safe inside headless Chromium on every Mac
       // GPU/driver combo; keep it conservative.
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      //
+      // --disable-font-subpixel-positioning: on Linux, Chromium rounds a
+      // font's ascent and descent differently depending on whether the font
+      // is used with subpixel positioning, and that setting is resolved per
+      // font while the page loads. Text whose baseline falls on a rounding
+      // boundary (a panel header's status line: box top 5.75 px + leading +
+      // ascent = 18) was then painted at y 17 in some renders and 18 in
+      // others, as was canvas text; two renders of the same request differed
+      // (test_sample_seed_reproducible on CI). Fixing the setting makes the
+      // metrics, and the render, the same every time. Other platforms ignore it.
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-font-subpixel-positioning'],
     });
   }
   return browserPromise;
