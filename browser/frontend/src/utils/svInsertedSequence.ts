@@ -8,6 +8,9 @@ import { fetchJson } from '../api/sharedFetch';
 import { copyText } from './clipboard';
 import { useReadActionsStore } from '../stores/readActionsStore';
 import { useBrowserStore } from '../stores/browserStore';
+import { readPolicyParams } from './readPolicyParams';
+import { readPolicyKeyOf } from './readPolicyKey';
+import { useWorkspaceSettingsKey, workspaceSettingsKeyNow } from '../features/variants/workspaceSettingsKey';
 
 export interface InsertionRef {
   datasetId: string;
@@ -16,6 +19,9 @@ export interface InsertionRef {
   analysisId?: string;
   sourceIdentity?: string;
   event: { ref: number; raw_ref?: number; q: number; len: number; seq?: string };
+  sourcePath?: string;
+  recordSha256?: string;
+  view?: [number, number] | null;
 }
 
 const cache = new Map<string, Promise<string>>();
@@ -28,8 +34,14 @@ function datasetSourceIdentity(datasetId: string): string {
 }
 
 function keyOf(r: InsertionRef): string {
+  const st = useBrowserStore.getState();
   const srcId = r.sourceIdentity ?? datasetSourceIdentity(r.datasetId);
-  return [r.datasetId, srcId, r.chrom, r.readId, r.analysisId ?? '', r.event.raw_ref ?? r.event.ref, r.event.q, r.event.len].join('|');
+  return [
+    r.datasetId, srcId, r.chrom, r.readId, r.analysisId ?? '', r.event.raw_ref ?? r.event.ref, r.event.q, r.event.len,
+    r.sourcePath ?? '', r.recordSha256 ?? '', r.view ? `${r.view[0]}-${r.view[1]}` : '',
+    String(Boolean(st.showDuplicateReads)), String(Boolean(st.showQcFailReads)),
+    readPolicyKeyOf(st), workspaceSettingsKeyNow(),
+  ].join('|');
 }
 
 export function clearInsertedSequenceCache(): void {
@@ -42,12 +54,18 @@ export function fetchInsertedSequence(r: InsertionRef): Promise<string> {
   const key = keyOf(r);
   const have = cache.get(key);
   if (have) return have;
+  const st = useBrowserStore.getState();
   const params = new URLSearchParams({
     dataset_id: r.datasetId, chrom: r.chrom, ref: String(r.event.raw_ref ?? r.event.ref), read_id: r.readId,
     q: String(r.event.q), len: String(r.event.len),
     ...(r.analysisId ? { analysis_id: r.analysisId } : {}),
+    include_duplicates: String(Boolean(st.showDuplicateReads)),
+    include_qcfail: String(Boolean(st.showQcFailReads)),
+    ...(r.sourcePath ? { source_path: r.sourcePath } : {}),
+    ...(r.recordSha256 ? { record_sha256: r.recordSha256 } : {}),
+    ...(r.view && r.view[1] > r.view[0] ? { view_start: String(Math.floor(r.view[0])), view_end: String(Math.ceil(r.view[1])) } : {}),
   });
-  const promise = fetchJson<{ seq: string }>(`/api/sv/insert_seq?${params}`).then(out => out.seq);
+  const promise = fetchJson<{ seq: string }>(`/api/sv/insert_seq?${readPolicyParams(params)}`).then(out => out.seq);
   promise.catch(() => cache.delete(key));
   if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value as string);
   cache.set(key, promise);
@@ -76,6 +94,9 @@ export function useInsertedBases(r: InsertionRef | null, n = 30): string | null 
     const ds = s.datasets.find(d => d.id === r.datasetId);
     return ds ? JSON.stringify(ds.source_identity ?? ds.paths ?? ds.path ?? '') : '';
   });
+  const policyKey = useBrowserStore(readPolicyKeyOf);
+  const workspaceKey = useWorkspaceSettingsKey();
+  void policyKey; void workspaceKey;
   const key = r ? keyOf({ ...r, sourceIdentity: r.sourceIdentity ?? storeSourceIdentity }) : '';
   useEffect(() => {
     setBases(null);

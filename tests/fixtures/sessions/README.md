@@ -12,6 +12,8 @@ The existing `browser/frontend/tests/e2e/fixtures/session-3.0.x.json` was the on
 | `301-peaks-history.json` | Rule/custom peaks, selections, per-peak modes, peak lock, cluster tree, saved clustering and an undo snapshot |
 | `301-feature-split.json` | A dataset split defined by legacy class features |
 | `30x-graph-differences.json` | Graph and Differences panels from the later pre-M1 build |
+| `311-variants-lens.json` | 3.1.1 shape: Variants on its SVs tab and the Insertion lens on an insertion (the focused, full-view panel) |
+| `320-variants-lens-graph.json` | 3.2.0 shape: Variants on Combinations (focused), the Insertion lens open on an insertion, a Graph view panel and the graph Quantify card open on a graph insertion |
 
 That covers 21 fixed panel kinds present in the 3.0.1 core/lab registrations, and the two later panel kinds. Arbitrary external Python-plugin panels are not enumerated.
 
@@ -77,3 +79,7 @@ node scripts/session_replay_301.mjs \
 ```
 
 `--out` defaults to `test-results/session-replay-301/<session-stem>.png` relative to the invoking directory. `FIBERBROWSER_PLAYWRIGHT_EXECUTABLE` can select an installed Chromium executable for either runner. The release replay reports render/error evidence; the e2e spec additionally verifies saved legacy state. Keep the replay reports/screenshots with the exported JSON when recording the final released-application M1 gate result.
+
+## 3.2.1 Variants fixtures
+
+`311-variants-lens.json` and `320-variants-lens-graph.json` are synthetic format `2.0` sessions in the 3.1.1 and 3.2.0 panel schemas (the 3.2.0 schema was read at **b4bb4c0fe**), derived from `301-variants.json`. In 3.2.1 the Insertion lens panel merges into the one Variants panel (`browser/frontend/src/features/variants/variantsMigration.ts`): the 3.1.1 file opens at Variants › Inspect › Reads with Find dotted, the 3.2.0 file at Genotype with Inspect and Compare dotted. `variantsMigration.test.ts` and the `variants:` tests of `session-migration.spec.ts` check this, the 3.2.0-reader lens panel a 3.2.1 save writes, and that a reload of that save changes nothing. They round-trip through the 3.0.1 endpoint like the rest of the corpus (`tests/test_hub_migration.py`). The e2e corpus loop above picks only the `301-*` and `30x` files.

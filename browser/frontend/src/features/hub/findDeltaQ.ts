@@ -32,7 +32,9 @@ import type { DiffRow } from '../plots/differentialData';
 export interface FindFeature { key: string; label?: string | null; kind?: string | null; chrom: string; start: number; end: number; refs: FeatureRef[] }
 
 export interface DeltaQ { delta: number | null; deltaLo: number | null; deltaHi: number | null; q: number | null; fracA: number | null; fracB: number | null;
-  nA: number; nB: number; testable: boolean; reason: string | null }
+  nA: number; nB: number; testable: boolean; reason: string | null;
+  /** The dataset this Δ is taken against when it is not the table's reference (perFeatureDatasets). */
+  against?: string }
 
 export interface FindDeltaQResult {
   /** The dataset Δ is taken against (the first open one). */
@@ -45,7 +47,11 @@ export interface FindDeltaQResult {
 
 export interface FindDeltaQOptions { test?: 'fisher' | 'chi2'; minReads?: number; densityMatch?: boolean; densityBins?: number;
   /** The run's membership/catalog revision (and anything else that changes its memberships on the server). */
-  revision?: string | number | null }
+  revision?: string | number | null;
+  /** Each feature compares only the datasets its state ref reads (its hub hit's `datasets`), against the first of
+   *  them in pool order (Variants Find: a dataset read by the graph carrier rule is never in a pair; Codex audit 63
+   *  G5 #18). */
+  perFeatureDatasets?: boolean }
 
 /** A hub hit as a Find feature (its state refs: legacy refs for a Find classes family, its own for a geometry). */
 export function findFeatureOfHit(h: HubSelected): FindFeature {
@@ -84,7 +90,7 @@ const revisionOf = (o: FindDeltaQOptions) => String(o.revision ?? '');
 export const findDeltaQKey = (runId: string, features: FindFeature[], datasets: string[], o: FindDeltaQOptions = {}): string =>
   JSON.stringify([runId, revisionOf(o), datasets,
     features.map(f => [f.key, f.label ?? f.key, f.kind ?? null, f.chrom, f.start, f.end, f.refs.map(stateRefBody)]),
-    o.test ?? 'fisher', o.minReads ?? 5, o.densityMatch ? o.densityBins ?? 5 : 0]);
+    o.test ?? 'fisher', o.minReads ?? 5, o.densityMatch ? o.densityBins ?? 5 : 0, Boolean(o.perFeatureDatasets)]);
 
 /**
  * Δ and q of a run's features for these datasets (the first is the reference), cached by run id; null with fewer than
@@ -110,6 +116,25 @@ export function computeFindDeltaQ(runId: string, features: FindFeature[], datase
   const [reference, ...others] = datasets;
   const p = (async () => {
     const byFeature: Record<string, Record<string, DeltaQ>> = {};
+    if (o.perFeatureDatasets) {
+      // Pairs from each feature's own datasets (pool order): (dataset, its first) -> the features read by both.
+      const pairs = new Map<string, { ds: string; ref: string; features: FindFeature[] }>();
+      for (const f of features) {
+        const reads = (f.refs[0] as { hubHit?: { datasets?: string[] } } | undefined)?.hubHit?.datasets;
+        const kept = reads ? datasets.filter(d => reads.includes(d)) : datasets;
+        if (kept.length < 2) continue;
+        for (const ds of kept.slice(1)) {
+          const k = `${ds}|${kept[0]}`;
+          if (!pairs.has(k)) pairs.set(k, { ds, ref: kept[0], features: [] });
+          pairs.get(k)!.features.push(f);
+        }
+      }
+      for (const { ds, ref, features: fs } of pairs.values()) {
+        const res = await send(deltaQBody(fs, ds, ref, labels, o, population, refsOf));
+        for (const row of res.rows ?? []) (byFeature[row.key] ??= {})[ds] = { ...pick(row), ...(ref !== reference ? { against: ref } : {}) };
+      }
+      return { reference, datasets: others, byFeature };
+    }
     for (const ds of others) {
       const res = await send(deltaQBody(features, ds, reference, labels, o, population, refsOf));
       for (const row of res.rows ?? []) (byFeature[row.key] ??= {})[ds] = pick(row);

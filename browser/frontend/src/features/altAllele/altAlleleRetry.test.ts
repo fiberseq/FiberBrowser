@@ -104,4 +104,34 @@ describe('Retry of a split panel\'s Expand (stabilize 2)', () => {
     await vi.waitFor(() => expect(panel('panel-src').datasetId).toBe(ALT.id));
     await vi.waitFor(() => expect(useSplitPanelStore.getState().reads[panel('panel-src').stateKey!]).toBe(genotypeReads));
   });
+
+  it('scopes alt-allele requests to the target split panel, never a sibling Reference panel', async () => {
+    const { useSplitPanelStore } = await import('../../stores/splitPanelStore');
+    const refPanel: PanelConfig = {
+      id: 'panel-ref', contentType: 'dataset', datasetId: 'ins', subTracks: [], collapsed: false, linkGroup: null, layoutRow: 0,
+      stateKey: 'ins:split1:0', viewportOverride: { chrom: 'chrT', start: 14_000, end: 16_000 },
+      readSubset: { groupId: 'split1', label: 'Reference', colour: '#666', count: 2, sourcePanelId: 'panel-orig',
+        locus: { chrom: 'chrT', start: 14_000, end: 16_000, label: 'INS' },
+        rule: { kind: 'frozen', datasetId: 'ins', groupKeys: ['1'], readIds: ['ref_0', 'ref_1'] } },
+    };
+    const carPanel: PanelConfig = {
+      id: 'panel-car', contentType: 'dataset', datasetId: 'ins', subTracks: [], collapsed: false, linkGroup: null, layoutRow: 0,
+      stateKey: 'ins:split1:1', viewportOverride: { chrom: 'chrT', start: 14_000, end: 16_000 },
+      readSubset: { groupId: 'split1', label: 'Carriers', colour: '#b45309', count: 2, sourcePanelId: 'panel-orig',
+        locus: { chrom: 'chrT', start: 14_000, end: 16_000, label: 'INS' },
+        rule: { kind: 'frozen', datasetId: 'ins', groupKeys: ['0'], readIds: ['car_0', 'car_1'] } },
+    };
+    useSplitPanelStore.getState().setReads('ins:split1:0', { state: 'frozen', ids: new Set(['ref_0', 'ref_1']) });
+    useSplitPanelStore.getState().setReads('ins:split1:1', { state: 'frozen', ids: new Set(['car_0', 'car_1']) });
+    useBrowserStore.setState({
+      datasets: [SOURCE], panels: [refPanel, carPanel], selectedDatasets: new Set(['panel-ref']),
+      slotOrder: ['ins'], chrom: 'chrT', start: 14_000, end: 16_000,
+    } as never);
+    api.openAltAllele.mockResolvedValueOnce(OK);
+    expect(await showPanelOnAltAllele('panel-car', CLUSTER)).toBe(ALT.id);
+    expect(api.openAltAllele).toHaveBeenCalledWith(expect.objectContaining({
+      dataset_id: 'ins',
+      read_ids: ['car_0', 'car_1'],
+    }));
+  });
 });

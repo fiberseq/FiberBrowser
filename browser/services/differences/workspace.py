@@ -36,11 +36,19 @@ def expandable_alt_block(ref_bp, alt_bp):
 
 def inspect(state, dataset, *, chrom, start, end, target, policy=None,
             include_duplicates=False, include_putative=True, include_conflicting=False,
-            include_ambiguous=False, analysis_scope=None, native_dataset_id=None, include_qcfail=False, view=None):
-    """One frozen target, policy, molecule cohort and qualified row membership. ``view``: with Spanning reads only,
-    the panel view the lifted cohort's projected rows must cover (merge audit 63 Codex 32 r3 #12)."""
+            include_ambiguous=False, analysis_scope=None, native_dataset_id=None, include_qcfail=False, view=None,
+            read_ids=None, hidden_reads=None, strand=None):
+    """One frozen target, policy, molecule cohort and qualified row membership. ``view``: the panel view (judges
+    Spanning reads only when enabled and workspace quality-filter read survival even with Spanning off; merge audit
+    63 Codex 32 r3 #12). ``read_ids`` / ``hidden_reads`` / ``strand``: panel Keep-only subset, Hide-read exclusions,
+    and DAF strand."""
+    from services.read_strand import normalize_strand
     from services.signal_evidence import request_spanning
-    view = (int(view[0]), int(view[1])) if view is not None and request_spanning() else None
+    quality_view = (int(view[0]), int(view[1])) if view is not None and len(view) == 2 and int(view[1]) > int(view[0]) else None
+    spanning_view = quality_view if quality_view is not None and request_spanning() else None
+    inc_ids = frozenset(map(str, read_ids)) if read_ids is not None else None
+    exc_ids = frozenset(str(x) for x in (hidden_reads or ()) if x)
+    norm_strand = normalize_strand(strand)
     from services.background_work import dataset_identity
     from .identity import content_id
     revision = _workspace_revision(state, [dataset.id, *([native_dataset_id] if native_dataset_id else [])])
@@ -58,13 +66,20 @@ def inspect(state, dataset, *, chrom, start, end, target, policy=None,
     default = dataset_chemistry_default(dataset) if target["target_type"] == "exact" else None
     contexts = {**({"*": default} if default else {}), **(target.get("chemistry_by_name") or {})}
     if dataset.data_type == "bam_livelift":
+        from services.read_quality_filters import active_quality_filters, quality_filters_require_full_projection
+        lifted_view = (
+            quality_view
+            if (spanning_view is not None or quality_filters_require_full_projection(active_quality_filters(state)))
+            else None
+        )
         result = projected_analysis(state, dataset, chrom=chrom, start=start, end=end, target=target,
             feature="split", policy=projection_policy, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
             analysis_scope=analysis_scope or "lifted_only", native_dataset_id=native_dataset_id,
-            contexts=contexts, evidence_policy=evidence_policy, view=view)
+            contexts=contexts, evidence_policy=evidence_policy, view=lifted_view,
+            read_ids=inc_ids, hidden_reads=exc_ids or None, strand=norm_strand)
         result["evidence_policy"] = evidence_policy
-        if view is not None:
-            result["scope"]["spanning_view"] = list(view)
+        if spanning_view is not None:
+            result["scope"]["spanning_view"] = list(spanning_view)
         result["scope"]["data_revision"] = revision
         result["chemistry_default"] = default
         return result
@@ -74,7 +89,9 @@ def inspect(state, dataset, *, chrom, start, end, target, policy=None,
     ref_bp, alt_bp = target["ref_end"]-target["ref_start"], target["alt_bp"]
     if ref_bp and alt_bp:
         result = _native_both_span_calls(state, dataset, chrom=chrom, start=start, end=end, target=target,
-            policy=projection_policy, evidence_policy=evidence_policy, contexts=contexts, view=view)
+            policy=projection_policy, evidence_policy=evidence_policy, contexts=contexts,
+            view=spanning_view, quality_window=quality_view,
+            read_ids=inc_ids, hidden_reads=exc_ids or None, strand=norm_strand)
         result["scope"]["data_revision"] = revision
         result["chemistry_default"] = default
         return result
@@ -82,9 +99,18 @@ def inspect(state, dataset, *, chrom, start, end, target, policy=None,
         raise ValueError("native differences require at least 10 bp of geometry")
     # Both-span targets are passed intact, including insertion-dominant replacements.
     t, length = ("I", alt_bp) if alt_bp >= ref_bp else ("D", ref_bp)
-    native = sv_split_payload(state, dataset_id=dataset.id, chrom=chrom, start=start, end=end,
+    scoped_state = state
+    if inc_ids is not None or exc_ids or norm_strand is not None:
+        scoped_state = copy.copy(state)
+        if inc_ids is not None:
+            scoped_state._variant_read_ids = inc_ids
+        if exc_ids:
+            scoped_state._variant_hidden_ids = exc_ids
+        if norm_strand is not None:
+            scoped_state._variant_strand = norm_strand
+    native = sv_split_payload(scoped_state, dataset_id=dataset.id, chrom=chrom, start=start, end=end,
         t=t, ref=target["ref_start"], length=length, target_end=target["ref_end"],
-        payload_version=2, spanning=view, **evidence_policy)
+        payload_version=2, spanning=spanning_view, quality_window=quality_view, **evidence_policy)
     envelope = native["differences"]
     calls = envelope["calls_by_molecule"]
     scope = {**envelope["scope"], "data_revision": revision}
@@ -184,14 +210,18 @@ def _query_window(read, target):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _query_annotations(read, bam, path, q0, q1, layers, layer_options=None):
+def _query_annotations(read, bam, path, q0, q1, layers, layer_options=None, state=None):
     """Decode once on the observed SEQ axis; the original tag frames survive.
 
     This transient copy is local to the decoder. It never supplies reference
-    coverage, target evidence or a stored alignment.
+    coverage, target evidence or a stored alignment. Applies workspace read
+    settings (legacy-layer inference, read-end footprint cutoff, min_fp_quality)
+    and active workspace quality filters when ``state`` is given.
     """
-    from services.compact_read_loader import _build_compact_reads_from_bam_region
+    from services.compact_read_loader import _build_compact_reads_from_bam_region, short_terminal_footprint_bp_for
     from services.insertion_lens import _OneReadHandle
+    from services.read_quality_filters import active_quality_filters, apply_quality_filters, quality_filters_apply_to
+    from services.signal_evidence import request_min_fp_quality
     source = copy.copy(read)
     hard_left = read.cigartuples[0][1] if read.cigartuples[0][0] == 5 else 0
     hard_right = read.cigartuples[-1][1] if read.cigartuples[-1][0] == 5 else 0
@@ -200,24 +230,41 @@ def _query_annotations(read, bam, path, q0, q1, layers, layer_options=None):
     for tag in ("MD", "SA"):
         if source.has_tag(tag):
             source.set_tag(tag, None)
-    options=dict(layer_options or {})
-    allowed={"min_fp_quality","ml_threshold","infer_legacy_layers","legacy_nuc_min_size"}
-    if set(options)-allowed:
+    options = dict(layer_options or {})
+    allowed = {"min_fp_quality", "ml_threshold", "infer_legacy_layers", "legacy_nuc_min_size",
+               "short_terminal_footprint_bp"}
+    if set(options) - allowed:
         raise ValueError("unsupported alternate annotation option")
-    if any(not isinstance(v,(int,float,bool)) for v in options.values()):
+    if any(not isinstance(v, (int, float, bool)) for v in options.values()):
         raise ValueError("invalid alternate annotation option")
+    if state is not None:
+        options.setdefault("infer_legacy_layers", bool(getattr(state, "infer_legacy_layers", True)))
+        options.setdefault("legacy_nuc_min_size", int(getattr(state, "legacy_nuc_min_size", 90)))
+        options.setdefault("short_terminal_footprint_bp", short_terminal_footprint_bp_for(state))
+        options.setdefault("min_fp_quality", request_min_fp_quality())
     rows = _build_compact_reads_from_bam_region(path, read.reference_name, q0, q1,
         bam_handle_getter=lambda _: _OneReadHandle(bam, source), spanning_only=False,
-        include_supplementary=True, include_duplicates=True, hide_terminal_gaps=False, terminal_gap_rule=0,
+        include_supplementary=True, include_duplicates=True, include_qcfail=True,
+        hide_terminal_gaps=False, terminal_gap_rule=0,
         include_layers=True, requested_layers=layers, include_layer_qualities=True,
         include_methylation=True, **options)
+    row = rows[0] if rows else None
+    if row is not None and state is not None:
+        qfilters = active_quality_filters(state)
+        if qfilters and quality_filters_apply_to(row):
+            row = apply_quality_filters(row, qfilters, drop_empty_primary=False)
     from services.insertion_lens import _IDENTITY_FIELDS
-    return {k:v for k,v in rows[0].items() if k not in _IDENTITY_FIELDS} if rows else dict(intervals=[])
+    return {k: v for k, v in row.items() if k not in _IDENTITY_FIELDS} if row is not None else dict(intervals=[])
 
 
 def _alternate_blocks(state, dataset, *, chrom, start, end, target, row_ids=None, layers=None,
-                     include_duplicates=False, inspection=False, layer_options=None, include_qcfail=False):
+                     include_duplicates=False, inspection=False, layer_options=None, include_qcfail=False,
+                     view=None, read_ids=None, hidden_reads=None, strand=None):
     """Lazy native enrichment, bounded independently of display/scan caches."""
+    from services.compact_read_loader import gap_record_key
+    from services.read_strand import normalize_strand, record_strand
+    from services.signal_bam_input import window_gap_rejected
+    from services.signal_evidence import request_spanning
     if dataset.data_type != "bam":
         raise ValueError("native alternate blocks require a native BAM")
     target = validate_target(target, chrom, start, end, ProjectionPolicy())
@@ -226,11 +273,28 @@ def _alternate_blocks(state, dataset, *, chrom, start, end, target, row_ids=None
     if row_ids is not None and len(row_ids) > MAX_ROWS:
         raise ResourceResult("budget_exceeded", "alternate_block_rows")
     selected = set(row_ids) if row_ids is not None else None
+    quality_view = (int(view[0]), int(view[1])) if view is not None and len(view) == 2 and int(view[1]) > int(view[0]) else None
+    spanning_view = quality_view if quality_view is not None and request_spanning() else None
+    inc_ids = frozenset(map(str, read_ids)) if read_ids is not None else None
+    exc_ids = frozenset(str(x) for x in (hidden_reads or ()) if x)
+    norm_strand = normalize_strand(strand)
     calls = None if inspection else inspect(state, dataset, chrom=chrom, start=start, end=end,
-        target=target, include_duplicates=include_duplicates, include_qcfail=include_qcfail, include_putative=False)
+        target=target, include_duplicates=include_duplicates, include_qcfail=include_qcfail, include_putative=False,
+        view=quality_view, read_ids=read_ids, hidden_reads=hidden_reads, strand=norm_strand)
     carriers = _carrier_molecules(calls) if calls else set()
+    q0_view, q1_view = quality_view if quality_view is not None else (int(start), int(end))
+    surviving_ids = None
+    if inspection:
+        from services.analysis_query import quality_filter_surviving_read_ids
+        surviving_ids = quality_filter_surviving_read_ids(
+            state, dataset.id, chrom, q0_view, q1_view,
+            include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+            read_ids=inc_ids, exclude_read_ids=exc_ids or None, strand=norm_strand,
+            spanning=bool(spanning_view is not None),
+        )
     from services.sv_endpoint import _bam_records
     blocks, seen, scanned, total_bytes = [], set(), 0, 0
+    gap_gone: dict = {}
     deadline = time.monotonic()+30
     # Covers bounded decoded tags, output and transient query arrays before I/O.
     reserved = 128 * 1024 * 1024
@@ -240,7 +304,7 @@ def _alternate_blocks(state, dataset, *, chrom, start, end, target, row_ids=None
             raise ResourceResult("budget_exceeded", "alternate_block_deadline")
     RESERVATIONS.acquire(reserved, False, deadline, check)
     try:
-        for read, _, path, bam in _bam_records(state, dataset.id, chrom, start, end, with_handle=True, checkpoint_fn=check):
+        for read, actual, path, bam in _bam_records(state, dataset.id, chrom, start, end, with_handle=True, checkpoint_fn=check):
             check()
             scanned += 1
             if scanned > 20_000:
@@ -250,12 +314,26 @@ def _alternate_blocks(state, dataset, *, chrom, start, end, target, row_ids=None
                 continue
             if selected is not None and read.query_name not in selected and alignment not in selected:
                 continue
+            if inc_ids is not None and read.query_name not in inc_ids and alignment not in inc_ids:
+                continue
+            if exc_ids and (read.query_name in exc_ids or alignment in exc_ids):
+                continue
+            if norm_strand is not None and record_strand(read) != norm_strand:
+                continue
             if read.is_duplicate and not include_duplicates:
                 continue
             if read.is_qcfail and not include_qcfail:  # QC-fail (incl. FiberHMM chimeras): the toolbar Quality toggle
                 continue
-            # Min footprints' uncalled-read rule (request); carrier rows already come from a cohort that applied it.
+            # Min footprints' uncalled-read rule, threshold, footprint quality, Max gap, and Spanning.
             if not record_passes_call_rule(read):
+                continue
+            if spanning_view is not None and (read.reference_start > spanning_view[0] or (read.reference_end or 0) < spanning_view[1]):
+                continue
+            if (path, actual) not in gap_gone:
+                gap_gone[(path, actual)] = window_gap_rejected(path, actual, q0_view, q1_view)
+            if gap_gone[(path, actual)] and gap_record_key(read) in gap_gone[(path, actual)]:
+                continue
+            if surviving_ids is not None and not surviving_ids.allows_record(read, path):
                 continue
             if read.query_length is None or read.query_length > DEFAULT_LIMITS.max_input_bases:
                 raise ResourceResult("budget_exceeded", "alternate_block_record_bases")
@@ -275,8 +353,8 @@ def _alternate_blocks(state, dataset, *, chrom, start, end, target, row_ids=None
                 raise ResourceResult("budget_exceeded", "alternate_block_observed_length")
             if len(blocks) >= MAX_ROWS:
                 raise ResourceResult("budget_exceeded", "alternate_block_rows")
-            data = _query_annotations(read, bam, path, q0, q1, layers, layer_options) if q1 > q0 else dict(intervals=[])
-            block = {k: data[k] for k in ("intervals", "layers", "qualities", "fire", "methyl_m6a", "methyl_m5c", "deam", "possible_deam_ct", "possible_deam_ga") if k in data}
+            data = _query_annotations(read, bam, path, q0, q1, layers, layer_options, state=state) if q1 > q0 else dict(intervals=[])
+            block = {k: data[k] for k in ("intervals", "body_span", "layers", "qualities", "fire", "methyl_m6a", "methyl_m5c", "deam", "possible_deam_ct", "possible_deam_ga") if k in data}
             # Partial end observations are boundary-aligned; no proportional stretching.
             _transform_annotations(block, offset=offset)
             sequence = (read.query_sequence or "")[q0:q1]
@@ -364,21 +442,56 @@ def alternate_blocks(state, dataset, **kwargs):
 
 
 def sequence(state, dataset, *, chrom, start, end, target, row_ids=None, layers=None,
-             include_duplicates=False, record_id=None, offset=0, limit=1000, layer_options=None, include_qcfail=False):
+             include_duplicates=False, record_id=None, offset=0, limit=1000, layer_options=None, include_qcfail=False,
+             view=None, read_ids=None, hidden_reads=None, strand=None):
     """Explicit paged observed sequence from a full, identified native record."""
+    from services.analysis_query import quality_filter_surviving_read_ids
+    from services.compact_read_loader import gap_record_key
+    from services.read_strand import normalize_strand, record_strand
+    from services.signal_bam_input import window_gap_rejected
+    from services.signal_evidence import request_spanning
     if dataset.data_type != "bam" or not row_ids or len(row_ids) != 1 or not record_id:
         raise ValueError("observed sequence needs one native row and its record identity")
     target = validate_target(target, chrom, start, end, ProjectionPolicy())
     if not 0 <= offset or not 1 <= limit <= 50_000:
         raise ValueError("bounded sequence page required")
+    quality_view = (int(view[0]), int(view[1])) if view is not None and len(view) == 2 and int(view[1]) > int(view[0]) else None
+    spanning_view = quality_view if quality_view is not None and request_spanning() else None
+    inc_ids = frozenset(map(str, read_ids)) if read_ids is not None else None
+    exc_ids = frozenset(str(x) for x in (hidden_reads or ()) if x)
+    norm_strand = normalize_strand(strand)
+    q0_view, q1_view = quality_view if quality_view is not None else (int(start), int(end))
+    surviving_ids = quality_filter_surviving_read_ids(
+        state, dataset.id, chrom, q0_view, q1_view,
+        include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+        read_ids=inc_ids, exclude_read_ids=exc_ids or None, strand=norm_strand,
+        spanning=bool(spanning_view is not None),
+    )
     from services.sv_endpoint import _bam_records
-    for n, (read, _, _, _) in enumerate(_bam_records(state, dataset.id, chrom, start, end, with_handle=True, checkpoint_fn=checkpoint)):
+    gap_gone: dict = {}
+    for n, (read, actual, path, _) in enumerate(_bam_records(state, dataset.id, chrom, start, end, with_handle=True, checkpoint_fn=checkpoint)):
         checkpoint()
         if n >= 20_000:
             raise ResourceResult("budget_exceeded", "sequence_scan")
         if read.query_name != row_ids[0] or hashlib.sha256(read.to_string().encode()).hexdigest() != record_id:
             continue
+        if inc_ids is not None and read.query_name not in inc_ids:
+            continue
+        if exc_ids and read.query_name in exc_ids:
+            continue
+        if norm_strand is not None and record_strand(read) != norm_strand:
+            continue
         if (read.is_duplicate and not include_duplicates) or (read.is_qcfail and not include_qcfail):
+            continue
+        if not record_passes_call_rule(read):
+            continue
+        if spanning_view is not None and (read.reference_start > spanning_view[0] or (read.reference_end or 0) < spanning_view[1]):
+            continue
+        if (path, actual) not in gap_gone:
+            gap_gone[(path, actual)] = window_gap_rejected(path, actual, q0_view, q1_view)
+        if gap_gone[(path, actual)] and gap_record_key(read) in gap_gone[(path, actual)]:
+            continue
+        if surviving_ids is not None and not surviving_ids.allows_record(read, path):
             continue
         window = _observation_window(read, target)
         if window is None or window[4] != "full" or window[1]-window[0] > 50_000:
@@ -411,7 +524,8 @@ def dataset_chemistry_default(dataset):
     return None
 
 
-def _native_both_span_calls(state, dataset, *, chrom, start, end, target, policy, evidence_policy, contexts=None, view=None):
+def _native_both_span_calls(state, dataset, *, chrom, start, end, target, policy, evidence_policy, contexts=None, view=None,
+                            quality_window=None, read_ids=None, hidden_reads=None, strand=None):
     """Use explicit ref and alt spans for replacements, never a pure-I/D proxy."""
     from .projected_service import native_bundles, native_call, _public_projection
     from .projection import ProjectionBudget
@@ -424,7 +538,9 @@ def _native_both_span_calls(state, dataset, *, chrom, start, end, target, policy
     try:
         bundles, reasons, interrupted = native_bundles(state, dataset.id, chrom, start, end,
             include_sequence=target["target_type"] == "exact", include_duplicates=evidence_policy["include_duplicates"],
-            include_qcfail=evidence_policy.get("include_qcfail", False), budget=budget, span=view)
+            include_qcfail=evidence_policy.get("include_qcfail", False), budget=budget,
+            span=view, quality_window=quality_window,
+            read_ids=read_ids, hidden_reads=hidden_reads, strand=strand)
         index, calls, counts, geometry_counts = MembershipIndex(), {}, [0, 0, 0], [0, 0, 0]
         likelihood_budget = LikelihoodBudget(LikelihoodPolicy())
         for key, records in bundles.items():
@@ -612,7 +728,7 @@ def lens(state, dataset, *, chrom, start, end, target, frozen_calls=None, includ
         decoded_bases += hi-lo
         if decoded_bases > DEFAULT_LIMITS.max_input_bases:
             raise ResourceResult('budget_exceeded', 'lens_annotation_bases')
-        data = _query_annotations(record, bam, path, lo, hi, None) if hi > lo else dict(intervals=[])
+        data = _query_annotations(record, bam, path, lo, hi, None, state=state) if hi > lo else dict(intervals=[])
         _transform_annotations(data, offset=(q1-hi if reverse else lo-q0),
                                reverse_length=hi-lo if reverse else None)
         from services.insertion_lens import split_at_breakpoints
@@ -723,14 +839,19 @@ def _workspace_revision(state, dataset_ids):
         paths = getattr(dataset, 'paths', [])
         contexts.append([dataset_id, getattr(dataset, 'consensus_chemistry', None),
             contig_links(state, dataset_id=dataset_id), [contig_links(state, path=p) for p in paths]])
+    from services.read_policy import workspace_read_settings_digest
     from services.signal_evidence import read_policy_key, request_hide_uncalled, request_min_footprints, request_spanning
-    # The cohort follows the read filters (Min footprints' uncalled rule and threshold, duplicates / QC-fail, footprint
-    # quality): frozen calls name the setting they were made under. Older revisions unchanged at the defaults.
+    # The cohort and its annotations follow the read filters and workspace read/quality settings (Min footprints'
+    # uncalled rule and threshold, duplicates / QC-fail, footprint quality, layer quality filters, legacy-layer
+    # inference, read-end cutoff): frozen calls name the setting they were made under. Older revisions unchanged
+    # at the defaults.
     mf = request_min_footprints()
     policy = read_policy_key()
+    ws_digest = workspace_read_settings_digest(state)
     return content_id("workspace-data-revision:v2", [dataset_identity(state,dataset_ids),signal_filter_key(state),
         *([] if request_hide_uncalled() else ["uncalled-shown"]), *([] if mf == 5 else [f"min-footprints-{mf}"]),
         *([] if not policy else [list(policy)]), *(["spanning"] if request_spanning() else []),
+        *([] if ws_digest is None else [f"ws-{ws_digest}"]),
         reference_identity(state), getattr(state, 'chrom_map', None), contexts])
 
 
@@ -772,6 +893,10 @@ def _transform_annotations(data, *, offset=0, reverse_length=None):
     for key in ("intervals", "fire"):
         if key in data:
             data[key] = intervals(data[key])
+    if isinstance(data.get("body_span"), (list, tuple)) and len(data["body_span"]) == 2:
+        a, b = int(data["body_span"][0]), int(data["body_span"][1])
+        data["body_span"] = ([a + offset, b + offset] if reverse_length is None
+                             else [reverse_length - b + offset, reverse_length - a + offset])
     for name, layer in data.get("layers", {}).items():
         for key in ("intervals", "source_intervals", "family_intervals"):
             if layer.get(key) is not None:

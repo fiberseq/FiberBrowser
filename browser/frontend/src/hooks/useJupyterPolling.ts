@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useMinimizedBarStore } from '../stores/minimizedBarStore';
 import { useShallow } from 'zustand/react/shallow';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { useSplitPanelStore } from '../stores/splitPanelStore';
 import { useBrowserStore } from '../stores/browserStore';
 import { defaultMetaprofileTogglesKey, togglesFromKey } from '../utils/defaultMetaprofile';
 import { isPublicMode } from '../utils/publicMode';
@@ -15,7 +17,6 @@ import { metaprofileFollowFlag, paritySnapshot } from './jupyterParityBridge';
 import { useWorkspaceStore } from '../features/plots/workspace';
 import { useGalleryStore } from '../features/plots/gallery';
 import { useMetaLocusStore } from '../features/metaLocus/metaLocusStore';
-import { useReadActionsStore } from '../stores/readActionsStore';
 import { effectiveSignalFilters } from '../utils/signalFilters';
 import { maxTerminalGapOf } from '../utils/readPolicyKey';
 import { spanningView } from '../api/features';
@@ -110,17 +111,27 @@ export function useJupyterPolling() {
     // The graph Quantify card (graph carriers 3.2): get_graph_quant reads it back.
     parity_graph_quant: (s as { graphQuant?: unknown }).graphQuant,
     parity_state_rules: s.stateRules,
-    // What get_feature_selection() reports beyond the refs (selectionSnapshot): the class selection's parameters and
-    // the states requests' read settings (signal filters as one string, so the shallow selector stays stable).
-    parity_class_select: (s as { classSelectParams?: unknown }).classSelectParams,
+    // The Variants panel's state is in `panels`; the SV row's conflict rules are reported with it.
+    parity_sv_conflicts: s.svConflictOptions,
+    // The read filters Variants requests carry (variants_state.read_query) and the states requests' read settings
+    // (signal filters as one string, so the shallow selector stays stable): signal filters and Spanning re-sync too.
     parity_signal_filters: JSON.stringify(effectiveSignalFilters(s)),
+    // What get_feature_selection() reports beyond the refs (selectionSnapshot): the class selection's parameters.
+    parity_class_select: (s as { classSelectParams?: unknown }).classSelectParams,
+    // The displayed cohort Variants' read_scope is made of (clusterTargets): a Keep only or cluster change re-syncs
+    // (Codex audit 63 G3 #15).
+    parity_filtered_reads: s.filteredReadIds,
+    parity_selected_clusters: s.selectedClusters,
+    parity_cluster_focus: s.clusterFocus,
+    parity_selected_panels: s.selectedDatasets,
     // Hide terminal gaps / Max gap (a read filter of every states request and Variants scan): a change re-syncs.
     parity_max_gap: maxTerminalGapOf(s),
     // Spanning reads only and, with it on, the view the selection's states_view carries (Codex r2 #13).
     parity_states_view: JSON.stringify([!!s.spanningOnly, spanningView(s).view ?? null]),
   })));
-  // Reads hidden with Hide read (their own store): a hide, unhide or Show excluded re-syncs hidden_reads.
-  const excludedReads = useReadActionsStore(st => st.excludedReadIds);
+  const splitReads = useSplitPanelStore(s => s.reads);
+  // Hide read (the notebook's hidden_reads and Genotype's / Compare's exclusions): a change re-syncs (G4 #14).
+  const excludedReads = useReadActionsStore(s => s.excludedReadIds);
   // Plots, the Gallery and the meta-locus keep their own stores.
   const workspaceView = useWorkspaceStore(s => s.view);
   // The minimized-panels bar's place (its own store): a change re-syncs minimized_bar_position.
@@ -155,8 +166,8 @@ export function useJupyterPolling() {
         const {
           parity_min_footprints: _a, parity_min_fp_quality: _b, parity_show_duplicate_reads: _c, parity_show_qc_fail_reads: _d,
           parity_follow: _e, parity_layer_colors: _f, parity_user_layer_colors: _g, parity_window_quant: _h, parity_plots_workspace: _i, parity_reversed: _j,
-          parity_hub_tab: _k, parity_hub_selected: _l, parity_state_rules: _m, parity_graph_quant: _n, parity_show_diagnostic_layers: _o,
-          parity_min_fp_auto_relax: _p, parity_min_fp_relaxed: _q, parity_class_select: _r, parity_signal_filters: _s, parity_max_gap: _mg,
+          parity_hub_tab: _k, parity_hub_selected: _l, parity_state_rules: _m, parity_graph_quant: _n, parity_show_diagnostic_layers: _o, parity_sv_conflicts: _p,
+          parity_min_fp_auto_relax: _q, parity_min_fp_relaxed: _r, parity_signal_filters: _s, parity_class_select: _t, parity_max_gap: _mg,
           ...settings
         } = browserSettingsSnapshot;
         syncJupyterBrowserSettings({
@@ -176,7 +187,7 @@ export function useJupyterPolling() {
       if (w.cancelIdleCallback) w.cancelIdleCallback(idleHandle);
       else clearTimeout(idleHandle);
     };
-  }, [browserSettingsSnapshot, coaccSettingsSnapshot, isRenderMode, workspaceView, minimizedBarPosition, galleryEntries, metaLocusKey, excludedReads]);
+  }, [browserSettingsSnapshot, coaccSettingsSnapshot, isRenderMode, workspaceView, minimizedBarPosition, galleryEntries, metaLocusKey, splitReads, excludedReads]);
 
   useEffect(() => {
     if (isRenderMode) return;

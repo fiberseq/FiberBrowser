@@ -65,3 +65,25 @@ def test_a_threshold_on_the_url_is_not_overridden_by_an_all_reads_policy():
     c.set_read_policy(min_footprints=-1)
     url, params, _ = c._with_read_policy("/api/x?min_footprints=5", {}, None)
     assert "hide_uncalled" not in params and "min_footprints" not in params
+
+
+def test_graph_options_take_the_calls_read_filters_over_the_client_policy():
+    """Codex 321 r1 (Python): set_read_policy(spanning=False) then read_filters={"spanning": True} sends spanning True
+    in the body, as on the URL (one snapshot)."""
+    from browser_client import BrowserClient
+    c = BrowserClient.__new__(BrowserClient)
+    c.set_read_policy(spanning=False)
+    assert c._graph_options({}, {"spanning": True})["spanning"] is True
+    assert c._graph_options({"spanning": False}, {"spanning": True})["spanning"] is False   # the call's option first
+
+
+def test_variants_snapshot_keeps_all_reads_after_an_earlier_threshold():
+    """Codex 321 r2 #9: set_read_policy(min_footprints=10) then (hide_uncalled=False) is All reads for Variants too."""
+    from browser_client import BrowserClient
+    c = BrowserClient.__new__(BrowserClient)
+    c._settings_snapshot = lambda: {}
+    c.set_read_policy(min_footprints=10)
+    c.set_read_policy(hide_uncalled=False)
+    r = c._variants_reads()
+    assert r["min_footprints"] == -1 and r["hide_uncalled"] is False
+    assert c._variants_reads(min_footprints=7)["min_footprints"] == 7      # a call's own threshold still wins

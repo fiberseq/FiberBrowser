@@ -7,8 +7,9 @@
  * - each class's prevalence per dataset (members of the reads with a call for it);
  * - pairwise association of the classes: the hub's M1 runs (FiberHMM's co-occurrence statistics), matrix here, the
  *   full runs in the Associate tab;
- * - a class that doesn't apply in a dataset (a footprint class found in another one) is shown as not available there,
- *   never dropped; reads not callable for a class are "not covered", never counted as absent.
+ * - a class that doesn't apply in a dataset is shown as not available there, never dropped, with its real reason named
+ *   for what it is (`unavailable.ts`: a footprint class of another dataset's run; a SNP not called or not scanned
+ *   there; ...); reads not callable for a class are "not covered", never counted as absent.
  *
  * The counts are the ones Cluster into combinations gives the read panels (the same states, the same patterns).
  */
@@ -16,7 +17,7 @@ import { assocHiddenKey, assocHiddenReads } from '../hub/assocHidden';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
-import { getFeatureStates, stateRefBody, spanningView } from '../../api/features';
+import { getFeatureStates, stateRefBody, spanningView, variantStatesPolicyKey } from '../../api/features';
 import { useConsensusViewStore } from '../../stores/consensusViewStore';
 import { selectionMembershipKey, selectionSettingsKey } from '../windowQuant/selectionSource';
 import { fetchClusterMolecules } from '../../api/clustering';
@@ -31,6 +32,7 @@ import {
   type ComboStats,
 } from './model';
 import { clusterClasses, filterExactCombination, providerSetsNow, removeClasses } from './actions';
+import { unavailableReason } from './unavailable';
 import { pairMatrix, pairRequests, runPairRequests, classWindow, pairViewKey } from './pairwise';
 import { explicitReadFilterQuery } from '../../utils/signalFilters';
 import { allReadPanels, withoutHiddenReads } from '../windowQuant/selectionSource';
@@ -108,12 +110,14 @@ export function CombosTab({ onAssociate, pairs = true }: { onAssociate?: () => v
   // The read filters shown now: pairwise cells read under others are not shown (merge audit 63 Codex r1 #11).
   const readQuery = useBrowserStore(() => explicitReadFilterQuery());
   const viewKey = useBrowserStore(s => pairViewKey(spanningView(s).view));
+  // (the effective variant evidence policy: pairMatrix compares hit definitions under it; Codex 321 r2 #16)
+  const policyKey = useBrowserStore(() => variantStatesPolicyKey());
   // (... and the reads hidden with Hide read now: Codex r2 #5)
   const excludedNow = useReadActionsStore(st => st.excludedReadIds);
   const hiddenKey = useBrowserStore(s => assocHiddenKey(assocHiddenReads(s)));
   const matrix = useMemo(() => pairMatrix(columns, entries, runs, readQuery, viewKey, hiddenKey),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, entries, runs, readQuery, viewKey, hiddenKey, excludedNow]);
+    [columns, entries, runs, readQuery, viewKey, policyKey, hiddenKey, excludedNow]);
   const cap = kCapMessage(columns.length, params.maxK);
 
   if (!refs.length) {
@@ -124,6 +128,8 @@ export function CombosTab({ onAssociate, pairs = true }: { onAssociate?: () => v
     </section>;
   }
   const ds = stats?.datasets ?? [];
+  // Why a class has no state in a dataset, named for what it is (never an error: real variation, or a step not run).
+  const reasonOf = (c: (typeof columns)[number], d: string) => unavailableReason(c, d, id => datasets.find(x => x.id === id)?.data_type === 'bam_livelift');
   const runPairs = async () => {
     const plan = pairRequests(columns, entries, chrom, ds.length ? ds : datasets.map(d => d.id), params.pairMaxDistance);
     if (!plan.requests.length) { setNotice(`Pairwise association needs two classes the hub lists${plan.missing.length ? ` (not listed: ${plan.missing.join(', ')})` : ''}.`); return; }
@@ -189,7 +195,8 @@ export function CombosTab({ onAssociate, pairs = true }: { onAssociate?: () => v
         </table>
       </div>
       {ds.some(d => stats.byDataset[d].available.some(a => !a)) && <p className="text-ink-muted" data-testid="hub-combos-unavailable">
-        Not available: {ds.flatMap(d => columns.filter((_, i) => !stats.byDataset[d].available[i]).map(c => `${c.short} in ${names[d] ?? d}`)).join('; ')} (a footprint class found in another dataset); its combinations there leave it out.</p>}
+        Not available: {ds.flatMap(d => columns.filter((_, i) => !stats.byDataset[d].available[i])
+          .map(c => `${c.short} in ${names[d] ?? d}: ${reasonOf(c, d).text}`)).join('; ')}. The combinations there leave it out.</p>}
       {stats.matched ? <p className="text-ink-muted" data-testid="hub-combos-matched">{stats.matchNote}</p>
         : densityOn && ds.length > 1 ? <p className="text-ink-muted">Density matching: no m6A densities for these reads.</p> : null}
 
@@ -201,7 +208,7 @@ export function CombosTab({ onAssociate, pairs = true }: { onAssociate?: () => v
             <td className="px-1">{c.short} <span className="text-ink-muted">{c.label !== c.short ? c.label : ''}</span></td>
             {ds.map(d => { const p = stats.byDataset[d].prevalence[i]; const avail = stats.byDataset[d].available[i];
               return <td key={d} className="px-1 text-right" data-testid="hub-combos-prev" data-dataset={d} data-class={c.short}>
-                {!avail ? <span className="text-ink-muted" title="This class was not found in this dataset">not available</span>
+                {!avail ? <span className="text-ink-muted" data-reason={reasonOf(c, d).code} title={`Not available: ${reasonOf(c, d).text}`}>{reasonOf(c, d).short}</span>
                   : <>{pct(p.fraction)} <span className="text-ink-muted">({p.members}/{p.evaluated}){p.matched != null ? ` · matched ${pct(p.matched)}` : ''}</span></>}</td>; })}
           </tr>)}</tbody>
         </table>

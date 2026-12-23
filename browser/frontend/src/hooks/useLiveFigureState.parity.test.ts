@@ -131,6 +131,7 @@ const NOT_DRAWN_IN_FIGURES: Record<string, string> = {
   minFootprintsAutoRelaxed: 'who set Min footprints to 0 (minFootprints is read)',
   // Selections and UI state: not part of a figure.
   graphQuant: 'the graph Quantify card (3.2): drawn by the browser; its numbers are quantify_window(bounds={graph})',
+  variantsLayout: 'which Variants layout saved the session (3.2.1 session migration marker)',
   // selectedFeatures and featureHub are read headlessly: Quantify over selected hits takes the restored selection
   // (restoreHubOnly precedence: featureHub.selectedFeatures, the top-level list, featureHub.selected) as the default
   // hit list (meta_locus_numbers, window_quant.saved_selection).

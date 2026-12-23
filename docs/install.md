@@ -210,7 +210,7 @@ also `fiberbrowser.browser_client`. See [Jupyter / Python API](jupyter-api.md).
 
 **External programs (BLAST+, minimap2, samtools).** Primer design runs
 `blastn`/`makeblastdb`.
-The insertion lens's Identify runs them too, and falls back to `minimap2`.
+Identify (Variants › Inspect › Sequence) runs them too, and falls back to `minimap2`.
 The Mac app started from the Finder doesn't see your shell's
 PATH, so FiberBrowser looks for each program in this order and uses the first
 one that runs (it checks `-version`): a path you set in

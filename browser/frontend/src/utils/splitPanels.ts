@@ -71,6 +71,8 @@ export interface SplitGroup {
   ids: Record<string, string[]>;
   /** Fields a panel of this group alone keeps on its rule (a plugin pack's: e.g. the insertions all its reads carry). */
   ruleExtras?: Partial<ReadSubsetRule>;
+  /** A pooled group's extras per dataset (Codex audit 63 D-15): a panel of dataset d keeps d's, never another's. */
+  ruleExtrasBy?: Record<string, Partial<ReadSubsetRule>>;
 }
 
 export interface SplitGrouping {
@@ -78,6 +80,8 @@ export interface SplitGrouping {
   title: string;
   /** Group names say it already ("N1 V2+ N2 V1−"); otherwise the title is prefixed. */
   rule: Omit<ReadSubsetRule, 'datasetId' | 'groupKeys'>;
+  /** Rule fields per dataset (a pooled grouping's split columns: each dataset's own SVs and SNP alleles). */
+  ruleBy?: Record<string, Partial<ReadSubsetRule>>;
   groups: SplitGroup[];
   /** The group labels name every variant already ("roo+ · hobo−"): panels are not prefixed with the title. */
   labelsComplete?: boolean;
@@ -191,11 +195,14 @@ export function splitPanelCount(rows: SplitRow[], sources: PanelConfig[]): numbe
 }
 
 /** The rule fields a row of one group keeps (its group's ruleExtras). */
-function ruleExtrasOf(grouping: SplitGrouping, groupKeys: string[]): Partial<ReadSubsetRule> {
-  const extras = groupKeys.length === 1 ? grouping.groups.find(g => g.key === groupKeys[0])?.ruleExtras ?? {} : {};
+export function ruleExtrasOf(grouping: SplitGrouping, groupKeys: string[], datasetId?: string): Partial<ReadSubsetRule> {
+  // (a pooled group's extras are its dataset's: another dataset's carried insertions, levels or alleles never)
+  const of = (g: SplitGroup) => (g.ruleExtrasBy ? (datasetId ? g.ruleExtrasBy[datasetId] : undefined) : g.ruleExtras);
+  const own = datasetId ? grouping.ruleBy?.[datasetId] ?? {} : {};
+  const extras = groupKeys.length === 1 ? (() => { const g = grouping.groups.find(x => x.key === groupKeys[0]); return g ? of(g) ?? {} : {}; })() : {};
   const levels = Object.assign({}, ...grouping.groups.filter(g => groupKeys.includes(g.key))
-    .map(g => g.ruleExtras?.svEvidenceLevels ?? {}));
-  return Object.keys(levels).length ? { ...extras, svEvidenceLevels: levels } : extras;
+    .map(g => of(g)?.svEvidenceLevels ?? {}));
+  return { ...own, ...extras, ...(Object.keys(levels).length ? { svEvidenceLevels: levels } : {}) };
 }
 
 function idsFor(grouping: SplitGrouping, datasetId: string, groupKeys: string[]): string[] {
@@ -251,7 +258,7 @@ export function openSplitPanels(grouping: SplitGrouping, rows: SplitRow[], sourc
         readSubset: {
           groupId, label, colour: row.colour, count: ids.length, sourcePanelId: source.id, locus,
           rule: { ...grouping.rule, datasetId: ds, groupKeys: row.groupKeys, ...(grouping.rule.kind === 'frozen' ? { readIds: ids } : {}),
-            ...ruleExtrasOf(grouping, row.groupKeys) },
+            ...ruleExtrasOf(grouping, row.groupKeys, ds) },
         },
         collapsedBySplitGroup: undefined,
       });

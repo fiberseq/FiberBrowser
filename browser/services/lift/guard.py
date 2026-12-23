@@ -41,6 +41,13 @@ LIFT_ALLOWED: frozenset = frozenset({
     (_POST, "/api/differences/inspect"), (_POST, "/api/differences/lens"), (_POST, "/api/differences/compare"),
     (_POST, "/api/differences/alternate-blocks"), (_POST, "/api/differences/observations"),
     (_POST, "/api/differences/sequence"),
+    # The Variants façades (3.2.1): each source checks its own capability. The carriers' lifted source reads the
+    # difference alleles (capability "differences"); its native source refuses a lifted dataset (409, the SV
+    # rule's notice). Find lists a lifted dataset's differences and says "lifted: not scanned" for its SNPs and SVs.
+    (_POST, "/api/variants/carriers"), (_POST, "/api/variants/find"),
+    # Graph carriers and quantification (capability "graph_quant", checked by the route): the displayed cohort's
+    # read_ids map names lifted datasets too (Codex audit 63 G4 #4), never a refusal of a lifted graph read.
+    (_POST, "/api/graph/carriers"), (_POST, "/api/graph/quantify"),
     # Peak scanning in linear view (capability "peaks": the analysis cohort, haplotypes pooled).
     (_POST, "/api/scan_peaks"),
     # Dataset bookkeeping (list, remove, its assembly report).

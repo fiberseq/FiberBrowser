@@ -5,8 +5,8 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { resetPreviewsForTests } from '../../utils/previewFeatures';
 import { scan, snp } from './variantsTestData';
 import {
-  latestKey, nextSnpSelection, normalizeVariantsState, saveGrouping, scanFor, selectSnp, shownSnps, snpChange, trimScan,
-  updateVariantsState, variantsPanelState,
+  latestKey, nextSnpSelection, normalizeVariantsState, saveGrouping, scanFor, selectSnp, showVariantsPlace, shownSnps, snpChange, trimScan,
+  updateVariantsPolicy, updateVariantsState, variantsPanelState,
 } from './variantsState';
 
 beforeEach(() => {
@@ -17,13 +17,14 @@ beforeEach(() => {
 describe('Variants panel state', () => {
   it('fills defaults and drops what a session file got wrong', () => {
     const s = normalizeVariantsState({ tab: 'nope', params: { min_maf: 3, min_depth: 'x', mode: 'daf' }, selected: ['a', 1], combo: { source: 'hp', minFraction: -1 } });
-    expect(s.tab).toBe('snps');
+    expect(s.tab).toBe('find');
+    expect(s.findKind).toBe('all');   // V3: the pooled table's All
     expect(s.params).toEqual({ min_maf: 0.5, min_depth: 20, both_strands: true, min_bq: 20, min_mapq: 0, mode: 'daf' });
     expect(s.selected).toEqual(['a']);
     expect(s.combo).toEqual({ source: 'hp', partial: false, minFraction: 0, autoPhase: true });
     expect(s.autoScan).toBe(true);
     expect(s.splitSoftLimit).toBe(8);
-    expect(normalizeVariantsState(undefined).tab).toBe('snps');
+    expect(normalizeVariantsState(undefined).tab).toBe('find');
   });
 
   it('selects like the other channels: click one, shift-click toggles', () => {
@@ -91,5 +92,58 @@ describe('the SNP table: Shift selects a range, Cmd/Ctrl adds one (audit VAR-5)'
     expect(tableSnpSelection(['a', 'c'], 'b', 'single', order, 'a')).toEqual(['b']);
     // No anchor (or one no longer listed): Shift adds the row.
     expect(tableSnpSelection(['a'], 'c', 'range', order, null)).toEqual(['a', 'c']);
+  });
+});
+
+describe('Variants panel state (3.2.1 contract §1)', () => {
+  it('maps every legacy tab value: snps, svs, insertions → Find (+ kind), combos → Genotype, lens / identify → Inspect', () => {
+    const place = (raw: object) => { const s = normalizeVariantsState(raw); return [s.tab, s.findKind, s.inspect.view, s.classicTab]; };
+    expect(place({ tab: 'snps' })).toEqual(['find', 'snps', 'reads', 'snps']);
+    expect(place({ tab: 'svs' })).toEqual(['find', 'svs', 'reads', 'svs']);
+    expect(place({ tab: 'insertions' })).toEqual(['find', 'insertions', 'reads', 'snps']);
+    expect(place({ tab: 'combos' })).toEqual(['genotype', 'all', 'reads', 'combos']);
+    expect(place({ tab: 'lens' })).toEqual(['inspect', 'all', 'reads', 'snps']);
+    expect(place({ tab: 'identify' })).toEqual(['inspect', 'all', 'sequence', 'snps']);
+    // A legacy value wins over a kept kind (a 3.2.0 path wrote it last).
+    expect(place({ tab: 'snps', findKind: 'svs' })).toEqual(['find', 'snps', 'reads', 'snps']);
+    // 3.2.1 values, and unknown ones (Find).
+    expect(place({ tab: 'inspect', inspect: { view: 'graph' } })).toEqual(['inspect', 'all', 'graph', 'snps']);
+    expect(place({ tab: 'compare' })).toEqual(['compare', 'all', 'reads', 'snps']);
+    expect(place({ tab: 'nope', findKind: 'bogus', inspect: { view: 'x' } })).toEqual(['find', 'all', 'reads', 'snps']);
+    expect(place({})).toEqual(['find', 'all', 'reads', 'snps']);
+  });
+
+  it('reads 3.2.0\'s evidence boxes into the one policy (the boxes win: 3.2.0 changes only them), with the defaults', () => {
+    expect(normalizeVariantsState({}).policy).toEqual({ includePutative: true, includeConflicting: false, includeAmbiguous: false, includeDuplicates: false, includeQcFail: false });
+    expect(normalizeVariantsState({ includePutative: false, includeAmbiguous: true }).policy).toMatchObject({ includePutative: false, includeAmbiguous: true });
+    expect(normalizeVariantsState({ policy: { includeConflicting: true, includeDuplicates: true } }).policy)
+      .toEqual({ includePutative: true, includeConflicting: true, includeAmbiguous: false, includeDuplicates: true, includeQcFail: false });
+    expect(normalizeVariantsState({ policy: { includePutative: true }, includePutative: false }).policy.includePutative).toBe(false);
+    expect(normalizeVariantsState({ policy: { includePutative: 'x' } }).policy.includePutative).toBe(true);
+  });
+
+  it('keeps focus, dots, genotype and compare; drops what is not theirs', () => {
+    const focus = { kind: 'sv', source: 'ds1', id: 'I:1:300', datasetId: 'ds1', chrom: 'chr1' };
+    const s = normalizeVariantsState({ focus, dots: ['inspect', 'nope'], genotype: { a: 1 }, compare: 'x' });
+    expect(s.focus).toEqual(focus);
+    expect(s.dots).toEqual(['inspect']);
+    expect(s.genotype).toEqual({ a: 1 });
+    expect(s.compare).toBeUndefined();
+    expect(normalizeVariantsState({ focus: 'x' }).focus).toBeUndefined();
+  });
+
+  it('showVariantsPlace and updateVariantsPolicy write 3.2.1 values (and the 3.2.0 boxes beside the policy)', () => {
+    selectSnp('8000:snv:T/G', false);
+    showVariantsPlace({ tab: 'combos' });
+    expect(variantsPanelState()).toMatchObject({ tab: 'genotype' });
+    showVariantsPlace({ tab: 'identify' });
+    expect(variantsPanelState()).toMatchObject({ tab: 'inspect', inspect: { view: 'sequence' } });
+    showVariantsPlace({ tab: 'find', findKind: 'insertions' });
+    expect(variantsPanelState()).toMatchObject({ tab: 'find', findKind: 'insertions' });
+    updateVariantsPolicy({ includeConflicting: true });
+    expect(variantsPanelState()).toMatchObject({
+      policy: { includePutative: true, includeConflicting: true, includeAmbiguous: false }, includePutative: true, includeConflicting: true, includeAmbiguous: false,
+    });
+    expect(variantsPanelState()?.selected).toEqual(['8000:snv:T/G']);
   });
 });

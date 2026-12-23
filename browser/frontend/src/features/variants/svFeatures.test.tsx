@@ -6,6 +6,7 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { normalizeFeatureRefs } from '../../stores/featureStore';
 import { SV_GROUP_SPLIT_NOTE, groupBySelectedSvs, splitBySelectedSvs, svComboPanel, svFeatureInView, svFeatureRef, svSelectionPlace, svMatches, svName, svOfFeature, toggleSvFeature, useSvComboStore } from './svFeatures';
 import { variantSplitGrouping } from './variantSplit';
+import { useGenotypeStore } from './genotypeActions';
 import { openSplitPanels } from '../../utils/splitPanels';
 import { clusterSelectedFeatures, featurePeakRegions } from '../../utils/featureClustering';
 import { FeatureSelectionChip } from '../../components/controls/FeatureSelectionChip';
@@ -21,6 +22,7 @@ const panel: PanelConfig = { id: 'p1', contentType: 'dataset', datasetId: 'numb'
 beforeEach(() => {
   useBrowserStore.setState({ selectedFeatures: [], panels: [panel], chrom: 'chr2L', start: 9_440_000, end: 9_500_000, datasets: [] } as never);
   useSvComboStore.setState({ pending: null });
+  useGenotypeStore.setState({ pending: null, last: null });
 });
 
 describe('SVs as selectable features', () => {
@@ -66,6 +68,10 @@ const grouping: AlleleGrouping = {
   columns: [{ id: 'I:9467038:9211', name: 'roo', kind: 'sv' }, { id: 'I:9471224:1888', name: 'hobo', kind: 'sv' }, { id: 'I:9487240:5000', name: 'jockey', kind: 'sv' }],
 };
 
+/** The genotype engine's reply (POST /api/variants/genotype, 3.2.1 V5) holding one dataset's allele grouping. */
+const engineReply = { source: 'selected', policy: {}, columns: grouping.columns, region: grouping.region, notes: [], table: [],
+  datasets: [{ ...grouping, engine: 'alleles', notes: [] }] };
+
 describe('the combined-SV split', () => {
   it('names each panel by its genotype and reads, and knows which insertions all its reads carry', () => {
     grouping.sv_evidence_levels = { a: 'confirmed', b: 'putative', c: 'confirmed' };
@@ -87,7 +93,7 @@ describe('the combined-SV split', () => {
     const calls: any[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) });
-      return { ok: true, json: async () => grouping } as Response;
+      return { ok: true, json: async () => engineReply } as Response;
     }));
     const subset = (label: string, key: string) => ({ groupId: 'g1', label, colour: '#000', count: 2, sourcePanelId: 'p1',
       rule: { kind: 'frozen', datasetId: 'numb', groupKeys: [key], readIds: ['r1', 'r2'] } });
@@ -100,8 +106,9 @@ describe('the combined-SV split', () => {
     } as never);
     expect(svComboPanel('numb')?.id).toBe('p1');
     expect(await splitBySelectedSvs(useBrowserStore.getState().selectedFeatures)).toBeNull();
-    expect(calls[0].url).toContain('/api/variants/alleles');
-    expect(calls[0].body).toMatchObject({ dataset_id: 'numb', chrom: 'chr2L', start: 9_440_000, end: 9_500_000 });
+    // The one genotype action (V5): the engine, on the source panel's view and all its reads.
+    expect(calls[0].url).toContain('/api/variants/genotype');
+    expect(calls[0].body).toMatchObject({ datasets: ['numb'], chrom: 'chr2L', start: 9_440_000, end: 9_500_000 });
     expect(calls[0].body.read_ids).toBeUndefined();
     expect(await groupBySelectedSvs(useBrowserStore.getState().selectedFeatures)).toBe(SV_GROUP_SPLIT_NOTE);
     expect(calls).toHaveLength(1);
@@ -112,7 +119,7 @@ describe('the combined-SV split', () => {
     const calls: any[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) });
-      return { ok: true, json: async () => grouping } as Response;
+      return { ok: true, json: async () => engineReply } as Response;
     }));
     useBrowserStore.setState({ selectedFeatures: [svFeatureRef(ROO, 'numb', 'chr2L'), svFeatureRef(HOBO, 'numb', 'chr2L')] } as never);
     const container = document.createElement('div');
@@ -122,17 +129,18 @@ describe('the combined-SV split', () => {
     expect(container.querySelector('[data-testid="feature-sv-group"]')).not.toBeNull();
     act(() => (container.querySelector('[data-testid="feature-sv-require-all"]') as HTMLInputElement).click());
     await act(async () => { (container.querySelector('[data-testid="feature-split-panels"]') as HTMLButtonElement).click(); await new Promise(r => setTimeout(r, 0)); });
-    expect(calls[0].url).toContain('/api/variants/alleles');
-    expect(calls[0].body).toMatchObject({ dataset_id: 'numb', chrom: 'chr2L', start: 9_440_000, end: 9_500_000, partial: true,
-      svs: [{ t: 'I', ref: ROO.ref, len: ROO.len, name: 'INS 9.2k' }, { t: 'I', ref: HOBO.ref, len: HOBO.len, name: 'INS 1.9k' }] });
-    expect(useSvComboStore.getState().pending?.title).toBe('INS 9.2k + INS 1.9k');
+    expect(calls[0].url).toContain('/api/variants/genotype');
+    expect(calls[0].body).toMatchObject({ datasets: ['numb'], chrom: 'chr2L', start: 9_440_000, end: 9_500_000, partial: true,
+      refs: [{ kind: 'sv', label: 'INS 9.2k', sv: { t: 'I', ref: ROO.ref, len: ROO.len } }, { kind: 'sv', label: 'INS 1.9k', sv: { t: 'I', ref: HOBO.ref, len: HOBO.len } }] });
+    expect(useGenotypeStore.getState().pending?.title).toBe('INS 9.2k + INS 1.9k');
+    expect(useGenotypeStore.getState().last?.origin).toBe('chip');
     act(() => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
   });
 
   it('groups the panel the genotypes are read in, not a reference copy beside it (round 3 integration)', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => grouping }) as Response));
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => engineReply }) as Response));
     const src = { ...panel, id: 'src', collapsed: true };
     const copy = { ...panel, id: 'copy', stateKey: 'numb~copy1', viewportOverride: { chrom: 'chr2R', start: 1_000, end: 20_000 } };
     useBrowserStore.setState({ panels: [src, copy] } as never);
@@ -148,7 +156,7 @@ describe('the combined-SV split', () => {
     const calls: any[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) });
-      return { ok: true, json: async () => grouping } as Response;
+      return { ok: true, json: async () => engineReply } as Response;
     }));
     const other = { kind: 'fp-class' as const, source: 'job', id: 'C5', chrom: 'chr2L', datasetId: 'numb', start: 9_450_000, end: 9_450_400, label: 'C5' };
     useBrowserStore.setState({ selectedFeatures: [svFeatureRef(ROO, 'numb', 'chr2L'), other] } as never);
@@ -160,8 +168,8 @@ describe('the combined-SV split', () => {
     act(() => root.unmount());
     container.remove();
     expect(await splitBySelectedSvs(useBrowserStore.getState().selectedFeatures)).toBeNull();
-    expect(calls[0].body.svs).toHaveLength(1);
-    expect(useSvComboStore.getState().pending?.title).toBe('INS 9.2k');
+    expect(calls[0].body.refs).toHaveLength(1);
+    expect(useGenotypeStore.getState().pending?.title).toBe('INS 9.2k');
     vi.unstubAllGlobals();
   });
 });

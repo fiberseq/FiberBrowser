@@ -26,6 +26,7 @@ import { useLiveLiftAxis } from '../liveLift/useLiveLiftAxis';
 import { DifferencePopover } from '../liveLift/DifferencePopover';
 import { CIGAR_COLORS } from '../../components/tracks/read-track/constants';
 import { rememberDifferences } from '../liveLift/differenceCache';
+import { useWorkspaceSettingsKey } from '../variants/workspaceSettingsKey';
 const BIN_KINDS = ['snv', 'mnv', 'insertion', 'deletion', 'replacement', 'aligned_bubble', 'inversion', 'no_correspondence'];
 
 export function differenceLanesHeight(panel: PanelConfig, dataset: Dataset) {
@@ -109,8 +110,9 @@ export function DifferenceLanes({ panel, dataset, width, gutter = 0, height }: {
     } catch (e) { if (!controller.signal.aborted) setError(String((e as Error).message)); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   };
-  // Every read filter the request carries, and the Spanning view: another population is another discovery.
-  const lanePolicyKey=useBrowserStore(s=>readPolicyKeyOf(s)+'|'+JSON.stringify(differenceSpanView(dataset.id,chrom,s,panel.id)));
+  // Every read filter the request carries, confirmed workspace read settings, and the Spanning view: another population is another discovery.
+  const workspaceKey = useWorkspaceSettingsKey();
+  const lanePolicyKey=useBrowserStore(s=>readPolicyKeyOf(s)+'|'+JSON.stringify(differenceSpanView(dataset.id,chrom,s,panel.id)))+'|'+workspaceKey;
   const [readItems,setReadItems]=useState<import('../liveLift/differenceTypes').Difference[]>([]);
   const [readScope,setReadScope]=useState('');
   const [readComplete,setReadComplete]=useState(false);

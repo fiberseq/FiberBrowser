@@ -874,9 +874,9 @@ flags the insertion.
 ![Step 45: the Variants tile](images/guide/45_the_variants_panel.png)
 
 The **Variants** tile in the rail (a sequence bar with a substituted base and
-an inserted block) opens the panel. It works on the reads in view of the
-selected dataset panel (**Dataset** chooses another) and has three tabs:
-**SNPs**, **Combinations** and **SVs**. Its calls come from the reads' own
+an inserted block) opens the panel. It pools every dataset in view and has
+four tabs (3.2.1): **Find**, **Inspect**, **Genotype** and **Compare**; see
+[Variants](workflows/variants.md). Its calls come from the reads' own
 bases and alignments, with no population prior. **Known limitations** at the
 top says what the calls and allele patterns are and are not.
 
@@ -884,7 +884,7 @@ top says what the calls and allele patterns are and are not.
 
 ![Step 46: the SNP table](images/guide/46_snps_in_view.png)
 
-**Find SNPs in view** lists the SNPs and small indels in the view (**Auto**
+**Find › SNPs → Scan SNPs** lists the SNPs and small indels in the view (**Auto**
 scans again when the view moves). Each row gives the position, the change,
 the reads with each allele, the depth, the minor-allele fraction and the
 minor allele on each strand. **Filters** sets the minimum minor-allele
@@ -896,20 +896,20 @@ conversion directions to count (**DAF-safe**). The same SNPs are ticks in the
 Here the SNPs pile up within about 200 bp of the insertion's
 breakpoint. They come from aligning reads that hold the inserted sequence, not
 from real variants, so the tour splits the reads by haplotype instead.
-Elsewhere, click a row to select a SNP (Shift-click selects a range,
-Cmd/Ctrl-click adds one), then:
+Elsewhere, tick a row to select a SNP (a click inspects it), then open
+**Genotype**:
 
 - **Split into panels…** opens one read panel per allele (one SNP), or per
   combination of alleles (several SNPs);
 - **Group in this panel** colours the reads by allele in their own panel;
-- **Combinations** groups the reads by the alleles they carry at the
-  selected SNPs.
+- its table lists the genotype groups: the reads by the alleles they carry at
+  the selected SNPs.
 
 A panel split by a SNP's allele draws the split SNP in its SNP channel as a
 pill in the allele's colour, with a dashed guide through the reads (the
 channel's header shows or hides the guide).
 
-**Next** groups the reads by their **HP tags** (Combinations → **HP tags**,
+**Next** groups the reads by their **HP tags** (Genotype → **HP tag**,
 the haplotypes phased upstream), then **Split into panels…** and **Open**.
 
 ### 47. Reads split by haplotype
@@ -925,27 +925,29 @@ closes the split.
 
 ### 48. Structural variants
 
-![Step 48: the SVs tab](images/guide/48_structural_variants.png)
+![Step 48: Find › SVs](images/guide/48_structural_variants.png)
 
-The **SVs** tab lists the deletions and insertions in view (50 bp or more),
+**Find › SVs** lists the deletions and insertions in view (50 bp or more),
 with how many informative reads carry each: here **INS 7.5 kb @
 chr1:23,277,273**, with its confirmed carriers out of the informative reads,
 then the putative, conflicting and ambiguous reads. A *confirmed* carrier's
 alignment holds the insertion or is split across it; a *putative* one is only
 clipped there. Checkboxes above the list choose which of them count as
-carriers (confirmed and putative by default); see
-[Structural variants](workflows/structural-variants.md#evidence-levels). Each
-row can:
+carriers (confirmed and putative by default; in 3.2.1 Find's **Evidence ▸**); see
+[Structural variants](workflows/structural-variants.md#evidence-levels). A
+click on a row inspects it (an insertion: **Inspect › Reads**, the insertion
+lens); its **⋯** menu can:
 
 - **Group in this panel** or **Split into panels…**: the reads by the SV's
   allele (carriers, reference, not informative);
-- **Open in lens**: the insertion lens (the inserted bases of each carrier);
+- **Inspect reads**: the insertion lens (the inserted bases of each carrier);
 - **SNP alleles**: which SNP alleles the carriers have and the reference
   reads do not, and **Select the linked SNPs** to split by them;
-- **Inspect difference**: the inspector, with each read's observed bases and
+- **Inspect difference**: the inspector (Inspect › Evidence), with each read's observed bases and
   chromatin (see [Differences](workflows/differences.md#the-inspector)).
 
-Tick two to four SVs to group or split the reads by their combined genotype.
+Tick two to four SVs and open **Genotype** to group or split the reads by
+their combined genotype.
 
 ### 49. Insertions on the reads
 
@@ -961,7 +963,7 @@ each deletion as a bar. Hover a flag for its carriers at each evidence level.
   [Differences](workflows/differences.md#expanding-an-insertion).
 - **⌘-click** (Ctrl-click) opens the inspector.
 - **Right-click** for **Inspect…**, **Expand insertion**, the same group and
-  split actions as the SVs tab, highlights by evidence level (**Highlight
+  split actions as Find's row menu, highlights by evidence level (**Highlight
   carriers (confirmed + putative)**, **Highlight confirmed only**, and the
   putative, conflicting and ambiguous reads), **Open carriers with the insert
   expanded** and **Open this insertion in the lens**:
@@ -995,8 +997,8 @@ CTCF motif (JASPAR MA0139.2, on the minus strand). The reference genome has no
 such element here: it comes with the insertion, on HP1.
 
 To compare carriers with the reads without the insertion, **Split into
-panels…** on the insertion's row of the SVs tab opens the carriers (with the
-insert expanded) and the reference reads side by side. The SVs tab then lists
+panels…** in the insertion's row menu in Variants › Find opens the carriers (with the
+insert expanded) and the reference reads side by side. Find then lists
 the SVs of all the reads the split was made from, so the insertion stays
 listed with all its carriers:
 

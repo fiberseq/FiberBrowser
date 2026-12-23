@@ -11,6 +11,18 @@ from typing import Optional
 from services.file_handles import handles, file_stamp
 
 
+@contextmanager
+def closing_iter(iterator):
+    """``contextlib.closing`` for a record iterator that may have no ``close()`` (a plain iterator): a stopped read
+    closes its fetch on the thread that read it, so the shared reader's lock is released there."""
+    try:
+        yield iterator
+    finally:
+        close = getattr(iterator, "close", None)
+        if close is not None:
+            close()
+
+
 def bam_index_candidates(bam_path: str) -> tuple[str, ...]:
     """Index files pysam accepts for a BAM: ``x.bam.bai``, ``x.bai``, ``x.bam.csi``
     and ``x.csi``. The stem comes from the path's own extension (any case), so

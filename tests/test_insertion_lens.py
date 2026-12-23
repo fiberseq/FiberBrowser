@@ -396,6 +396,24 @@ def test_insertion_endpoints(client, fixture):
         client.delete(f"/api/datasets/{dataset['id']}")
 
 
+def test_g5_14_the_insertion_list_reads_the_lens_reads(client, fixture):
+    """Codex audit 63 G5 #14: the insertion list and seek ignored Spanning reads only (and the duplicate toggle)."""
+    resp = client.post("/api/datasets/add", json={"path": fixture["bam"], "label": "insertion"})
+    dataset = resp.json()["dataset"]
+    try:
+        q = {"chrom": "chrT", "start": SITE - 1000, "end": SITE + 1000, "dataset_id": dataset["id"], "min_len": 500}
+        plain = client.get("/api/insertions/clusters", params=q).json()["clusters"]
+        assert plain and plain[0]["carriers"] == 24
+        # Spanning reads only over a view no molecule spans: no insertion is listed
+        wide = client.get("/api/insertions/clusters",
+                          params={**q, "spanning": "true", "view_start": 0, "view_end": 2_900_000}).json()
+        assert wide["success"] and wide["clusters"] == []
+        # without a view (a search window), Spanning is not judged on it
+        assert client.get("/api/insertions/clusters", params={**q, "spanning": "true"}).json()["clusters"] == plain
+    finally:
+        client.delete(f"/api/datasets/{dataset['id']}")
+
+
 # ---------------------------------------------------------------------------
 # Codex review regressions
 

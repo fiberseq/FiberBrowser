@@ -683,7 +683,11 @@ export function useReadTrackMouse(params: UseReadTrackMouseParams) {
         return;
       }
       if (hit && hit.event.t === 'I') {
-        void copyInsertedSequence({ datasetId, chrom, readId: hit.read.id, event: hit.event, stateKey });
+        void copyInsertedSequence({
+          datasetId, chrom, readId: hit.read.id, event: hit.event, stateKey,
+          sourcePath: hit.read.library_id, recordSha256: hit.read.record_sha256,
+          view: end > start ? [start, end] : null,
+        });
       }
       // A plain click pans (handled by mouseDown/mouseUp).
       return;

@@ -159,7 +159,7 @@ class AnalysisReadQuery:
                 if ds in raw_nb:
                     notebook_filters[ds] = list(raw_nb[ds])
         return cls(
-            chrom=state.translate_chrom(chrom),
+            chrom=state.translate_chrom(chrom) if callable(getattr(state, "translate_chrom", None)) else str(chrom),
             start=int(start),
             end=int(end),
             dataset_ids=resolved_dataset_ids,
@@ -310,7 +310,7 @@ class AnalysisReadQuery:
         if getattr(ws, "lift_cohort", None):
             self.cohort_descriptions[dataset_id] = ws.lift_cohort
         strand = strand or self.strand_by_dataset.get(dataset_id)
-        if not strand or getattr(state.datasets.get(dataset_id), "data_type", None) == "bam_livelift":
+        if not strand or getattr((getattr(state, "datasets", None) or {}).get(dataset_id), "data_type", None) == "bam_livelift":
             return ws
         from services.read_strand import filter_reads_by_strand, strand_calls, strand_totals
         reads = filter_reads_by_strand(ws.reads, strand, strand_calls(state, dataset_id))
@@ -418,4 +418,248 @@ def _with_notebook_filter(dataset_ids, read_ids_by_dataset: dict, singleton) -> 
             keep_set = set(keep) | {base_read_id(i) for i in keep}
             out[ds] = [i for i in current if i in keep_set or base_read_id(i) in keep_set]
     return out
+
+
+def _norm_library_path(path: Optional[str]) -> Optional[str]:
+    if not path:
+        return None
+    s = str(path)
+    if "://" in s:
+        return s
+    try:
+        from pathlib import Path
+        return str(Path(s).expanduser().resolve())
+    except OSError:
+        return s
+
+
+class SurvivingReadSet(frozenset):
+    """Read identities surviving active workspace quality filters in a working set.
+
+    Subclasses ``frozenset`` of exact read IDs (no numeric suffix stripping!) for
+    name-only callers while preserving source-qualified ``(library_id, name)``,
+    ``(library_id, name, ref_start, ref_end)``, and ``record_sha256`` identities so
+    multi-BAM and record-level loops never alias unrelated reads or files.
+    """
+
+    source_names: frozenset
+    record_shas: frozenset
+    source_shas: frozenset
+    source_spans: frozenset
+
+    def __new__(
+        cls,
+        names=(),
+        *,
+        source_names=(),
+        record_shas=(),
+        source_shas=(),
+        source_spans=(),
+    ):
+        obj = super().__new__(cls, names)
+        obj.source_names = frozenset(source_names)
+        obj.record_shas = frozenset(record_shas)
+        obj.source_shas = frozenset(source_shas)
+        obj.source_spans = frozenset(source_spans)
+        return obj
+
+    def allows_record(self, read, path: Optional[str] = None) -> bool:
+        """Whether a pysam alignment record from ``path`` survived."""
+        if not self:
+            return False
+        qname = getattr(read, "query_name", None)
+        if not qname:
+            return False
+        qname_s = str(qname)
+        lib = _norm_library_path(path)
+        if not getattr(read, "is_supplementary", False) and (self.source_shas or self.record_shas):
+            serialize = getattr(read, "to_string", None)
+            if callable(serialize):
+                import hashlib
+                sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest()
+                if lib and self.source_shas:
+                    return (lib, sha) in self.source_shas
+                if self.record_shas:
+                    return sha in self.record_shas
+        if self.source_names and lib:
+            return (lib, qname_s) in self.source_names
+        return qname_s in self
+
+    def allows_source_name(self, path: Optional[str], name: str) -> bool:
+        """Whether a molecule ``(path, name)`` survived."""
+        if not self or not name:
+            return False
+        lib = _norm_library_path(path)
+        if self.source_names and lib:
+            return (lib, str(name)) in self.source_names
+        return str(name) in self
+
+    def allows_entry(self, entry: Mapping[str, Any]) -> bool:
+        """Whether a compact SV/cluster entry survived (source-file & span aware)."""
+        if not self:
+            return False
+        name = str(entry.get("id") or "")
+        if not name:
+            return False
+        key = entry.get("_key")
+        path = (
+            key[0]
+            if isinstance(key, (list, tuple)) and key
+            else entry.get("_source_path") or entry.get("source_path") or entry.get("library_id")
+        )
+        lib = _norm_library_path(path)
+        if (
+            not entry.get("supplementary")
+            and isinstance(key, (list, tuple))
+            and len(key) >= 9
+            and isinstance(key[8], str)
+            and len(key[8]) == 64
+            and (self.source_shas or self.record_shas)
+        ):
+            if lib and self.source_shas:
+                return (lib, key[8]) in self.source_shas
+            return key[8] in self.record_shas
+        if (
+            not entry.get("supplementary")
+            and lib
+            and self.source_spans
+            and entry.get("reference_start") is not None
+            and entry.get("reference_end") is not None
+        ):
+            return (lib, name, int(entry["reference_start"]), int(entry["reference_end"])) in self.source_spans
+        if lib and self.source_names:
+            return (lib, name) in self.source_names
+        return name in self
+
+
+def quality_filter_surviving_read_ids(
+    state,
+    dataset_id: Optional[str],
+    chrom: str,
+    start: int,
+    end: int,
+    *,
+    include_duplicates: Optional[bool] = None,
+    include_qcfail: Optional[bool] = None,
+    hide_uncalled: Optional[bool] = None,
+    min_footprints: Optional[int] = None,
+    min_fp_quality: Optional[int] = None,
+    spanning: bool = False,
+    max_terminal_gap: Optional[int] = None,
+    read_ids: Optional[Sequence[str]] = None,
+    exclude_read_ids: Optional[Sequence[str]] = None,
+    strand: Optional[str] = None,
+    lift_hap: Optional[str] = None,
+) -> Optional[SurvivingReadSet]:
+    """Read identities that survive active workspace quality filters in ``[start, end)``, computed
+    through ``AnalysisReadQuery`` / ``working_sets`` so direct BAM/BigBed/variant record loops
+    match the read display identically (3.2.1 Variants filter parity).
+
+    ``spanning`` is explicit (defaults to ``False`` so padded searches never inherit request
+    Spanning). Returns ``None`` when no active quality filter can drop entire reads (zero
+    overhead) or when ``state`` has no working-set builder / dataset registry.
+    """
+    if state is None or not dataset_id or not callable(getattr(state, "build_working_set", None)):
+        return None
+    datasets = getattr(state, "datasets", None) or {}
+    if dataset_id not in datasets:
+        return None
+    from services.read_quality_filters import active_quality_filters, quality_filters_require_full_projection
+    filters = active_quality_filters(state)
+    if not quality_filters_require_full_projection(filters):
+        return None
+    start_i, end_i = max(0, int(start)), int(end)
+    if end_i <= start_i:
+        return SurvivingReadSet()
+    if read_ids is not None and len(read_ids) == 0:
+        return SurvivingReadSet()
+
+    from contextlib import ExitStack
+    from services.signal_evidence import (
+        hide_uncalled_for_request,
+        max_terminal_gap_for_request,
+        min_footprints_for_request,
+        read_filters_for_request,
+        read_policy_for_request,
+        request_include_duplicates,
+        request_include_qcfail,
+        request_min_fp_quality,
+    )
+
+    span_flag = bool(spanning)
+    with ExitStack() as stack:
+        if include_duplicates is not None or include_qcfail is not None:
+            stack.enter_context(read_policy_for_request(
+                request_include_duplicates() if include_duplicates is None else bool(include_duplicates),
+                request_include_qcfail() if include_qcfail is None else bool(include_qcfail),
+            ))
+        stack.enter_context(read_filters_for_request(
+            request_min_fp_quality() if min_fp_quality is None else int(min_fp_quality),
+            span_flag,
+        ))
+        if max_terminal_gap is not None:
+            stack.enter_context(max_terminal_gap_for_request(int(max_terminal_gap)))
+        if hide_uncalled is not None:
+            stack.enter_context(hide_uncalled_for_request(bool(hide_uncalled)))
+        if min_footprints is not None:
+            stack.enter_context(min_footprints_for_request(int(min_footprints)))
+        query = AnalysisReadQuery.from_request(
+            state,
+            chrom=chrom,
+            start=start_i,
+            end=end_i,
+            spanning=span_flag,
+            dataset_ids=[dataset_id],
+            read_ids=list(read_ids) if read_ids is not None else None,
+            min_footprints=min_footprints,
+            hide_uncalled=hide_uncalled,
+            include_methylation=bool(strand),
+            include_layers=True,
+            include_layer_qualities=True,
+            strand_by_dataset={dataset_id: strand} if strand else None,
+            lift_hap_by_dataset={dataset_id: lift_hap} if lift_hap else None,
+            exclude_read_ids_by_dataset={dataset_id: list(exclude_read_ids)} if exclude_read_ids else None,
+            capability="compact_reads",
+        )
+        ws = query.build_working_set(state, dataset_id)
+        reads = query.without_excluded(dataset_id, ws.reads)
+
+    names: set[str] = set()
+    source_names: set[tuple[str, str]] = set()
+    record_shas: set[str] = set()
+    source_shas: set[tuple[str, str]] = set()
+    source_spans: set[tuple[str, str, int, int]] = set()
+    for read in reads:
+        explicit_names: list[str] = []
+        rid = str(read.get("id") or "")
+        if rid:
+            names.add(rid)
+            explicit_names.append(rid)
+        qname = read.get("qname") or read.get("query_name")
+        if qname:
+            qn = str(qname)
+            names.add(qn)
+            if qn not in explicit_names:
+                explicit_names.append(qn)
+        lib = _norm_library_path(read.get("library_id") or read.get("source_path"))
+        rstart = read.get("reference_start")
+        rend = read.get("reference_end")
+        if lib:
+            for nm in explicit_names:
+                source_names.add((lib, nm))
+                if rstart is not None and rend is not None:
+                    source_spans.add((lib, nm, int(rstart), int(rend)))
+        sha = read.get("record_sha256")
+        if sha:
+            sha_s = str(sha)
+            record_shas.add(sha_s)
+            if lib:
+                source_shas.add((lib, sha_s))
+    return SurvivingReadSet(
+        names,
+        source_names=source_names,
+        record_shas=record_shas,
+        source_shas=source_shas,
+        source_spans=source_spans,
+    )
 

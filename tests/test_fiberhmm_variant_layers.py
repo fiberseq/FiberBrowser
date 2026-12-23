@@ -210,9 +210,10 @@ def test_var_layer_alone_gives_span_reads(client, sample, tmp_path):
 # ---- the Variants panel ----------------------------------------------------------
 
 def by_pos_ok(scan):
-    """Every site once, the overlapping 3,001 included."""
-    positions = [s["pos"] for s in scan["snps"]]
-    return len(positions) == len(set(positions)) and 3_001 in positions
+    """Every site once, the overlapping 3,001 included (the ACG>A deletion's first deleted base is 3,001 too: two
+    sites at one position, audit 63)."""
+    ids = [s["id"] for s in scan["snps"]]
+    return len(ids) == len(set(ids)) and 3_001 in [s["pos"] for s in scan["snps"]]
 
 def _post(client, url, dataset, **body):
     resp = client.post(url, json={"dataset_id": dataset["id"], "chrom": CHROM, "start": 2_000, "end": 8_000,
@@ -226,13 +227,15 @@ def test_snps_come_from_the_var_layer_with_vcf_alleles(client, dataset):
     scan = _post(client, "/api/variants/snps", dataset)
     assert scan["source"] == "fiberhmm_var" and scan["vcf"] == fx.VCF_NAME
     assert by_pos_ok(scan)
-    by_pos = {s["pos"]: s for s in scan["snps"]}
+    by_pos = {s["pos"]: s for s in scan["snps"] if s["kind"] == "snv"}
     site = by_pos[5_000]
     assert site["id"] == "5000:snv:A/G" and site["alleles"] == ["A", "G"]
     # Ambiguous reads are not counted; another base is.
     assert site["counts"] == {"A": 8, "G": 8, "other": 1, "ambiguous": 2}
     assert site["depth"] == 17 and site["ambiguous"] == 2
-    assert by_pos[3_000]["kind"] == "del" and by_pos[3_000]["id"] == "3000:del:ref/-2"
+    # VCF 3001 ACG>A: a 2 bp deletion of 3,001-3,002 (0-based), the SNP scan's convention (audit 63 Codex m1 #13)
+    [dele] = [s for s in scan["snps"] if s["kind"] == "del"]
+    assert (dele["pos"], dele["id"], dele["length"]) == (3_001, "3001:del:ref/-2", 2)
     assert scan["n_reads"] == 20
 
 
@@ -271,15 +274,20 @@ def test_one_site_groups_reads_by_allele_with_ambiguous_apart(client, dataset):
 @needs_bigbed
 def test_site_ids_are_matched_by_position_too(client, dataset):
     grouping = _post(client, "/api/variants/alleles", dataset, snps=["5000:snv:REF/ALT"])
-    assert grouping["snps"] == ["5000:snv:A/G"]
+    # The column keeps the id it was asked by (audit 63 Codex m1 #7: another source's call of this variant pools into
+    # it); the site the layer matched is in site_ids.
+    assert grouping["snps"] == ["5000:snv:REF/ALT"] and grouping["site_ids"] == ["5000:snv:A/G"]
 
 
 @needs_bigbed
 def test_several_sites_group_by_combination(client, dataset):
-    grouping = _post(client, "/api/variants/alleles", dataset, snps=["3000:del:ref/-2", "5000:snv:A/G"],
+    grouping = _post(client, "/api/variants/alleles", dataset, snps=["3001:del:ref/-2", "5000:snv:A/G"],
                      min_reads=1)
     labels = {g["key"]: g["count"] for g in grouping["groups"] if g["kind"] == "combo"}
     assert labels == {"-2-G": 4, "ref-G": 4, "ref-A": 2}
+    # the 3.2.0 id (the VCF record's padded POS) still names the deletion
+    legacy = _post(client, "/api/variants/alleles", dataset, snps=["3000:del:ref/-2", "5000:snv:A/G"], min_reads=1)
+    assert {g["key"]: g["count"] for g in legacy["groups"] if g["kind"] == "combo"} == labels
 
 
 @needs_bigbed
@@ -367,7 +375,8 @@ def test_lifted_layers_drop_sites_and_events_that_fail(client, dataset, sample):
         assert reads["r00"]["var"] == [[4_000, 3, 1], [4_001, 1, 1], [6_000, 1, 1], [7_900, 1, 0]]
         assert reads["r00"]["sv"] == [{"t": "D", "ref": 6_900, "len": 500, "q": -1}]
         scan = _post(client, "/api/variants/snps", dataset, start=0, end=12_000)
-        assert {s["pos"] for s in scan["snps"]} == {4_000, 4_001, 6_000, 7_900}
+        assert {s["pos"] for s in scan["snps"]} == {4_001, 6_000, 7_900}   # the deletion's first deleted base, 4,001
+        assert len(scan["snps"]) == 4
     finally:
         client.post("/api/fiberhmm_layers/lift", json={"dataset_id": dataset["id"]})
 
@@ -639,10 +648,7 @@ def test_qc_fail_status_does_not_depend_on_the_view(client, tmp_path):
 
 
 @needs_bigbed
-@pytest.mark.usefixtures("analyses_at_min_footprints_0")
 def test_excluded_duplicates_do_not_come_back_as_reference_reads(client, tmp_path):
-    # (3-footprint synthetic reads: under the browser's default Min footprints 5 the layers now hide them as the read
-    # track does, merge audit 63 Codex 32 r3 #4; this tests the duplicate rule)
     # One more carrier of a deletion at 12,000 (d_keep) and a duplicate carrier (d_dup, flag 0x400),
     # both with footprint rows spanning the deletion; nobody else spans it.
     fp = [fx._bed12(r, "+", [(11_000, 1), (11_500, 147), (13_000, 1)]) + [1 if r == "d_dup" else 0]
@@ -651,14 +657,18 @@ def test_excluded_duplicates_do_not_come_back_as_reference_reads(client, tmp_pat
     path = _sample_with(tmp_path, extra_sv=sv, extra_fp=fp, stem="sampleD")
     dataset = client.post("/api/datasets/add", json={"path": str(path), "label": "dup"}).json()["dataset"]
     try:
+        # (these synthetic reads have 3 footprint calls: Min footprints 0 on the URL, as the browser sends it, shows
+        # them; audit 63 read-filter parity hides them at the default 5, as the read track does)
         body = {"dataset_id": dataset["id"], "chrom": CHROM, "start": 10_500, "end": 13_500, "t": "D",
                 "ref": 12_000, "len": 300}
-        split = client.post("/api/sv/split", json=body).json()
+        split = client.post("/api/sv/split?min_footprints=0", json=body).json()
         assert split["assignments"] == {"d_keep": 0} and split["counts"] == [1, 0, 0]
-        shown = client.post("/api/sv/split", json={**body, "include_duplicates": True}).json()
+        shown = client.post("/api/sv/split?min_footprints=0", json={**body, "include_duplicates": True}).json()
         assert set(shown["assignments"]) == {"d_keep", "d_dup"} and shown["counts"][0] == 2
-        svs = _post(client, "/api/variants/svs", dataset, start=10_500, end=13_500, min_len=50)
+        svs = _post(client, "/api/variants/svs", dataset, start=10_500, end=13_500, min_len=50, min_footprints=0)
         cluster = next(c for c in svs["clusters"] if c["ref"] == 12_000)
+        # at the default threshold the 3-footprint reads are hidden, as on the read track
+        assert client.post("/api/sv/split", json=body).json()["assignments"] == {}
         assert cluster["support"] == 1 and svs["n_reads"] == 1
     finally:
         client.delete(f"/api/datasets/{dataset['id']}")
@@ -692,3 +702,118 @@ def test_snps_with_svs_and_sv_snp_linkage_say_they_need_the_bam(client, dataset)
     # SVs alone and SNPs alone still group from the layers.
     r = client.post("/api/variants/alleles", json={**base, "svs": [sv]}); assert r.status_code == 200, r.text
     assert client.post("/api/variants/alleles", json={**base, "snps": ["5000:snv:A/G"]}).status_code == 200
+    # 3.2.1 Genotype (one engine): the same limit, said as the dataset's note (Genotype shows it as
+    # variants-combos-needs-bam), never a silent drop.
+    refs = [{"kind": "snp", "id": "5000:snv:A/G",
+             "snp": {"id": "5000:snv:A/G", "pos": 5_000, "kind": "snv", "alleles": ["A", "G"], "alt": "G", "length": 1}},
+            {"kind": "sv", "id": "D:6000:500", "dataset_id": dataset["id"], "sv": sv}]
+    g = client.post("/api/variants/genotype", json={"chrom": CHROM, "start": 2_000, "end": 8_000, "datasets": [dataset["id"]],
+                                                    "refs": refs, "params": {"min_depth": 1}})
+    assert g.status_code == 200, g.text
+    entry = g.json()["datasets"][0]
+    assert entry["engine"] is None and any("need the BAM" in n for n in entry["notes"]), entry
+
+
+@needs_bigbed
+def test_audit63_layer_scans_follow_min_footprints_spanning_and_the_read_subset(client, dataset):
+    """Audit 63 read-filter gaps (BigBed layers) and M1 #10: the var layer followed only the uncalled rule; Min
+    footprints' threshold and Spanning reads only were ignored, and two scans of disjoint read subsets shared one
+    scan key."""
+    base = _post(client, "/api/variants/snps", dataset)
+    assert base["n_reads"] == 20
+    # every synthetic read has ~40 footprint calls: a threshold above that hides them all, as the read track does
+    hidden = _post(client, "/api/variants/snps", dataset, min_footprints=1000)
+    assert sum(s["depth"] for s in hidden["snps"]) == 0 and hidden["scan_key"] != base["scan_key"]
+    # Spanning reads only: the reads span 1,000-9,000; a view past them has none
+    resp = client.post("/api/variants/snps?spanning=true", json={"dataset_id": dataset["id"], "chrom": CHROM,
+                                                                 "start": 500, "end": 9_500, "min_depth": 1})
+    assert resp.status_code == 200, resp.text
+    assert sum(s["depth"] for s in resp.json()["snps"]) == 0
+    inside = client.post("/api/variants/snps?spanning=true", json={"dataset_id": dataset["id"], "chrom": CHROM,
+                                                                   "start": 2_000, "end": 8_000, "min_depth": 1}).json()
+    assert {s["pos"]: s["depth"] for s in inside["snps"]} == {s["pos"]: s["depth"] for s in base["snps"]}
+    # the SV list too (as the BAM SV list): no read spans a view past them
+    svs = client.post("/api/variants/svs?spanning=true", json={"dataset_id": dataset["id"], "chrom": CHROM,
+                                                               "start": 500, "end": 9_500, "min_len": 50}).json()
+    assert svs["n_reads"] == 0 and _post(client, "/api/variants/svs", dataset, min_len=50)["n_reads"] > 0
+    # disjoint read subsets: different keys
+    a = _post(client, "/api/variants/snps", dataset, read_ids=["r00", "r01"])
+    b = _post(client, "/api/variants/snps", dataset, read_ids=["r08", "r09"])
+    assert a["scan_key"] != b["scan_key"] != base["scan_key"]
+
+
+@needs_bigbed
+def test_audit63_layer_read_set_is_the_read_tracks_at_each_min_footprints(client, dataset):
+    """The var layer's read set is the read track's at every Min footprints threshold (reads r08-r15 have two
+    footprint calls fewer than the others, so 40 splits them)."""
+    sizes = {}
+    for thr in (0, 5, 40, 1000):
+        track = client.get("/api/reads/compact", params={
+            "chrom": CHROM, "start": 2_000, "end": 8_000, "dataset_id": dataset["id"], "max_reads": 100,
+            "spanning_only": "false", "min_footprints": thr}).json()["reads"]
+        grouping = client.post(f"/api/variants/alleles?min_footprints={thr}", json={
+            "dataset_id": dataset["id"], "chrom": CHROM, "start": 2_000, "end": 8_000, "min_depth": 1,
+            "snps": ["7000:snv:C/T"]}).json()
+        assert set(grouping.get("assignments") or {}) == {r["id"] for r in track}, thr
+        sizes[thr] = len(track)
+    assert sizes[0] == 20 and sizes[1000] == 0 and 0 < sizes[40] < 20, sizes
+
+
+@needs_bigbed
+def test_g4_17_the_carrier_facade_reads_an_sv_layer_with_the_bam_contract(client, dataset):
+    """Codex audit 63 G4 #17: the sv-layer split returned without evidence levels / kinds, so a native carrier request on
+    a layer dataset failed (KeyError 'evidence_counts'); it also ignored the evidence policy and Spanning."""
+    body = {"source": "native", "dataset_id": dataset["id"], "chrom": CHROM, "start": 2_000, "end": 8_000,
+            "t": "D", "ref": 6_000, "len": 500, "ref_end": 6_500}
+    r = client.post("/api/variants/carriers", json=body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    per = out["datasets"][0] if isinstance(out.get("datasets"), list) else next(iter(out["datasets"].values()))
+    assert per["counts"]["carrier"] == 11      # r00-r09 and r12 (the fixture's 500-bp deletion carriers)
+    split = client.post("/api/sv/split", json={"dataset_id": dataset["id"], "chrom": CHROM, "start": 2_000, "end": 8_000,
+                                               "t": "D", "ref": 6_000, "len": 500}).json()
+    assert set(split["evidence_levels"]) == set(split["assignments"]) and split["evidence_counts"]
+
+
+@needs_bigbed
+def test_g5_7_hidden_reads_never_grouped_from_the_layers(client, dataset):
+    """Codex audit 63 G5 #7: the layer genotype engines ignored hidden_read_ids (same assignments, same scan key)."""
+    every = _post(client, "/api/variants/alleles", dataset, source="hp")
+    some = sorted(every["assignments"])[:3]
+    hid = _post(client, "/api/variants/alleles", dataset, source="hp", hidden_read_ids=some)
+    assert not set(some) & set(hid["assignments"])
+    assert sum(g["count"] for g in hid["groups"]) == sum(g["count"] for g in every["groups"]) - 3
+    assert hid["scan_key"] != every["scan_key"]
+
+
+def test_g5_15_layer_visibility_tests_each_row_as_the_read_track(monkeypatch):
+    """Codex audit 63 G5 #15: two same-name footprint rows [0,60) and [40,100) with two footprints each were summed
+    (four) and joined ([0,100)), so Min footprints 3 + Spanning [0,100) showed a read the read track hides."""
+    import services.fiberhmm_variant_layers as fvl
+    rows = [(0, 60, "r\t0\t+\t0\t60\t0\t2\t5,5\t0,30"), (40, 100, "r\t0\t+\t40\t100\t0\t2\t5,5\t0,30"),
+            (0, 100, "w\t0\t+\t0\t100\t0\t3\t5,5,5\t0,30,60")]
+    monkeypatch.setattr(fvl, "_entries", lambda path, chrom, a, b: (chrom, rows))
+    monkeypatch.setattr(fvl, "_footprint_paths", lambda ds: ["fp.bb"])
+    monkeypatch.setattr(fvl, "_extent_paths", lambda ds, layers: ["fp.bb"])
+    monkeypatch.setattr(fvl, "_lift_of", lambda ds: None)
+    ds = object()
+    assert fvl.row_visible_names(ds, "chrT", 0, 100, min_footprints=3, span=(0, 100)) == {"w"}
+    assert fvl.row_visible_names(ds, "chrT", 0, 100, min_footprints=3) == {"w"}
+    assert fvl.row_visible_names(ds, "chrT", 0, 100, span=(0, 100)) == {"w"}
+    assert fvl.row_visible_names(ds, "chrT", 0, 100, span=(0, 50)) == {"r", "w"}
+    # no rows to judge by (a variant-only dataset): nothing hidden, for the read list and a split alike
+    monkeypatch.setattr(fvl, "_footprint_paths", lambda ds: [])
+    monkeypatch.setattr(fvl, "_extent_paths", lambda ds, layers: [])
+    assert fvl.row_visible_names(ds, "chrT", 0, 100, min_footprints=3, span=(0, 100)) is None
+
+
+def test_g5_15_read_set_filter_hides_a_read_no_row_of_which_qualifies(monkeypatch):
+    import types
+    import services.fiberhmm_variant_layers as fvl
+    rows = [(0, 60, "r\t0\t+\t0\t60\t0\t2\t5,5\t0,30"), (40, 100, "r\t0\t+\t40\t100\t0\t2\t5,5\t0,30"),
+            (0, 100, "w\t0\t+\t0\t100\t0\t3\t5,5,5\t0,30,60")]
+    monkeypatch.setattr(fvl, "_entries", lambda path, chrom, a, b: (chrom, rows))
+    monkeypatch.setattr(fvl, "_lift_of", lambda ds: None)
+    ds = types.SimpleNamespace(id="d", companion_layers={"footprint": ["fp.bb"]}, layer_type="footprint", paths=[])
+    shown = fvl.read_set_filter(ds, "chrT", 0, 100, min_footprints=3, spanning=True)
+    assert (shown("r"), shown("w")) == (False, True)

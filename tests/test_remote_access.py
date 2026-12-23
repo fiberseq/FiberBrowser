@@ -456,3 +456,29 @@ def test_never_remote_routes_are_owner_only(standalone_app):
     for route in _routes(standalone_app):
         if route[1].startswith(NEVER_REMOTE_PREFIXES):
             assert route not in REMOTE_ALLOWED, route
+
+
+def test_remote_viewers_get_variant_carriers_and_find_without_the_hosts_maps_and_graphs(phone):
+    """3.2.1 Variants: a remote viewer may ask for carriers and Find (read-only, like the other /api/variants/* routes);
+    the live-lift and graph parts stay owner-only, as /api/lift/* and /api/graph/* are."""
+    for body in ({"source": "graph", "registration_id": "x", "feature": "ins:t:1-2:abcdef"},
+                 {"source": "lifted", "dataset_id": "x", "chrom": "chr1", "pos": 10}):
+        resp = phone.post("/api/variants/carriers", json=body)
+        assert resp.status_code == 403, body
+        assert "carriers from the host's" in resp.json()["detail"]
+    resp = phone.post("/api/variants/find", json={"chrom": "chr1", "start": 0, "end": 1000})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["graph"]["status"] == "host_only"
+    # 3.2.1 V5: the genotype engine; its graph and lifted refs stay the host's.
+    hit = {"setId": "browser:graph", "hitId": "g", "chrom": "chr1", "start": 1, "end": 1, "stateSpec": {"kind": "graph"}, "datasets": ["x"]}
+    for kind in ("graph", "difference"):
+        resp = phone.post("/api/variants/genotype", json={"chrom": "chr1", "start": 0, "end": 1000, "refs": [{"kind": kind, "id": "g", "hit": hit}]})
+        assert resp.status_code == 403, kind
+        assert "carriers from the host's" in resp.json()["detail"]
+    # 3.2.1 V6: Compare on native SV bounds is read-only; a lift difference stays the host's.
+    target = {"target_id": "d", "revision": 1, "target_type": "geometry", "chrom": "chr1", "ref_start": 10, "ref_end": 10, "alt_bp": 300}
+    resp = phone.post("/api/variants/quantify", json={"ref": {"kind": "difference", "chrom": "chr1", "dataset_id": "x", "target": target}})
+    assert resp.status_code == 403 and "carriers from the host's" in resp.json()["detail"]
+    resp = phone.post("/api/variants/quantify", json={"ref": {"kind": "sv", "chrom": "chr1", "dataset_id": "nope", "sv": {"t": "I", "ref": 5, "len": 300}}})
+    assert resp.status_code == 404, resp.text
+    assert phone.post("/api/graph/carriers", json={}).status_code == 403

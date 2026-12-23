@@ -23,7 +23,8 @@ import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import type { PanelConfig } from '../../types';
 import { setupHighDpiCanvas, useCanvasRenderVersion } from '../../utils/canvasUtils';
 import { usePanOffsetTransform } from '../../hooks/usePanOffsetTransform';
-import { clearSvSplit, splitBySv, splitIntoPanelsBySv } from '../../utils/svAlleleSplit';
+import { clearSvSplit } from '../../utils/svAlleleSplit';
+import { svAlleleAction } from '../../features/variants/genotypeActions';
 import { svRowSelection } from './svRowSelection';
 import { useInsertedBases } from '../../utils/svInsertedSequence';
 import { drawSvBand } from './read-track/svCanvas';
@@ -140,21 +141,15 @@ export function SvTrack({ width, height, panel, sidebarWidth = 0 }: {
     switch (action) {
       case 'sv-split-this': {
         if (!cluster) return;
-        try {
-          const def = await splitBySv({ stateKey, datasetId, chrom: feed.chrom, viewStart: feed.start, viewEnd: feed.end }, cluster);
-          say(`Grouped by ${def.label}: ${def.counts[0]} carriers, ${def.counts[1]} reference, ${def.counts[2]} not informative (all reads in view)`);
-        } catch {
-          say('Could not split the reads by this SV');
-        }
+        // The one genotype action (Variants V5): its one-variant case is this SV split.
+        const out = await svAlleleAction('group', 'sv-track', { stateKey, datasetId, chrom: feed.chrom, viewStart: feed.start, viewEnd: feed.end }, cluster);
+        say(out.ok && out.message ? out.message.replace(/\.$/, '') : 'Could not split the reads by this SV');
         return;
       }
       case 'sv-split-this-panels': {
         if (!cluster) return;
-        try {
-          await splitIntoPanelsBySv({ stateKey, datasetId, chrom: feed.chrom, viewStart: feed.start, viewEnd: feed.end }, cluster, panel.id);
-        } catch {
-          say('Could not split the reads by this SV');
-        }
+        const out = await svAlleleAction('split', 'sv-track', { stateKey, datasetId, chrom: feed.chrom, viewStart: feed.start, viewEnd: feed.end }, cluster, panel.id);
+        if (!out.ok) say('Could not split the reads by this SV');
         return;
       }
       case 'sv-highlight-supporting':
@@ -345,7 +340,11 @@ function SvHoverTip({ hover, summary, datasetId, feedReads, chrom }: {
     [hover, summary, feedReads, chrom],
   );
   const example = description?.example;
-  const insertion = example && example.event.t === 'I' ? { datasetId, chrom, readId: example.readId, event: example.event } : null;
+  const exampleRead = example ? feedReads.find(r => r.id === example.readId) : undefined;
+  const insertion = example && example.event.t === 'I'
+    ? { datasetId, chrom, readId: example.readId, event: example.event,
+        sourcePath: exampleRead?.library_id, recordSha256: exampleRead?.record_sha256 }
+    : null;
   const bases = useInsertedBases(insertion, 30);
   const vw = typeof window === 'undefined' ? 1200 : window.innerWidth;
   const style = { left: Math.max(4, Math.min((hover.cx ?? hover.x) + 14, vw - 310)), top: (hover.cy ?? hover.y) + 14 };

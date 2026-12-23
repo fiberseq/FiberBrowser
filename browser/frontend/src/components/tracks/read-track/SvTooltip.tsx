@@ -17,6 +17,8 @@ export function SvTooltip({ hover, width, height, datasetId, chrom }: {
       readId: hover.read.id,
       analysisId: (hover.event as { source_analysis_id?: string }).source_analysis_id ?? hover.read.analysis_id,
       event: hover.event,
+      sourcePath: hover.read.library_id,
+      recordSha256: hover.read.record_sha256,
     }
     : null;
   const bases = useInsertedBases(insertion, 30);

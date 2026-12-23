@@ -1,0 +1,119 @@
+{
+ "recorded_on": "3.2.0 (b4bb4c0fe) /api/graph/quantify with compute (the floating card's twin)",
+ "feature": {
+  "bp": 310,
+  "zygosity": "heterozygous"
+ },
+ "options": {
+  "spanning": false
+ },
+ "measures": [
+  "graph:opening",
+  "layer:fire",
+  "layer:nuc"
+ ],
+ "comparison": "carriers-datasets",
+ "counts": {
+  "carrier": 86,
+  "non-carrier": 75,
+  "not covering": 9
+ },
+ "cells": [
+  [
+   "graph:opening",
+   "aligned:carrier",
+   0.11627906976744186,
+   0.05070427739804166,
+   0.24479161810082128,
+   43
+  ],
+  [
+   "graph:opening",
+   "aligned:non-carrier",
+   0.027777777777777776,
+   0.0049204071398104565,
+   0.14169718653273855,
+   36
+  ],
+  [
+   "graph:opening",
+   "lifted:carrier",
+   0.13953488372093023,
+   0.06555723427964878,
+   0.2726358796738286,
+   43
+  ],
+  [
+   "graph:opening",
+   "lifted:non-carrier",
+   0.02564102564102564,
+   0.004540703100990098,
+   0.13180990169850076,
+   39
+  ],
+  [
+   "layer:fire",
+   "aligned:carrier",
+   0.07138846554904948,
+   0.035396068475196364,
+   0.12237269491112965,
+   43
+  ],
+  [
+   "layer:fire",
+   "aligned:non-carrier",
+   0.10333333333333333,
+   0.06212850140056024,
+   0.1488431309216193,
+   36
+  ],
+  [
+   "layer:fire",
+   "lifted:carrier",
+   0.1567559388712362,
+   0.09232576917931266,
+   0.22555342843386086,
+   43
+  ],
+  [
+   "layer:fire",
+   "lifted:non-carrier",
+   0.10673205528310299,
+   0.06236072413022424,
+   0.1513401069372241,
+   39
+  ],
+  [
+   "layer:nuc",
+   "aligned:carrier",
+   0.9285313226919066,
+   0.8774497914316602,
+   0.9644367957530668,
+   43
+  ],
+  [
+   "layer:nuc",
+   "aligned:non-carrier",
+   0.8966666666666666,
+   0.8511568690783807,
+   0.9378714985994397,
+   36
+  ],
+  [
+   "layer:nuc",
+   "lifted:carrier",
+   0.8431684067181117,
+   0.7743615672069413,
+   0.9075095122365217,
+   43
+  ],
+  [
+   "layer:nuc",
+   "lifted:non-carrier",
+   0.893267944716897,
+   0.8486598930627759,
+   0.9376392758697757,
+   39
+  ]
+ ]
+}

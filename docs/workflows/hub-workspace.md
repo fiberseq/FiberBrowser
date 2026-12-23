@@ -144,8 +144,12 @@ client all change the same list. The selection is saved with the session.
 
 - **Selected peaks** are a separate selection. The tray shows them as
   **+N peaks**, and **Use as** acts on them as before.
-- **A hit without per-read states** (an SV, a peak) stays selected but shows as
+- **A hit without per-read states** (a peak, a scan mark) stays selected but shows as
   **+N not combinable**. Filter, Cluster, Sort and Combinations leave it out.
+- **Variants** (SNPs, SVs, lift differences, graph bubbles) ticked in
+  Variants › Find join the same selection, with per-read genotype states, so
+  Combinations, Associate and Quantify by selection count them; see
+  [Variants](variants.md#genotype).
 - Sessions from 3.1 open with their hub selection in the one selection.
 
 ## Opening the full-window hub

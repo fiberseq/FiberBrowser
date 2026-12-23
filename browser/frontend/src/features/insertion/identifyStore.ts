@@ -8,7 +8,7 @@
 import { create } from 'zustand';
 import { fetchJson } from '../../api/sharedFetch';
 import { useBrowserStore } from '../../stores/browserStore';
-import { INSERTION_LENS_PANEL } from './insertionLensTarget';
+import { INSERTION_LENS_PANEL, VARIANTS_LENS_HOST } from './insertionLensTarget';
 import {
   addSaved, slimResult, type DfamHit, type IdentifyJob, type IdentifyResult, type SavedIdentify,
 } from './identifyModel';
@@ -78,11 +78,11 @@ const JSON_POST = (body: unknown): RequestInit => ({
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
 
-/** Save a finished result on the lens panel (sessions carry it). */
+/** Save a finished result on the panel that hosts the lens (sessions carry it): a lens panel, or Variants (3.2.1). */
 function saveToPanel(key: string, result: IdentifyResult): void {
   const entry: SavedIdentify = { seqSha: result.seq_sha256, at: new Date().toISOString(), result: slimResult(result) };
   useBrowserStore.setState(s => ({
-    panels: s.panels.map(p => (p.contentType === INSERTION_LENS_PANEL
+    panels: s.panels.map(p => (p.contentType === INSERTION_LENS_PANEL || (p.contentType === VARIANTS_LENS_HOST && p.insertionLens != null)
       ? { ...p, insertionIdentify: addSaved(p.insertionIdentify, key, entry) } : p)),
   }));
 }

@@ -108,6 +108,8 @@ def clear_cache_payload(state) -> dict:
     state.clear_cache()
     for name in ("_coverage_payload_cache", "_fire_payload_cache"):
         getattr(state, name, {}).clear()
+    from services.variant_carriers import clear_cache as clear_variant_carriers
+    clear_variant_carriers()   # the Variants carrier façade's results (3.2.1)
     _log_read_diagnostic("Cleared all caches (broad cache and methylation cache)")
     return {"success": True, "message": "Cache cleared"}
 
@@ -1169,12 +1171,16 @@ def _cached_lift_rows(state, dataset, chrom, start, end, now, *, annotations=Fal
     is usable too. Coverage needs bodies only. With annotations=True,
     inspection requires marks, all layers and default inference; its caller
     must still decode any records omitted by a sampled cache."""
+    from services.read_quality_filters import active_quality_filters
     from services.working_sets import (find_broad_cache_entry, read_load_token, broad_cache_topology,
                                        broad_cache_legacy_layer_settings, broad_cache_min_footprints,
                                        _broad_cache_sync, effective_hide_uncalled)
     token = read_load_token(state, chrom)
     # Only entries loaded under this request's uncalled-read rule (Min footprints' "All reads" choice or not).
     hide_uncalled = effective_hide_uncalled(dataset, None)
+    want_infer = bool(getattr(state, "infer_legacy_layers", True))
+    want_nuc_min = int(getattr(state, "legacy_nuc_min_size", 90))
+    want_qualities = bool(annotations and active_quality_filters(state))
     lock, _inflight = _broad_cache_sync(state)
     with lock:
         keys = list(getattr(state, "_broad_cache", {}))
@@ -1185,10 +1191,10 @@ def _cached_lift_rows(state, dataset, chrom, start, end, now, *, annotations=Fal
         if topology[:len(token)] != token:
             continue
         infer, nuc_min = broad_cache_legacy_layer_settings(key)
-        if annotations and (not infer or nuc_min != 90 or broad_cache_min_footprints(key)):
+        if annotations and (infer != want_infer or nuc_min != want_nuc_min or broad_cache_min_footprints(key)):
             continue
         rows, found = find_broad_cache_entry(state, dataset.id, chrom, start, end, annotations, None if annotations else (), now,
-                                            include_layer_qualities=False, infer_legacy_layers=infer,
+                                            include_layer_qualities=want_qualities, infer_legacy_layers=infer,
                                             legacy_nuc_min_size=nuc_min, min_footprints=broad_cache_min_footprints(key),
                                             load_token=topology, hide_uncalled=hide_uncalled)
         if rows is not None:

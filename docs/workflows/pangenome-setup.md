@@ -95,7 +95,8 @@ that.
 The same Settings block chooses how new lifted datasets open (**Open lifted
 datasets as**), whether native BAMs open in graph mode, and the zoom-out
 hand-off; see [Graph mode](graph-mode.md). The standalone **Graph view** panel
-still has its own **Register a graph package…** item, and, with more than one
+(since 3.2.1 it has no rail tile: open it from ⌘K **Graph view** or from Variants ›
+Inspect › Graph › **Open graph view below the reads**) still has its own **Register a graph package…** item, and, with more than one
 package registered, a **Graph package** submenu to switch between them. A
 package whose files change after it was checked is refused until you register
 it again.
@@ -168,5 +169,5 @@ shared server.
 | *Anchor sequence mismatch* | The source assembly FASTA is not the assembly the map was made from. |
 | **Graph helper unavailable** | Install `fiberbrowser[graph]`, or set `FIBERBROWSER_GRAPH_HELPER`, then restart. |
 | **View as graph** is greyed out | Its tooltip says why: no helper, no registered package, or no package path matches the dataset. |
-| No **Graph view** panel in the rail | **Show preview features** was turned off: turn it back on. |
+| No **Graph view** panel in ⌘K, or no **Graph** view in Variants › Inspect | **Show preview features** was turned off: turn it back on. (Since 3.2.1 the Graph view has no rail tile.) |
 | No **Register graph package…** in **Open ▾** | A public server, or a lab server where you are not an admin. |

@@ -1,20 +1,27 @@
 /**
  * The insertion lens (with Identify and the reference copies): its panel, its items on the reads' and the SV row's
  * menus, and the SV row's "Insertion lens panel" item. Supported (not a Preview feature).
+ *
+ * 3.2.1: the lens is Variants › Inspect › Reads (Identify is Inspect › Sequence, Insertions in view is Find ›
+ * Insertions). The `insertion-lens` panel type is retired (no tile; ⌘K "Insertion lens", links, scripts and copilot open
+ * Variants there) but stays registered: the classic layout (`?variants_classic=1`) shows it as in 3.2.0, and a session
+ * that holds one still opens it.
  */
 import { lazy } from 'react';
-import { registerAnalysisPanel, registerPanelMigration } from '../../plugins/registry';
+import { registerAnalysisPanel, registerPanelMigration, registerRetiredPanel } from '../../plugins/registry';
+import { variantsClassic } from '../variants/variantsClassicFlag';
+import { split30VariantsLens } from '../variants/variantsMigration';
 import { extendTrackMenu, openPanelItem } from '../../components/tracks/trackRegistry';
 import { item, registerReadMenuContribution } from '../../components/tracks/read-track/readMenuModel';
 import { registerMenuIcon } from '../../components/tracks/read-track/ReadContextMenu';
 import { registerFullReadAnalysis } from '../../components/tracks/read-track/ReadSampleNotice';
 import { InsertionLens } from '../icons';
-import { INSERTION_LENS_PANEL, isSeek, openInsertionLens } from './insertionLensTarget';
+import { INSERTION_LENS_PANEL, isSeek, openInsertionLens, openVariantsLens } from './insertionLensTarget';
 import { datasetIdentity, rememberPanelFields } from '../panelMemory';
 import { targetForCluster } from './insertionLensModel';
 import type { SvLike } from '../variants/svFeatures';
 
-const LazyInsertionLens = lazy(() => import('./InsertionLensPanel').then(m => ({ default: m.InsertionLensPanel })));
+const LazyInsertionLens = lazy(() => import('./InsertionLensPanel').then(m => ({ default: m.InsertionLensStandalone })));
 
 const isInsertion = (c: { t: string } | null | undefined): c is SvLike => c?.t === 'I';
 
@@ -35,24 +42,13 @@ export function registerInsertionLens(): void {
     sessionKeys: ['panels[].insertionLens', 'panels[].insertionIdentify'],
     apiEndpoints: ['/api/insertions/clusters', '/api/insertions/lens', '/api/insertions/identify', '/api/insertions/te_library'],
   });
+  // Retired (3.2.1): every opener of the lens panel (⌘K "Insertion lens", openAnalysisPanel, links, scripts, copilot)
+  // opens Variants › Inspect › Reads, on the insertion it holds (its focus). The classic layout keeps the panel.
+  registerRetiredPanel(INSERTION_LENS_PANEL, () => openVariantsLens(null), { when: () => !variantsClassic(), closes: 'variants' });
   // 3.0 development builds kept the lens as the Variants panel's last tab: such a panel's lens and Identify results
-  // go to a lens panel of their own, its SNP state stays with Variants. The panel it was showing keeps its id (the full
-  // view and the selection refer to it); the other one is added minimized, with an id of its own.
-  registerPanelMigration(panel => {
-    if (panel.contentType !== 'variants') return null;
-    const { insertionLens, insertionIdentify, variants, ...rest } = panel as typeof panel & {
-      insertionLens?: unknown; insertionIdentify?: unknown; variants?: { tab?: string } & Record<string, unknown>;
-    };
-    if (insertionLens == null && insertionIdentify == null) return null;
-    const onLens = variants?.tab === 'lens' || (!variants?.tab && insertionLens != null);
-    const lens = { ...rest, contentType: INSERTION_LENS_PANEL,
-      ...(insertionLens != null ? { insertionLens } : {}), ...(insertionIdentify != null ? { insertionIdentify } : {}) };
-    const { tab: _tab, ...variantsState } = variants ?? {};
-    const hasVariants = Object.keys(variantsState).length > 0;
-    const snps = { ...rest, contentType: 'variants', ...(hasVariants ? { variants: variantsState } : {}) };
-    if (onLens) return hasVariants ? [lens, { ...snps, id: `${String(panel.id)}-variants`, collapsed: true }] : lens;
-    return [snps, { ...lens, id: `${String(panel.id)}-lens`, collapsed: true }];
-  });
+  // go to a lens panel of their own, its SNP state stays with Variants (variantsMigration.split30VariantsLens; 3.2.1
+  // runs it first in the session migration, which then merges the lens panels into Variants).
+  registerPanelMigration(panel => split30VariantsLens(panel as Parameters<typeof split30VariantsLens>[0]));
   // Closing the lens (or the splits around it) keeps its insertion and Identify result for its next open (VAR-7).
   rememberPanelFields(INSERTION_LENS_PANEL, ['insertionLens', 'insertionIdentify'], p => Boolean(p.insertionLens && !isSeek(p.insertionLens)),
     (kept, state) => datasetIdentity((kept.insertionLens as { datasetId?: string } | undefined)?.datasetId, state));
@@ -61,8 +57,9 @@ export function registerInsertionLens(): void {
   registerFullReadAnalysis('the insertion lens', 30);
   // The panel itself (its last insertion, Insertions in view, Identify), named apart from "Open this insertion in the
   // lens" just above it on an insertion (round 2, VAR-11: "Open insertion lens" / "Insertion lens (Identify)").
-  extendTrackMenu('sv', () => [openPanelItem(INSERTION_LENS_PANEL, 'Insertion lens panel',
-    'Open the Insertion lens panel: its last insertion, Insertions in view, and Identify')]);
+  // (3.2.1: the Variants item, "Variants panel", covers it; the classic layout keeps both items.)
+  extendTrackMenu('sv', () => (variantsClassic() ? [openPanelItem(INSERTION_LENS_PANEL, 'Insertion lens panel',
+    'Open the Insertion lens panel: its last insertion, Insertions in view, and Identify')] : []));
 
   // The insertion lens from the reads (the insertion nearest the click) and from an insertion of the SV row.
   registerReadMenuContribution({

@@ -11,7 +11,7 @@ import pytest
 from services import fiberhmm_runtime
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLED = "fiberhmm[consensus]>=3.3.3,<3.4"
+BUNDLED = "fiberhmm[consensus]>=3.3.4,<3.4"
 
 
 def load_tool():

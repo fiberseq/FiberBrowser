@@ -205,6 +205,32 @@ def analysis_policy_key(state=None) -> tuple:
     return ReadPolicy.capture(state).key()
 
 
+def workspace_read_settings_key(state) -> tuple:
+    """Canonical workspace read-construction settings for cache, revision and scan keys:
+    active quality filters (in display order), legacy-layer inference (enabled, nuc_min_size),
+    and the read-end footprint cutoff."""
+    from services.compact_read_loader import SHORT_TERMINAL_FOOTPRINT_BP, short_terminal_footprint_bp_for
+    from services.read_quality_filters import active_quality_filters
+    if state is None:
+        return ((), True, 90, SHORT_TERMINAL_FOOTPRINT_BP)
+    return (
+        _quality_tuple(active_quality_filters(state)),
+        bool(getattr(state, "infer_legacy_layers", True)),
+        int(getattr(state, "legacy_nuc_min_size", 90)),
+        short_terminal_footprint_bp_for(state),
+    )
+
+
+def workspace_read_settings_digest(state) -> Optional[str]:
+    """Short stable hex digest of non-default workspace read settings, or None at defaults."""
+    import hashlib
+    from services.compact_read_loader import SHORT_TERMINAL_FOOTPRINT_BP
+    key = workspace_read_settings_key(state)
+    if key == ((), True, 90, SHORT_TERMINAL_FOOTPRINT_BP):
+        return None
+    return hashlib.sha1(repr(key).encode("utf-8")).hexdigest()[:12]
+
+
 def policy_from_dict(value: Optional[dict]) -> Optional[ReadPolicy]:
     """A policy from its ``as_dict`` form (None when not given)."""
     if not isinstance(value, dict):

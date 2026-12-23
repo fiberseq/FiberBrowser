@@ -1,0 +1,1176 @@
+{
+ "_comment": [
+  "Genotype groups recorded on the UNCHANGED FiberBrowser 3.2.0 code paths (commit b4bb4c0fe, the 3.2.0 final head) before the V5 genotype engine existed, by a recording script that imports the 3.2.0 tree's services and the data builders in tests/variant_golden_builders.py.",
+  "sv_synthetic: /api/variants/alleles with the SV BAM's two clusters (the SV combo bar and the feature chip's request) under the default and confirmed-only policies, partial off and on, and with each SV alone; hub: /api/features/states for the same clusters as browser hub hits (features/variants/hubProvider.ts), the per-read pattern counts.",
+  "snp_synthetic: /api/variants/alleles for each SNP alone (the SNPs tab's Split / Group), both together (Combinations, partial off and on), informative SNPs and HP tags; hub: the SNP hits' states.",
+  "snp_sv_synthetic: tests/sv_fixtures.py's reads with two SNPs added (variant_golden_builders.write_snp_sv_bam): SNPs + SVs combinations (Combinations with SVs selected).",
+  "lift_synthetic: the hub's states of the live-lift fixture's differences (stateSpec kind difference).",
+  "hg002: the e2e environment's HG002 demo slice: the heterozygous 310 bp insertion's SV combo on the native dataset (default and confirmed-only) and its hub states on the native and lifted datasets. Counts and labels only: no read names or file names."
+ ],
+ "commit": "b4bb4c0fe9c2400922b7dfcb5ca0f3abca4b40f4",
+ "hg002": {
+  "combo": {
+   "confirmed_only": {
+    "covering": 77,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "+"
+      ],
+      "count": 40,
+      "kind": "combo",
+      "label": "INS 310 bp+"
+     },
+     {
+      "alleles": [
+       "-"
+      ],
+      "count": 37,
+      "kind": "combo",
+      "label": "INS 310 bp\u2212"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 15,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 92,
+    "phase": null,
+    "placed": 77,
+    "threshold": 3
+   },
+   "default": {
+    "covering": 80,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "+"
+      ],
+      "count": 43,
+      "kind": "combo",
+      "label": "INS 310 bp+ (40 confirmed, 3 putative, 0 conflicting, 0 ambiguous carriers)"
+     },
+     {
+      "alleles": [
+       "-"
+      ],
+      "count": 37,
+      "kind": "combo",
+      "label": "INS 310 bp\u2212"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 12,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 92,
+    "phase": null,
+    "placed": 80,
+    "threshold": 3
+   }
+  },
+  "hub_lifted": {
+   "features": [
+    {
+     "evaluated": {
+      "lifted": 237
+     },
+     "members": {
+      "lifted": 123
+     }
+    }
+   ],
+   "patterns": {
+    "lifted": {
+     ".": 24,
+     "0": 114,
+     "1": 123
+    }
+   }
+  },
+  "hub_native": {
+   "features": [
+    {
+     "evaluated": {
+      "native": 77
+     },
+     "members": {
+      "native": 40
+     }
+    }
+   ],
+   "patterns": {
+    "native": {
+     ".": 5,
+     "0": 37,
+     "1": 40
+    }
+   }
+  },
+  "len": 310,
+  "ref_offset": -3,
+  "window": [
+   -2000,
+   2000
+  ]
+ },
+ "lift_synthetic": {
+  "deletion:4000": {
+   "features": [
+    {
+     "evaluated": {
+      "lift": 9
+     },
+     "members": {
+      "lift": 9
+     }
+    }
+   ],
+   "patterns": {
+    "lift": {
+     ".": 3,
+     "1": 9
+    }
+   }
+  },
+  "insertion:12900": {
+   "features": [
+    {
+     "evaluated": {
+      "lift": 3
+     },
+     "members": {
+      "lift": 3
+     }
+    }
+   ],
+   "patterns": {
+    "lift": {
+     "1": 3
+    }
+   }
+  },
+  "insertion:6010": {
+   "features": [
+    {
+     "evaluated": {
+      "lift": 9
+     },
+     "members": {
+      "lift": 9
+     }
+    }
+   ],
+   "patterns": {
+    "lift": {
+     ".": 3,
+     "1": 9
+    }
+   }
+  }
+ },
+ "snp_sv_synthetic": {
+  "combo": {
+   "all/partial=False": {
+    "covering": 18,
+    "distinct": 9,
+    "groups": [
+     {
+      "alleles": [
+       "C",
+       "C",
+       "+",
+       "-"
+      ],
+      "count": 3,
+      "kind": "combo",
+      "label": "12,501 C \u00b7 15,001 C \u00b7 DEL 1,503 bp+ \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [],
+      "count": 15,
+      "kind": "other",
+      "label": "Other (8 rare)"
+     },
+     {
+      "alleles": [],
+      "count": 6,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 18,
+    "threshold": 3
+   },
+   "all/partial=True": {
+    "covering": 18,
+    "distinct": 11,
+    "groups": [
+     {
+      "alleles": [
+       null,
+       null,
+       "+",
+       null
+      ],
+      "count": 3,
+      "kind": "combo",
+      "label": "12,501 ? \u00b7 15,001 ? \u00b7 DEL 1,503 bp+ \u00b7 INS 400 bp?"
+     },
+     {
+      "alleles": [
+       "C",
+       "C",
+       "+",
+       "-"
+      ],
+      "count": 3,
+      "kind": "combo",
+      "label": "12,501 C \u00b7 15,001 C \u00b7 DEL 1,503 bp+ \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [],
+      "count": 16,
+      "kind": "other",
+      "label": "Other (9 rare)"
+     },
+     {
+      "alleles": [],
+      "count": 2,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 22,
+    "threshold": 3
+   },
+   "snp1+ins": {
+    "covering": 19,
+    "distinct": 4,
+    "groups": [
+     {
+      "alleles": [
+       "C",
+       "-"
+      ],
+      "count": 6,
+      "kind": "combo",
+      "label": "12,501 C \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "A",
+       "+"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "12,501 A \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "A",
+       "-"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "12,501 A \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "C",
+       "+"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "12,501 C \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 5,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 19,
+    "threshold": 3
+   }
+  },
+  "hub": {
+   "features": [
+    {
+     "evaluated": {
+      "snpsv": 22
+     },
+     "members": {
+      "snpsv": 11
+     }
+    },
+    {
+     "evaluated": {
+      "snpsv": 19
+     },
+     "members": {
+      "snpsv": 9
+     }
+    },
+    {
+     "evaluated": {
+      "snpsv": 8
+     },
+     "members": {}
+    },
+    {
+     "evaluated": {
+      "snpsv": 19
+     },
+     "members": {
+      "snpsv": 9
+     }
+    }
+   ],
+   "patterns": {
+    "snpsv": {
+     "....": 1,
+     "0...": 1,
+     "00.0": 3,
+     "0000": 2,
+     "01.0": 1,
+     "01.1": 2,
+     "0101": 2,
+     "1...": 2,
+     "10.0": 2,
+     "10.1": 1,
+     "1000": 2,
+     "11.1": 2,
+     "1101": 2
+    }
+   }
+  },
+  "ids": [
+   "12500:snv:C/A",
+   "15000:snv:C/A"
+  ],
+  "region": {
+   "chrom": "chrSV",
+   "dataset_id": "snpsv",
+   "end": 16000,
+   "start": 8000
+  },
+  "single": {
+   "12500:snv:C/A": {
+    "covering": 19,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "C"
+      ],
+      "count": 10,
+      "kind": "combo",
+      "label": "major C"
+     },
+     {
+      "alleles": [
+       "A"
+      ],
+      "count": 9,
+      "kind": "combo",
+      "label": "alt A"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other allele"
+     },
+     {
+      "alleles": [],
+      "count": 5,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "partial_assigned": 0,
+    "phase": null,
+    "threshold": 0
+   },
+   "15000:snv:C/A": {
+    "covering": 19,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "C"
+      ],
+      "count": 10,
+      "kind": "combo",
+      "label": "major C"
+     },
+     {
+      "alleles": [
+       "A"
+      ],
+      "count": 9,
+      "kind": "combo",
+      "label": "alt A"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other allele"
+     },
+     {
+      "alleles": [],
+      "count": 5,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "partial_assigned": 0,
+    "phase": null,
+    "threshold": 0
+   }
+  },
+  "svs": [
+   {
+    "len": 1503,
+    "ref": 10000,
+    "t": "D"
+   },
+   {
+    "len": 400,
+    "ref": 14000,
+    "t": "I"
+   }
+  ]
+ },
+ "snp_synthetic": {
+  "combo": {
+   "partial=False": {
+    "covering": 32,
+    "distinct": 3,
+    "groups": [
+     {
+      "alleles": [
+       "T",
+       "A"
+      ],
+      "count": 14,
+      "kind": "combo",
+      "label": "T-A"
+     },
+     {
+      "alleles": [
+       "G",
+       "G"
+      ],
+      "count": 10,
+      "kind": "combo",
+      "label": "G-G"
+     },
+     {
+      "alleles": [
+       "G",
+       "A"
+      ],
+      "count": 8,
+      "kind": "combo",
+      "label": "G-A"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 3,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 35,
+    "phase": false,
+    "placed": 32,
+    "threshold": 3
+   },
+   "partial=True": {
+    "covering": 32,
+    "distinct": 3,
+    "groups": [
+     {
+      "alleles": [
+       "T",
+       "A"
+      ],
+      "count": 17,
+      "kind": "combo",
+      "label": "T-A"
+     },
+     {
+      "alleles": [
+       "G",
+       "G"
+      ],
+      "count": 10,
+      "kind": "combo",
+      "label": "G-G"
+     },
+     {
+      "alleles": [
+       "G",
+       "A"
+      ],
+      "count": 8,
+      "kind": "combo",
+      "label": "G-A"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 35,
+    "phase": false,
+    "placed": 35,
+    "threshold": 3
+   }
+  },
+  "hp": {
+   "covering": 0,
+   "distinct": 0,
+   "groups": [
+    {
+     "alleles": [],
+     "count": 35,
+     "kind": "not-informative",
+     "label": "No HP tag"
+    }
+   ],
+   "n_reads": 35,
+   "partial_assigned": 0,
+   "phase": null,
+   "threshold": 0
+  },
+  "hub": {
+   "features": [
+    {
+     "evaluated": {
+      "snp": 35
+     },
+     "members": {
+      "snp": 17
+     }
+    },
+    {
+     "evaluated": {
+      "snp": 32
+     },
+     "members": {
+      "snp": 10
+     }
+    }
+   ],
+   "patterns": {
+    "snp": {
+     "00": 8,
+     "01": 10,
+     "1.": 3,
+     "10": 14
+    }
+   }
+  },
+  "ids": [
+   "8000:snv:G/T",
+   "9000:snv:A/G"
+  ],
+  "informative": {
+   "covering": 32,
+   "distinct": 3,
+   "groups": [
+    {
+     "alleles": [
+      "T",
+      "A"
+     ],
+     "count": 17,
+     "kind": "combo",
+     "label": "T-A"
+    },
+    {
+     "alleles": [
+      "G",
+      "G"
+     ],
+     "count": 10,
+     "kind": "combo",
+     "label": "G-G"
+    },
+    {
+     "alleles": [
+      "G",
+      "A"
+     ],
+     "count": 8,
+     "kind": "combo",
+     "label": "G-A"
+    },
+    {
+     "alleles": [],
+     "count": 0,
+     "kind": "other",
+     "label": "Other"
+    },
+    {
+     "alleles": [],
+     "count": 0,
+     "kind": "not-informative",
+     "label": "Not informative"
+    }
+   ],
+   "n_reads": 35,
+   "phase": false,
+   "placed": 35,
+   "threshold": 3
+  },
+  "region": {
+   "chrom": "chrSNP",
+   "dataset_id": "snp",
+   "end": 11000,
+   "start": 7000
+  },
+  "single": {
+   "8000:snv:G/T": {
+    "covering": 35,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "G"
+      ],
+      "count": 18,
+      "kind": "combo",
+      "label": "major G"
+     },
+     {
+      "alleles": [
+       "T"
+      ],
+      "count": 17,
+      "kind": "combo",
+      "label": "alt T"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other allele"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 35,
+    "partial_assigned": 0,
+    "phase": null,
+    "threshold": 0
+   },
+   "9000:snv:A/G": {
+    "covering": 32,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "A"
+      ],
+      "count": 22,
+      "kind": "combo",
+      "label": "major A"
+     },
+     {
+      "alleles": [
+       "G"
+      ],
+      "count": 10,
+      "kind": "combo",
+      "label": "alt G"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other allele"
+     },
+     {
+      "alleles": [],
+      "count": 3,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 35,
+    "partial_assigned": 0,
+    "phase": null,
+    "threshold": 0
+   }
+  }
+ },
+ "sv_synthetic": {
+  "combo": {
+   "confirmed_only/partial=False": {
+    "covering": 18,
+    "distinct": 4,
+    "groups": [
+     {
+      "alleles": [
+       "+",
+       "+"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "+",
+       "-"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "-",
+       "+"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "-",
+       "-"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 6,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 18,
+    "threshold": 3
+   },
+   "confirmed_only/partial=True": {
+    "covering": 18,
+    "distinct": 6,
+    "groups": [
+     {
+      "alleles": [
+       "+",
+       "+"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "+",
+       "-"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "-",
+       "+"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "-",
+       "-"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "+",
+       null
+      ],
+      "count": 3,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp?"
+     },
+     {
+      "alleles": [],
+      "count": 1,
+      "kind": "other",
+      "label": "Other (1 rare)"
+     },
+     {
+      "alleles": [],
+      "count": 2,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 22,
+    "threshold": 3
+   },
+   "default/partial=False": {
+    "covering": 18,
+    "distinct": 4,
+    "groups": [
+     {
+      "alleles": [
+       "+",
+       "+"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "+",
+       "-"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "-",
+       "+"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "-",
+       "-"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 6,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 18,
+    "threshold": 3
+   },
+   "default/partial=True": {
+    "covering": 18,
+    "distinct": 6,
+    "groups": [
+     {
+      "alleles": [
+       "+",
+       "+"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "+",
+       "-"
+      ],
+      "count": 5,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "-",
+       "+"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp+"
+     },
+     {
+      "alleles": [
+       "-",
+       "-"
+      ],
+      "count": 4,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212 \u00b7 INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "+",
+       null
+      ],
+      "count": 3,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+ \u00b7 INS 400 bp?"
+     },
+     {
+      "alleles": [],
+      "count": 1,
+      "kind": "other",
+      "label": "Other (1 rare)"
+     },
+     {
+      "alleles": [],
+      "count": 2,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 22,
+    "threshold": 3
+   }
+  },
+  "hub": {
+   "features": [
+    {
+     "evaluated": {
+      "sv": 8
+     },
+     "members": {}
+    },
+    {
+     "evaluated": {
+      "sv": 19
+     },
+     "members": {
+      "sv": 9
+     }
+    }
+   ],
+   "patterns": {
+    "sv": {
+     "..": 4,
+     ".0": 6,
+     ".1": 5,
+     "00": 4,
+     "01": 4
+    }
+   }
+  },
+  "hub_hits": [
+   {
+    "anchor": 10000,
+    "chrom": "chrSV",
+    "datasets": [
+     "sv"
+    ],
+    "end": 11503,
+    "hitId": "sv:chrSV:D:10000:1503",
+    "setId": "browser:sv",
+    "start": 10000,
+    "stateSpec": {
+     "kind": "sv",
+     "length": 1503,
+     "t": "D"
+    },
+    "typeId": "var.sv"
+   },
+   {
+    "anchor": 14000,
+    "chrom": "chrSV",
+    "datasets": [
+     "sv"
+    ],
+    "end": 14000,
+    "hitId": "sv:chrSV:I:14000:400",
+    "setId": "browser:sv",
+    "start": 14000,
+    "stateSpec": {
+     "kind": "sv",
+     "length": 400,
+     "t": "I"
+    },
+    "typeId": "var.sv"
+   }
+  ],
+  "region": {
+   "chrom": "chrSV",
+   "dataset_id": "sv",
+   "end": 16000,
+   "start": 8000
+  },
+  "single": {
+   "D:10000:1503": {
+    "covering": 21,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "+"
+      ],
+      "count": 13,
+      "kind": "combo",
+      "label": "DEL 1,503 bp+"
+     },
+     {
+      "alleles": [
+       "-"
+      ],
+      "count": 8,
+      "kind": "combo",
+      "label": "DEL 1,503 bp\u2212"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 3,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 21,
+    "threshold": 3
+   },
+   "I:14000:400": {
+    "covering": 19,
+    "distinct": 2,
+    "groups": [
+     {
+      "alleles": [
+       "-"
+      ],
+      "count": 10,
+      "kind": "combo",
+      "label": "INS 400 bp\u2212"
+     },
+     {
+      "alleles": [
+       "+"
+      ],
+      "count": 9,
+      "kind": "combo",
+      "label": "INS 400 bp+"
+     },
+     {
+      "alleles": [],
+      "count": 0,
+      "kind": "other",
+      "label": "Other"
+     },
+     {
+      "alleles": [],
+      "count": 5,
+      "kind": "not-informative",
+      "label": "Not informative"
+     }
+    ],
+    "n_reads": 24,
+    "phase": null,
+    "placed": 19,
+    "threshold": 3
+   }
+  },
+  "svs": [
+   {
+    "len": 1503,
+    "ref": 10000,
+    "t": "D"
+   },
+   {
+    "len": 400,
+    "ref": 14000,
+    "t": "I"
+   }
+  ]
+ }
+}

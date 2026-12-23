@@ -19,7 +19,8 @@ import { stripSegmentSuffix } from './readFilter';
 import type { ReadTrackLayout } from './layout';
 import type { CompactRead, SvCluster, SvSummary } from './types';
 import { clusterAtCursor, clusterForEvent, clusterSupportLabel, readSvEventAt, supportingReadIds, svAlleleLabel } from './svDrawing';
-import { clearSvSplit, splitBySv, splitIntoPanelsBySv } from '../../../utils/svAlleleSplit';
+import { clearSvSplit } from '../../../utils/svAlleleSplit';
+import { svAlleleAction } from '../../../features/variants/genotypeActions';
 import { copyInsertedSequence } from '../../../utils/svInsertedSequence';
 import type { ReadContextTarget } from './useReadTrackMouse';
 import { readBodyExtent as readExtent } from './readExtent';
@@ -312,12 +313,9 @@ export function ReadTrackActions(props: ReadTrackActionsProps) {
       case 'sv-split-at-cursor': {
         const cluster = action === 'sv-split-at-cursor' ? svTarget?.atCursor : svTarget?.thisCluster;
         if (!cluster) break;
-        try {
-          const def = await splitBySv({ stateKey, datasetId, chrom, viewStart: start, viewEnd: end }, cluster);
-          say(`Split by ${def.label}: ${def.counts[0]} carriers, ${def.counts[1]} reference, ${def.counts[2]} not informative`);
-        } catch {
-          say('Could not split the reads by this SV');
-        }
+        // The one genotype action (Variants V5): its one-variant case is this SV split.
+        const out = await svAlleleAction('group', 'sv-row', { stateKey, datasetId, chrom, viewStart: start, viewEnd: end }, cluster);
+        say(out.ok && out.message ? out.message.replace(/^Grouped by/, 'Split by').replace(/ \(all reads in view\)\.$/, '') : 'Could not split the reads by this SV');
         break;
       }
       case 'sv-split-this-panels':
@@ -325,11 +323,8 @@ export function ReadTrackActions(props: ReadTrackActionsProps) {
         const cluster = action === 'sv-split-at-cursor-panels' ? svTarget?.atCursor : svTarget?.thisCluster;
         const panel = store.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === stateKey);
         if (!cluster || !panel) break;
-        try {
-          await splitIntoPanelsBySv({ stateKey, datasetId, chrom, viewStart: start, viewEnd: end }, cluster, panel.id);
-        } catch {
-          say('Could not split the reads by this SV');
-        }
+        const out = await svAlleleAction('split', 'sv-row', { stateKey, datasetId, chrom, viewStart: start, viewEnd: end }, cluster, panel.id);
+        if (!out.ok) say('Could not split the reads by this SV');
         break;
       }
       case 'sv-highlight-supporting':
@@ -355,7 +350,11 @@ export function ReadTrackActions(props: ReadTrackActionsProps) {
         const ev = svTarget?.readEvent;
         if (read && ev && ev.t === 'I') {
           const eventAnalysisId = (ev as { source_analysis_id?: string }).source_analysis_id ?? read.analysis_id;
-          await copyInsertedSequence({ datasetId, chrom, readId: read.id, analysisId: eventAnalysisId, event: ev, stateKey });
+          await copyInsertedSequence({
+            datasetId, chrom, readId: read.id, analysisId: eventAnalysisId, event: ev, stateKey,
+            sourcePath: read.library_id, recordSha256: read.record_sha256,
+            view: end > start ? [start, end] : null,
+          });
         }
         break;
       }

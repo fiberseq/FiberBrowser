@@ -14,6 +14,7 @@ import { useGraphStatusStore } from '../graphPanel/statusStore';
 import { queryHubPage, pageSets, type HubPage } from './paging';
 import type { FeatureHit, FeatureSet } from './types';
 import type { AssocSeed } from './AssocTab';
+import { takePendingAssocSeed, usePendingAssocSeed } from './assocSeedStore';
 import type { OverlaySeed } from './OverlayTab';
 import type { ScanInfo } from './api';
 
@@ -72,7 +73,10 @@ export function useHubShellState(setTab: (id: string) => void, openScanDialog: (
   const [loadingPage, setLoadingPage] = useState(false);
   const [busy, setBusy] = useState(false);
   const [condition, setCondition] = useState<FeatureSet | null>(null);
-  const [assocSeed, setAssocSeed] = useState<AssocSeed | null>(null);
+  const [assocSeed, setAssocSeed] = useState<AssocSeed | null>(() => takePendingAssocSeed());
+  // A seed handed over while the hub is open (Variants › Compare › Associate with a class).
+  const pendingSeed = usePendingAssocSeed(s => s.seed);
+  useEffect(() => { if (pendingSeed) setAssocSeed(takePendingAssocSeed()); }, [pendingSeed]);
   const [overlaySeed, setOverlaySeed] = useState<OverlaySeed | null>(null);
   const view = useMemo(() => ({ chrom, start, end }), [chrom, start, end]);
   // A meta-locus contig is virtual: hub scan tables and provider states read real coordinates (no hits query there).

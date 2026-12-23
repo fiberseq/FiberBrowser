@@ -1,0 +1,1 @@
+import{c as t}from"./zustand-D9fEg_7E.js";const s=t(()=>({seed:null}));function d(e){s.setState({seed:e})}function o(){const e=s.getState().seed;return e&&s.setState({seed:null}),e}export{d as s,o as t,s as u};

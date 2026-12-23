@@ -49,6 +49,8 @@ export interface SvSplitDef {
   evidenceLevels?: Record<string, 'confirmed' | 'putative' | 'conflicting' | 'ambiguous' | null>;
   evidenceCounts?: { confirmed: number; putative: number; conflicting?: number; ambiguous: number };
   includeQcFail?: boolean;
+  /** The displayed cohort the reads were classified under (panel subset + Hide read; Codex audit 63 G5 guard). */
+  cohortKey?: string;
 }
 
 export type SvCarrierEvidence = Record<string, 'confirmed' | 'putative' | 'conflicting' | 'ambiguous'>;
@@ -145,6 +147,9 @@ export function normalizeSvSplits(raw: unknown): Record<string, SvSplitDef> {
       viewStart: Number.isFinite(d.viewStart) ? Number(d.viewStart) : ref,
       viewEnd: Number.isFinite(d.viewEnd) ? Number(d.viewEnd) : ref + len,
       includeDuplicates: Boolean(d.includeDuplicates),
+      // (the cohort it was classified under survives Undo / Redo and sessions; an unknown one is refreshed: G7 #3)
+      includeQcFail: Boolean(d.includeQcFail),
+      ...(typeof d.cohortKey === 'string' ? { cohortKey: d.cohortKey } : {}),
       includePutative: Boolean(d.includePutative), // absent in old sessions means their original confirmed-only choice
       includeAmbiguous: Boolean(d.includeAmbiguous),
       includeConflicting: Boolean(d.includeConflicting),

@@ -52,6 +52,28 @@ describe('Split by SV allele', () => {
     expect(s._historyStack?.at(-1)?.label ?? '').toContain('Split by SV allele');
   });
 
+  it('Codex audit 63 G8 #6: with Spanning reads only, an initial split whose panel moved while it was asked is never installed', async () => {
+    const panel = { id: 'p', contentType: 'dataset', datasetId: 'ds', subTracks: [{ type: 'reads', visible: true }], collapsed: false, linkGroup: null, layoutRow: 0 };
+    for (const spanning of [true, false]) {
+      useBrowserStore.setState({ chrom: 'chrSV', start: 8_000, end: 16_000, spanningOnly: spanning, panels: [panel], svSplits: {}, clusterAssignments: {} } as never);
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        // (the user navigates away from the SV while the split is on its way)
+        useBrowserStore.setState({ start: 30_000, end: 38_000 });
+        return new Response(JSON.stringify({ assignments: { c1: 0, r1: 1 }, counts: [1, 1, 0], label: 'x', margin: 100 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }));
+      const done = splitBySv(TARGET, SV);
+      if (spanning) {
+        await expect(done).rejects.toThrow(/view moved/);
+        expect(useBrowserStore.getState().svSplits.ds).toBeUndefined();
+        expect(useBrowserStore.getState().clusterAssignments.ds).toBeUndefined();
+      } else {
+        await done;   // (without Spanning the reads do not depend on the view: the refresh follows it)
+        expect(useBrowserStore.getState().svSplits.ds).toBeDefined();
+      }
+    }
+  });
+
   it('survives pan/zoom while the locus is in view; reads of the new view join their groups', async () => {
     mockSplit({ c1: 0, r1: 1 });
     await splitBySv(TARGET, SV);
@@ -425,5 +447,83 @@ describe('Split by SV is one undo step (stabilize 2, item 1)', () => {
     s = useBrowserStore.getState();
     expect(s.svSplits.ds).toBeTruthy();
     expect(s.clusterAssignments.ds).toEqual({ a: 0, b: 1 });
+  });
+
+  it('classifies only the displayed cohort: the panel\'s hidden reads go with the request and a change reclassifies (audit 63 G5 guard)', async () => {
+    const { useReadActionsStore } = await import('../stores/readActionsStore');
+    const { svSplitCohort } = await import('./svAlleleSplit');
+    const before = useReadActionsStore.getState().excludedReadIds;
+    useReadActionsStore.setState({ excludedReadIds: { ds: new Set(['h2', 'h1']) } } as never);
+    const fetchMock = mockSplit({ c1: 0, r1: 1 });
+    const def = await splitBySv(TARGET, SV);
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.hidden_read_ids).toEqual(['h1', 'h2']);
+    expect(def.cohortKey).toBe(svSplitCohort('ds', 'ds').key);
+    // Show h1 again: the cohort key differs, so useSvSplitRefresh reclassifies (h1 gets its group)
+    useReadActionsStore.setState({ excludedReadIds: { ds: new Set(['h2']) } } as never);
+    expect(svSplitCohort('ds', 'ds').key).not.toBe(def.cohortKey);
+    // (a cohort change replaces the groups with the new answer: no read keeps a group it was not classified into now, G6 #7)
+    mockSplit({ c1: 0, h1: 0 });
+    await refreshSvSplit(TARGET, useBrowserStore.getState().svSplits.ds);
+    expect(useBrowserStore.getState().clusterAssignments.ds).toEqual({ c1: 0, h1: 0 });
+    // hide every read: none keeps a group (nothing for the cluster export)
+    useReadActionsStore.setState({ excludedReadIds: { ds: new Set(['c1', 'h1', 'h2', 'r1']) } } as never);
+    mockSplit({});
+    await refreshSvSplit(TARGET, useBrowserStore.getState().svSplits.ds);
+    expect(useBrowserStore.getState().clusterAssignments.ds ?? {}).toEqual({});
+    expect(useBrowserStore.getState().svSplits.ds.cohortKey).toBe(svSplitCohort('ds', 'ds').key);
+    useReadActionsStore.setState({ excludedReadIds: before } as never);
+  });
+
+  it('useSvSplitRefresh reclassifies when only the panel\'s hidden reads change (audit 63 G5 guard)', async () => {
+    const { act, createElement } = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const renderHook = (hook: () => void) => {
+      const Probe = () => { hook(); return null; };
+      const root = createRoot(document.createElement('div'));
+      act(() => { root.render(createElement(Probe)); });
+      return root;
+    };
+    const { useReadActionsStore } = await import('../stores/readActionsStore');
+    const { useSvSplitRefresh } = await import('../components/tracks/read-track/useSvSplitRefresh');
+    const before = useReadActionsStore.getState().excludedReadIds;
+    vi.useFakeTimers();
+    try {
+      mockSplit({ c1: 0 });
+      await splitBySv(TARGET, SV);
+      const fetchMock = mockSplit({ c1: 0 });
+      const root = renderHook(() => useSvSplitRefresh({ ...TARGET, start: TARGET.viewStart, end: TARGET.viewEnd, enabled: true }));
+      await act(async () => { vi.advanceTimersByTime(400); });
+      expect(fetchMock).not.toHaveBeenCalled();
+      act(() => { useReadActionsStore.setState({ excludedReadIds: { ds: new Set(['c1']) } } as never); });
+      await act(async () => { vi.advanceTimersByTime(400); });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).hidden_read_ids).toEqual(['c1']);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+      useReadActionsStore.setState({ excludedReadIds: before } as never);
+    }
+  });
+
+  it('a read-filter change (Spanning, Min footprints) is another split cohort (audit 63 G6 #8)', async () => {
+    const { svSplitCohort } = await import('./svAlleleSplit');
+    const before = svSplitCohort('ds', 'ds').key;
+    useBrowserStore.setState({ spanningOnly: !useBrowserStore.getState().spanningOnly } as never);
+    expect(svSplitCohort('ds', 'ds').key).not.toBe(before);
+  });
+
+  it('Undo / sessions keep the split\'s cohort; with Spanning, another view replaces the groups (audit 63 G7 #3, #4)', async () => {
+    const def = { datasetId: 'ds', chrom: 'chrSV', t: 'D', ref: 10_000, len: 1503, viewStart: 8000, viewEnd: 16000, includeQcFail: true, cohortKey: 'k1' };
+    const n = normalizeSvSplits({ ds: def }).ds;
+    expect([n.cohortKey, n.includeQcFail]).toEqual(['k1', true]);
+    mockSplit({ s1: 0, n1: 1 });
+    useBrowserStore.setState({ spanningOnly: true } as never);
+    await splitBySv(TARGET, SV);
+    // a wider view under Spanning: n1 no longer spans it, the answer has s1 only; n1 keeps no group
+    mockSplit({ s1: 0 });
+    await refreshSvSplit({ ...TARGET, viewStart: 7000, viewEnd: 17000 }, useBrowserStore.getState().svSplits.ds);
+    expect(useBrowserStore.getState().clusterAssignments.ds).toEqual({ s1: 0 });
+    useBrowserStore.setState({ spanningOnly: false } as never);
   });
 });

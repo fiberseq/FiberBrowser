@@ -102,6 +102,7 @@ class ReadWalk:
     ins: list                 # (anchor reference position, length): insertion after the anchor base
     span: tuple               # (first, last + 1) window offsets the read covers
     skips: list = field(default_factory=list)   # (window offset start, end) of reference skips (CIGAR N)
+    ins_q: list = field(default_factory=list)   # query offset of each insertion's first base (parallel to ins)
 
 
 def walk(read, start: int, end: int) -> Optional[ReadWalk]:
@@ -110,7 +111,7 @@ def walk(read, start: int, end: int) -> Optional[ReadWalk]:
         return None
     rp = int(read.reference_start)
     qp = 0
-    qs, rs, dels, ins, skips = [], [], [], [], []
+    qs, rs, dels, ins, skips, ins_q = [], [], [], [], [], []
     for op, n in cigar:
         if op in (0, 7, 8):
             a, b = max(rp, start), min(rp + n, end)
@@ -122,6 +123,7 @@ def walk(read, start: int, end: int) -> Optional[ReadWalk]:
         elif op == 1:
             if start <= rp - 1 < end:
                 ins.append((rp - 1, n))
+                ins_q.append(qp)
             qp += n
         elif op == 4:
             qp += n
@@ -143,7 +145,23 @@ def walk(read, start: int, end: int) -> Optional[ReadWalk]:
         return None
     qi = np.concatenate(qs) if qs else np.zeros(0, dtype=np.int64)
     ri = np.concatenate(rs) if rs else np.zeros(0, dtype=np.int64)
-    return ReadWalk(qi=qi, ri=ri, dels=dels, ins=ins, span=(first, last), skips=skips)
+    return ReadWalk(qi=qi, ri=ri, dels=dels, ins=ins, span=(first, last), skips=skips, ins_q=ins_q)
+
+
+def insertion_bases(read, w: ReadWalk, min_bq: int) -> list:
+    """A read's insertions in the window as ``(anchor, length, bases)``: its inserted bases, upper-case, or None when
+    one is under the base-quality floor (or the read has no sequence)."""
+    seq = read.query_sequence if w.ins else None
+    quals = read.query_qualities if w.ins and min_bq > 0 else None
+    out = []
+    for k, (anchor, length) in enumerate(w.ins):
+        q0 = w.ins_q[k] if k < len(w.ins_q) else None
+        bases = None
+        if seq and q0 is not None and q0 + length <= len(seq) and (
+                quals is None or len(quals) != len(seq) or min(quals[q0:q0 + length]) >= min_bq):
+            bases = seq[q0:q0 + length].upper()
+        out.append((anchor, length, bases))
+    return out
 
 
 def keep_record(read, min_mapq: int, include_duplicates: bool, include_qcfail: bool = False) -> bool:
@@ -178,7 +196,7 @@ class ReadDiff:
     pos: np.ndarray          # offsets where its base differs from the reference (N: low quality)
     base: np.ndarray         # its base there
     dels: list               # (offset start, offset end, reference start, length)
-    ins: list                # (anchor, length) of its insertions
+    ins: list                # (anchor, length, inserted bases or None under the base-quality floor) of its insertions
     skips: list = field(default_factory=list)   # (offset start, end): reference skips (CIGAR N), not covered
 
 
@@ -196,6 +214,9 @@ class Pileup:
     directions: Counter = field(default_factory=Counter)
     hp: Counter = field(default_factory=Counter)
     cancelled: bool = False
+    # An insertion event's inserted bases: (anchor, 'ins', length) -> Counter of the reads' inserted sequences (bases
+    # at or above the base-quality floor only), for the call's ``inserted`` consensus.
+    ins_seqs: dict = field(default_factory=dict)
     # Per read (with a reference only): how it differs from the reference in the window, so its alleles at any
     # position can be read back without the BAM (``alleles_from_pileup``).
     reads: Optional[list] = None
@@ -265,7 +286,7 @@ def pileup(records: Iterable, chrom: str, start: int, end: int, *, ref: Optional
             diff = np.flatnonzero(bases != ref[w.ri]) if bases.size else np.zeros(0, dtype=np.int64)
             pile.reads.append(ReadDiff(name, bool(read.is_reverse), hp, w.span, w.ri[diff].astype(np.int32),
                                        bases[diff].copy(), [(a, b, r, length) for a, b, length, r in w.dels],
-                                       list(w.ins), list(w.skips)))
+                                       insertion_bases(read, w, min_bq), list(w.skips)))
         base = cls * NCODES
         if bases.size:
             buf.append((base + bases.astype(np.int64)) * width + w.ri)
@@ -275,9 +296,15 @@ def pileup(records: Iterable, chrom: str, start: int, end: int, *, ref: Optional
             buffered += b - a
             if length <= max_indel and start <= rstart < end:
                 events.setdefault((rstart, "del", length), np.zeros(NCLASSES, dtype=np.int32))[cls] += 1
-        for anchor, length in w.ins:
+        seq = read.query_sequence if w.ins else None
+        quals = read.query_qualities if w.ins and min_bq > 0 else None
+        for k, (anchor, length) in enumerate(w.ins):
             if length <= max_indel:
                 events.setdefault((anchor, "ins", length), np.zeros(NCLASSES, dtype=np.int32))[cls] += 1
+                q0 = w.ins_q[k] if k < len(w.ins_q) else None
+                if seq and q0 is not None and q0 + length <= len(seq) and (
+                        quals is None or len(quals) != len(seq) or min(quals[q0:q0 + length]) >= min_bq):
+                    pile.ins_seqs.setdefault((anchor, "ins", length), Counter())[seq[q0:q0 + length].upper()] += 1
         pile.n_reads += 1
         if buffered > 4_000_000:
             acc += np.bincount(np.concatenate(buf), minlength=acc.size)
@@ -350,8 +377,34 @@ def daf_verdict(alleles: tuple[str, str], product_by_dir: dict[str, dict], min_f
                    f"looks like deamination on the {deam} strand ({DAF_POLICY}).")
 
 
+#: The share of an insertion call's reads (with good base qualities) whose inserted bases must agree for the call to
+#: carry them (``inserted``); below it (reads disagree: two alleles of one length, noise) the bases stay unknown.
+INSERTED_MIN_FRACTION = 0.6
+_DAF_CLASS = str.maketrans({"C": "Y", "T": "Y", "A": "R", "G": "R"})
+
+
+def inserted_consensus(seqs: Optional[Counter], mode: str, min_fraction: float = INSERTED_MIN_FRACTION) -> tuple:
+    """(bases, share) of an insertion's reads: the most common inserted sequence when at least ``min_fraction`` of
+    the reads carry it, else (None, share). DAF mode compares by conversion class (C/T -> Y, A/G -> R): a deaminated
+    C reads as T on one strand, so only the class is the allele's."""
+    if not seqs:
+        return None, 0.0
+    counts = Counter()
+    for sq, n in seqs.items():
+        if not sq or not set(sq) <= set("ACGT"):
+            continue
+        counts[sq.translate(_DAF_CLASS) if mode == "daf" else sq] += n
+    total = sum(counts.values())
+    if not total:
+        return None, 0.0
+    best, n = counts.most_common(1)[0]
+    share = n / total
+    return (best if share >= min_fraction else None), round(share, 3)
+
+
 def call_snps(pile: Pileup, *, min_maf: float = 0.1, min_depth: int = 20, both_strands: bool = True,
-              mode: str = "basecall", min_strand_reads: int = 2, max_calls: int = 2000) -> dict:
+              mode: str = "basecall", min_strand_reads: int = 2, max_calls: int = 2000,
+              inserted_min_fraction: float = INSERTED_MIN_FRACTION) -> dict:
     """Candidate SNVs and small indels; each with its counts and flags.
 
     MAF is the minor (second most common) allele's fraction of the reads that
@@ -424,6 +477,14 @@ def call_snps(pile: Pileup, *, min_maf: float = 0.1, min_depth: int = 20, both_s
         snps.append(_snp_entry(pile, i, kind, alleles, d_i, {"ref": d_i - n_event, label: n_event},
                                min(n_event, d_i - n_event), strand, mode, min_maf, both_strands,
                                min_strand_reads, median_depth, length=length, event=n_event))
+        if kind == "ins":
+            # The inserted bases the reads agree on (the variant's identity across datasets: +T and +G differ).
+            bases, share = inserted_consensus(pile.ins_seqs.get((p, kind, length)), mode, inserted_min_fraction)
+            snps[-1].update(inserted=bases, inserted_share=share)
+            if bases:
+                # ... and its id (Codex r3): +T and +G at one anchor are two SNPs wherever ids are used (the SNP
+                # selection, the allele matrix's columns, Genotype's columns). A 3.2.0 id (no bases) still parses.
+                snps[-1]["id"] = f"{snps[-1]['id']}:{bases}"
     snps.sort(key=lambda s: (s["pos"], s["kind"]))
     if len(snps) > max_calls:
         keep = sorted(snps, key=lambda s: -s["maf"] * s["depth"])[:max_calls]
@@ -488,8 +549,10 @@ class AlleleMatrix:
 
 def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates: list[dict], *,
                  min_bq: int = 20, min_mapq: int = 0, include_duplicates: bool = False, include_qcfail: bool = False,
-                 cancelled: Optional[Callable[[], bool]] = None) -> AlleleMatrix:
-    """Each read's allele code at each candidate (``MISSING`` where it does not cover it)."""
+                 cancelled: Optional[Callable[[], bool]] = None, unknown_read_bases: Optional[str] = None,
+                 daf: bool = False) -> AlleleMatrix:
+    """Each read's allele code at each candidate (``MISSING`` where it does not cover it). An insertion candidate
+    whose bases are known (``inserted``) is carried by a read whose insertion there has those bases (``_indel_code``)."""
     pos = np.array([c["pos"] for c in candidates], dtype=np.int64)
     kinds = [c["kind"] for c in candidates]
     snv = np.array([k == "snv" for k in kinds], dtype=bool)
@@ -502,6 +565,7 @@ def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates
     stopped = False
     indel_cols = [j for j, k in enumerate(kinds) if k != "snv"]
     lengths = [int(c.get("length") or 0) for c in candidates]
+    inserted = [candidate_inserted(c) for c in candidates]
     for n, item in enumerate(records):
         if isinstance(item, tuple):
             read = item[0]
@@ -542,10 +606,10 @@ def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates
         for a, b, _length, _r in w.dels:
             row[order[(sorted_offs >= a) & (sorted_offs < b)]] = DEL
         if indel_cols:
-            events = _read_events(w.ins, [(r, length) for _a, _b, length, r in w.dels])
+            events = _read_events(insertion_bases(read, w, min_bq), [(r, length) for _a, _b, length, r in w.dels])
             for j in indel_cols:
                 if inside[j]:
-                    row[j] = _indel_code(events, kinds[j], int(pos[j]), lengths[j])
+                    row[j] = _indel_code(events, kinds[j], int(pos[j]), lengths[j], inserted[j], unknown_read_bases, daf)
         for a, b in w.skips:
             row[(offs >= a) & (offs < b)] = MISSING
         # an SNV inside the read's span but not aligned (inside an insertion-free gap such as N): stays missing
@@ -558,25 +622,71 @@ def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates
                         [c["id"] for c in candidates], cancelled=stopped, molecule_aliases=molecule_aliases)
 
 
+#: A read whose inserted bases at an insertion of known bases are under the base-quality floor: ``length`` (it carries
+#: the insertion by its length, as 3.2.0 read every insertion) or ``other`` (neither allele: its bases are not known).
+UNKNOWN_READ_BASES = "length"
+UNKNOWN_READ_BASES_CHOICES = ("length", "other")
+_DAF_CLASS_SEQ = str.maketrans({"C": "Y", "T": "Y", "A": "R", "G": "R"})
+
+
+def candidate_inserted(c: dict) -> Optional[str]:
+    """A candidate insertion's known bases (its ``inserted``, else its id's ``<pos>:ins:ref/+1:T``), or None."""
+    if c.get("kind") != "ins":
+        return None
+    seq = c.get("inserted")
+    if not seq:
+        parts = str(c.get("id") or "").split(":")
+        seq = parts[3] if len(parts) == 4 else None
+    seq = str(seq).strip().upper() if seq else None
+    if not seq or not set(seq) <= set("ACGTYR") or (c.get("length") and len(seq) != int(c["length"])):
+        return None
+    return seq
+
+
+def same_bases(read_seq: str, call_seq: str, daf: bool = False) -> bool:
+    """A read's inserted bases are the call's: equal, or equal by DAF class where the call is a class (Y / R) or the
+    reads are DAF data (a deaminated C reads as T, G as A: only the class is the allele's)."""
+    if daf or "Y" in call_seq or "R" in call_seq:
+        return read_seq.translate(_DAF_CLASS_SEQ) == call_seq.translate(_DAF_CLASS_SEQ)
+    return read_seq == call_seq
+
+
 def _read_events(ins: list, dels: list) -> dict:
-    """{(kind, anchor): {lengths}} of a read's insertions and deletions."""
+    """{(kind, anchor): {length: {inserted bases or None}}} of a read's insertions (``(anchor, length[, bases])``)
+    and deletions (``(start, length)``: bases None)."""
     out: dict = {}
-    for anchor, length in ins:
-        out.setdefault(("ins", anchor), set()).add(int(length))
+    for item in ins:
+        anchor, length = item[0], item[1]
+        bases = item[2] if len(item) > 2 else None
+        out.setdefault(("ins", anchor), {}).setdefault(int(length), set()).add(bases)
     for rstart, length in dels:
-        out.setdefault(("del", rstart), set()).add(int(length))
+        out.setdefault(("del", rstart), {}).setdefault(int(length), set()).add(None)
     return out
 
 
-def _indel_code(events: dict, kind: str, pos: int, length: int) -> int:
-    """This indel allele, the reference, or another indel at the same anchor (N: neither allele)."""
+def _indel_code(events: dict, kind: str, pos: int, length: int, inserted: Optional[str] = None,
+                unknown_read_bases: Optional[str] = None, daf: bool = False) -> int:
+    """This indel allele, the reference, or another indel at the same anchor (N: neither allele). An insertion whose
+    bases are known (``inserted``) is this allele only with the read's bases (Codex r3: +T and +G); a read whose bases
+    there are not known follows ``unknown_read_bases`` (default ``UNKNOWN_READ_BASES``); an insertion of unknown bases
+    is every insertion of its length (3.2.0)."""
     here = events.get((kind, pos))
     if not here:
         return NO_EVENT
-    return HAS_EVENT if length in here else N
+    seqs = here.get(int(length))
+    if seqs is None:
+        return N
+    if kind != "ins" or not inserted:
+        return HAS_EVENT
+    if any(b is not None and same_bases(b, inserted, daf) for b in seqs):
+        return HAS_EVENT
+    if None in seqs and (unknown_read_bases or UNKNOWN_READ_BASES) == "length":
+        return HAS_EVENT
+    return N
 
 
-def alleles_from_pileup(pile: Pileup, candidates: list[dict]) -> AlleleMatrix:
+def alleles_from_pileup(pile: Pileup, candidates: list[dict], unknown_read_bases: Optional[str] = None,
+                        daf: bool = False) -> AlleleMatrix:
     """``read_alleles`` without reading the BAM again: from the reads' differences kept by ``pileup`` (needs the
     reference). A covered position where a read has no difference has the reference base."""
     if pile.reads is None or pile.ref is None:
@@ -588,6 +698,7 @@ def alleles_from_pileup(pile: Pileup, candidates: list[dict]) -> AlleleMatrix:
     snv_cols = np.array([j for j, k in enumerate(kinds) if k == "snv"], dtype=np.int64)
     indel_cols = [j for j, k in enumerate(kinds) if k != "snv"]
     lengths = [int(c.get("length") or 0) for c in candidates]
+    inserted = [candidate_inserted(c) for c in candidates]
     ref_at = np.where((offs >= 0) & (offs < pile.width), pile.ref[np.clip(offs, 0, max(0, pile.width - 1))], N)
     codes = np.full((len(pile.reads), len(candidates)), MISSING, dtype=np.uint8)
     for r, rd in enumerate(pile.reads):
@@ -608,7 +719,7 @@ def alleles_from_pileup(pile: Pileup, candidates: list[dict]) -> AlleleMatrix:
             events = _read_events(rd.ins, [(rstart, length) for _a, _b, rstart, length in rd.dels])
             for j in indel_cols:
                 if inside[j]:
-                    row[j] = _indel_code(events, kinds[j], int(pos[j]), lengths[j])
+                    row[j] = _indel_code(events, kinds[j], int(pos[j]), lengths[j], inserted[j], unknown_read_bases, daf)
         for a, b in rd.skips:
             row[(offs >= a) & (offs < b)] = MISSING
     return AlleleMatrix([rd.name for rd in pile.reads], codes, np.array([rd.reverse for rd in pile.reads], dtype=bool),

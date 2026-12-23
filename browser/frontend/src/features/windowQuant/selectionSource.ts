@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { getFeatureStates, spanningView, stateRefBody, type FeatureStates } from '../../api/features';
+import { getFeatureStates, spanningView, stateRefBody, variantStatesPolicyKey, type FeatureStates } from '../../api/features';
 import { useBrowserStore, type BrowserState } from '../../stores/browserStore';
 import { useConsensusViewStore } from '../../stores/consensusViewStore';
 import { signalFilterUrl } from '../../utils/signalFilters';
@@ -42,7 +42,7 @@ export const selectionSettingsKey = (s: Pick<BrowserState, 'refreshGeneration'> 
   // With Spanning reads only, the view the request carries (its reads are those spanning it; Codex r2 #8).
   const view = 'spanningOnly' in s ? spanningView(s as Pick<BrowserState, 'spanningOnly' | 'chrom' | 'start' | 'end'>) : spanningView();
   return sortedJson([[q.key, q.revision], [r.legacy, r.readEnd, r.revision], s.refreshGeneration ?? 0, signalFilterUrl('/api/features/states'),
-    view.view ?? null]);
+    variantStatesPolicyKey(), view.view ?? null]);
 };
 
 /** The class runs' membership revision (a catalog reload after the assignment stringency changed, a curation edit). */

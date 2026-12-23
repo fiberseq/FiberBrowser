@@ -331,7 +331,9 @@ async def _projected_analysis(req, feature, request, state):
             from services.background_work import file_identity
             identity = (dataset_identity(state, [req.native_dataset_id]),
                         "map_unavailable", file_identity(dataset.paths), repr(dataset.live_lift.settings))
-        key = ("difference_"+feature, id(state), policy.version, content_id("request", req.model_dump()), identity)
+        from services.read_policy import analysis_policy_key, workspace_read_settings_key
+        key = ("difference_"+feature, id(state), policy.version, content_id("request", req.model_dump()),
+               analysis_policy_key(state), workspace_read_settings_key(state), identity)
         return await run_background(request, key, projected_analysis, state, dataset,
             chrom=req.chrom, start=req.start, end=req.end, feature=feature, target=req.target,
             policy=policy, include_duplicates=req.include_duplicates, include_qcfail=req.include_qcfail, contexts=req.contexts,

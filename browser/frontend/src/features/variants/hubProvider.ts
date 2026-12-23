@@ -11,6 +11,8 @@ import { datasetGroups, dsKey, overlapsView } from '../hub/providers';
 import type { FeatureHit, FeatureSet, FeatureTypeDecl, HitValue } from '../hub/types';
 import { svFeatureRef, svMatches, svName, type SvLike } from './svFeatures';
 import type { ReadPanelFeed } from '../../stores/trackFeedStore';
+import { registerUnavailableReason, UNAVAILABLE } from '../classSelect/unavailable';
+import { sameChrom } from '../../utils/chromAliases';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 import { datasetHiddenJson } from '../insertion/datasetHidden';
@@ -95,7 +97,8 @@ function svSets(s: BrowserState, view: HubView): FeatureSet[] {
       chrom: view.chrom, start: span.start, end: span.end, anchor: span.start, label: svName(sv, refs[0].datasetId!, view.chrom),
       scores: { prevalence: values.all.prevalence.v, support: carriers }, stateSpec: { kind: 'sv', t: sv.t, length: sv.len }, values, legacyRefs: refs,
       flags: span.zeroWidth ? ['zero_width'] : [], detail: { kind: sv.t === 'I' ? 'insertion' : 'deletion', length: sv.len },
-      link: { panel: 'variants', payload: null } };
+      // Variants › Inspect with this SV as the focus (3.2.1; the classic layout opens the panel).
+      link: { panel: 'variants', payload: { focus: refs[0] } } };
   });
   return [{ setId, typeId: 'var.sv', type: SV_TYPE, frame: { kind: 'linear', chrom: view.chrom }, datasets, groups: datasetGroups(s, datasets),
     coverage: { territory: 'view' }, count: hits.length, status: 'complete', source: { kind: 'inline', hits },
@@ -108,4 +111,16 @@ export function registerSvHubProvider(): void {
     const offHidden = useReadActionsStore.subscribe((a, b) => { if (a.excludedReadIds !== b.excludedReadIds) fn(); });
     return () => { listeners.delete(fn); off(); offHidden(); };
   } });
+}
+
+/** The hub's Combinations: an SV missing from a dataset is "not called" there when that dataset's SV row was read over
+ * it (the panels' feeds, the hub's own loads), else its SV row is "not read" there. */
+export function registerSvUnavailableReason(): void {
+  registerUnavailableReason('sv', (ref, datasetId) => {
+    const pos = ref.start ?? 0;
+    const feeds = [...Object.values(useTrackFeedStore.getState().byStateKey), ...hubFeeds.values()];
+    const read = feeds.some(f => f.datasetId === datasetId && f.sv && !f.zoomedOut && (!ref.chrom || sameChrom(f.dataChrom, ref.chrom))
+      && f.dataStart <= pos && pos <= f.dataEnd);
+    return read ? UNAVAILABLE.not_called : UNAVAILABLE.not_read;
+  });
 }

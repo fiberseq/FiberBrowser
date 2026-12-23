@@ -58,6 +58,7 @@ async def fiberhmm_layers_reads(
     hide_uncalled: Optional[bool] = Query(None, description="false: Min footprints' All reads, including uncalled"),
     min_footprints: Optional[int] = Query(None),
     hidden_reads: Optional[str] = Query(None, description="JSON list of read ids hidden in this panel (Hide read)"),
+    read_ids: Optional[str] = Query(None, description="JSON list of read ids displayed in this panel (Keep only / subset)"),
     state=Depends(get_state),
 ):
     """Per-read SV events and alleles in a view, for the read rows (absolute coordinates)."""
@@ -75,6 +76,15 @@ async def fiberhmm_layers_reads(
             hidden = None
         if not isinstance(hidden, list):
             return JSONResponse({"detail": "hidden_reads is a JSON list of read ids"}, status_code=422)
+    included = None
+    if read_ids is not None:
+        import json
+        try:
+            included = json.loads(read_ids)
+        except ValueError:
+            included = None
+        if not isinstance(included, list):
+            return JSONResponse({"detail": "read_ids is a JSON list of read ids"}, status_code=422)
     try:
         payload = await asyncio.to_thread(
             fvl.read_overlay_payload, state, dataset, chrom=chrom, start=max(0, int(start)), end=int(end),
@@ -83,6 +93,7 @@ async def fiberhmm_layers_reads(
             include_qcfail=bool(include_qcfail), include_duplicates=bool(include_duplicates),
             hide_uncalled=(False if (min_footprints is not None and min_footprints < 0) else hide_uncalled),
             hidden_reads=tuple(str(x) for x in hidden if x),
+            read_ids=None if included is None else tuple(str(x) for x in included if x),
             min_footprints=None if min_footprints is None else max(0, int(min_footprints)))
     except fvl.VariantLayerError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)

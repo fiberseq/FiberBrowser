@@ -23,34 +23,42 @@ insertion on one haplotype, with a CTCF site inside it.
 
 Molecules are counted once per variant, however many alignments they have,
 with the same rules everywhere: the Differences row, the Variants panel, the
-split dialog, highlights and the insertion lens. The numbers can still differ
+split dialog, highlights and the insertion lens (Variants › Inspect › Reads). The numbers can still differ
 between them when they count different reads: the Differences row counts the
 reads loaded for the view (which may be a sample of a deep view; its tooltip
-says so), while the SVs tab, splits and the lens count every read in the
+says so), while Variants › Find's SV rows, splits and the lens count every read in the
 region. Different carrier choices (putative, conflicting, ambiguous) also give
 different counts. The technical definitions are
 in [SV evidence](../reference/sv-evidence.md).
 
-## The SVs tab
+## SVs in the Variants panel
 
-**Variants → SVs** lists the deletions and insertions in view. Each row gives
-the number of confirmed carriers out of the informative reads (*N confirmed of
-M informative reads*, with the share and its confidence interval), then the
-number of putative, conflicting and ambiguous reads.
+Since 3.2.1, **Variants › Find** lists the deletions and insertions in view
+(the **SVs** and **Insertions** chips), one row per variant with a column per
+dataset: the carrier share with *n*. Click a row for **Inspect**: an
+insertion's carriers in its own coordinates (Inspect › Reads), a deletion's
+evidence read by read (Inspect › Evidence), and on the variant card the
+confirmed, putative, conflicting and ambiguous counts of each dataset. See
+[Variants](variants.md).
 
-![The SVs tab: counts per evidence level and the carrier checkboxes](../images/pangenome/sv-tab.png)
+![Find's Evidence ▸ fold: who counts as a carrier everywhere in Variants](../images/variants/find-filters-evidence.png)
 
-Three checkboxes above the list choose who counts as a carrier when you group or
-split reads from the tab:
+**Evidence ▸** in Find chooses who counts as a carrier for the whole panel
+(Find, the lens, Genotype and Compare share it):
 
-- **Include putative carriers (uncheck for confirmed only)**: on;
-- **Include conflicting carriers (clip aligns elsewhere)**: off;
-- **Include ambiguous carriers**: off.
+- **putative** (clipped there, uncheck for confirmed only): on;
+- **conflicting** (the clip aligns elsewhere): off;
+- **ambiguous**: off.
 
-Each row's buttons group or split the reads by the variant, open it in the
-insertion lens, list the SNP alleles that travel with it, and **Inspect
-difference** (the inspector; see [Differences](differences.md#the-inspector)).
-A saved split keeps the evidence choices it was made with.
+Duplicate and QC-fail reads follow the read track's own settings (off by
+default), as everywhere in the browser.
+
+A row's **⋯** menu groups or splits the reads by the variant (through
+Genotype), opens Inspect › Reads (**Inspect reads**) or Evidence (**Inspect
+difference**, see [Differences](differences.md#the-inspector)), lists the SNP
+alleles that travel with it (**SNP alleles**), and compares its carriers with
+its non-carriers (**Compare ›**). A saved split keeps the evidence choices it
+was made with.
 
 ## The Differences row on a native BAM
 
@@ -64,24 +72,24 @@ is drawn faint.
 - **Click** a variant: its carriers (confirmed and putative) are highlighted,
   and an insertion of 50 bp to 50 kb is also expanded in place (see
   [Differences](differences.md#expanding-an-insertion)).
-- **⌘/Ctrl-click** opens the inspector; **Shift-click** selects it.
+- **⌘/Ctrl-click** opens the inspector (Variants › Inspect › Evidence); **Shift-click** selects it.
 - **Hover** for its counts at each level.
 - **Right-click** for its actions (the menu is headed *Differences (SVs and
   indels in reads)*):
 
 | Item | What it does |
 |---|---|
-| **Inspect…** | The inspector. |
+| **Inspect…** | The inspector, docked in Variants › Inspect › Evidence. |
 | **Expand insertion** / **Collapse insertion** | As a click. |
-| **Group in this panel by this SV** | Colours the reads by allele (carriers, reference, not informative). |
-| **Split into panels by this SV** | One panel per allele. |
+| **Group in this panel by this SV** | Colours the reads by allele (carriers, reference, not informative), through Variants › Genotype. |
+| **Split into panels by this SV** | One panel per allele, through Variants › Genotype. |
 | **Highlight carriers (confirmed + putative)** | The default carriers. |
 | **Highlight confirmed only** | Only confirmed carriers. |
 | **Highlight putative reads** | Only putative ones. |
 | **Highlight conflicting reads (clip aligns elsewhere)** | Only conflicting ones. |
 | **Highlight ambiguous reads** | Only ambiguous ones. |
 | **Open carriers with the insert expanded** | Re-aligns the carriers onto the insertion's own sequence (a preview feature; see the [guide](../guide.md#50-the-insert-expanded)). |
-| **Open this insertion in the lens** | The [insertion lens](differences.md#the-insertion-lens). |
+| **Open this insertion in the lens** | Variants › Inspect › Reads, the [insertion lens](differences.md#the-insertion-lens). |
 
 ![A variant's right-click menu on the Differences row](../images/pangenome/sv-row-menu.png)
 
@@ -129,7 +137,7 @@ own settings.
 
 ## Lifted datasets
 
-Read-based SV analyses (the SVs tab, SV splits and the lens) work on BAMs
+Read-based SV analyses (Variants › Find's SV rows, SV splits and the lens) work on BAMs
 aligned to the genome in view. A [lifted dataset](live-lift.md) has its own
 Differences row, which shows the sample's assembly differences; its inspector
 sorts lifted reads into carriers with the same evidence levels (see

@@ -445,6 +445,12 @@ High-level browser actions (preferred when they fit):
     A copy at another locus/haplotype is clustered together with the main view:
     select or draw peaks in either panel, then cluster_selected_peaks.
 
+  Variants panel (FiberBrowser 3.2.1: one panel, tabs find, inspect, genotype, compare):
+    {"type":"open_panel","panel_type":"variants","tab":"find"}      (SNPs, SVs and insertions in view)
+    {"type":"open_panel","panel_type":"variants","tab":"inspect"}   (one variant: the insertion lens is Inspect › Reads)
+    {"type":"open_panel","panel_type":"variants","tab":"genotype"}  (split or group the reads by genotype)
+    The Insertion lens has no panel of its own any more; Graph view is panel_type "graph-view".
+
   Layout panel actions (arrange / combine loaded datasets):
     {"type":"open_panel","panel_type":"dataset-layout"}
     {"type":"set_dataset_label","dataset_id":"ds1","label_text":"WT rep1"}  (rename a dataset)
@@ -1695,7 +1701,8 @@ def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]], 
     # They're additive to api_call: anything that needs raw HTTP can still use
     # api_call, but these are preferred so the user actually sees what changed.
     if action_type == "open_panel":
-        panel_type = str(action.get("panel_type") or action.get("panelType") or "").strip()
+        # (3.2.1: the lens's and Variants' names as their panel types; the browser opens Variants › Inspect for the lens.)
+        panel_type = copilot_tutorial.canonical_panel_type(str(action.get("panel_type") or action.get("panelType") or "").strip()) or ""
         if not panel_type:
             return None, ["open_panel requires a panel_type (e.g. cluster-features, primer-design, peak-detection)."]
         return {

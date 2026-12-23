@@ -123,13 +123,16 @@ def _stamps(paths: list[str]) -> list:
 
 
 def _cache_key(paths: list[str], definition: dict, daf: bool, reference_id: str, fasta_path: Optional[str] = None,
-               contig_links=None) -> str:
+               contig_links=None, reads_key=None) -> str:
     """The built files' identity: the source files (stamps), the definition, the chemistry,
     the reference the flanks come from (its key and its FASTA file's stamp: a FASTA replaced
     at the same path is another reference) and the plasmid links that choose the contig."""
     reference = [reference_id, *(_stamps([fasta_path])[0] if fasta_path and "://" not in str(fasta_path) else [fasta_path])]
     blob = json.dumps({"schema": SCHEMA, "budget_version": "reconstruction:v1", "alignment_policy": "native-banded-wavefront:v1", "files": _stamps(paths), "def": definition, "daf": daf,
-                       "reference": reference, "links": repr(sorted((contig_links or {}).items()))}, sort_keys=True)
+                       "reference": reference, "links": repr(sorted((contig_links or {}).items())),
+                       # the read filters the carriers were read under (Codex audit 63 m2 #8: a build at Min footprints
+                       # -1 was reused at 10); absent for a build made without a request's filters
+                       **({"reads": repr(reads_key)} if reads_key is not None else {})}, sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:20]
 
 
@@ -212,7 +215,7 @@ def _reference_length(fasta, bam, chrom: str, chrom_map=None) -> Optional[int]:
 @budgeted_request
 def build_alt_allele(bam_paths: list[str], definition: dict, out_dir: str, *, fasta=None, daf: bool = False,
                      chrom_map=None, contig_links=None, bam_handle_getter=None, label: str = "",
-                     source_genome: Optional[str] = None) -> dict:
+                     source_genome: Optional[str] = None, surviving_ids=None, strand=None) -> dict:
     """Write ``alt.fa`` (+ .fai), ``carriers.bam`` (+ .bai) and ``meta.json`` into ``out_dir``;
     return the meta."""
     import pysam
@@ -226,7 +229,8 @@ def build_alt_allele(bam_paths: list[str], definition: dict, out_dir: str, *, fa
     d = definition
     site = classify_site(bam_paths, d["chrom"], pos=d["pos"] if d["pos"] is not None else d["ref"],
                          ref=d["ref"], length=d["length"], include_duplicates=d["include_duplicates"], include_qcfail=d["include_qcfail"],
-                         bam_handle_getter=bam_handle_getter, chrom_map=chrom_map, contig_links=contig_links, reference=fasta)
+                         bam_handle_getter=bam_handle_getter, chrom_map=chrom_map, contig_links=contig_links, reference=fasta,
+                         surviving_ids=surviving_ids, strand=strand)
     if not site["success"]:
         raise AltAlleleError(site.get("error") or "No insertion there")
     ref, length = site["ref"], site["length"]
@@ -403,10 +407,12 @@ def _lock_for(key: str) -> threading.Lock:
 
 def ensure_built(bam_paths: list[str], definition: dict, *, fasta=None, daf: bool = False, chrom_map=None,
                  contig_links=None, reference_id: str = "", label: str = "",
-                 source_genome: Optional[str] = None, fasta_path: Optional[str] = None) -> tuple[str, dict, bool]:
-    """(directory, meta, built now) of the alt allele for ``definition``, building it if needed."""
+                 source_genome: Optional[str] = None, fasta_path: Optional[str] = None,
+                 reads_key=None, surviving_ids=None, strand=None) -> tuple[str, dict, bool]:
+    """(directory, meta, built now) of the alt allele for ``definition``, building it if needed. ``reads_key``: the
+    request's read and signal filter identity (in the build's key)."""
     key = _cache_key(bam_paths, definition, daf, reference_id, _fasta_name(fasta) or fasta_path,
-                     contig_links)
+                     contig_links, reads_key)
     out_dir = os.path.join(alt_allele_dir(), key)
     with _lock_for(key):
         meta = _read_meta(out_dir)
@@ -421,7 +427,8 @@ def ensure_built(bam_paths: list[str], definition: dict, *, fasta=None, daf: boo
                 meta.setdefault("source", {})["genome"] = source_genome
             return out_dir, meta, False
         meta = build_alt_allele(bam_paths, definition, out_dir, fasta=fasta, daf=daf, chrom_map=chrom_map,
-                                contig_links=contig_links, label=label, source_genome=source_genome)
+                                contig_links=contig_links, label=label, source_genome=source_genome,
+                                surviving_ids=surviving_ids, strand=strand)
         return out_dir, meta, True
 
 
@@ -472,12 +479,49 @@ def open_alt_allele(state, source_dataset_id: Optional[str], raw: dict, *, datas
     definition = normalize_definition(raw)
     view = panel_genomes.for_datasets(state, [dataset_id])
     source_label = str(getattr(source, "label", None) or dataset_id)
-    out_dir, meta, built = ensure_built(
-        paths, definition, fasta=getattr(view, "fasta", None), daf=_is_daf_dataset(source),
-        chrom_map=getattr(view, "chrom_map", None), contig_links=contig_links(state, path=paths[0]),
-        reference_id=_source_reference_id(state, dataset_id), label=source_label,
-        source_genome=_genome_of(view), fasta_path=getattr(view, "fasta_path", None),
+    from services.analysis_query import quality_filter_surviving_read_ids
+    from services.insertion_lens import _LENS_VIEW, lens_read_scope
+    from services.read_strand import normalize_strand
+    from services.signal_evidence import request_spanning
+
+    raw_read_ids = raw.get("read_ids")
+    read_ids = tuple(sorted({str(x) for x in raw_read_ids})) if isinstance(raw_read_ids, (list, tuple, set, frozenset)) else None
+    raw_hidden = raw.get("hidden_reads")
+    hidden_reads = tuple(sorted({str(x) for x in raw_hidden if x})) if isinstance(raw_hidden, (list, tuple, set, frozenset)) else ()
+    strand = normalize_strand(raw.get("strand"))
+    raw_view = raw.get("view")
+    view_span = (
+        (int(raw_view[0]), int(raw_view[1]))
+        if isinstance(raw_view, (list, tuple)) and len(raw_view) == 2 and int(raw_view[1]) > int(raw_view[0])
+        else None
     )
+    spanning_view = view_span if view_span is not None and request_spanning() else None
+
+    anchor = int(definition["ref"] if definition["ref"] is not None else definition["pos"])
+    q_flank = int(definition["flank"])
+    q0, q1 = view_span if view_span is not None else (max(0, anchor - q_flank), anchor + q_flank)
+    surviving_ids = quality_filter_surviving_read_ids(
+        state, dataset_id, definition["chrom"], q0, q1,
+        include_duplicates=definition["include_duplicates"],
+        include_qcfail=definition["include_qcfail"],
+        read_ids=read_ids,
+        exclude_read_ids=hidden_reads or None,
+        strand=strand,
+        spanning=bool(spanning_view is not None),
+    )
+    token = _LENS_VIEW.set(spanning_view)
+    try:
+        with lens_read_scope(read_ids, hidden_reads):
+            out_dir, meta, built = ensure_built(
+                paths, definition, fasta=getattr(view, "fasta", None), daf=_is_daf_dataset(source),
+                chrom_map=getattr(view, "chrom_map", None), contig_links=contig_links(state, path=paths[0]),
+                reference_id=_source_reference_id(state, dataset_id), label=source_label,
+                source_genome=_genome_of(view), fasta_path=getattr(view, "fasta_path", None),
+                reads_key=_reads_key(state, read_ids=read_ids, hidden_reads=hidden_reads, strand=strand, view=view_span),
+                surviving_ids=surviving_ids, strand=strand,
+            )
+    finally:
+        _LENS_VIEW.reset(token)
     layout = meta["layout"]
     label = alt_label(source_label, layout, meta["carriers"])
     if definition["include_reference"]:
@@ -490,6 +534,17 @@ def open_alt_allele(state, source_dataset_id: Optional[str], raw: dict, *, datas
     with state_lock(state):
         return _register(state, dataset_id, source, out_dir, meta, built, definition, paths, label, view,
                          dataset_id_hint)
+
+
+def _reads_key(state, *, read_ids=None, hidden_reads=(), strand=None, view=None) -> tuple:
+    """The request's read filters (Min footprints and uncalled reads, duplicates / QC-fail, footprint quality,
+    Spanning), signal filters, workspace read/quality settings, and initiating panel cohort/strand/view."""
+    from services.read_policy import workspace_read_settings_key
+    from services.signal_evidence import read_call_key, signal_filter_key
+    base = (read_call_key(), signal_filter_key(state), workspace_read_settings_key(state))
+    if read_ids is None and not hidden_reads and strand is None and view is None:
+        return base
+    return base + (read_ids, tuple(hidden_reads), strand, view)
 
 
 def _register(state, dataset_id, source, out_dir, meta, built, definition, paths, label, view, dataset_id_hint):

@@ -17,14 +17,14 @@ def test_sv_list_takes_the_body_threshold(client, added):  # noqa: F811
 
 
 def test_sv_only_grouping_key_names_its_read_set(client, added):  # noqa: F811
-    """Codex 321 r1 #12: SV-only grouping's scan_key carries the identity a SNP scan's does (a read subset here)."""
+    """Codex 321 r1 #12: SV-only grouping's scan_key carries the identity a SNP scan's does (Hide read here)."""
     view = dict(dataset_id=added, chrom=CHROM, start=2900, end=3700)
     sv = client.post("/api/variants/svs", json=dict(view, min_len=50)).json()["clusters"][0]
     body = dict(view, svs=[{"t": sv["t"], "ref": sv["ref"], "len": sv["len"], "name": "sv"}])
     a = client.post("/api/variants/alleles", json=body)
     assert a.status_code == 200, a.text
     names = sorted(a.json()["assignments"])
-    b = client.post("/api/variants/alleles", json=dict(body, read_ids=names[1:])).json()
+    b = client.post("/api/variants/alleles", json=dict(body, hidden_read_ids=names[:1])).json()
     assert names[0] not in b["assignments"]
     assert a.json()["scan_key"] != b["scan_key"]
 

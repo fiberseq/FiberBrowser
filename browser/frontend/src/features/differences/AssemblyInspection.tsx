@@ -4,7 +4,7 @@ import { INSPECTOR_BUTTON } from './inspectorText';
 import { AssemblyComparisonPanel } from './AssemblyComparisonPanel';
 import { useAutoLoadBound } from './autoLoad';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import { InspectorFrame, useInspectorPlacement } from './inspectorPlacement';
 import type { Dataset, PanelConfig } from '../../types';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 import { useBrowserStore } from '../../stores/browserStore';
@@ -19,6 +19,7 @@ import { IdentifyTab, identifyLens } from '../insertion/IdentifyTab';
 import type { LensResponse } from '../insertion/insertionLensModel';
 import { openSourceView } from '../liveLift/sourceView';
 import { sourceSampleLabel, sourceSampleName, targetReferenceLabel } from '../liveLift/sampleLabel';
+import { useWorkspaceSettingsKey } from '../variants/workspaceSettingsKey';
 
 const bases = (s: string | null, length = s?.length ?? 0) => s === null ? 'unknown' : s === '' ? '∅'
   : length > s.length ? `${s}… (${length.toLocaleString()} bp)` : s.length > 60 ? `${s.slice(0, 28)}…${s.slice(-12)} (${s.length.toLocaleString()} bp)` : s;
@@ -28,6 +29,7 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
   const current = selection?.panelId === panel.id && selection.inspect !== false ? selection : null;
   const d = current?.difference;
   const dark = useBrowserStore(s => s.darkMode);
+  const docked = useInspectorPlacement() === 'docked';
   // Observations load on open within the auto-load bound; beyond it, "Load" says why it waits.
   const bound = useAutoLoadBound(panel);
   const [readRequested, setReadRequested] = useState(current?.action === 'identify' || bound.auto);
@@ -42,6 +44,7 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
   // another answer, never the old observations (merge audit 63 Codex 321 r2 #6).
   const hiddenReads = useDatasetHiddenJson(dataset.id);
   const policyKey = useBrowserStore(readPolicyKeyOf);
+  const workspaceKey = useWorkspaceSettingsKey();
   // (with Spanning reads only, the panel view the inspected reads must span: a pan asks again, Codex 32 r3 #12)
   const spanKey = useBrowserStore(s => JSON.stringify(current ? differenceSpanView(dataset.id, current.chrom, s, panel.id) : null));
   useEffect(() => {
@@ -55,7 +58,7 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
       .then(r => { if (!controller.signal.aborted) setData(r); })
       .catch(e => { if (!controller.signal.aborted) setError(String(e.message ?? e)); });
     return () => { controller.abort(); sequenceRequest.current?.abort(); };
-  }, [current, d, dataset.id, dataset.live_lift?.key, panel.liftHap, readRequested, hiddenReads, policyKey, spanKey]);
+  }, [current, d, dataset.id, dataset.live_lift?.key, panel.liftHap, readRequested, hiddenReads, policyKey, workspaceKey, spanKey]);
   // The server's answer when it gives one: null means no haplotype preference (the read-supported lane, "Reads").
   const preferredHap = data?.preferred_hap === undefined ? d?.hap_label : data.preferred_hap;
   const model = useMemo(() => inspectionModel(data?.rows ?? [], preferredHap, d), [data, preferredHap, d]);
@@ -69,10 +72,11 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
       pulseUntil: null, scrollTo: null, scrolled: new Set(), nonce: Date.now() } });
     if (model.carriers.length) put();
 
+    // Floating only: docked in Variants › Inspect, Escape is the page's (a capturing handler would swallow it everywhere).
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); useDifferenceSelection.getState().select(null); } };
-    document.addEventListener('keydown', key, true);
-    return () => { document.removeEventListener('keydown', key, true); useReadActionsStore.setState({ highlight: prior }); };
-  }, [current, model, readRequested, dataset.id]);
+    if (!docked) document.addEventListener('keydown', key, true);
+    return () => { if (!docked) document.removeEventListener('keydown', key, true); useReadActionsStore.setState({ highlight: prior }); };
+  }, [current, model, readRequested, dataset.id, docked]);
   const isCandidate = (r: DifferenceReadsResponse['rows'][number]) => Boolean((d?.source === 'reads' ? (!preferredHap || r.hap_label === preferredHap) && r.ins_id : r.ins_id === d?.id)
     && r.carries_insertion && (!r.alignment_ins_id || r.alignment_ins_id === r.ins_id) && (r.read_bases_length ?? r.read_bases.length) <= 50_000);
   // With no haplotype preference (a pooled panel's "Reads" lane) the server may pick any haplotype's carrier:
@@ -118,9 +122,9 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
     ? { ...d, alt: d.alt ?? ownAllele.hg002, grch38: d.grch38 ?? ownAllele.grch38 } : d;
   const rect = anchor.current?.getBoundingClientRect();
   const top = Math.max(8, Math.min(rect?.bottom ?? 80, window.innerHeight - 410));
-  return createPortal(<div role="dialog" aria-label="Inspect assembly difference" data-testid="live-lift-diff-popover"
-    className="fixed z-[100] rounded border border-slate-400 shadow-xl bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 p-3 text-xs"
-    style={{ left: Math.max(8, Math.min(rect?.left ?? 8, window.innerWidth - 750)), top, width: Math.min(730, window.innerWidth - 16), maxHeight: Math.max(160, window.innerHeight - top - 12), overflow: 'auto' }}>
+  return <InspectorFrame docked={docked} testId="live-lift-diff-popover" label="Inspect assembly difference"
+    floatingClassName="fixed z-[100] rounded border border-slate-400 shadow-xl bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 p-3 text-xs"
+    floatingStyle={{ left: Math.max(8, Math.min(rect?.left ?? 8, window.innerWidth - 750)), top, width: Math.min(730, window.innerWidth - 16), maxHeight: Math.max(160, window.innerHeight - top - 12), overflow: 'auto' }}>
     <div className="flex justify-between gap-4"><strong style={{ color: liveLiftHaplotypeColor(d.hap_label, dark) }}>{d.hap_label} · {d.kind.replace(/_/g, ' ')} · {Math.max(d.alt_bp, d.ref_bp).toLocaleString()} bp</strong>
       <button aria-label="Close difference inspection" onClick={() => useDifferenceSelection.getState().select(null)}>×</button></div>
     <p className="whitespace-pre-line text-[11px] my-2">{differenceDescription(described, current.chrom, { source: sourceSampleName(dataset), target: targetReferenceLabel(dataset, 'Reference') })}</p>
@@ -160,5 +164,5 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
         {(d.kind === 'insertion' || d.kind === 'replacement') && <td>{r.identity == null ? '—' : `${r.identity.toFixed(1)}%`}</td>}
         <td>{r.chromatin.state === 'accessible' ? 'MSP / accessible' : r.chromatin.state}{r.chromatin.layer ? ` (${r.chromatin.layer})` : ''}{r.chromatin.nearest_m6a_bp !== null ? ` · m6A ${r.chromatin.nearest_m6a_bp} bp` : ''}</td>
       </tr>)}</tbody></table>{data.capped && <p>Showing at most {data.max_records} source records.</p>}{!data.rows.length && <p>No reads cover this difference.</p>}</>}
-  </div>, document.body);
+  </InspectorFrame>;
 }

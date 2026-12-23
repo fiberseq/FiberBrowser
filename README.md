@@ -14,7 +14,7 @@ FiberBrowser shows the footprints called by
 [FiberHMM](https://github.com/fiberseq/FiberHMM). FiberBrowser 3.2 needs
 FiberHMM 3.2.2 or later (`fiberhmm[consensus]>=3.2.2,<4`) and installs it.
 
-> **Mac app on 3.0.0 to 3.1.0? Download the latest (3.2.0) by hand.** Those
+> **Mac app on 3.0.0 to 3.1.0? Download the latest (3.2.1) by hand.** Those
 > Mac apps can't check for updates, so they will never offer a newer version
 > themselves. They looked for HTTPS certificates in a folder that exists only on
 > the computer that built them, so on other Macs most internet features fail
@@ -22,7 +22,7 @@ FiberHMM 3.2.2 or later (`fiberhmm[consensus]>=3.2.2,<4`) and installs it.
 > genome and annotation downloads (the run wizard's too), remote `https://`
 > BAMs, UCSC tracks, ENCODE search, track hubs and share links, and Dfam TE
 > downloads. Local files, runs, BLAST and primers, graph mode, exports, `s3://`
-> BAMs and remote bigWigs keep working. Get `FiberBrowser-3.2.0-arm64.dmg` from
+> BAMs and remote bigWigs keep working. Get `FiberBrowser-3.2.1-arm64.dmg` from
 > [Releases](https://github.com/fiberseq/FiberBrowser/releases/latest); from
 > 3.1.1 on, updates work again. Pip installs are not affected, and the Windows
 > app is not known to be.
@@ -133,16 +133,20 @@ lattice recaller over every read in view, groups recurring footprints into
 classes and gives each class's prevalence on each strand or chemistry. Saved
 classes join co-occupancy, filtering and clustering.
 
-**Variants: haplotypes and alleles.** The **Variants** panel finds the SNPs and
-small indels in the reads in view, groups the reads by the alleles they carry,
-and splits them into one panel per allele or per haplotype (from HP tags or
-local allele patterns).
+**Variants: one panel.** The **Variants** panel has four tabs. **Find** pools
+the open datasets into one table of the SNPs, small indels, SVs, live-lift
+differences and graph bubbles in view, a column per dataset. **Inspect** shows
+one variant: its carriers, the chromatin inside an insertion (**Reads**, the
+insertion lens), the graph paths through it, **Identify** and the read-by-read
+evidence. **Genotype** groups or splits the reads by their genotype at the
+selected variants, or by HP tags. **Compare** sets carriers against
+non-carriers. See [Variants](docs/workflows/variants.md).
 
 **Structural variants and inserts.** Deletions and insertions are drawn on the
 reads and in the Differences row; any SV can split the reads into carriers and reference
-reads. The **Insertion lens** shows the chromatin inside a large insertion, and
-**Identify** reports candidate transposable-element families and genome copies
-of the insert. **Open carriers with the insert expanded** (Preview) re-aligns
+reads. **Variants › Inspect › Reads** (the insertion lens) shows the chromatin
+inside a large insertion, and **Identify** (Inspect › Sequence) reports
+candidate transposable-element families and genome copies of the insert. **Open carriers with the insert expanded** (Preview) re-aligns
 the carriers onto the alternate allele so the reads inside the insert can be
 clustered and analysed like any region.
 

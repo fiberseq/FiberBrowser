@@ -189,24 +189,32 @@ def _class_states(state, job_id, feature):
     return per, [dataset], None, None
 
 
-def feature_states(state, features, population: str = 'current', view=None):
+def feature_states(state, features, policy=None, population: str = 'current', view=None):
     """States of up to MAX_FEATURES features per read (name, or record key for lifted datasets) and dataset.
     ``population``: 'current' (the reads the read filters keep now) or 'run' (a Find classes run's every evaluated
     read; see _POPULATION).
 
     Returns ``{features: [{kind, source, id, dataset_id, datasets, label, members, evaluated}],
     by_dataset: {dataset: {read: '10.'}}}``; a read is listed for every dataset where some feature knows it.
+
+    ``policy`` (3.2.1): the Variants panel's shared evidence policy (services/variant_policy.py). Given, browser variant
+    hits read by the Variants rules (services/variant_states.py), so the hub and Variants › Genotype count alike;
+    omitted, as 3.2.0.
     """
     if population not in POPULATIONS:
         raise ValueError(f"population is one of {', '.join(POPULATIONS)}")
     if view is not None and not _valid_view(view):
         raise ValueError('view is {chrom, start, end}')
+    from services.variant_states import policy_scope
     token = _POPULATION.set(population)
     try:
-        with states_view(view):       # (no view given: the caller's, if it set one)
-            return _feature_states(state, features)
+        with policy_scope(policy) as parsed, states_view(view):   # (no view given: the caller's, if it set one)
+            out = _feature_states(state, features)
     finally:
         _POPULATION.reset(token)
+    if parsed is not None:
+        out['policy'] = parsed.as_dict()
+    return out
 
 
 def _feature_states(state, features):

@@ -45,9 +45,15 @@ export function openHubFindTab(tab: FindTabId, opts: { analysis?: string } = {})
   st.openAnalysisPanel('feature-hub' as never);
 }
 
+/** Panels that open a hit's link at a place of their own (Variants: Inspect, the hit as focus): true = handled. */
+interface HitLinkOpener { open: (payload: unknown) => boolean; label?: (payload: unknown) => string | null }
+const hitLinkOpeners = new Map<string, HitLinkOpener>();
+export function registerHitLinkOpener(panel: string, opener: HitLinkOpener): void { hitLinkOpeners.set(panel, opener); }
+
 /** A hub hit's "open in its panel" link: with the flag on a Find panel's link opens its tab (a nucleosome geometry's
  * at its analysis, the `panelId` it carries); otherwise the panel opens as before. */
 export function openHitLink(link: { panel: string; payload?: unknown }): void {
+  if (hitLinkOpeners.get(link.panel)?.open(link.payload)) return;
   const tab = FIND_TAB_OF_PANEL[link.panel];
   if (tab && hubWorkspaceEnabled()) {
     const analysis = (link.payload as { panelId?: unknown } | undefined)?.panelId;
@@ -57,8 +63,9 @@ export function openHitLink(link: { panel: string; payload?: unknown }): void {
   useBrowserStore.getState().openAnalysisPanel(link.panel as never);
 }
 
-export const hitLinkLabel = (link: { panel: string }): string =>
-  (FIND_TAB_OF_PANEL[link.panel] && hubWorkspaceEnabled() ? 'Open in its tab' : 'Open in its panel');
+export const hitLinkLabel = (link: { panel: string; payload?: unknown }): string =>
+  hitLinkOpeners.get(link.panel)?.label?.(link.payload)
+  ?? (FIND_TAB_OF_PANEL[link.panel] && hubWorkspaceEnabled() ? 'Open in its tab' : 'Open in its panel');
 
 /** A Find panel is on screen: its panel is open, or (flag on) the hub shows its tab (docked or full window). */
 export function findPanelShown(panelType: string): boolean {

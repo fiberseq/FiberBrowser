@@ -194,6 +194,11 @@ REMOTE_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     # the Variants panel's scans (read-only, cached per view)
     (_POST, "/api/variants/snps"), (_POST, "/api/variants/alleles"), (_POST, "/api/variants/svs"),
     (_POST, "/api/variants/sv_linkage"),
+    # 3.2.1 Variants: the carrier façade and the Find merge (read-only, cached per view); their lifted and graph parts
+    # are refused for remote viewers in the route, as /api/lift/* and /api/graph/* are owner-only
+    (_POST, "/api/variants/carriers"), (_POST, "/api/variants/find"), (_POST, "/api/variants/genotype"),
+    # 3.2.1 V6: Compare on native SV bounds (read-only); lift differences stay the host's (refused in the route)
+    (_POST, "/api/variants/quantify"),
     # the FiberHMM var / sv layers' info and read-row overlay (read-only, from the dataset's own files)
     (_GET, "/api/fiberhmm_layers/info"), (_GET, "/api/fiberhmm_layers/reads"),
     (_POST, "/api/session/export"),  # the session JSON as a download (nothing written on the server)

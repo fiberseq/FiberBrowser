@@ -56,7 +56,12 @@ from services.read_selection import (
     read_matches_id_filter,
     cohort_read_id,
 )
-from services.read_quality_filters import active_quality_filters, apply_quality_filters, quality_filters_apply_to
+from services.read_quality_filters import (
+    active_quality_filters,
+    apply_quality_filters,
+    quality_filters_apply_to,
+    quality_filters_require_full_projection,
+)
 from services.query_params import parse_csv_int_set, parse_csv_set
 from services.working_sets import (
     _broad_cache_sync,
@@ -717,20 +722,6 @@ def apply_min_footprint_filter(reads: list[dict], dataset, min_footprints: int) 
         min_footprints,
         has_footprint_layer=True,
     )
-
-
-def quality_filters_require_full_projection(filters) -> bool:
-    """Return True when quality filters can change primary read membership."""
-    for filt in filters or []:
-        if filt.get("min_value", 0) <= 0:
-            continue
-        layer = str(filt.get("layer", "*") or "*")
-        quality_name = str(filt.get("quality_name", "") or "")
-        if layer in {"nuc", "footprint"}:
-            return True
-        if layer == "*" and quality_name in {"", "nq"}:
-            return True
-    return False
 
 
 def quality_filters_for_display_layers(filters, layer_key) -> list[dict]:

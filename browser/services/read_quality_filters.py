@@ -93,8 +93,29 @@ def quality_filters_apply_to(read: dict) -> bool:
     return "layers" in read or bool(read.get("qualities"))
 
 
-def apply_quality_filters(read: dict, quality_filters: Iterable[dict]) -> Optional[dict]:
-    """Return a filtered compact read, or None when no intervals survive."""
+def quality_filters_require_full_projection(filters) -> bool:
+    """Return True when active quality filters can remove primary footprints and drop entire reads."""
+    for filt in filters or []:
+        if filt.get("min_value", 0) <= 0:
+            continue
+        layer = str(filt.get("layer", "*") or "*")
+        quality_name = str(filt.get("quality_name", "") or "")
+        if layer in {"nuc", "footprint"}:
+            return True
+        if layer == "*" and quality_name in {"", "nq"}:
+            return True
+    return False
+
+
+def apply_quality_filters(
+    read: dict,
+    quality_filters: Iterable[dict],
+    *,
+    drop_empty_primary: bool = True,
+) -> Optional[dict]:
+    """Return a filtered compact read, or None when no intervals survive (unless ``drop_empty_primary=False``,
+    used when membership was already verified on the displayed window so a narrow measurement slice preserves
+    alignment coverage via ``body_span`` and independently valid layer annotations)."""
     original_read = read
     layers = read.get('layers') or {}
     quality_filters = list(quality_filters or [])
@@ -228,15 +249,21 @@ def apply_quality_filters(read: dict, quality_filters: Iterable[dict]) -> Option
         nq_filter = next((f for f in nuc_filters if f.get('quality_name') == 'nq'), None)
         if nq_filter:
             min_nq = nq_filter['min_value']
+            orig_intervals = read.get('intervals') or []
+            orig_span = (
+                [int(orig_intervals[0][0]), int(orig_intervals[-1][1])]
+                if orig_intervals
+                else read.get('body_span')
+            )
             new_intervals = []
             new_qualities = []
             # Whole spans (State rules' working set) stay paired with their calls.
             sources = read.get('source_intervals')
-            if sources is not None and len(sources) != len(read['intervals']):
+            if sources is not None and len(sources) != len(orig_intervals):
                 sources = None
             new_sources = [] if sources is not None else None
             fp_idx = 0
-            for i, iv in enumerate(read['intervals']):
+            for i, iv in enumerate(orig_intervals):
                 if iv[2] > 0:
                     if fp_idx < len(read['qualities']) and read['qualities'][fp_idx] >= min_nq:
                         new_intervals.append(iv)
@@ -254,8 +281,19 @@ def apply_quality_filters(read: dict, quality_filters: Iterable[dict]) -> Option
                 read['source_intervals'] = new_sources
             else:
                 read.pop('source_intervals', None)
+            if (
+                orig_span is not None
+                and len(orig_span) == 2
+                and orig_span[1] > orig_span[0]
+                and (
+                    not new_intervals
+                    or new_intervals[0][0] > orig_span[0]
+                    or new_intervals[-1][1] < orig_span[1]
+                )
+            ):
+                read.setdefault('body_span', orig_span)
 
-    if not read.get('intervals'):
+    if not read.get('intervals') and drop_empty_primary:
         return None
 
     if read.get("live_lift"):

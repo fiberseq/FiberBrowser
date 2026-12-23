@@ -15,6 +15,7 @@ import { snpSets } from '../variants/snpHubProvider';
 import { graphSets, publishGraphHub } from '../graphPanel/hubProvider';
 import { adoptLegacyRuns, legacySets, resetLegacyRuns } from './legacyRuns';
 import { findMigrationOptions, migrateFindState } from './hubMigration';
+import { migrateVariantsState } from '../variants/variantsMigration';
 import type { BrowserState } from '../../stores/browserStore';
 import type { FirePeak } from '../../types';
 
@@ -42,7 +43,8 @@ describe('3.0.x session corpus', () => {
     it(`${name}: panels and peak controls equal the release importer`, () => {
       // 3.2: the hub workspace is on, so the Find and Transcription panels land in the docked hub (hubMigration):
       // the release importer is given the session as that migration leaves it.
-      restore({ ...session, frontend: migrateFindState(plain(session.frontend), findMigrationOptions()).state }, restore301);
+      // 3.2.1: the Insertion lens panels merge into the one Variants panel (variantsMigration) as well.
+      restore({ ...session, frontend: migrateVariantsState(migrateFindState(plain(session.frontend), findMigrationOptions()).state).state }, restore301);
       const expected = panels(), expectedPeaks = peakView();
       reset();
       restore(session);

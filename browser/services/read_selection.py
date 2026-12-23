@@ -308,6 +308,9 @@ def read_body_spans(read):
     if ll:
         from services.lift.reads import _body_spans, _merge
         return _merge(_body_spans(ll))
+    body_span = read.get("body_span")
+    if isinstance(body_span, (list, tuple)) and len(body_span) == 2 and body_span[1] > body_span[0]:
+        return [[int(body_span[0]), int(body_span[1])]]
     intervals = read.get("intervals")
     if not intervals:
         return []

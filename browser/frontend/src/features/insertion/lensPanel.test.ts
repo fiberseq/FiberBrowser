@@ -5,9 +5,11 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { applyImportedState } from '../../api/session';
 import { openInsertionLens, INSERTION_LENS_PANEL } from './insertionLensTarget';
 import { resetPreviewsForTests } from '../../utils/previewFeatures';
+import { setVariantsClassic } from '../variants/variantsClassicFlag';
 
 beforeEach(() => {
   localStorage.clear();
+  setVariantsClassic(false, false);
   useBrowserStore.setState({ panels: [], _historyStack: [], _historyPointer: -1 } as any);
 });
 
@@ -20,14 +22,56 @@ describe('the insertion lens is its own panel (supported); Variants is supported
     expect(canonicalPanelType('insertion-lens')).toBe('insertion-lens');
   });
 
-  it('opening the lens from the reads\' menu opens the lens panel', () => {
+  it('classic layout: opening the lens from the reads\' menu opens the lens panel', () => {
+    setVariantsClassic(true, false);
     openInsertionLens({ datasetId: 'ds1', chrom: 'chrT', pos: 100, seek: true });
     const panel = useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens');
-    expect(panel?.insertionLens).toEqual({ datasetId: 'ds1', chrom: 'chrT', pos: 100, seek: true, genome: null, reversed: false });
+    expect(panel?.insertionLens).toMatchObject({ datasetId: 'ds1', chrom: 'chrT', pos: 100, seek: true, genome: null, reversed: false, gen: expect.any(Number) });
     expect(useBrowserStore.getState().panels.some(p => p.contentType === 'variants')).toBe(false);
   });
 
+  it('3.2.1: opening the lens from the reads\' menu opens Variants › Inspect › Reads, no lens panel', () => {
+    openInsertionLens({ datasetId: 'ds1', chrom: 'chrT', pos: 100, seek: true });
+    const panels = useBrowserStore.getState().panels;
+    expect(panels.some(p => p.contentType === 'insertion-lens')).toBe(false);
+    const variants = panels.find(p => p.contentType === 'variants');
+    expect(variants?.insertionLens).toMatchObject({ datasetId: 'ds1', chrom: 'chrT', pos: 100, seek: true, genome: null, reversed: false, gen: expect.any(Number) });
+    expect(variants?.variants).toMatchObject({ tab: 'inspect', inspect: { view: 'reads' } });
+    // A cluster (not a click position) is the focus too.
+    openInsertionLens({ datasetId: 'ds1', chrom: 'chrT', pos: 100, ref: 100, len: 300, tolerance: 50, lenMin: 240, lenMax: 360, flank: 1000 });
+    expect(useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.variants?.focus)
+      .toMatchObject({ kind: 'sv', id: 'I:100:300', datasetId: 'ds1', chrom: 'chrT' });
+    expect(useBrowserStore.getState().panels.filter(p => p.contentType === 'variants')).toHaveLength(1);
+  });
+
+  it('3.2.1: ⌘K "Insertion lens" (no insertion of its own) focuses the remembered insertion, not another focus', async () => {
+    const { openVariantsLens } = await import('./insertionLensTarget');
+    openInsertionLens({ datasetId: 'ds1', chrom: 'chrT', pos: 100, ref: 100, len: 300, tolerance: 50, lenMin: 240, lenMax: 360, flank: 1000 });
+    useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants'
+      ? { ...p, variants: { ...(p.variants ?? {}), focus: { kind: 'sv', source: 'ds1', id: 'D:5000:1500', datasetId: 'ds1', chrom: 'chrT', start: 5000, end: 6500 } } } : p)) }) as any);
+    openVariantsLens(null);
+    expect(useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.variants?.focus).toMatchObject({ id: 'I:100:300' });
+  });
+
+  it('Codex audit 63 G9 #5: ⌘K refocuses the remembered insertion as the rich focus it was opened with (a replacement\'s span), not a bare SV ref', async () => {
+    const { openVariantsLens } = await import('./insertionLensTarget');
+    const rich = { kind: 'sv', source: 'find', id: 'I:1000:110', datasetId: 'ds1', chrom: 'chrT', start: 1000, end: 1010, svShape: { t: 'I', ref: 1000, len: 110, end: 1010 } };
+    openInsertionLens({ datasetId: 'ds1', chrom: 'chrT', pos: 1000, ref: 1000, len: 110, tolerance: 50, lenMin: 80, lenMax: 140, flank: 1000 }, undefined, rich as any);
+    useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants'
+      ? { ...p, variants: { ...(p.variants ?? {}), focus: { kind: 'sv', source: 'ds1', id: 'D:5000:1500', datasetId: 'ds1', chrom: 'chrT', start: 5000, end: 6500 } } } : p)) }) as any);
+    openVariantsLens(null);
+    expect(useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.variants?.focus).toEqual(rich);
+  });
+
+  it('3.2.1: a Variants panel holding the lens is no 3.0 panel: the 3.0 migration leaves it whole (a save and reload)', () => {
+    const v321 = { id: 'panel-variants', contentType: 'variants', variants: { tab: 'inspect', inspect: { view: 'reads' } }, insertionLens: { x: 1 }, insertionIdentify: { k: 1 } };
+    expect(migratePanelAliases([v321 as any])).toEqual([v321]);
+    const onFind = { id: 'panel-variants', contentType: 'variants', variants: { tab: 'find', findKind: 'svs' }, insertionLens: { x: 1 } };
+    expect(migratePanelAliases([onFind as any])).toEqual([onFind]);
+  });
+
   it('captures the clicked copy reference and direction for the lens and Identify', () => {
+    setVariantsClassic(true, false);
     useBrowserStore.setState({ navigationMode: 'perPanel', isReversed: false, panels: [
       { id: 'copy', contentType: 'dataset', datasetId: 'ds1', genome: 'own', reversed: true,
         viewportOverride: { chrom: 'insert', start: 0, end: 1000 } },
@@ -52,7 +96,8 @@ describe('the insertion lens is its own panel (supported); Variants is supported
     const both = migratePanelAliases([{ id: 'panel-variants', contentType: 'variants', variants: { tab: 'lens', selected: ['8000:snv:T/G'] }, insertionLens: { x: 2 } } as any]);
     expect(both.map(p => [p.id, p.contentType, (p as any).collapsed ?? false])).toEqual([
       ['panel-variants', 'insertion-lens', false], ['panel-variants-variants', 'variants', true]]);
-    expect((both[1] as any).variants).toEqual({ selected: ['8000:snv:T/G'] });
+    // Its SNP side opens where 3.2.0 showed it, SNPs (3.2.1's Find would otherwise open on All).
+    expect((both[1] as any).variants).toEqual({ selected: ['8000:snv:T/G'], tab: 'snps' });
 
     // On the SNPs tab with Identify results: Variants keeps its id, the results go to a minimized lens panel.
     const snps = migratePanelAliases([{ id: 'panel-variants', contentType: 'variants', variants: { tab: 'snps', selected: ['a'] }, insertionIdentify: { k: 3 } } as any]);
@@ -86,7 +131,8 @@ describe('the insertion lens is its own panel (supported); Variants is supported
     expect(useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.collapsed).toBe(false);
   });
 
-  it('a session saved with the Insertions panel (before Variants) restores the lens panel on its lens', () => {
+  it.each([true, false])('a session saved with the Insertion lens panel restores it (classic %s: its own panel, else Variants › Inspect › Reads)', classic => {
+    setVariantsClassic(classic, false);
     const lens = { datasetId: 'ds1', chrom: 'chrT', pos: 5, ref: 5, len: 2000, tolerance: 50, lenMin: 1600, lenMax: 2400, flank: 1000 };
     applyImportedState({
       datasets: [], overlays: [], has_fasta: false,
@@ -98,9 +144,16 @@ describe('the insertion lens is its own panel (supported); Variants is supported
       },
       viewport: { chrom: 'chrT', start: 1, end: 100 },
     });
-    const panel = useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens');
+    if (classic) {
+      const panel = useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens');
+      expect(panel?.insertionLens).toMatchObject({ ref: 5, len: 2000 });
+      expect(panel?.id).toBe('panel-insertion-lens');
+      return;
+    }
+    expect(useBrowserStore.getState().panels.some(p => p.contentType === 'insertion-lens')).toBe(false);
+    const panel = useBrowserStore.getState().panels.find(p => p.contentType === 'variants');
     expect(panel?.insertionLens).toMatchObject({ ref: 5, len: 2000 });
-    expect(panel?.id).toBe('panel-insertion-lens');
+    expect(panel?.variants).toMatchObject({ tab: 'inspect', inspect: { view: 'reads' }, focus: { kind: 'sv', id: 'I:5:2000', datasetId: 'ds1' } });
   });
 
   it('a session keeps the Variants panel\'s tab, settings, selection and results', async () => {

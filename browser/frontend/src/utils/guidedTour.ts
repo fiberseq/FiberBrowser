@@ -966,18 +966,25 @@ export function expandRailGroupFor(contentType: string): boolean {
   return true;
 }
 
-/** The Variants panel on the toured dataset (the structural-variant demo), on its SNPs tab. */
+/** The Variants panel on the toured dataset (the structural-variant demo), on Find › SNPs (classic: its SNPs tab). */
 async function showVariantsForTour(session: TourSession): Promise<void> {
   expandRailGroupFor('variants');
   const vs = await import('../features/variants/variantsState');
   await waitFor(() => session.ended || Boolean(shownElement(VARIANTS)), 3000);
-  vs.updateVariantsState({ tab: 'snps', ...(session.svDemoId ? { datasetId: session.svDemoId } : {}) });
+  vs.showVariantsPlace({ tab: 'find', findKind: 'snps' }, session.svDemoId ? { datasetId: session.svDemoId } : {});
+}
+
+/** Find › SVs (classic: the SVs tab), listing the demo's insertion. */
+async function showSvsForTour(session: TourSession): Promise<void> {
+  const vs = await import('../features/variants/variantsState');
+  vs.showVariantsPlace({ tab: 'find', findKind: 'svs' });
+  await waitFor(() => session.ended || svListed(), 8000);
 }
 
 /** Find SNPs in view, as its button does, on the toured dataset; wait for the result. */
 async function scanSnpsForTour(session: TourSession): Promise<void> {
   const vs = await import('../features/variants/variantsState');
-  vs.updateVariantsState({ tab: 'snps', ...(session.svDemoId ? { datasetId: session.svDemoId } : {}) });
+  vs.showVariantsPlace({ tab: 'find', findKind: 'snps' }, session.svDemoId ? { datasetId: session.svDemoId } : {});
   const button = `${VARIANTS} [data-testid="variants-scan"]`;
   await waitFor(() => session.ended || Boolean(shownElement(button)), 5000);
   if (session.ended || (await variantsScan(session))) return;
@@ -1013,14 +1020,15 @@ async function openSplitDialog(session: TourSession, before: Set<string>): Promi
 }
 
 /**
- * Split the reads by haplotype, as a user would: Combinations → HP tags, then Split into panels… and Open. (On the
+ * Split the reads by haplotype, as a user would: Genotype (classic: Combinations) → HP tags, then Split into panels… and Open. (On the
  * demo the SNPs the scan finds sit at the insertion's breakpoint, where they come from aligning the insert: the HP
  * tags, phased upstream, are the honest split here.)
  */
 async function splitByHaplotypeForTour(session: TourSession): Promise<void> {
   if (!(await variantsScan(session))?.hp.tagged) return;
-  const tab = shownElement(`${VARIANTS} [data-analysis-tab="combos"]`);
-  tab?.click();
+  // (Genotype; the classic layout's Combinations tab is the same place.)
+  const vs = await import('../features/variants/variantsState');
+  vs.showVariantsPlace({ tab: 'genotype' });
   const hp = `${VARIANTS} [data-testid="variants-source-hp"]`;
   await waitFor(() => session.ended || Boolean(shownElement(hp)), 5000);
   const radio = shownElement(hp) as HTMLInputElement | undefined;
@@ -1049,6 +1057,8 @@ async function closeSplitsForTour(session: TourSession): Promise<void> {
     if (panel?.collapsed) useBrowserStore.getState().setPanelCollapsed(panel.id, false, { quiet: true });
   }
   await new Promise(resolve => setTimeout(resolve, 400));
+  // The next step is about the SVs: Find › SVs (classic: the SVs tab), its list loaded.
+  if (!session.ended) await showSvsForTour(session);
 }
 
 /** The SVs tab lists the demo's insertion. */
@@ -1589,7 +1599,7 @@ export function tourSteps(demo: DemoRegion | null, withOwnData = false, sv: Demo
       selector: () => (panelLauncherIsRail() ? '[data-testid="panel-rail-variants"]' : '[data-testid="analysis-strip-button-variants"]'),
       before: showVariantsForTour,
       text: 'This tile opens Variants: the SNPs, small indels and structural variants in the reads in view, called from their own bases and alignments. Next finds the SNPs here.',
-      how: 'Variants → SNPs → Find SNPs in view (Auto scans again as the view moves).',
+      how: 'Variants → Find › SNPs → Scan SNPs (Auto scans again as the view moves; every aligned dataset in view is scanned).',
       prereq: 'section',
       run: scanSnpsForTour,
     },
@@ -1602,7 +1612,7 @@ export function tourSteps(demo: DemoRegion | null, withOwnData = false, sv: Demo
       text: sv
         ? 'Each row is a SNP or small indel with its allele counts and minor-allele fraction; the cluster here sits at the insertion\'s breakpoint, where aligning the inserted sequence makes mismatches, not real SNPs. Next splits the reads by haplotype (their HP tags) instead; Split into panels… works the same on any SNP the scan finds.'
         : 'Each row is a SNP or small indel with its allele counts and minor-allele fraction; the same SNPs are ticks in the SNP channel above the reads. Next splits the reads by haplotype (their HP tags) when they carry them; Split into panels… works the same on any SNP you select.',
-      how: 'Variants → Combinations → HP tags → Split into panels… → Open; for a SNP: click its row, then Split into panels….',
+      how: 'Variants → Genotype → HP tags → Split into panels… → Open; for a SNP: tick its row in Find, then Genotype › Split into panels….',
       prereq: 'section',
       run: splitByHaplotypeForTour,
     },
@@ -1625,12 +1635,13 @@ export function tourSteps(demo: DemoRegion | null, withOwnData = false, sv: Demo
       section: 'Variants',
       title: 'Structural variants',
       panel: 'variants',
-      click: `${VARIANTS} [data-analysis-tab="svs"]`,
+      before: showSvsForTour,
       selector: `${VARIANTS} [data-testid="variants-sv"]`,
       when: svListed,
       text: sv
-        ? 'The SVs tab lists the deletions and insertions in view with the reads that carry each: here the 7,471-bp insertion, on one haplotype. Its buttons group or split the reads by the SV, or show which SNP alleles travel with it.'
-        : 'The SVs tab lists the deletions and insertions in view with the reads that carry each. Its buttons group or split the reads by the SV, or show which SNP alleles travel with it.',
+        ? 'Find › SVs lists the deletions and insertions in view, a column per dataset with the share of reads that carry each: here the 7,471-bp insertion, on one haplotype. Click a row to inspect it (an insertion\'s reads: Inspect › Reads); tick it to select it; its ⋯ menu groups or splits the reads by the SV, or shows which SNP alleles travel with it.'
+        : 'Find › SVs lists the deletions and insertions in view, a column per dataset with the share of reads that carry each. Click a row to inspect it (an insertion\'s reads: Inspect › Reads); tick it to select it; its ⋯ menu groups or splits the reads by the SV, or shows which SNP alleles travel with it.',
+      how: 'Variants → Find › SVs; click an insertion\'s row to open Variants › Inspect › Reads (the insertion lens).',
     },
     {
       id: 'sv-flag',

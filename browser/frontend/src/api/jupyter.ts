@@ -163,6 +163,8 @@ export interface JupyterState {
     /** The one selection (select_classes / clear_feature_selection): {mode, refs}, or ordered {ops} in the summary. */
     /** Graph carriers (select_carriers, filter_carriers, split_by_carrier, set_graph_quant): an operation. */
     graph_carriers?: Record<string, unknown> | null;
+    /** The Variants panel (set_variants_tab, group_by_genotype, split_by_genotype): {op: 'place' | 'genotype', ...}. */
+    variants?: Record<string, unknown> | null;
     feature_selection?: { mode?: 'replace' | 'add' | 'remove'; refs?: Array<Record<string, unknown>>; ops?: Array<{ mode?: string; refs?: Array<Record<string, unknown>> }> } | null;
     /** The State rules tab (set_state_rules): rules, anchorMode, kinds, pickedGenes, bedPath, tablePath, path, run. */
     state_rules?: Record<string, unknown> | null;
@@ -251,6 +253,8 @@ export interface BrowserSettingsSnapshot {
   hub?: Record<string, unknown>;
   /** The graph Quantify card (get_graph_quant). */
   graph_quant?: Record<string, unknown>;
+  /** The Variants panel's state (get_variants_state). */
+  variants_state?: Record<string, unknown>;
 }
 
 export async function getJupyterState(): Promise<JupyterState> {

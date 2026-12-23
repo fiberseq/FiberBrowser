@@ -19,6 +19,13 @@ const HAVE_DATA = [LIFT_BAM, NATIVE_BAM, LIFT_MAP].every(p => existsSync(p));
 const VIEW = { chrom: 'chr3', start: 128_650_000, end: 128_670_000 };
 
 test.skip(!HAVE_DATA, 'pg-lift work data not present');
+
+/** Close the inspected difference: docked in Variants › Inspect › Evidence (3.2.1), its × clears it; the classic
+ * layout's floating inspector also closes with Escape, as in 3.2.0. */
+async function closeInspection(page: import('@playwright/test').Page) {
+  await page.getByRole('button', { name: 'Close difference inspection' }).first().click();
+  await expect(page.getByTestId('live-lift-diff-popover')).toHaveCount(0);
+}
 test.skip(process.env.FIBERBROWSER_LIVE_LIFT === '0', 'live lift turned off with FIBERBROWSER_LIVE_LIFT=0');
 test.use({ fixtureBam: NATIVE_BAM });
 
@@ -118,7 +125,7 @@ test('add a live-lift dataset next to the native BAM: split MAT/PAT panels rende
     await expect(block.getByTestId('live-lift-expanded-label')).toContainText('MAT +2.4 kb');
     await expect(block.getByTestId('live-lift-expanded-label')).toHaveAttribute('title', /^Assembly MAT · ref 0 → alt 2,353 bp/);
   }
-  await page.keyboard.press('Escape');
+  await closeInspection(page);
   await expect(badgeInspection).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().liveLiftExpansions.main?.length)).toBe(1);
   await expect.poll(async () => Number(await matCanvas.getAttribute('data-live-lift-insertion-calls'))).toBeGreaterThan(0);
@@ -136,7 +143,7 @@ test('add a live-lift dataset next to the native BAM: split MAT/PAT panels rende
   const insertionInspection = page.getByTestId('live-lift-diff-popover');
   await expect(insertionInspection).toBeVisible();
   await expect(insertionInspection).toContainText('AluY', { timeout: 120_000 });
-  await page.keyboard.press('Escape');
+  await closeInspection(page);
   // The × control closes the shared columns in all three panels.
   await page.getByTestId('live-lift-expanded-collapse').first().click();
   await expect(page.getByTestId('live-lift-expanded-block')).toHaveCount(0);
@@ -167,7 +174,7 @@ test('add a live-lift dataset next to the native BAM: split MAT/PAT panels rende
   if (SOURCE_FASTA) await expect(inspection.getByTestId('live-lift-other-hap-summary')).toContainText(/PAT: no difference here, \d+ reads agree with GRCh38/);
   await expect(inspection.locator('tbody tr[data-hap="PAT"][data-allele="grch38"]')).toHaveCount(0);
   await expect(inspection.locator('tbody')).not.toContainText('/ ?');
-  await page.keyboard.press('Escape');
+  await closeInspection(page);
 
   const beforeNext = await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().start);
   await strip.getByTestId('live-lift-diff-next').click();

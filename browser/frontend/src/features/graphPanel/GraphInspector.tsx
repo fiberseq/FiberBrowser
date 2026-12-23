@@ -6,10 +6,10 @@
  * placement); otherwise the selection is a graph-derived observation with a provisional identity. Read rows appear
  * only with a read binding. Opened by right-click → Inspect or ⌘/Ctrl-click on the graph; never by a plain click.
  */
-import { featureRefFromSelection, runCarrierAction } from './carriers/actions';
+import { featureRefFromSelection } from './carriers/actions';
 import { openGraphQuantFor } from './carriers/menu';
 import { useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { InspectorFrame, useInspectorPlacement } from '../differences/inspectorPlacement';
 import { useBrowserStore } from '../../stores/browserStore';
 import { liveLiftHaplotypeColor } from '../liveLift/palette';
 import { getGraphCanonical, getGraphSequence, GraphRequestError, type GraphCanonicalResponse, type GraphSequenceResult } from './api';
@@ -99,6 +99,7 @@ export function GraphInspector({ selection: sel }: { selection: GraphSelection }
   const problem = status ? selectionProblem(sel, regs) : null;
   const reg = problem ? null : regs.find(r => r.id === sel.registrationId) ?? null;
   const dark = useBrowserStore(s => Boolean((s as { darkMode?: boolean }).darkMode));
+  const docked = useInspectorPlacement() === 'docked';
   const graphOpen = useBrowserStore(s => s.panels.some(p => p.id === sel.panelId));
   // Read bindings of the selection's own graph panel only (its registration's paths): another panel's bindings,
   // perhaps of another package, never vouch for its read rows.
@@ -146,11 +147,12 @@ export function GraphInspector({ selection: sel }: { selection: GraphSelection }
   const byPath = placementsByPath(placements);
   const target = reg?.bindings.find(b => b.key === sel.targetBinding) ?? null;
   const left = Math.max(8, window.innerWidth - 560);
-  return createPortal(
-    <div role="dialog" aria-label="Inspect graph selection" data-testid="graph-inspector" data-kind={sel.kind} data-what={sel.what}
-      data-problem={problem ?? ''} data-canonical={stillCanonical.map(m => m.id).join(',')}
-      className="fixed z-[100] rounded border border-stone-400 bg-white p-3 text-xs text-slate-800 shadow-xl dark:bg-slate-900 dark:text-slate-100"
-      style={{ left, top: 72, width: Math.min(540, window.innerWidth - 16), maxHeight: window.innerHeight - 90, overflow: 'auto' }}>
+  return (
+    <InspectorFrame docked={docked} testId="graph-inspector" label="Inspect graph selection"
+      attrs={{ 'data-kind': sel.kind, 'data-what': sel.what, 'data-problem': problem ?? '', 'data-canonical': stillCanonical.map(m => m.id).join(',') }}
+      dockedClassName="rounded border border-stone-300 bg-white p-2 text-xs text-slate-800 dark:border-stone-600 dark:bg-slate-900 dark:text-slate-100"
+      floatingClassName="fixed z-[100] rounded border border-stone-400 bg-white p-3 text-xs text-slate-800 shadow-xl dark:bg-slate-900 dark:text-slate-100"
+      floatingStyle={{ left, top: 72, width: Math.min(540, window.innerWidth - 16), maxHeight: window.innerHeight - 90, overflow: 'auto' }}>
       <div className="flex items-start justify-between gap-4">
         <strong className="text-[12px]">{WHAT[sel.what] ?? sel.what}
           {sel.target ? ` · ${sel.contig}:${spanText(sel.target)}` : ''}</strong>
@@ -217,15 +219,14 @@ export function GraphInspector({ selection: sel }: { selection: GraphSelection }
           onClick={() => navigateGraph(sel.panelId, { contig: sel.contig, ...focusWindow(sel.target!, target.size) })}>Focus the target {sel.target.end === sel.target.start ? 'boundary' : 'span'}</button>}
         {featureRefFromSelection(sel) && !problem && <>
           <button type="button" className="underline" data-testid="graph-inspector-quantify" onClick={() => openGraphQuantFor(sel, sel.panelId)}>Quantify</button>
-          <button type="button" className="underline" data-testid="graph-inspector-select-carriers" onClick={() => { void runCarrierAction('select', featureRefFromSelection(sel)!); }}>Select carriers</button>
+          <button type="button" className="underline" data-testid="graph-inspector-select-carriers" onClick={() => { void import('../variants/genotypeActions').then(m => m.graphCarrierAction('select', featureRefFromSelection(sel)!)); }}>Select carriers</button>
         </>}
       </div>
       {placements.length > 0 && !problem && <>
         <h4 className="mt-2 font-semibold">Source spans{[...byPath.values()].some(v => v.length > 1) ? ' (more than one placement: choose one)' : ''}</h4>
         <ul className="space-y-1">{placements.map((p, i) => <Placement key={i} sel={sel} reg={reg} p={p} ambiguous={(byPath.get(p.path)?.length ?? 0) > 1} />)}</ul>
       </>}
-    </div>,
-    document.body,
+    </InspectorFrame>
   );
 }
 

@@ -270,6 +270,17 @@ describe('the Differential key (merge audit 63 Codex r1 #14)', () => {
     expect(k('?include_duplicates=false', hit('r1'), 1)).toBe(k('?include_duplicates=false', hit('r1'), 2));
     expect(k('?include_duplicates=false')).not.toBe(k('?include_duplicates=true'));
     expect(k('?include_duplicates=false', hit('r1'))).not.toBe(k('?include_duplicates=false', hit('r2')));
+    // A variant hit under another evidence policy (the refs as sent) is another request (merge audit 63 Codex 321 r1 #19).
+    const { setVariantStatesPolicy } = await import('../../api/variantStatesPolicy');
+    const sv = { setId: 'variants:sv', hitId: 'sv1', typeId: 'var.sv', chrom: 'chrT', start: 0, end: 10, anchor: 5,
+      stateSpec: { kind: 'native-sv', id: 'sv1' } } as never;
+    try {
+      setVariantStatesPolicy(() => ({ include_putative: true }));
+      const a = stableDiffKey(diffRequestKey(plot, target, [sv], sides, '[1]', ''));
+      setVariantStatesPolicy(() => ({ include_putative: false }));
+      const b = stableDiffKey(diffRequestKey(plot, target, [sv], sides, '[1]', ''));
+      expect(a).not.toBe(b);
+    } finally { setVariantStatesPolicy(() => null); }
     // A footprint family read in other datasets (its refs as sent) is another request (Codex 321 r2 #17).
     const fam = (datasets: string[]) => ({ setId: 'fp:j', hitId: 'A', typeId: 'fp.class', chrom: 'chrT', start: 0, end: 10, anchor: 5,
       legacyRefs: datasets.map(d => ({ kind: 'fp-class', source: 'j', id: 'A', datasetId: d })) }) as never;

@@ -21,7 +21,8 @@ import { execSync } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { panelButton, pickRandomPort, startServer, stopServer, type ServerProcess } from './fixtures/server';
+import { pickRandomPort, startServer, stopServer, type ServerProcess } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 const HELPER = process.env.FIBERBROWSER_TEST_GRAPH_HELPER?.trim() ?? '';
 const PACKAGES = (process.env.FIBERBROWSER_TEST_GRAPH_PACKAGES ?? '').split(':').filter(Boolean);
@@ -104,7 +105,7 @@ const store = (page: Page, fn: string, ...args: unknown[]) =>
 
 async function openGraphPanel(page: Page): Promise<Locator> {
   const before = await page.getByTestId('graph-panel').count();
-  await panelButton(page, 'graph-view').first().click();
+  await openRailTile(page, 'graph-view');  // 3.2.1: no tile; as ⌘K Graph view (classic: its tile)
   await expect(page.getByTestId('graph-panel')).toHaveCount(before + 1, { timeout: 20_000 });
   return page.getByTestId('graph-panel').nth(before);
 }

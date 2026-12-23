@@ -213,6 +213,15 @@ export function normalizeFeatureRefs(value: unknown): FeatureRef[] {
     if (typeof r.label === 'string' && r.label) ref.label = r.label;
     if (typeof r.colour === 'string' && r.colour) ref.colour = r.colour;
     if (typeof r.notHere === 'string' && r.notHere) ref.notHere = r.notHere;
+    // A variant ref's identity extras (features/variants: its key, its records, a replacement's shape) are kept.
+    const extra = ref as FeatureRef & Record<string, unknown>;
+    if (typeof r.variantKey === 'string' && r.variantKey) extra.variantKey = r.variantKey;
+    if (Array.isArray(r.aliases)) {
+      const aliases = r.aliases.filter((a): a is Record<string, unknown> => Boolean(a) && typeof a === 'object'
+        && typeof (a as Record<string, unknown>).source === 'string' && typeof (a as Record<string, unknown>).id === 'string');
+      if (aliases.length) extra.aliases = aliases;
+    }
+    if (r.svShape && typeof r.svShape === 'object') extra.svShape = r.svShape;
     const key = featureKey(ref);
     if (seen.has(key)) continue;
     seen.add(key);

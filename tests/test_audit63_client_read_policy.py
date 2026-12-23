@@ -15,9 +15,15 @@ import requests
 from browser_client import BrowserClient
 
 POLICY = dict(include_duplicates=True, include_qcfail=True, min_fp_quality=200, min_footprints=7, spanning=True,
-              signal_filters={'hideBackground': True})
+              signal_filters={'hideBackground': True}, max_terminal_gap=200)
 WANT = {'include_duplicates': 'true', 'include_qcfail': 'true', 'min_fp_quality': '200', 'min_footprints': '7',
-        'spanning': 'true', 'signal_filters': json.dumps({'hideBackground': True})}
+        'spanning': 'true', 'signal_filters': json.dumps({'hideBackground': True}), 'max_terminal_gap': '200'}
+
+
+def _on_filters(value):
+    """The signal filters a request's signal_filters turns on (the policy sends the ones on; Variants' read snapshot
+    sends all four, as the browser does: the same filters to the server)."""
+    return None if value is None else sorted(k for k, v in json.loads(value).items() if v)
 
 
 class _Reply:
@@ -145,6 +151,9 @@ def test_every_api_request_of_any_method_carries_the_policy(recorded):
         for key, value in WANT.items():
             if key in ('spanning', 'min_footprints') and key in (call['json'] or {}):
                 continue      # sent in the body by the method itself
+            if key == 'signal_filters':
+                assert _on_filters(_sent(call, key)) == _on_filters(value), (call['path'], key)
+                continue
             assert _sent(call, key) == value, (call['path'], key)
 
 

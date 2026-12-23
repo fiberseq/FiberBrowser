@@ -86,3 +86,63 @@ async def post_variant_sv_linkage(request: Request, state=Depends(get_state)):
     from services.variants_endpoint import sv_linkage_payload
     body = await json_object_body(request)
     return await _run(request, sv_linkage_payload, state, body)
+
+
+async def _facade(request: Request, fn, state, body: dict, error_type):
+    """An async façade (it may await the graph helper), refused with its status and code."""
+    from services.background_work import Cancelled
+    from services.reconstruction_budget import ResourceResult
+    from services.variant_carriers import CarrierFacadeError
+    try:
+        payload = await fn(state, body)
+    # (a carrier refusal raised inside Genotype's or Compare's graph prefetch keeps its status and code, G3 #18)
+    except (error_type, CarrierFacadeError) as exc:
+        return JSONResponse({"detail": str(exc), "code": getattr(exc, "code", None)}, status_code=exc.status)
+    except Cancelled:
+        return JSONResponse({"detail": "cancelled"}, status_code=499)
+    except ResourceResult as exc:
+        return ORJSONResponse({**exc.payload(), 'detail': f'{exc.status}: {exc.reason}'}, status_code=413)
+    return ORJSONResponse(payload)
+
+
+@router.post("/api/variants/carriers")
+async def post_variant_carriers(request: Request, state=Depends(get_state)):
+    """One variant's carriers in one response shape and status vocabulary, from its source's rule (native SV evidence
+    tiers, live-lift difference alleles or graph path carriage), under the shared evidence policy
+    (services/variant_carriers.py). Lifted and graph sources are the host's: refused on public servers and for
+    remote viewers."""
+    from services.variant_carriers import CarrierFacadeError, carriers
+    body = await json_object_body(request)
+    return await _facade(request, carriers, state, body, CarrierFacadeError)
+
+
+@router.post("/api/variants/find")
+async def post_variant_find(request: Request, state=Depends(get_state)):
+    """The view's variants merged by variantKey across SV rows, cached SNP scans, live-lift differences and graph
+    insertions, with a cell per dataset (counts, or why there are none) (services/variant_find.py)."""
+    from services.variant_find import FindError, find
+    body = await json_object_body(request)
+    return await _facade(request, find, state, body, FindError)
+
+
+@router.post("/api/variants/genotype")
+async def post_variant_genotype(request: Request, state=Depends(get_state)):
+    """Genotype groups: the reads of each pooled dataset grouped by their genotype at the selected variants (SNPs, SVs,
+    lift differences, graph variants), by informative SNPs, HP tag or haplotype, under the shared evidence policy
+    (services/variant_genotype.py: /api/variants/alleles for SNPs and native SVs, the hub's per-read states for the
+    rest). Lifted and graph refs read the host's maps and packages: refused on public servers and for remote viewers."""
+    from services.variant_genotype import GenotypeError, genotype
+    body = await json_object_body(request)
+    return await _facade(request, genotype, state, body, GenotypeError)
+
+
+@router.post("/api/variants/quantify")
+async def post_variant_quantify(request: Request, state=Depends(get_state)):
+    """Compare (Variants › Compare): carriers vs non-carriers of a native SV or a lift difference as window-quant units
+    and groups (junction, flanks, and the interior on the alt-allele axis of an insertion), for the browser's engine and
+    its Python twin (``compute``) (services/variant_quant.py). Graph insertions stay on /api/graph/quantify; graph
+    deletions and replacements are refused. Lift differences read the host's maps: refused on public servers and for
+    remote viewers."""
+    from services.variant_quant import QuantError, quantify
+    body = await json_object_body(request)
+    return await _facade(request, quantify, state, body, QuantError)

@@ -292,16 +292,25 @@ def filter_lift_display(reads: Iterable[dict], dataset, hap: Optional[str] = Non
     return rows
 
 
-def displayed_lift_options(include_duplicates=None, include_qcfail=None) -> dict:
+def displayed_lift_options(include_duplicates=None, include_qcfail=None, state=None) -> dict:
     """The read rules a lifted display decode applies, as the read track asks: the uncalled-read rule, the duplicate /
-    QC-fail toggles (None: the request's) and Min footprint quality (merge audit 63 Codex 32 r3 #6: a low-quality
-    terminal footprint never rescues a projected run the track drops). Max gap is the request's, judged per run."""
+    QC-fail toggles (None: the request's), Min footprint quality (merge audit 63 Codex 32 r3 #6: a low-quality
+    terminal footprint never rescues a projected run the track drops), and the workspace's legacy-inference and
+    read-end footprint settings when ``state`` is given. Max gap is the request's, judged per run."""
     from services.signal_evidence import (request_hide_uncalled, request_include_duplicates, request_include_qcfail,
                                           request_min_fp_quality)
-    return dict(hide_uncalled=request_hide_uncalled(),
-                include_duplicates=request_include_duplicates() if include_duplicates is None else bool(include_duplicates),
-                include_qcfail=request_include_qcfail() if include_qcfail is None else bool(include_qcfail),
-                min_fp_quality=request_min_fp_quality())
+    out = dict(hide_uncalled=request_hide_uncalled(),
+               include_duplicates=request_include_duplicates() if include_duplicates is None else bool(include_duplicates),
+               include_qcfail=request_include_qcfail() if include_qcfail is None else bool(include_qcfail),
+               min_fp_quality=request_min_fp_quality())
+    if state is not None:
+        from services.compact_read_loader import short_terminal_footprint_bp_for
+        out.update(
+            infer_legacy_layers=bool(getattr(state, "infer_legacy_layers", True)),
+            legacy_nuc_min_size=int(getattr(state, "legacy_nuc_min_size", 90)),
+            short_terminal_footprint_bp=short_terminal_footprint_bp_for(state),
+        )
+    return out
 
 
 def displayed_min_footprints(rows: list) -> list:
@@ -316,12 +325,14 @@ def displayed_min_footprints(rows: list) -> list:
 
 def displayed_lifted_rows(dataset, chrom: str, start: int, end: int, *, include_duplicates=None, include_qcfail=None,
                           names=None, span: Optional[tuple] = None, display_filter: bool = True,
-                          raw: bool = False) -> list:
+                          raw: bool = False, state=None) -> list:
     """The lifted rows the read track shows over ``[start, end)``: its read rules (displayed_lift_options), Max gap on
-    each projected run, and its display filter (filter_lift_display: supplementary rows and alternatives as set).
-    ``names``: decode only these source QNAMEs, all of them (membership asked by name, never sampled down). ``span``:
-    with Spanning reads only, only rows covering it (the window is widened to hold it). ``raw``: no read rule (every
-    record that projects here; the caller sets Max gap and Min footprints off)."""
+    each projected run, active workspace quality filters (when ``state`` is given), and its display filter
+    (filter_lift_display: supplementary rows and alternatives as set). ``names``: decode only these source QNAMEs, all
+    of them (membership asked by name, never sampled down). ``span``: with Spanning reads only, only rows covering it
+    (the window is widened to hold it). ``raw``: no read rule (every record that projects here; the caller sets Max gap
+    and Min footprints off)."""
+    from services.read_quality_filters import active_quality_filters, apply_quality_filters, quality_filters_apply_to
     lo, hi = int(start), int(end)
     if span is not None:
         lo, hi = min(lo, int(span[0])), max(hi, int(span[1]))
@@ -329,10 +340,23 @@ def displayed_lifted_rows(dataset, chrom: str, start: int, end: int, *, include_
     if names is not None:
         from services.read_sampling import Sampler
         sampler = Sampler(0, only_ids=frozenset(str(n) for n in names))
-    options = displayed_lift_options(include_duplicates, include_qcfail)
+    options = displayed_lift_options(include_duplicates, include_qcfail, state=state)
+    qfilters = [] if (raw or state is None) else active_quality_filters(state)
+    if qfilters:
+        options.setdefault("include_layers", True)
+        options.setdefault("include_layer_qualities", True)
     if raw:
         options.update(hide_uncalled=False, min_fp_quality=0)
     rows = lifted_reads_for_region(dataset, chrom, lo, hi, options, sampler=sampler)
+    if qfilters:
+        filtered = []
+        for r in rows:
+            if quality_filters_apply_to(r):
+                r = apply_quality_filters(r, qfilters)
+                if r is None:
+                    continue
+            filtered.append(r)
+        rows = filtered
     if not raw:
         rows = displayed_min_footprints(rows)
     if display_filter:

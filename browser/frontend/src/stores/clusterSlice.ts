@@ -479,6 +479,8 @@ function resolveClusterNodePeakSelection(
 export type ReadFilterSourceTarget =
   /** A graph insertion's carriers / non-carriers (features/graphPanel/carriers). */
   | 'graph-carriers'
+  /** Variants › Genotype's Keep only (features/variants/genotypeActions.ts). */
+  | 'variants-genotype'
   | 'annotation-filter'
   | 'analysis-filter'
   | 'cluster-detail'

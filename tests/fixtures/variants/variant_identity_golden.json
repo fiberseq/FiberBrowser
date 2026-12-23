@@ -1,0 +1,2868 @@
+{
+ "_comment": "Shared golden of services/variant_identity.py and frontend/src/features/variants/variantIdentity.ts (tests/test_variant_identity.py, variantIdentity.test.ts). Regenerate only when the identity rules change.",
+ "defaults": {
+  "d_match": 20,
+  "min_allele_fraction": 0.5,
+  "min_reciprocal": 0.5,
+  "match_length": true,
+  "sv_floor_bp": 50,
+  "unknown_insertion": "separate"
+ },
+ "keys": [
+  {
+   "args": [
+    "chr3",
+    "I",
+    1000,
+    1000,
+    310
+   ],
+   "key": "chr3|ins|1000|305-331"
+  },
+  {
+   "args": [
+    "3",
+    "insertion",
+    1000,
+    null,
+    310
+   ],
+   "key": "chr3|ins|1000|305-331"
+  },
+  {
+   "args": [
+    "chrM",
+    "snv",
+    5,
+    6,
+    null
+   ],
+   "key": "chrM|snv|5-6|1"
+  },
+  {
+   "args": [
+    "MT",
+    "snp",
+    5,
+    6,
+    1
+   ],
+   "key": "chrM|snv|5-6|1"
+  },
+  {
+   "args": [
+    "chr1",
+    "D",
+    100,
+    1600,
+    null
+   ],
+   "key": "chr1|del|100-1600|1449-1579"
+  },
+  {
+   "args": [
+    "chr1",
+    "deletion",
+    100,
+    1600,
+    1500
+   ],
+   "key": "chr1|del|100-1600|1449-1579"
+  },
+  {
+   "args": [
+    "chrX",
+    "replacement",
+    10,
+    13,
+    5
+   ],
+   "key": "chrX|rep|10-13|5"
+  },
+  {
+   "args": [
+    "scaffold_7",
+    "aligned_bubble",
+    0,
+    80,
+    90
+   ],
+   "key": "scaffold_7|cpx|0-80|83-90"
+  },
+  {
+   "args": [
+    "chr2",
+    "ins",
+    0,
+    0,
+    49
+   ],
+   "key": "chr2|ins|0|49"
+  },
+  {
+   "args": [
+    "chr2",
+    "ins",
+    0,
+    0,
+    50
+   ],
+   "key": "chr2|ins|0|50-53"
+  },
+  {
+   "args": [
+    "chr2",
+    "ins",
+    0,
+    0,
+    64
+   ],
+   "key": "chr2|ins|0|64-69"
+  },
+  {
+   "args": [
+    "chr2",
+    "ins",
+    0,
+    0,
+    2400
+   ],
+   "key": "chr2|ins|0|2234-2435"
+  },
+  {
+   "args": [
+    "chr2",
+    "weird",
+    3,
+    9,
+    null
+   ],
+   "key": "chr2|unr|3-9|6"
+  },
+  {
+   "args": [
+    "CHR7",
+    "del",
+    3,
+    9,
+    null
+   ],
+   "key": "chr7|del|3-9|6"
+  },
+  {
+   "args": [
+    "chr3",
+    "snv",
+    7000,
+    7001,
+    1,
+    [
+     "G",
+     "A"
+    ]
+   ],
+   "key": "chr3|snv|7000-7001|1|A/G"
+  },
+  {
+   "args": [
+    "chr3",
+    "snp",
+    7000,
+    7001,
+    1,
+    [
+     "a",
+     "t"
+    ]
+   ],
+   "key": "chr3|snv|7000-7001|1|A/T"
+  },
+  {
+   "args": [
+    "chr3",
+    "ins",
+    7000,
+    7000,
+    1,
+    null
+   ],
+   "key": "chr3|ins|7000|1"
+  },
+  {
+   "args": [
+    "chr3",
+    "ins",
+    7000,
+    7000,
+    1,
+    null,
+    "t"
+   ],
+   "key": "chr3|ins|7000|1|+T"
+  },
+  {
+   "args": [
+    "chr3",
+    "ins",
+    7000,
+    7000,
+    2,
+    null,
+    "YR"
+   ],
+   "key": "chr3|ins|7000|2|+YR"
+  },
+  {
+   "args": [
+    "chr3",
+    "ins",
+    7000,
+    7000,
+    2,
+    null,
+    "T"
+   ],
+   "key": "chr3|ins|7000|2"
+  },
+  {
+   "args": [
+    "chr3",
+    "ins",
+    7000,
+    7000,
+    60,
+    null,
+    "ACGT"
+   ],
+   "key": "chr3|ins|7000|59-63"
+  },
+  {
+   "args": [
+    "chr3",
+    "del",
+    7000,
+    7002,
+    2,
+    null,
+    "AC"
+   ],
+   "key": "chr3|del|7000-7002|2"
+  }
+ ],
+ "buckets": [
+  [
+   0,
+   "0"
+  ],
+  [
+   1,
+   "1"
+  ],
+  [
+   49,
+   "49"
+  ],
+  [
+   50,
+   "50-53"
+  ],
+  [
+   54,
+   "54-58"
+  ],
+  [
+   55,
+   "54-58"
+  ],
+  [
+   63,
+   "59-63"
+  ],
+  [
+   64,
+   "64-69"
+  ],
+  [
+   65,
+   "64-69"
+  ],
+  [
+   69,
+   "64-69"
+  ],
+  [
+   70,
+   "70-76"
+  ],
+  [
+   100,
+   "99-107"
+  ],
+  [
+   255,
+   "235-255"
+  ],
+  [
+   256,
+   "256-279"
+  ],
+  [
+   257,
+   "256-279"
+  ],
+  [
+   296,
+   "280-304"
+  ],
+  [
+   300,
+   "280-304"
+  ],
+  [
+   310,
+   "305-331"
+  ],
+  [
+   320,
+   "305-331"
+  ],
+  [
+   512,
+   "512-558"
+  ],
+  [
+   1000,
+   "940-1023"
+  ],
+  [
+   2400,
+   "2234-2435"
+  ],
+  [
+   6000,
+   "5793-6316"
+  ],
+  [
+   100000,
+   "92682-101070"
+  ]
+ ],
+ "matches": [
+  {
+   "label": "SV -> graph: the real HG002 insertion (SV ref 3 bp left of the graph boundary, 310 vs 310 bp)",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 997,
+    "end": 997,
+    "length": 310,
+    "id": "I:997:310",
+    "dataset": "native"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "ins:t:999-1000:abc",
+    "dataset": null
+   },
+   "same": true
+  },
+  {
+   "label": "SV -> graph: boundary 20 bp away (D_MATCH)",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 980,
+    "end": 980,
+    "length": 300,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "g",
+    "dataset": null
+   },
+   "same": true
+  },
+  {
+   "label": "SV -> graph: boundary 21 bp away",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 979,
+    "end": 979,
+    "length": 300,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "g",
+    "dataset": null
+   },
+   "same": false
+  },
+  {
+   "label": "SV -> graph: allele 155 of 310 bp (exactly half, rounded up need 155)",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 155,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "g",
+    "dataset": null
+   },
+   "same": true
+  },
+  {
+   "label": "SV -> graph: allele 154 of 310 bp",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 154,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "g",
+    "dataset": null
+   },
+   "same": false
+  },
+  {
+   "label": "SV -> graph: 154 of 310 with min_allele_fraction 0.4",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 154,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "g",
+    "dataset": null
+   },
+   "options": {
+    "min_allele_fraction": 0.4
+   },
+   "same": true
+  },
+  {
+   "label": "SV -> graph: length rule off",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 20,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "g",
+    "dataset": null
+   },
+   "options": {
+    "match_length": false
+   },
+   "same": true
+  },
+  {
+   "label": "SV -> lift difference: 3 bp apart, chr alias",
+   "a": {
+    "source": "sv",
+    "chrom": "3",
+    "kind": "ins",
+    "start": 997,
+    "end": 997,
+    "length": 300,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr3",
+    "kind": "insertion",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "MAT:x",
+    "dataset": "l",
+    "hap": "MAT"
+   },
+   "same": true
+  },
+  {
+   "label": "deletions: reciprocal 50%",
+   "a": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "del",
+    "start": 100,
+    "end": 1100,
+    "length": 1000,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr1",
+    "kind": "deletion",
+    "start": 600,
+    "end": 1600,
+    "length": 1000,
+    "id": "d",
+    "dataset": "l",
+    "hap": "MAT"
+   },
+   "same": true
+  },
+  {
+   "label": "deletions: 49.9% overlap",
+   "a": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "del",
+    "start": 100,
+    "end": 1100,
+    "length": 1000,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr1",
+    "kind": "deletion",
+    "start": 601,
+    "end": 1601,
+    "length": 1000,
+    "id": "d",
+    "dataset": "l",
+    "hap": "MAT"
+   },
+   "same": false
+  },
+  {
+   "label": "SNVs: same base",
+   "a": {
+    "source": "snp",
+    "chrom": "chr1",
+    "kind": "snv",
+    "start": 500,
+    "end": 501,
+    "length": 1,
+    "id": "s1",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr1",
+    "kind": "snv",
+    "start": 500,
+    "end": 501,
+    "length": 1,
+    "id": "d",
+    "dataset": "l",
+    "hap": "MAT"
+   },
+   "same": true
+  },
+  {
+   "label": "SNVs: neighbouring bases",
+   "a": {
+    "source": "snp",
+    "chrom": "chr1",
+    "kind": "snv",
+    "start": 500,
+    "end": 501,
+    "length": 1,
+    "id": "s1",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr1",
+    "kind": "snv",
+    "start": 501,
+    "end": 502,
+    "length": 1,
+    "id": "d",
+    "dataset": "l",
+    "hap": "MAT"
+   },
+   "same": false
+  },
+  {
+   "label": "kinds differ",
+   "a": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 500,
+    "end": 500,
+    "length": 100,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr1",
+    "kind": "deletion",
+    "start": 500,
+    "end": 600,
+    "length": 100,
+    "id": "d",
+    "dataset": "l",
+    "hap": "MAT"
+   },
+   "same": false
+  },
+  {
+   "label": "chromosomes differ",
+   "a": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 500,
+    "end": 500,
+    "length": 100,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "graph",
+    "chrom": "chr2",
+    "kind": "ins",
+    "start": 500,
+    "end": 500,
+    "length": 100,
+    "id": "g",
+    "dataset": null
+   },
+   "same": false
+  },
+  {
+   "label": "one source, one dataset: never merged",
+   "a": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 500,
+    "end": 500,
+    "length": 100,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 505,
+    "end": 505,
+    "length": 100,
+    "id": "b",
+    "dataset": "n"
+   },
+   "same": false
+  },
+  {
+   "label": "one source, two datasets",
+   "a": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 500,
+    "end": 500,
+    "length": 100,
+    "id": "a",
+    "dataset": "n"
+   },
+   "b": {
+    "source": "sv",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 505,
+    "end": 505,
+    "length": 100,
+    "id": "b",
+    "dataset": "m"
+   },
+   "same": true
+  },
+  {
+   "label": "lift MAT vs PAT of one dataset",
+   "a": {
+    "source": "diff",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 500,
+    "end": 500,
+    "length": 100,
+    "id": "a",
+    "dataset": "l",
+    "hap": "MAT"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr1",
+    "kind": "ins",
+    "start": 500,
+    "end": 500,
+    "length": 100,
+    "id": "b",
+    "dataset": "l",
+    "hap": "PAT"
+   },
+   "same": true
+  },
+  {
+   "label": "small insertions (SNP scans): +1 bp 20 bp apart in two datasets are two variants",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "100:ins:ref/+1",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 120,
+    "end": 120,
+    "length": 1,
+    "id": "120:ins:ref/+1",
+    "dataset": "B"
+   },
+   "same": false
+  },
+  {
+   "label": "small insertions: one boundary, other lengths (+1 vs +2) are two variants",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 2,
+    "id": "b",
+    "dataset": "B"
+   },
+   "same": false
+  },
+  {
+   "label": "small insertions: one boundary and length in two datasets, their bases unknown: two variants (unknown_insertion separate)",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B"
+   },
+   "same": false
+  },
+  {
+   "label": "small insertions: 1 bp apart are two variants (no tolerance below the SV floor)",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 3,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 101,
+    "end": 101,
+    "length": 3,
+    "id": "b",
+    "dataset": "L"
+   },
+   "same": false
+  },
+  {
+   "label": "small deletions: one span in two datasets are one variant",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "del",
+    "start": 200,
+    "end": 205,
+    "length": 5,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "del",
+    "start": 200,
+    "end": 205,
+    "length": 5,
+    "id": "b",
+    "dataset": "B"
+   },
+   "same": true
+  },
+  {
+   "label": "small deletions: shifted 1 bp are two variants",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "del",
+    "start": 200,
+    "end": 205,
+    "length": 5,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "del",
+    "start": 201,
+    "end": 206,
+    "length": 5,
+    "id": "b",
+    "dataset": "B"
+   },
+   "same": false
+  },
+  {
+   "label": "SNVs: one base, other alleles (A/G vs A/T) are two variants",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 300,
+    "end": 301,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "alleles": [
+     "A",
+     "G"
+    ]
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 300,
+    "end": 301,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "alleles": [
+     "A",
+     "T"
+    ]
+   },
+   "same": false
+  },
+  {
+   "label": "SNVs: one base, the same alleles in either order are one variant",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 300,
+    "end": 301,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "alleles": [
+     "A",
+     "G"
+    ]
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 300,
+    "end": 301,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "alleles": [
+     "G",
+     "A"
+    ]
+   },
+   "same": true
+  },
+  {
+   "label": "a small record and an SV-scale one keep the geometric rule (45 vs 60 bp, 10 bp apart)",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 45,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 110,
+    "end": 110,
+    "length": 60,
+    "id": "b",
+    "dataset": "B"
+   },
+   "same": true
+  },
+  {
+   "label": "30 bp insertions 5 bp apart: below the default SV floor, two variants",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 30,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 105,
+    "end": 105,
+    "length": 30,
+    "id": "b",
+    "dataset": "B"
+   },
+   "same": false
+  },
+  {
+   "label": "30 bp insertions 5 bp apart: SV-scale with sv_floor_bp 20 (Find's SV min length), one variant",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 30,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 105,
+    "end": 105,
+    "length": 30,
+    "id": "b",
+    "dataset": "B"
+   },
+   "options": {
+    "sv_floor_bp": 20
+   },
+   "same": true
+  },
+  {
+   "label": "small insertions: one boundary and length, bases unknown, unknown_insertion match: one variant",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B"
+   },
+   "options": {
+    "unknown_insertion": "match"
+   },
+   "same": true
+  },
+  {
+   "label": "small insertions: one boundary and length, other bases (+T vs +G): two variants",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "T"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "inserted": "G"
+   },
+   "same": false
+  },
+  {
+   "label": "small insertions: other bases stay two variants with unknown_insertion match",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "T"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "inserted": "G"
+   },
+   "options": {
+    "unknown_insertion": "match"
+   },
+   "same": false
+  },
+  {
+   "label": "small insertions: the same bases in two datasets are one variant",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "T"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "inserted": "t"
+   },
+   "same": true
+  },
+  {
+   "label": "small insertions: a SNP scan's +AC and a lift difference's AC are one variant",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 2,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "AC"
+   },
+   "b": {
+    "source": "diff",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 2,
+    "id": "b",
+    "dataset": "L",
+    "inserted": "AC"
+   },
+   "same": true
+  },
+  {
+   "label": "small insertions: DAF-reduced bases (Y: C or T) match +T",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "T"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "inserted": "Y"
+   },
+   "same": true
+  },
+  {
+   "label": "small insertions: DAF-reduced bases (R: A or G) do not match +T",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "T"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "inserted": "R"
+   },
+   "same": false
+  },
+  {
+   "label": "small insertions: bases known on one side only: two variants by default",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "T"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B"
+   },
+   "same": false
+  },
+  {
+   "label": "small insertions: bases known on one side only, unknown_insertion match: one variant",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "T"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B"
+   },
+   "options": {
+    "unknown_insertion": "match"
+   },
+   "same": true
+  },
+  {
+   "label": "small insertions: bases of another length than the insertion's are unknown",
+   "a": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "TT"
+   },
+   "b": {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "b",
+    "dataset": "B",
+    "inserted": "G"
+   },
+   "options": {
+    "unknown_insertion": "match"
+   },
+   "same": true
+  },
+  {
+   "label": "SV-scale insertions ignore their bases (the geometric rule)",
+   "a": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 60,
+    "id": "a",
+    "dataset": "A",
+    "inserted": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "b": {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 60,
+    "id": "b",
+    "dataset": "B",
+    "inserted": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+   },
+   "same": true
+  }
+ ],
+ "groups": {
+  "records": [
+   {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "ins:grch38_chr3:999-1000:abc",
+    "dataset": null
+   },
+   {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 997,
+    "end": 997,
+    "length": 310,
+    "id": "I:997:310",
+    "dataset": "native"
+   },
+   {
+    "source": "diff",
+    "chrom": "chr3",
+    "kind": "insertion",
+    "start": 1000,
+    "end": 1000,
+    "length": 310,
+    "id": "MAT:x:1-1:insertion",
+    "dataset": "lifted",
+    "hap": "MAT"
+   },
+   {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 5000,
+    "end": 5000,
+    "length": 64,
+    "id": "I:5000:64",
+    "dataset": "native"
+   },
+   {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 5003,
+    "end": 5003,
+    "length": 63,
+    "id": "I:5003:63",
+    "dataset": "native2"
+   },
+   {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 7000,
+    "end": 7001,
+    "length": 1,
+    "id": "chr3:7000:A>G",
+    "dataset": "native"
+   },
+   {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 9000,
+    "end": 9000,
+    "length": 2400,
+    "id": "ins:grch38_chr3:8999-9000:def",
+    "dataset": null
+   },
+   {
+    "source": "graph",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 12000,
+    "end": 12000,
+    "length": 500,
+    "id": "ins:grch38_chr3:11999-12000:fed",
+    "dataset": null
+   },
+   {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 12002,
+    "end": 12002,
+    "length": 500,
+    "id": "I:12002:500",
+    "dataset": "native"
+   },
+   {
+    "source": "sv",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 12004,
+    "end": 12004,
+    "length": 300,
+    "id": "I:12004:300",
+    "dataset": "native"
+   },
+   {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 20000,
+    "end": 20000,
+    "length": 1,
+    "id": "20000:ins:ref/+1",
+    "dataset": "A"
+   },
+   {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 20020,
+    "end": 20020,
+    "length": 1,
+    "id": "20020:ins:ref/+1",
+    "dataset": "B"
+   },
+   {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 21000,
+    "end": 21001,
+    "length": 1,
+    "id": "21000:snv:A/G",
+    "dataset": "A",
+    "alleles": [
+     "A",
+     "G"
+    ]
+   },
+   {
+    "source": "snp",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 21000,
+    "end": 21001,
+    "length": 1,
+    "id": "21000:snv:A/T",
+    "dataset": "B",
+    "alleles": [
+     "T",
+     "A"
+    ]
+   },
+   {
+    "source": "diff",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 21000,
+    "end": 21001,
+    "length": 1,
+    "id": "MAT:snv",
+    "dataset": "lifted",
+    "hap": "MAT"
+   }
+  ],
+  "expect": [
+   {
+    "variantKey": "chr3|ins|997|305-331",
+    "matched": true,
+    "ids": [
+     "I:997:310",
+     "MAT:x:1-1:insertion",
+     "ins:grch38_chr3:999-1000:abc"
+    ]
+   },
+   {
+    "variantKey": "chr3|ins|5000|64-69",
+    "matched": true,
+    "ids": [
+     "I:5000:64",
+     "I:5003:63"
+    ]
+   },
+   {
+    "variantKey": "chr3|snv|7000-7001|1",
+    "matched": false,
+    "ids": [
+     "chr3:7000:A>G"
+    ]
+   },
+   {
+    "variantKey": "chr3|ins|9000|2234-2435",
+    "matched": false,
+    "ids": [
+     "ins:grch38_chr3:8999-9000:def"
+    ]
+   },
+   {
+    "variantKey": "chr3|ins|12002|470-511",
+    "matched": true,
+    "ids": [
+     "I:12002:500",
+     "ins:grch38_chr3:11999-12000:fed"
+    ]
+   },
+   {
+    "variantKey": "chr3|ins|12004|280-304",
+    "matched": false,
+    "ids": [
+     "I:12004:300"
+    ]
+   },
+   {
+    "variantKey": "chr3|ins|20000|1|@A",
+    "matched": false,
+    "ids": [
+     "20000:ins:ref/+1"
+    ]
+   },
+   {
+    "variantKey": "chr3|ins|20020|1|@B",
+    "matched": false,
+    "ids": [
+     "20020:ins:ref/+1"
+    ]
+   },
+   {
+    "variantKey": "chr3|snv|21000-21001|1|A/G",
+    "matched": true,
+    "ids": [
+     "MAT:snv",
+     "21000:snv:A/G"
+    ]
+   },
+   {
+    "variantKey": "chr3|snv|21000-21001|1|A/T",
+    "matched": false,
+    "ids": [
+     "21000:snv:A/T"
+    ]
+   }
+  ]
+ },
+ "groups_insertions": [
+  {
+   "label": "+T, +G and two with unknown bases (default: separate): +T joins +T only; unknown ones stay apart with unique keys",
+   "options": null,
+   "records": [
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "A:100:ins:ref/+1",
+     "dataset": "A",
+     "inserted": "T"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "B:100:ins:ref/+1",
+     "dataset": "B"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "C:100:ins:ref/+1",
+     "dataset": "C",
+     "inserted": "G"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "D:100:ins:ref/+1",
+     "dataset": "D",
+     "inserted": "t"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "E:100:ins:ref/+1",
+     "dataset": "E"
+    }
+   ],
+   "expect": [
+    {
+     "variantKey": "chr3|ins|100|1|+G",
+     "matched": false,
+     "ids": [
+      "C:100:ins:ref/+1"
+     ]
+    },
+    {
+     "variantKey": "chr3|ins|100|1|+T",
+     "matched": true,
+     "ids": [
+      "A:100:ins:ref/+1",
+      "D:100:ins:ref/+1"
+     ]
+    },
+    {
+     "variantKey": "chr3|ins|100|1|@B",
+     "matched": false,
+     "ids": [
+      "B:100:ins:ref/+1"
+     ]
+    },
+    {
+     "variantKey": "chr3|ins|100|1|@E",
+     "matched": false,
+     "ids": [
+      "E:100:ins:ref/+1"
+     ]
+    }
+   ]
+  },
+  {
+   "label": "unknown_insertion match: unknown bases join +T, never chaining +T and +G into one variant",
+   "options": {
+    "unknown_insertion": "match"
+   },
+   "records": [
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "A:100:ins:ref/+1",
+     "dataset": "A",
+     "inserted": "T"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "B:100:ins:ref/+1",
+     "dataset": "B"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "C:100:ins:ref/+1",
+     "dataset": "C",
+     "inserted": "G"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "D:100:ins:ref/+1",
+     "dataset": "D",
+     "inserted": "t"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr3",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "E:100:ins:ref/+1",
+     "dataset": "E"
+    }
+   ],
+   "expect": [
+    {
+     "variantKey": "chr3|ins|100|1|+G",
+     "matched": false,
+     "ids": [
+      "C:100:ins:ref/+1"
+     ]
+    },
+    {
+     "variantKey": "chr3|ins|100|1|+T",
+     "matched": true,
+     "ids": [
+      "A:100:ins:ref/+1",
+      "B:100:ins:ref/+1",
+      "D:100:ins:ref/+1",
+      "E:100:ins:ref/+1"
+     ]
+    }
+   ]
+  },
+  {
+   "label": "HG002-like homozygous 3 bp insertion: MAT and PAT lift differences with the graph's bases (TTT) and the graph bubble are one variant; without bases (no graph) MAT and PAT stay apart by haplotype",
+   "options": null,
+   "records": [
+    {
+     "chrom": "chr3",
+     "kind": "ins",
+     "length": 3,
+     "source": "diff",
+     "start": 7000,
+     "end": 7000,
+     "id": "MAT:c_MAT:100-103:insertion",
+     "dataset": "L",
+     "hap": "MAT",
+     "inserted": "TTT"
+    },
+    {
+     "chrom": "chr3",
+     "kind": "ins",
+     "length": 3,
+     "source": "diff",
+     "start": 7000,
+     "end": 7000,
+     "id": "PAT:c_PAT:200-203:insertion",
+     "dataset": "L",
+     "hap": "PAT",
+     "inserted": "TTT"
+    },
+    {
+     "chrom": "chr3",
+     "kind": "ins",
+     "length": 3,
+     "source": "graph",
+     "start": 7000,
+     "end": 7000,
+     "id": "ins:t:6999-7000:abc",
+     "dataset": null,
+     "inserted": "TTT"
+    },
+    {
+     "chrom": "chr3",
+     "kind": "ins",
+     "length": 3,
+     "source": "diff",
+     "start": 8000,
+     "end": 8000,
+     "id": "MAT:c_MAT:900-903:insertion",
+     "dataset": "L",
+     "hap": "MAT"
+    },
+    {
+     "chrom": "chr3",
+     "kind": "ins",
+     "length": 3,
+     "source": "diff",
+     "start": 8000,
+     "end": 8000,
+     "id": "PAT:c_PAT:950-953:insertion",
+     "dataset": "L",
+     "hap": "PAT"
+    }
+   ],
+   "expect": [
+    {
+     "variantKey": "chr3|ins|7000|3|+TTT",
+     "matched": true,
+     "ids": [
+      "MAT:c_MAT:100-103:insertion",
+      "PAT:c_PAT:200-203:insertion",
+      "ins:t:6999-7000:abc"
+     ]
+    },
+    {
+     "variantKey": "chr3|ins|8000|3|@L:MAT",
+     "matched": false,
+     "ids": [
+      "MAT:c_MAT:900-903:insertion"
+     ]
+    },
+    {
+     "variantKey": "chr3|ins|8000|3|@L:PAT",
+     "matched": false,
+     "ids": [
+      "PAT:c_PAT:950-953:insertion"
+     ]
+    }
+   ]
+  }
+ ],
+ "pool_changes": [
+  {
+   "label": "an unknown-base lifted insertion keeps one key whatever else is pooled (A alone, A with B, B alone): the key is scoped to its own dataset, never to the pool",
+   "options": null,
+   "records": [
+    {
+     "source": "diff",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "A-d1",
+     "dataset": "A"
+    },
+    {
+     "source": "diff",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "B-d1",
+     "dataset": "B"
+    }
+   ],
+   "pools": [
+    {
+     "datasets": [
+      "A"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|@A",
+       "ids": [
+        "A-d1"
+       ]
+      }
+     ]
+    },
+    {
+     "datasets": [
+      "A",
+      "B"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|@A",
+       "ids": [
+        "A-d1"
+       ]
+      },
+      {
+       "variantKey": "chr1|ins|100|1|@B",
+       "ids": [
+        "B-d1"
+       ]
+      }
+     ]
+    },
+    {
+     "datasets": [
+      "B"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|@B",
+       "ids": [
+        "B-d1"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "label": "two haplotypes of one lifted dataset, bases unknown: a key each (dataset and haplotype)",
+   "options": null,
+   "records": [
+    {
+     "source": "diff",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "A-h1",
+     "dataset": "A",
+     "hap": "h1"
+    },
+    {
+     "source": "diff",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "A-h2",
+     "dataset": "A",
+     "hap": "h2"
+    }
+   ],
+   "pools": [
+    {
+     "datasets": [
+      "A"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|@A:h1",
+       "ids": [
+        "A-h1"
+       ]
+      },
+      {
+       "variantKey": "chr1|ins|100|1|@A:h2",
+       "ids": [
+        "A-h2"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "label": "known bases: +T keeps its key beside +G or beside an unknown-base insertion; an unknown one is scoped alone too",
+   "options": null,
+   "records": [
+    {
+     "source": "snp",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "A:100:ins:ref/+1",
+     "dataset": "A",
+     "inserted": "T"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "B:100:ins:ref/+1",
+     "dataset": "B",
+     "inserted": "G"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "C:100:ins:ref/+1",
+     "dataset": "C"
+    }
+   ],
+   "pools": [
+    {
+     "datasets": [
+      "A"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|+T",
+       "ids": [
+        "A:100:ins:ref/+1"
+       ]
+      }
+     ]
+    },
+    {
+     "datasets": [
+      "A",
+      "B"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|+G",
+       "ids": [
+        "B:100:ins:ref/+1"
+       ]
+      },
+      {
+       "variantKey": "chr1|ins|100|1|+T",
+       "ids": [
+        "A:100:ins:ref/+1"
+       ]
+      }
+     ]
+    },
+    {
+     "datasets": [
+      "A",
+      "C"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|+T",
+       "ids": [
+        "A:100:ins:ref/+1"
+       ]
+      },
+      {
+       "variantKey": "chr1|ins|100|1|@C",
+       "ids": [
+        "C:100:ins:ref/+1"
+       ]
+      }
+     ]
+    },
+    {
+     "datasets": [
+      "C"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|@C",
+       "ids": [
+        "C:100:ins:ref/+1"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "label": "unknown_insertion match: an unknown-base insertion joins +T and the group takes the known bases, whichever record represents it",
+   "options": {
+    "unknown_insertion": "match"
+   },
+   "records": [
+    {
+     "source": "diff",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "A-d1",
+     "dataset": "A"
+    },
+    {
+     "source": "snp",
+     "chrom": "chr1",
+     "kind": "ins",
+     "start": 100,
+     "end": 100,
+     "length": 1,
+     "id": "B:100:ins:ref/+1",
+     "dataset": "B",
+     "inserted": "T"
+    }
+   ],
+   "pools": [
+    {
+     "datasets": [
+      "A"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1",
+       "ids": [
+        "A-d1"
+       ]
+      }
+     ]
+    },
+    {
+     "datasets": [
+      "A",
+      "B"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|+T",
+       "ids": [
+        "A-d1",
+        "B:100:ins:ref/+1"
+       ]
+      }
+     ]
+    },
+    {
+     "datasets": [
+      "B"
+     ],
+     "expect": [
+      {
+       "variantKey": "chr1|ins|100|1|+T",
+       "ids": [
+        "B:100:ins:ref/+1"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "cross_source": {
+  "_comment": "Codex audit 63 D-1 / D-3: the same +T insertion from a SNP scan (anchor 99), a FiberHMM var layer (anchor 99), a lift difference and a graph feature (boundary 100) is one variant; a SNP anchored at 100 (boundary 101) is its neighbour; lift A>C and A>G at one base are two variants (A>G pools with a SNP scan's A/G). records: what services/variant_identity.py's adapters make of RAW in tests/test_variants_audit63_identity.py; expect: group_variants (both twins).",
+  "records": [
+   {
+    "source": "snp",
+    "dataset": "A",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "99:ins:ref/+1:T",
+    "alias": {
+     "datasetId": "A",
+     "scan_key": "scan",
+     "id": "99:ins:ref/+1:T",
+     "pos": 99
+    },
+    "inserted": "T"
+   },
+   {
+    "source": "snp",
+    "dataset": "C",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 101,
+    "end": 101,
+    "length": 1,
+    "id": "100:ins:ref/+1:T",
+    "alias": {
+     "datasetId": "C",
+     "scan_key": "scan",
+     "id": "100:ins:ref/+1:T",
+     "pos": 100
+    },
+    "inserted": "T"
+   },
+   {
+    "source": "snp",
+    "dataset": "A",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 21000,
+    "end": 21001,
+    "length": 1,
+    "id": "21000:snv:A/G",
+    "alias": {
+     "datasetId": "A",
+     "scan_key": "scan",
+     "id": "21000:snv:A/G",
+     "pos": 21000
+    },
+    "alleles": [
+     "A",
+     "G"
+    ]
+   },
+   {
+    "source": "snp",
+    "dataset": "A",
+    "chrom": "chr3",
+    "kind": "del",
+    "start": 30000,
+    "end": 30002,
+    "length": 2,
+    "id": "30000:del:ref/-2",
+    "alias": {
+     "datasetId": "A",
+     "scan_key": "scan",
+     "id": "30000:del:ref/-2",
+     "pos": 30000
+    }
+   },
+   {
+    "source": "snp",
+    "dataset": "B",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "99:ins:ref/+1:T",
+    "alias": {
+     "datasetId": "B",
+     "scan_key": "layer",
+     "id": "99:ins:ref/+1:T",
+     "pos": 99
+    },
+    "inserted": "T"
+   },
+   {
+    "source": "snp",
+    "dataset": "B",
+    "chrom": "chr3",
+    "kind": "del",
+    "start": 30000,
+    "end": 30002,
+    "length": 2,
+    "id": "30000:del:ref/-2",
+    "alias": {
+     "datasetId": "B",
+     "scan_key": "layer",
+     "id": "30000:del:ref/-2",
+     "pos": 30000
+    }
+   },
+   {
+    "source": "diff",
+    "dataset": "L",
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "MAT:ins",
+    "hap": "MAT",
+    "alias": {
+     "datasetId": "L",
+     "hap": "MAT",
+     "id": "MAT:ins",
+     "lift_key": "lk"
+    },
+    "inserted": "T"
+   },
+   {
+    "source": "diff",
+    "dataset": "L",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 21000,
+    "end": 21001,
+    "length": 1,
+    "id": "MAT:snv",
+    "hap": "MAT",
+    "alias": {
+     "datasetId": "L",
+     "hap": "MAT",
+     "id": "MAT:snv",
+     "lift_key": "lk",
+     "ref": "A",
+     "alt": "C"
+    },
+    "alleles": [
+     "A",
+     "C"
+    ]
+   },
+   {
+    "source": "diff",
+    "dataset": "L",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 21000,
+    "end": 21001,
+    "length": 1,
+    "id": "PAT:snv",
+    "hap": "PAT",
+    "alias": {
+     "datasetId": "L",
+     "hap": "PAT",
+     "id": "PAT:snv",
+     "lift_key": "lk",
+     "ref": "A",
+     "alt": "G"
+    },
+    "alleles": [
+     "A",
+     "G"
+    ]
+   },
+   {
+    "source": "diff",
+    "dataset": "M",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 22000,
+    "end": 22001,
+    "length": 1,
+    "id": "MAT:snv2",
+    "hap": "MAT",
+    "alias": {
+     "datasetId": "M",
+     "hap": "MAT",
+     "id": "MAT:snv2",
+     "lift_key": "lk",
+     "alt": "C"
+    },
+    "alt_bases": "C"
+   },
+   {
+    "source": "diff",
+    "dataset": "M",
+    "chrom": "chr3",
+    "kind": "snv",
+    "start": 22000,
+    "end": 22001,
+    "length": 1,
+    "id": "PAT:snv2",
+    "hap": "PAT",
+    "alias": {
+     "datasetId": "M",
+     "hap": "PAT",
+     "id": "PAT:snv2",
+     "lift_key": "lk",
+     "alt": "G"
+    },
+    "alt_bases": "G"
+   },
+   {
+    "source": "graph",
+    "dataset": null,
+    "chrom": "chr3",
+    "kind": "ins",
+    "start": 100,
+    "end": 100,
+    "length": 1,
+    "id": "ins:t:99-100:abc",
+    "alias": {
+     "id": "ins:t:99-100:abc",
+     "target": null,
+     "revisions": null
+    },
+    "inserted": "T"
+   }
+  ],
+  "expect": [
+   {
+    "variantKey": "chr3|ins|100|1|+T",
+    "matched": true,
+    "ids": [
+     "99:ins:ref/+1:T",
+     "99:ins:ref/+1:T",
+     "MAT:ins",
+     "ins:t:99-100:abc"
+    ]
+   },
+   {
+    "variantKey": "chr3|ins|101|1|+T",
+    "matched": false,
+    "ids": [
+     "100:ins:ref/+1:T"
+    ]
+   },
+   {
+    "variantKey": "chr3|snv|21000-21001|1|A/C",
+    "matched": false,
+    "ids": [
+     "MAT:snv"
+    ]
+   },
+   {
+    "variantKey": "chr3|snv|21000-21001|1|A/G",
+    "matched": true,
+    "ids": [
+     "21000:snv:A/G",
+     "PAT:snv"
+    ]
+   },
+   {
+    "variantKey": "chr3|snv|22000-22001|1|>C",
+    "matched": false,
+    "ids": [
+     "MAT:snv2"
+    ]
+   },
+   {
+    "variantKey": "chr3|snv|22000-22001|1|>G",
+    "matched": false,
+    "ids": [
+     "PAT:snv2"
+    ]
+   },
+   {
+    "variantKey": "chr3|del|30000-30002|2",
+    "matched": true,
+    "ids": [
+     "30000:del:ref/-2",
+     "30000:del:ref/-2"
+    ]
+   }
+  ]
+ },
+ "snp_ids": [
+  {
+   "id": "99:ins:ref/+1:T",
+   "parsed": {
+    "id": "99:ins:ref/+1:T",
+    "pos": 99,
+    "kind": "ins",
+    "alleles": [
+     "ref",
+     "+1"
+    ],
+    "alt": "+1",
+    "length": 1,
+    "inserted": "T",
+    "boundary": 100
+   }
+  },
+  {
+   "id": "99:ins:+1/ref:T",
+   "parsed": {
+    "id": "99:ins:+1/ref:T",
+    "pos": 99,
+    "kind": "ins",
+    "alleles": [
+     "+1",
+     "ref"
+    ],
+    "alt": "+1",
+    "length": 1,
+    "inserted": "T",
+    "boundary": 100
+   }
+  },
+  {
+   "id": "99:ins:ref/+3:TTC",
+   "parsed": {
+    "id": "99:ins:ref/+3:TTC",
+    "pos": 99,
+    "kind": "ins",
+    "alleles": [
+     "ref",
+     "+3"
+    ],
+    "alt": "+3",
+    "length": 3,
+    "inserted": "TTC",
+    "boundary": 100
+   }
+  },
+  {
+   "id": "99:ins:ref/+1",
+   "parsed": {
+    "id": "99:ins:ref/+1",
+    "pos": 99,
+    "kind": "ins",
+    "alleles": [
+     "ref",
+     "+1"
+    ],
+    "alt": "+1",
+    "length": 1,
+    "inserted": null,
+    "boundary": 100
+   }
+  },
+  {
+   "id": "99:del:-2/ref",
+   "parsed": {
+    "id": "99:del:-2/ref",
+    "pos": 99,
+    "kind": "del",
+    "alleles": [
+     "-2",
+     "ref"
+    ],
+    "alt": "-2",
+    "length": 2,
+    "inserted": null,
+    "boundary": 99
+   }
+  },
+  {
+   "id": "99:del:ref/-12",
+   "parsed": {
+    "id": "99:del:ref/-12",
+    "pos": 99,
+    "kind": "del",
+    "alleles": [
+     "ref",
+     "-12"
+    ],
+    "alt": "-12",
+    "length": 12,
+    "inserted": null,
+    "boundary": 99
+   }
+  },
+  {
+   "id": "99:snv:A/G",
+   "parsed": {
+    "id": "99:snv:A/G",
+    "pos": 99,
+    "kind": "snv",
+    "alleles": [
+     "A",
+     "G"
+    ],
+    "alt": null,
+    "length": 1,
+    "inserted": null,
+    "boundary": 99
+   }
+  },
+  {
+   "id": "99:snv:REF/ALT",
+   "parsed": {
+    "id": "99:snv:REF/ALT",
+    "pos": 99,
+    "kind": "snv",
+    "alleles": [
+     "REF",
+     "ALT"
+    ],
+    "alt": null,
+    "length": 1,
+    "inserted": null,
+    "boundary": 99
+   }
+  },
+  {
+   "id": "99:snv:REF/ALT2",
+   "parsed": {
+    "id": "99:snv:REF/ALT2",
+    "pos": 99,
+    "kind": "snv",
+    "alleles": [
+     "REF",
+     "ALT2"
+    ],
+    "alt": null,
+    "length": 1,
+    "inserted": null,
+    "boundary": 99
+   }
+  },
+  {
+   "id": "99:snv:AC/GT",
+   "parsed": {
+    "id": "99:snv:AC/GT",
+    "pos": 99,
+    "kind": "snv",
+    "alleles": [
+     "AC",
+     "GT"
+    ],
+    "alt": null,
+    "length": 2,
+    "inserted": null,
+    "boundary": 99
+   }
+  },
+  {
+   "id": "bad:snv:A/G",
+   "parsed": null
+  },
+  {
+   "id": "99:ins:ref/-1",
+   "parsed": null
+  },
+  {
+   "id": "99:ins:ref/+3:T",
+   "parsed": null
+  },
+  {
+   "id": "99:snv:A/A",
+   "parsed": null
+  },
+  {
+   "id": "99:del:ref/-1:T",
+   "parsed": null
+  },
+  {
+   "id": "99:x:A/G",
+   "parsed": null
+  },
+  {
+   "id": "99:snv:A",
+   "parsed": null
+  },
+  {
+   "id": "",
+   "parsed": null
+  },
+  {
+   "id": "99:ins:ref/+1:TN",
+   "parsed": null
+  },
+  {
+   "id": "9999999999999999999999:snv:A/G",
+   "parsed": null
+  },
+  {
+   "id": "4294967296:snv:A/G",
+   "parsed": null
+  },
+  {
+   "id": "4294967295:snv:A/G",
+   "parsed": {
+    "id": "4294967295:snv:A/G",
+    "pos": 4294967295,
+    "kind": "snv",
+    "alleles": [
+     "A",
+     "G"
+    ],
+    "alt": null,
+    "length": 1,
+    "inserted": null,
+    "boundary": 4294967295
+   }
+  },
+  {
+   "id": "99:snv:A/AC",
+   "parsed": null
+  },
+  {
+   "id": "99:ins:ref/+100001",
+   "parsed": null
+  },
+  {
+   "id": "99:del:ref/-100000",
+   "parsed": {
+    "id": "99:del:ref/-100000",
+    "pos": 99,
+    "kind": "del",
+    "alleles": [
+     "ref",
+     "-100000"
+    ],
+    "alt": "-100000",
+    "length": 100000,
+    "inserted": null,
+    "boundary": 99
+   }
+  },
+  {
+   "id": "٩٩:snv:A/G",
+   "parsed": null
+  }
+ ],
+ "cell_order": {
+  "_comment": "Find's cell choice (findModel.ts cellView / browser_client.py _find_cell): which source a dataset's cell is read from and what the number means. Shared by vitest and pytest (audit 63 D-21).",
+  "cases": [
+   {
+    "name": "snp+graph row, native: the SNP call (audit 63 D-21)",
+    "pool_kind": "native",
+    "row": {
+     "kind": "ins",
+     "seen_as": [
+      "snp",
+      "graph"
+     ]
+    },
+    "cell": {
+     "snp": {
+      "carriers": 7,
+      "n": 20,
+      "maf": 0.35
+     },
+     "graph": {
+      "carriers": 2,
+      "n": 15
+     }
+    },
+    "expect": {
+     "source": "snp",
+     "stat": "minor_allele",
+     "carriers": null,
+     "minor": 7,
+     "n": 20,
+     "share": 0.35,
+     "status": "counted"
+    }
+   },
+   {
+    "name": "snv row, lifted: snp first, else the difference",
+    "pool_kind": "lifted",
+    "row": {
+     "kind": "snv",
+     "seen_as": [
+      "snp",
+      "diff"
+     ]
+    },
+    "cell": {
+     "snp": {
+      "status": "lifted_not_scanned"
+     },
+     "diff": {
+      "carriers": 4,
+      "n": 8
+     }
+    },
+    "expect": {
+     "source": "diff",
+     "stat": "carriers",
+     "carriers": 4,
+     "minor": null,
+     "n": 8,
+     "share": 0.5,
+     "status": "counted"
+    }
+   },
+   {
+    "name": "sv+snp insertion row, native: the SV first",
+    "pool_kind": "native",
+    "row": {
+     "kind": "ins",
+     "seen_as": [
+      "sv",
+      "snp"
+     ]
+    },
+    "cell": {
+     "snp": {
+      "carriers": 9,
+      "n": 30,
+      "maf": 0.3
+     },
+     "sv": {
+      "carriers": 12,
+      "n": 30
+     }
+    },
+    "expect": {
+     "source": "sv",
+     "stat": "carriers",
+     "carriers": 12,
+     "minor": null,
+     "n": 30,
+     "share": 0.4,
+     "status": "counted"
+    }
+   },
+   {
+    "name": "insertion row, lifted: the difference before the SV",
+    "pool_kind": "lifted",
+    "row": {
+     "kind": "ins",
+     "seen_as": [
+      "sv",
+      "diff",
+      "graph"
+     ]
+    },
+    "cell": {
+     "sv": {
+      "status": "lifted_not_scanned"
+     },
+     "graph": {
+      "carriers": 3,
+      "n": 10
+     },
+     "diff": {
+      "carriers": 5,
+      "n": 10
+     }
+    },
+    "expect": {
+     "source": "diff",
+     "stat": "carriers",
+     "carriers": 5,
+     "minor": null,
+     "n": 10,
+     "share": 0.5,
+     "status": "counted"
+    }
+   },
+   {
+    "name": "no counts: the first status in order",
+    "pool_kind": "native",
+    "row": {
+     "kind": "del",
+     "seen_as": [
+      "sv"
+     ]
+    },
+    "cell": {
+     "diff": {
+      "status": "not_lifted"
+     },
+     "sv": {
+      "status": "not_counted"
+     }
+    },
+    "expect": {
+     "source": null,
+     "stat": null,
+     "carriers": null,
+     "minor": null,
+     "n": null,
+     "share": null,
+     "status": "not_counted"
+    }
+   },
+   {
+    "name": "only all: its status",
+    "pool_kind": "other",
+    "row": {
+     "kind": "del",
+     "seen_as": [
+      "sv"
+     ]
+    },
+    "cell": {
+     "all": {
+      "status": "not_applicable"
+     }
+    },
+    "expect": {
+     "source": null,
+     "stat": null,
+     "carriers": null,
+     "minor": null,
+     "n": null,
+     "share": null,
+     "status": "not_applicable"
+    }
+   }
+  ]
+ }
+}

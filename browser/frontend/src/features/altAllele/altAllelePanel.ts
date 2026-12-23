@@ -15,6 +15,9 @@
  */
 import { create } from 'zustand';
 import { openAltAllele, insertionClustersInView, type AltAlleleResponse } from './api';
+import { displayedReadIds, variantScanTarget } from '../variants/scanTarget';
+import { qualityFiltersCanDropReads } from '../variants/workspaceSettingsKey';
+import { hiddenReadsByDataset } from '../../utils/hiddenReads';
 import { removeDataset } from '../../api/datasets';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
@@ -110,17 +113,63 @@ function clusterLabel(cluster: AltAlleleCluster): string {
     : `the insertion near ${cluster.chrom}:${(cluster.pos ?? 0).toLocaleString()}`;
 }
 
-async function requestAltAllele(cluster: AltAlleleCluster, opts: { includeReference?: boolean; flank?: number }): Promise<AltAlleleResponse> {
+type AltCohort = NonNullable<AltAllelePanelState['cohort']>;
+
+function resolveAltCohort(cluster: AltAlleleCluster, panelId?: string): AltCohort | undefined {
   const st = useBrowserStore.getState();
+  const panel = panelId ? st.panels.find(p => p.id === panelId) : undefined;
+  const hiddenRaw = hiddenReadsByDataset(st)[cluster.datasetId];
+  const hiddenReads = hiddenRaw?.length ? [...hiddenRaw].sort() : undefined;
+  if (panel && panel.datasetId !== cluster.datasetId && panel.altAllele?.cohort) {
+    const saved = panel.altAllele.cohort;
+    const out: AltCohort = {
+      ...(saved.readIds ? { readIds: saved.readIds } : {}),
+      ...(hiddenReads ? { hiddenReads } : saved.hiddenReads?.length ? { hiddenReads: saved.hiddenReads } : {}),
+      ...(saved.strand ? { strand: saved.strand } : {}),
+      ...(saved.view ? { view: saved.view } : {}),
+    };
+    return Object.keys(out).length ? out : undefined;
+  }
+  const scopePanelId = panel && panel.datasetId === cluster.datasetId
+    ? panel.id
+    : (panel?.readSubset?.sourcePanelId && st.panels.some(p => p.id === panel.readSubset!.sourcePanelId && p.datasetId === cluster.datasetId)
+        ? panel.readSubset.sourcePanelId
+        : undefined);
+  const target = scopePanelId
+    ? variantScanTarget(st, cluster.datasetId, scopePanelId)
+    : variantScanTarget(st, cluster.datasetId);
+  const readIds = scopePanelId ? target.readIds : displayedReadIds(st, cluster.datasetId);
+  const strand = target.strand;
+  const view: [number, number] | undefined =
+    (st.spanningOnly || qualityFiltersCanDropReads(st)) && target.chrom === cluster.chrom && target.end > target.start
+      ? [Math.floor(target.start), Math.ceil(target.end)] : undefined;
+  const out: AltCohort = {
+    ...(readIds ? { readIds } : {}),
+    ...(hiddenReads ? { hiddenReads } : {}),
+    ...(strand ? { strand } : {}),
+    ...(view ? { view } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
+async function requestAltAllele(cluster: AltAlleleCluster, opts: { includeReference?: boolean; flank?: number },
+  panelId?: string): Promise<{ res: AltAlleleResponse; cohort?: AltCohort }> {
+  const st = useBrowserStore.getState();
+  const cohort = resolveAltCohort(cluster, panelId);
   try {
-    return await openAltAllele({
+    const res = await openAltAllele({
       dataset_id: cluster.datasetId, chrom: cluster.chrom, ref: cluster.ref, length: cluster.len, pos: cluster.pos,
       include_reference: Boolean(opts.includeReference), flank: opts.flank,
       include_duplicates: Boolean(st.showDuplicateReads),
       include_qcfail: Boolean(st.showQcFailReads),
+      ...(cohort?.readIds ? { read_ids: cohort.readIds } : {}),
+      ...(cohort?.hiddenReads?.length ? { hidden_reads: cohort.hiddenReads } : {}),
+      ...(cohort?.strand ? { strand: cohort.strand } : {}),
+      ...(cohort?.view ? { view: cohort.view } : {}),
     });
+    return { res, cohort };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) };
+    return { res: { success: false, error: err instanceof Error ? err.message : String(err) }, cohort };
   }
 }
 
@@ -151,7 +200,7 @@ function sourceGenomeOf(datasetId: string, panelGenome?: string): string | undef
   return panelGenome ?? usePanelGenomeStore.getState().assignments[datasetId] ?? undefined;
 }
 
-function altState(res: AltAlleleResponse, cluster: AltAlleleCluster, opts: { includeReference?: boolean; flank?: number; linked?: boolean; sourceGenome?: string },
+function altState(res: AltAlleleResponse, cluster: AltAlleleCluster, opts: { includeReference?: boolean; flank?: number; linked?: boolean; sourceGenome?: string; cohort?: AltCohort },
   restore: AltAllelePanelState['restore']): AltAllelePanelState {
   return {
     cluster: { ...cluster, ref: res.layout!.ref, len: res.alt_allele?.meta?.sv?.len ?? cluster.len },
@@ -163,6 +212,7 @@ function altState(res: AltAlleleResponse, cluster: AltAlleleCluster, opts: { inc
     ...(opts.sourceGenome ? { sourceGenome: opts.sourceGenome } : {}),
     includeReference: Boolean(opts.includeReference),
     flank: opts.flank ?? res.alt_allele?.definition.flank,
+    ...(opts.cohort ? { cohort: opts.cohort } : {}),
     restore,
   };
 }
@@ -208,7 +258,7 @@ export async function showPanelOnAltAllele(panelId: string, cluster: AltAlleleCl
   const label = clusterLabel(cluster);
   const run = useAltAlleleBuildStore.getState().begin(panelId, `Building the alternate allele of ${label}…`);
   try {
-    const res = await requestAltAllele(cluster, opts);
+    const { res, cohort } = await requestAltAllele(cluster, opts, panelId);
     if (!buildWanted(panelId, run)) {
       // Cancelled meanwhile: the panel stays as it is; the built dataset is not kept (closed once no build waits).
       if (res.success && res.dataset) cancelledDatasets.add(res.dataset.id);
@@ -249,6 +299,7 @@ export async function showPanelOnAltAllele(panelId: string, cluster: AltAlleleCl
       altAllele: altState(res, cluster, {
         ...opts, linked: current.altAllele?.linked ?? true,
         sourceGenome: current.altAllele ? current.altAllele.sourceGenome : sourceGenomeOf(cluster.datasetId, current.genome),
+        cohort,
       }, restore),
     };
     useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.id === panelId ? next : p)) }));
@@ -408,7 +459,7 @@ export async function openAltAllelePanel(cluster: AltAlleleCluster,
   const key = opts.afterPanelId ?? pendingKey;
   const run = useAltAlleleBuildStore.getState().begin(key, `Building the alternate allele of ${label}…`);
   try {
-    const res = await requestAltAllele(cluster, opts);
+    const { res, cohort } = await requestAltAllele(cluster, opts, opts.afterPanelId);
     if (!buildWanted(key, run)) {
       if (res.success && res.dataset) cancelledDatasets.add(res.dataset.id);
       return null;
@@ -438,7 +489,7 @@ export async function openAltAllelePanel(cluster: AltAlleleCluster,
       stateKey: `${id}~alt`,
       ownLocus: true,
       siteLocked: false,
-      altAllele: altState(res, cluster, { ...opts, sourceGenome: sourceGenomeOf(cluster.datasetId) }, null),
+      altAllele: altState(res, cluster, { ...opts, sourceGenome: sourceGenomeOf(cluster.datasetId), cohort }, null),
     };
     useBrowserStore.setState(s => {
       const panels = [...s.panels];
@@ -461,7 +512,7 @@ export async function insertionInView(panel: PanelConfig): Promise<{ cluster: Al
   if (!panel.datasetId) return { error: 'This panel shows no dataset' };
   const v = panel.viewportOverride ?? { chrom: st.chrom, start: st.start, end: st.end };
   try {
-    const res = await insertionClustersInView(panel.datasetId, v.chrom, v.start, v.end, ALT_MIN_INSERT);
+    const res = await insertionClustersInView(panel.datasetId, v.chrom, v.start, v.end, ALT_MIN_INSERT, panel.id);
     if (!res.success) return { error: res.error || 'Could not list the insertions in view' };
     const centre = (v.start + v.end) / 2;
     const best = [...res.clusters].sort((a, b) => (b.carriers - a.carriers) || (Math.abs(a.ref - centre) - Math.abs(b.ref - centre)))[0];
@@ -533,7 +584,7 @@ export async function healAltAllelePanels(): Promise<void> {
     const viewport = panel.viewportOverride;
     void (async () => {
       try {
-        const res = await requestAltAllele(alt.cluster, { includeReference: alt.includeReference, flank: alt.flank });
+        const { res, cohort } = await requestAltAllele(alt.cluster, { includeReference: alt.includeReference, flank: alt.flank }, panel.id);
         if (!res.success || !res.dataset || !res.layout || !res.genome_key) {
           // Retry heals every restored panel still missing its alt allele (this one included).
           fail(clusterLabel(alt.cluster), res.error, () => void healAltAllelePanels());
@@ -545,7 +596,7 @@ export async function healAltAllelePanels(): Promise<void> {
           panels: s.panels.map(p => (p.id === panel.id ? {
             ...p, datasetId: dataset.id, genome: res.genome_key,
             viewportOverride: sameContig ? viewport : res.locus,
-            altAllele: { ...alt, layout: res.layout!, altDatasetId: dataset.id, genomeKey: res.genome_key! },
+            altAllele: { ...alt, layout: res.layout!, altDatasetId: dataset.id, genomeKey: res.genome_key!, ...(cohort ? { cohort } : {}) },
           } : p)),
         }));
       } finally {

@@ -14,8 +14,7 @@ import { usePanelDisplayStore as useBrowserStore } from '../../hooks/usePanelDis
 import { sameChrom } from '../../utils/chromAliases';
 import { trackX } from '../../utils/consensusTrack';
 import {
-  VARIANTS_PANEL, normalizeVariantsState, scanFor, selectSnp, shownSnps, snpLabel, updateVariantsState,
-  useVariantsPanelState, useVariantsStore, type VariantsPanelState,
+  VARIANTS_PANEL, normalizeVariantsState, scanFor, selectSnp, shownSnps, snpLabel, showVariantsPlace, tickedIn, useVariantsPanelState, useVariantsStore, type VariantsPanelState, ticksOn,
 } from './variantsState';
 import { DisclosureChevron } from '../../components/ui/Disclosure';
 import { HoverLabel, useTrackLabels } from '../../components/tracks/TrackLabels';
@@ -122,7 +121,8 @@ export function SnpChannelTrack({ width, height, datasetId, panelId, collapsed =
   const { scan, snps, splitSnps } = useMemo(() => snpChannelContent(datasetId, chrom, start, end, panel, store, raw, open),
     [datasetId, chrom, start, end, panel, store, raw, open]);
   const exporting = useBrowserStore(s => s.exportInProgress);
-  const selected = useMemo(() => new Set(state.selected), [state.selected]);
+  // (the ticks made on this chromosome: a SNP id ticked on another is another call, Codex audit 63 m1 #5)
+  const selected = useMemo(() => new Set(ticksOn(state, chrom)), [state, chrom]);
   if (!scan && !splitSnps.length) return null;
   const reads = panel?.readSubset?.count;
   const splitText = splitSnps.length ? `${splitSnps.length} split · ${splitSnps.map(s => s.allele ?? '?').join('/')}` : '';
@@ -139,8 +139,8 @@ export function SnpChannelTrack({ width, height, datasetId, panelId, collapsed =
   const lane = Math.max(8, height - SNP_CHANNEL_HEADER - 2);
   const x = (p: number) => trackX(p + 0.5, start, end, width, sidebarWidth, view.isReversed);
   const pick = (snp: Snp, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
-    selectSnp(snp.id, e.shiftKey || e.ctrlKey || e.metaKey);
-    updateVariantsState({ tab: 'snps' });
+    selectSnp(snp.id, e.shiftKey || e.ctrlKey || e.metaKey, chrom, datasetId);
+    showVariantsPlace({ tab: 'find', findKind: 'snps' });
   };
   return (
     <section data-testid={`snp-channel-${datasetId}`} data-figure-fill={TRACK_BACKGROUND.signal} data-scan={scan?.scan_key}
@@ -168,7 +168,7 @@ export function SnpChannelTrack({ width, height, datasetId, panelId, collapsed =
         <svg width={width} height={lane + 2} aria-label={`SNPs ${datasetId}`} data-figure-svg="">
           <line x1={sidebarWidth} x2={width} y1={lane} y2={lane} stroke="#cbd5e1" strokeWidth={1} />
           {snps.map(snp => {
-            const isSel = selected.has(snp.id), isHov = hovered === snp.id;
+            const isSel = selected.has(snp.id) && tickedIn(state as never, snp.id, datasetId), isHov = hovered === snp.id;
             const h = Math.max(4, Math.min(1, snp.maf / 0.5) * (lane - 3));
             const cx = x(snp.pos);
             const w = Math.max(2, Math.min(6, (width - sidebarWidth) / Math.max(1, end - start)));

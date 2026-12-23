@@ -1,6 +1,6 @@
 # Identify: candidates for an insertion
 
-The insertion lens's **Identify** tab searches an insertion's consensus sequence on your own computer: against the
+**Identify** (Variants › Inspect › Sequence since 3.2.1; the insertion lens's Identify tab before) searches an insertion's consensus sequence on your own computer: against the
 loaded reference genome (BLAST+, or minimap2 when BLAST+ is missing) and a TE library (the bundled *D. melanogaster*
 canonical transposon set v10.2, or Dfam's curated families for other species, downloaded once). Optionally it names
 genome hits from UCSC's RepeatMasker track (sends only hit coordinates), and *Search Dfam online…* sends the sequence

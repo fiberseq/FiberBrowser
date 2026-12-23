@@ -97,6 +97,7 @@ NOT_FIGURE_FIELDS: dict[str, str] = {
     "hub_tab": "the Feature hub tab shown in the tab (figures do not draw the hub)",
     "feature_selection": "the class / hit selection in the tab (figures draw tracks, not the selection tray)",
     "graph_carriers": "graph carriers operations (select / filter / split, the graph Quantify card): graph panels are drawn by the browser",
+    "variants": "the Variants panel's place and its genotype group / split operations (figures draw tracks, not the panel)",
     "state_rules": "the State rules tab's rule set and anchors (figures draw its st_<id> layers when they are switched on)",
 }
 

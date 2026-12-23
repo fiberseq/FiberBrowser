@@ -14,6 +14,7 @@ import { BIN_COLOURS, type SplitGrouping, type SplitRow } from '../../utils/spli
 import type { AlleleGroup, AlleleGrouping, Snp } from './api';
 import type { SplitSnp } from '../types';
 import { snpLabel } from './variantsState';
+import { parseSnpId } from './variantIdentity';
 
 export const SPLIT_DEFAULT_TOP = 4;
 export const SPLIT_SOFT_LIMIT = 8;
@@ -46,15 +47,14 @@ export function groupingSnps(grouping: Pick<AlleleGrouping, 'snps' | 'columns' |
     : (grouping.snps ?? []).map((id, index) => ({ id, index }));
   const chrom = grouping.region.chrom;
   return ids.flatMap(({ id, index }) => {
-    const [p, kind, alleles = ''] = id.split(':');
-    const pos = Number(p);
-    if (!Number.isFinite(pos) || (kind !== 'snv' && kind !== 'ins' && kind !== 'del')) return [];
-    const [a1 = '', a2 = ''] = alleles.split('/');
+    // The one decoder (audit 63 Codex m1 #16): an insertion-major id's event allele, its length and bases.
+    const p = parseSnpId(id);
+    if (!p) return [];
     const call = known.find(s => s.id === id);
     const ref = call ? call.ref : null;
-    const alt = call ? call.alt : a2;
-    const label = snpLabel(call ?? { pos, kind, ref: null, alleles: [a1, a2], alt, length: 0 }, chrom);
-    return [{ snp: { datasetId, chrom, id, pos, kind, ref, alt, label }, index }];
+    const alt = call ? call.alt : (p.alt ?? p.alleles[1]);
+    const label = snpLabel(call ?? { pos: p.pos, kind: p.kind, ref: null, alleles: p.alleles, alt, length: p.length, inserted: p.inserted }, chrom);
+    return [{ snp: { datasetId, chrom, id, pos: p.pos, kind: p.kind, ref, alt, label }, index }];
   });
 }
 

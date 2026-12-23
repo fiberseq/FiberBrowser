@@ -144,3 +144,41 @@ def test_g4_4_python_carrier_status_reads_the_browsers_hidden_reads(app):
     assert _ids(c.carrier_status("ins:t:5000", min_footprints=0)) == {"called2"}
     assert _ids(c.carrier_status("ins:t:5000", min_footprints=0, hidden_reads={})) == {"called8", "called2"}
     assert _ids(c.carrier_status("ins:t:5000", min_footprints=0, hidden_reads={}, read_ids={"nat": ["called8"]})) == {"called8"}
+
+
+def test_g5_8_python_graph_cohort_reads_the_target_contig_for_either_feature_form():
+    """Codex audit 63 G5 #8: Python's default panel subset needed a feature dict with 'contig'; an insertion id
+    dropped it."""
+    c = BrowserClient.__new__(BrowserClient)
+    c._get = lambda path, **k: {"registrations": [{"id": "reg1", "bindings": [{"key": "t", "path": {"contig": "chrQ"}}]}]}
+    c._browser_variants_state = lambda: {"read_scope": {"nat": {"read_ids": ["called8"], "chrom": "chrQ"},
+                                                        "other": {"read_ids": ["x"], "chrom": "chr9"}}}
+    c.get_feature_selection = lambda: {"hidden_reads": {"nat": ["called2"]}}
+    for feature in ("ins:t:4999-5000:abc", {"target": "t", "position": 5000}):
+        out = c._graph_cohort({"registration_id": "reg1", "feature": feature}, None, None)
+        # (a Keep only on another chromosome is its panel's read set too: any chromosome, as the Variants paths;
+        # Codex audit 63 batch 4 final cycle)
+        assert out == {"read_ids": {"nat": ["called8"], "other": ["x"]}, "hidden_reads": {"nat": ["called2"]}}, feature
+
+
+def test_g7_18_python_keep_only_carriers_reads_past_the_subset_it_replaces(app):
+    """Codex audit 63 G7 #18: filter_carriers kept the panel's previous Keep only (as Select does)."""
+    c = BrowserClient.__new__(BrowserClient)
+    c.url, c.token = "", None
+    c._session = _Session(app)
+    c._graph_body = lambda feature, registration=None: dict(BODY)
+    c._graph_target_contig = lambda body: "t"
+    c.get_feature_selection = lambda: {"hidden_reads": {"nat": ["h1"]}}
+    c._browser_variants_state = lambda: {"read_scope": {"nat": {"read_ids": ["called8"], "chrom": "t"}}}
+    c._graph_carriers_op = lambda payload: {}
+    bodies = []
+    post = c._post
+    c._post = lambda path, body, *a, **k: bodies.append(body) or post(path, body, *a, **k)
+    status = {"feature": {"id": "x"}, "observations": [], "reads": []}
+    c.carrier_status = (lambda real: lambda *a, **k: (bodies.append(k), status)[1])(c.carrier_status)
+    c.select_carriers("ins:t:5000")
+    c.filter_carriers("ins:t:5000")
+    sel, kept = bodies
+    assert sel.get("read_ids") is None and kept.get("read_ids") == {}, bodies
+    c.filter_carriers("ins:t:5000", read_ids={"nat": ["called2"]})
+    assert bodies[-1]["read_ids"] == {"nat": ["called2"]}

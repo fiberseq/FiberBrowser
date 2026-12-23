@@ -1,5 +1,7 @@
+import { signalFilterUrl } from '../../utils/signalFilters';
 import { selectNativeDifference } from '../differences/selection';
 import { svScanTarget, svSourcePanel, variantScanIdentity } from './scanTarget';
+import { useWorkspaceSettingsKey } from './workspaceSettingsKey';
 /**
  * The Variants panel's SVs tab: the deletion and insertion clusters in view (as the SV band clusters them), with the
  * actions the reads' SV menu has (split the reads by the SV's allele, in this panel or into panels; open an insertion
@@ -12,8 +14,8 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
-import { splitBySv } from '../../utils/svAlleleSplit';
-import { REQUIRE_ALL_SVS_HELP, SV_GROUP_SPLIT_NOTE, groupBySelectedSvs, splitBySelectedSvs, goToSvView, svComboView, svFeatureInView, svFeatureIs, svSelectionPlace, svSelectionTitle, toggleSvFeature } from './svFeatures';
+import { svAlleleAction } from './genotypeActions';
+import { SV_GROUP_SPLIT_NOTE, svFeatureIs, svFeatureRef, toggleSvFeature } from './svFeatures';
 import { svAlleleLabel } from '../../components/tracks/read-track/svDrawing';
 import { targetForCluster } from '../insertion/insertionLensModel';
 import { hasVariantLayers } from '../fiberhmmLayers/model';
@@ -21,7 +23,9 @@ import { VARIANT_LAYER_NEEDS_BAM } from './CombosTab';
 import { openInsertionLens } from '../insertion/insertionLensTarget';
 import { AnalysisButton, CheckboxRow } from '../../components/controls/shared';
 import { panelForDataset } from './useSnpScan';
-import { updateVariantsState, useVariantsPanelState } from './variantsState';
+import { policyOf, showVariantsPlace, updateVariantsPolicy, useVariantsPanelState } from './variantsState';
+import { SvComboBar } from './SvComboBar';
+import { useEvidenceSubject } from './inspectEvidence';
 import { formatShare } from '../../utils/denominators';
 import { formatPctInterval } from '../../utils/proportionInterval';
 
@@ -46,16 +50,33 @@ export function splitWeakSvs<T extends { support: number; putative?: number; amb
 }
 
 
-export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: string; params: SnpParams; duplicates: boolean }) {
+/** The evidence boxes (the one policy): the classic SVs tab's three lines, and Find's Evidence ▸ fold. */
+export function EvidenceBoxes({ className }: { className?: string }) {
+  const policy = policyOf(useVariantsPanelState() ?? {});
+  return (
+    <div className={className ?? 'flex flex-col gap-0.5'} data-testid="variants-evidence-boxes">
+      <label><input type="checkbox" checked={policy.includePutative} onChange={e => updateVariantsPolicy({ includePutative: e.target.checked })} /> Include putative carriers (uncheck for confirmed only)</label>
+      <label title="A substantial part of the supporting clip aligns elsewhere"><input type="checkbox" checked={policy.includeConflicting} onChange={e => updateVariantsPolicy({ includeConflicting: e.target.checked })} /> Include conflicting carriers (clip aligns elsewhere)</label>
+      <label><input type="checkbox" checked={policy.includeAmbiguous} onChange={e => updateVariantsPolicy({ includeAmbiguous: e.target.checked })} /> Include ambiguous carriers</label>
+    </div>
+  );
+}
+
+/**
+ * The SVs list. `layout` 'find' (3.2.1, Find › SVs): the evidence boxes are Find's Evidence ▸ fold and the combined
+ * split's bar is on Genotype; an insertion's lens opens Inspect › Reads, "Inspect difference" Inspect › Evidence.
+ * 'classic' (3.2.0, `?variants_classic=1`): all of it on the tab, as before.
+ */
+export function SvTab({ datasetId: chosen, params, duplicates, layout = 'classic' }: { datasetId: string; params: SnpParams; duplicates: boolean; layout?: 'classic' | 'find' }) {
+  const classic = layout === 'classic';
   useSplitPanelStore(s => s.reads);
-  // (Hide read: the listing's target and identity carry it, Codex 32 r3 #3)
-  useReadActionsStore(s => s.excludedReadIds);
   // After "Split into panels" the SVs of all the reads the split was made from (scanTarget.ts svSourcePanel): the
   // selected Reference panel has no carriers, and insert-expanded Carriers are a dataset without the insertion.
   const targetKey = useBrowserStore(s => JSON.stringify(svScanTarget(s, chosen)));
   const target = JSON.parse(targetKey) as ReturnType<typeof svScanTarget>;
   const { chrom, start, end, datasetId } = target;
   const sourcePanelId = useBrowserStore(s => svSourcePanel(s, chosen)?.panelId ?? null);
+  useReadActionsStore(s => s.excludedReadIds);   // (Hide read is part of the identity: G6 #3)
   const identity = useBrowserStore(s => variantScanIdentity(s, datasetId));
   const svMinLen = useBrowserStore(s => s.svMinLen);
   const qcfail = useBrowserStore(s => Boolean(s.showQcFailReads));
@@ -67,11 +88,9 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
   const [clusters, setClusters] = useState<SvClusterInView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const savedPolicy = useVariantsPanelState();
-  const includePutative = savedPolicy?.includePutative !== false;
+  const policy = policyOf(useVariantsPanelState() ?? {});
+  const { includePutative, includeConflicting, includeAmbiguous } = policy;
   const conflictOptions = useBrowserStore(s => s.svConflictOptions);
-  const includeConflicting = savedPolicy?.includeConflicting === true;
-  const includeAmbiguous = savedPolicy?.includeAmbiguous === true;
   const [linkage, setLinkage] = useState<Record<string, SvLinkage | 'loading' | { error: string }>>({});
   const [refresh, setRefresh] = useState(0);
   const evidencePolicy = JSON.stringify([includePutative, includeAmbiguous, includeConflicting, conflictOptions]);
@@ -81,7 +100,11 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
   // What the listed SVs were found for: while a refresh for another view (or dataset, or setting) is on its way, the
   // rows are of the old view and their actions would act on it under the new one: shown, but greyed and not
   // actionable (round 2, N16).
-  const viewKey = JSON.stringify([targetKey, identity, svMinLen, duplicates, qcfail, uncalled, conflictOptions, policyKey]);
+  // Every read filter the scan request carries (3.1.3: Min footprints' threshold, footprint quality, spanning too),
+  // and the whole read policy (layer-quality rules and Max gap too; audit 63 B-M7).
+  const filtersKey = useBrowserStore(() => signalFilterUrl('/api/sv/scan'));
+  const workspaceKey = useWorkspaceSettingsKey();
+  const viewKey = JSON.stringify([targetKey, identity, svMinLen, duplicates, qcfail, uncalled, conflictOptions, filtersKey, policyKey, workspaceKey]);
   const currentView = useRef(viewKey);
   currentView.current = viewKey;
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
@@ -89,17 +112,6 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
   // SVs selected as features (here or shift-click in the SV row): the combined split.
   const selectedSvs = useBrowserStore(useShallow(s => s.selectedFeatures.filter(f => f.kind === 'sv' && f.datasetId === datasetId)));
   const isSelected = (c: SvClusterInView) => selectedSvs.some(f => svFeatureIs(f, c, datasetId, chrom));
-  // Selected SVs away from this view (navigated off, round 3: R13/B6): said with where they are, Go there / Clear, and
-  // Group / Split disabled (they would read no informative reads here).
-  // (The view the genotypes are read in, svGenotypeGrouping's: the main view, or the dataset panel's own.)
-  useBrowserStore(s => s.panels);
-  const comboView = svComboView(datasetId);
-  const offView = selectedSvs.filter(f => !svFeatureInView(f, comboView));
-  const place = offView.length ? svSelectionPlace(selectedSvs, comboView.end - comboView.start) : null;
-  const canAct = selectedSvs.length > 0 && offView.length === 0;
-  // "Require calls at all selected SVs" (on by default) = no partial genotypes.
-  const [requireAll, setRequireAll] = useState(true);
-  const partial = !requireAll;
   const [showWeak, setShowWeak] = useState(false);
 
   useEffect(() => {
@@ -127,23 +139,18 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
     if (!p) { setNotice('Open a read panel of this dataset first.'); return; }
     if (!thenPanels && p.collapsedBySplitGroup) { setNotice(SV_GROUP_SPLIT_NOTE); return; }
     const stateKey = p.stateKey ?? p.datasetId ?? p.id;
-    try {
-      const def = await splitBySv({
+    // The one genotype action (Variants V5): its one-variant case is this SV split.
+    const out = await svAlleleAction(thenPanels ? 'split' : 'group', 'sv-combo',
+      {
         stateKey, datasetId, chrom, viewStart: start, viewEnd: end,
         ...(target.readIds !== undefined ? { readIds: target.readIds } : {}),
         ...(target.exactReadIds ? { exactReadIds: true } : {}),
         ...(target.filterGroups?.length ? { filterGroups: target.filterGroups } : {}),
         ...(target.excludeReadIds?.length ? { excludeReadIds: target.excludeReadIds } : {}),
         includePutative, includeAmbiguous, includeConflicting,
-      }, c);
-      if (thenPanels) {
-        useSplitPanelStore.getState().request({ kind: 'frozen', panelId: p.id, title: def.label }, [p.id]);
-      } else {
-        setNotice(`Grouped by ${def.label}: ${def.counts[0].toLocaleString()} carriers, ${def.counts[1].toLocaleString()} reference, ${def.counts[2].toLocaleString()} not informative (all reads in view).`);
-      }
-    } catch (err) {
-      setNotice(`Could not split the reads: ${String((err as Error)?.message ?? err)}`);
-    }
+      }, c, thenPanels ? p.id : undefined);
+    if (!out.ok) setNotice(`Could not split the reads: ${out.error ?? out.message ?? ''}`);
+    else if (!thenPanels && out.message) setNotice(out.message);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datasetId, sourcePanelId, chrom, start, end, targetKey, includePutative, includeAmbiguous, includeConflicting]);
 
@@ -157,9 +164,7 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
 
   return (
     <div className="px-3 py-2 flex flex-col gap-2 text-[12px]" data-testid="variants-svs">
-      <label><input type="checkbox" checked={includePutative} onChange={e => updateVariantsState({ includePutative: e.target.checked })} /> Include putative carriers (uncheck for confirmed only)</label>
-      <label title="A substantial part of the supporting clip aligns elsewhere"><input type="checkbox" checked={includeConflicting} onChange={e => updateVariantsState({ includeConflicting: e.target.checked })} /> Include conflicting carriers (clip aligns elsewhere)</label>
-      <label><input type="checkbox" checked={includeAmbiguous} onChange={e => updateVariantsState({ includeAmbiguous: e.target.checked })} /> Include ambiguous carriers</label>
+      {classic && <EvidenceBoxes />}
       <div className="flex items-center gap-2">
         <span className="text-ink-muted flex-1">SVs of {svMinLen.toLocaleString()} bp or more in {chrom}:{Math.round(start).toLocaleString()}–{Math.round(end).toLocaleString()}
           {sourcePanelId && <span data-testid="variants-svs-split-source"> · all reads of the split panels</span>}</span>
@@ -173,50 +178,10 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
         </div>
       )}
       {clusters && clusters.length === 0 && <div className="text-ink-muted">No SVs in view.</div>}
-      {/* The combined split's bar: always there (its controls disabled until an SV is ticked), so ticking the first SV
-          never moves the rows under the pointer (audit Top 7 / bug 5). Notices go in its status line, for the same reason. */}
-      <div className="flex flex-col gap-1 rounded border border-violet-200 bg-violet-50/60 px-2 py-1 dark:border-violet-800/50 dark:bg-violet-900/20"
-        data-testid="variants-sv-combo" data-selected={selectedSvs.length}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* The whole selection on a line of its own, wrapped rather than cut ("Selected: INS 9.2k + I…", round 3:
-              R14b); the buttons below it, where they always are. */}
-          <span className="w-full break-words" data-testid="variants-sv-combo-title"
-            title={selectedSvs.length ? `Selected: ${svSelectionTitle(selectedSvs)}` : undefined}>
-            {selectedSvs.length
-              ? <>Selected: <span className="font-medium">{svSelectionTitle(selectedSvs)}</span></>
-              : <span className="text-ink-muted" title="Tick 2–4 SVs below to group or split the reads by their combined genotype">Tick 2–4 SVs below</span>}
-          </span>
-          <AnalysisButton disabled={!canAct} onClick={() => void groupBySelectedSvs(selectedSvs, partial, { includePutative, includeAmbiguous, includeConflicting }).then(e => setNotice(e ?? `Grouped the reads by ${svSelectionTitle(selectedSvs)}.`))}
-            title={offView.length ? 'The selected SVs are not in this view: Go there first' : undefined}
-            data-testid="variants-sv-combo-group">Group in this panel</AnalysisButton>
-          <AnalysisButton variant="soft" theme="rose" disabled={!canAct} onClick={() => void splitBySelectedSvs(selectedSvs, partial, { includePutative, includeAmbiguous, includeConflicting }).then(e => { if (e) setNotice(e); })}
-            title={offView.length ? 'The selected SVs are not in this view: Go there first' : undefined}
-            data-testid="variants-sv-combo-split">Split into panels…</AnalysisButton>
-        </div>
-        {place && (
-          <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-amber-800 dark:text-amber-200" role="status" data-testid="variants-sv-offview">
-            <span>
-              {offView.length === selectedSvs.length ? 'selected' : `${svSelectionTitle(offView)} selected`} at <span className="tabular-nums">{place.label}</span> · not in view
-            </span>
-            <span className="whitespace-nowrap">
-              <span aria-hidden="true">· </span>
-              <button type="button" className="underline decoration-dotted hover:text-ink" data-testid="variants-sv-offview-go"
-                onClick={() => goToSvView(datasetId, place.view)}>
-                Go there
-              </button>
-              <span aria-hidden="true"> / </span>
-              <button type="button" className="underline decoration-dotted hover:text-ink" data-testid="variants-sv-offview-clear"
-                onClick={() => { const st = useBrowserStore.getState(); st.setSelectedFeatures(st.selectedFeatures.filter(f => !selectedSvs.includes(f))); setNotice(null); }}>
-                Clear
-              </button>
-            </span>
-          </div>
-        )}
-        <CheckboxRow checked={requireAll} onChange={setRequireAll} title={REQUIRE_ALL_SVS_HELP} testId="variants-sv-require-all" className="text-[11px]"
-          label={<span className="font-medium">Require calls at all selected SVs</span>}
-          description={requireAll ? 'Reads that miss one of them go to Not informative.' : 'Reads called at some of them are grouped too, with ? at the others.'} />
-        <div className="min-h-[16px] break-words text-[11px] text-ink-muted" data-testid="variants-svs-notice" role="status">{notice ?? ''}</div>
-      </div>
+      {classic
+        ? <SvComboBar datasetId={datasetId} policy={policy} notice={notice} onNotice={setNotice} where="svs-tab" />
+        // (Find: the row actions' status line; the combined split's bar is on Genotype.)
+        : <div className="min-h-[16px] break-words text-[11px] text-ink-muted" data-testid="variants-svs-notice" role="status">{notice ?? ''}</div>}
       {clusters && clusters.length > 0 && (
         <ul className="flex flex-col divide-y divide-slate-200 dark:divide-slate-700" data-testid="variants-sv-list"
           data-stale={stale ? 'true' : undefined} aria-busy={stale || undefined}
@@ -229,7 +194,8 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   {/* The whole label (box, name, counts) ticks it, not only the box (audit Top 6 / VAR-2); the buttons stay out of it. */}
                   <CheckboxRow checked={isSelected(c)} onChange={() => toggleSvFeature(c, datasetId, chrom)} testId="variants-sv-select" className="min-w-0" disabled={stale}
-                    title="Select for a combined split (2–4 SVs): the bar above, or the feature chip in the toolbar, groups or splits the reads by their genotype at the selected SVs; Combinations adds SNPs"
+                    title={classic ? 'Select for a combined split (2–4 SVs): the bar above, or the feature chip in the toolbar, groups or splits the reads by their genotype at the selected SVs; Combinations adds SNPs'
+                      : 'Select (the shared selection): Genotype groups or splits the reads by their genotype at the selected SVs (2–4), with SNPs too; so does the feature chip in the toolbar'}
                     label={<>
                       <span className="font-medium" data-testid="variants-sv-name">{label}</span>{' '}
                       <span className="text-ink-secondary tabular-nums" data-testid="variants-sv-carriers"
@@ -240,11 +206,18 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
                   <span className="flex-1" />
                   <AnalysisButton disabled={stale} onClick={() => void splitHere(c, false)} title="Colour this dataset's reads in view by allele, in its read panel: carriers, reference, not informative">Group in this panel</AnalysisButton>
                   <AnalysisButton disabled={stale} onClick={() => void splitHere(c, true)} title="One read panel per allele group (carriers, reference…)">Split into panels…</AnalysisButton>
-                  <AnalysisButton disabled={stale} onClick={() => selectNativeDifference(c, datasetId, chrom, panel()?.id)}>Inspect difference</AnalysisButton>
+                  <AnalysisButton disabled={stale} data-testid="variants-sv-inspect-difference"
+                    title={classic ? 'The Difference inspector: this SV read by read' : 'Inspect › Evidence: this SV read by read'}
+                    onClick={() => {
+                      if (classic) { selectNativeDifference(c, datasetId, chrom, panel()?.id); return; }
+                      useEvidenceSubject.getState().set({ cluster: c, datasetId, chrom, panelId: panel()?.id });
+                      showVariantsPlace({ tab: 'inspect', view: 'evidence' }, { focus: svFeatureRef(c, datasetId, chrom) });
+                    }}>Inspect difference</AnalysisButton>
                   {c.t === 'I' && (
                     <AnalysisButton variant="soft" theme="violet" data-testid="variants-sv-lens" disabled={stale}
+                      title={classic ? 'The Insertion lens: its carrier reads in insertion coordinates' : 'Inspect › Reads: its carrier reads in insertion coordinates (the insertion lens)'}
                       onClick={() => openInsertionLens(targetForCluster(c, datasetId, chrom))}>
-                      Open in lens
+                      {classic ? 'Open in lens' : 'Inspect reads'}
                     </AnalysisButton>
                   )}
                   <AnalysisButton variant="soft" theme="rose" onClick={() => loadLinkage(c)} disabled={stale || link === 'loading' || layered} data-testid="variants-sv-linkage"
@@ -277,8 +250,8 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
                       </table>
                     )}
                     {link.linked > 0 && (
-                      <AnalysisButton className="mt-1" disabled={stale} onClick={() => updateVariantsState({
-                        selected: link.snps.filter(s => s.linked).slice(0, 4).map(s => s.id), tab: 'snps',
+                      <AnalysisButton className="mt-1" disabled={stale} onClick={() => showVariantsPlace({ tab: 'find', findKind: 'snps' }, {
+                        selected: link.snps.filter(s => s.linked).slice(0, 4).map(s => s.id),
                       })}>Select the linked SNPs (up to 4)</AnalysisButton>
                     )}
                   </div>

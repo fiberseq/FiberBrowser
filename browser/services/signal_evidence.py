@@ -242,6 +242,17 @@ def read_policy_key() -> tuple:
 
 
 @contextmanager
+def no_spanning_judgement():
+    """Spanning reads only is not judged inside (a synthetic fetch window, not a displayed view: Codex audit 63 G4 #7);
+    every other read filter of the request stays."""
+    token = _spanning.set(False)
+    try:
+        yield
+    finally:
+        _spanning.reset(token)
+
+
+@contextmanager
 def read_filters_for_request(min_fp_quality=None, spanning=None):
     """Set Min footprint quality and Spanning reads only (request values; None: not given) for code run inside."""
     try:

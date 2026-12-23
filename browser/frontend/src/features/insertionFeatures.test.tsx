@@ -17,6 +17,7 @@ import { panelTraits } from '../utils/panelExtensions';
 import { HIDDEN_PANELS } from '../components/tracks/AnalysisStrip';
 import { railTileColor } from '../utils/railTileColor';
 import type { PanelConfig } from '../types';
+import { setVariantsClassic } from './variants/variantsClassicFlag';
 
 const base = {
   readId: 'r1', footprint: null, readSelected: false, selectedCount: 0, hasReadFilter: false, excludedCount: 0,
@@ -43,19 +44,23 @@ describe('the insertion and variant features', () => {
     expect(getPreviewFeature('alt-allele')?.limitations.join(' ')).toMatch(/25–40 s/);
   });
 
-  it('previews off (the default): no launcher or menu item of a Preview feature; the lens and Variants stay', () => {
+  it('previews off (the default): no launcher or menu item of a Preview feature; Variants (holding the lens) stays', () => {
     resetPreviewsForTests(false);
     const launchers = getGroupedAnalysisPanels().flatMap(g => g.plugins.map(p => p.contentType));
-    expect(launchers).toContain('insertion-lens');
+    // 3.2.1: the lens is Variants › Inspect › Reads (no tile of its own); the classic layout keeps its tile.
+    expect(launchers).not.toContain('insertion-lens');
     expect(launchers).toContain('variants');
+    setVariantsClassic(true, false);
+    expect(getGroupedAnalysisPanels().flatMap(g => g.plugins.map(p => p.contentType))).toContain('insertion-lens');
+    setVariantsClassic(false, false);
     const ins = svClusterMenu({ cluster: 'INS 9.2 kb', insertion: true, splitActive: false, splitAllowed: true, bamReads: true });
     expect(actions(ins)).toContain('ext:insertion-lens');
     expect(actions(ins)).not.toContain('ext:alt-allele');
     expect(ins.find((e): e is ReadMenuItem => e.kind === 'item' && e.action === 'sv-split-this-panels')!.title).not.toMatch(/insert expanded/);
     const panel = { id: 'p', contentType: 'dataset', datasetId: 'd', subTracks: [], collapsed: false, linkGroup: null, layoutRow: 0 } as PanelConfig;
     const labels = trackMenuItems('sv', { panel, type: 'sv', datasetId: 'd', stateKey: 'd' }).map(i => i.label);
-    expect(labels).toContain('Insertion lens panel');
-    expect(labels).toContain('Variants (SNPs, SVs)');
+    expect(labels).toContain('Variants panel');
+    expect(labels).not.toContain('Insertion lens panel');
     expect(isTrackListed('snps')).toBe(true);
     expect(svRowSelection()).not.toBeNull();
     expect(featureKindDef('sv')).toBeDefined();
@@ -94,10 +99,14 @@ describe('the insertion and variant features', () => {
     expect(actions(del).some(a => a.startsWith('ext:'))).toBe(false);
   });
 
-  it('the SV row\'s menu opens the lens and Variants', () => {
+  it('the SV row\'s menu opens Variants (3.2.1: one item); the classic layout keeps the lens and Variants items', () => {
     const panel = { id: 'p', contentType: 'dataset', datasetId: 'd', subTracks: [], collapsed: false, linkGroup: null, layoutRow: 0 } as PanelConfig;
+    const panelItems = () => trackMenuItems('sv', { panel, type: 'sv', datasetId: 'd', stateKey: 'd' }).filter(i => i.panel);
+    expect(panelItems().map(i => i.label)).toEqual(['Variants panel']);
+    setVariantsClassic(true, false);
+    expect(panelItems().map(i => i.label)).toEqual(expect.arrayContaining(['Insertion lens panel', 'Variants (SNPs, SVs)']));
+    setVariantsClassic(false, false);
     const items = trackMenuItems('sv', { panel, type: 'sv', datasetId: 'd', stateKey: 'd' });
-    expect(items.map(i => i.label)).toEqual(expect.arrayContaining(['Insertion lens panel', 'Variants (SNPs, SVs)']));
     expect(items.find(i => i.panel === 'variants')?.preview).toBeUndefined();
     expect(getGroupedAnalysisPanels().flatMap(g => g.plugins.map(p => p.contentType))).toContain('variants');
     expect(svRowSelection()).not.toBeNull();

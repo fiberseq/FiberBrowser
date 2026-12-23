@@ -28,8 +28,10 @@ export function DeltaQHeader({ datasetLabel, referenceLabel, as = 'th', qMax = 0
   return <th className="px-1 text-right font-medium" data-testid={testId} title={title}>{body}</th>;
 }
 
-export function DeltaQCell({ value, qMax = 0.05, testId = 'find-delta-q', as = 'td', dataset, pending = true, missing }: {
+export function DeltaQCell({ value, qMax = 0.05, testId = 'find-delta-q', as = 'td', dataset, pending = true, missing, againstLabel }: {
   value: DeltaQ | undefined; qMax?: number; testId?: string; as?: 'td' | 'span'; dataset?: string;
+  /** The dataset's label this Δ is taken against when it is not the column's reference (DeltaQ.against). */
+  againstLabel?: string;
   /** Still computing ("…"); settled without a value: "—" with `missing` (the reason) in the title. */
   pending?: boolean; missing?: string | null;
 }) {
@@ -43,8 +45,11 @@ export function DeltaQCell({ value, qMax = 0.05, testId = 'find-delta-q', as = '
   const tone = !called ? '' : pp > 0 ? 'text-red-700 dark:text-red-300' : pp < 0 ? 'text-blue-700 dark:text-blue-300' : '';
   return (
     <Tag className={`${base} tabular-nums ${tone}`} data-testid={testId} data-dataset={dataset} data-delta={value.delta} data-q={value.q ?? ''}
-      title={`Δ ${(value.delta * 100).toFixed(1)} pp (95% ${value.deltaLo != null ? (value.deltaLo * 100).toFixed(1) : '—'} to ${value.deltaHi != null ? (value.deltaHi * 100).toFixed(1) : '—'}), q ${qText(value.q)}; ${value.nA} / ${value.nB} reads`}>
+      data-against={value.against ?? undefined}
+      title={`${againstLabel ? `vs ${againstLabel} (the first dataset this variant is compared in): ` : ''}Δ ${(value.delta * 100).toFixed(1)} pp (95% ${value.deltaLo != null ? (value.deltaLo * 100).toFixed(1) : '—'} to ${value.deltaHi != null ? (value.deltaHi * 100).toFixed(1) : '—'}), q ${qText(value.q)}; ${value.nA} / ${value.nB} reads`}>
       {pp > 0 ? '+' : pp < 0 ? '−' : ''}{Math.abs(pp)} pp <span className="text-[10px] text-ink-muted">q {qText(value.q)}</span>
+      {/* (taken against another dataset than the column's: said in the cell, not only its title; Codex audit 63 G6 #16) */}
+      {againstLabel && <span className="block text-[10px] text-ink-muted" data-testid={`${testId}-against`}>vs {againstLabel}</span>}
     </Tag>
   );
 }

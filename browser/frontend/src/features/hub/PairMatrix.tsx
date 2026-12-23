@@ -9,7 +9,7 @@ import { assocHiddenKey, assocHiddenReads } from './assocHidden';
 import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
-import { spanningView } from '../../api/features';
+import { spanningView, variantStatesPolicyKey } from '../../api/features';
 import { featureHere } from '../../stores/featureStore';
 import { sameChrom } from '../../utils/chromAliases';
 import { explicitReadFilterQuery } from '../../utils/signalFilters';
@@ -40,12 +40,14 @@ export function PairMatrixCard({ onFullRuns, compact = false }: { onFullRuns?: (
   // The read filters shown now: pair runs read under others are not shown (merge audit 63 Codex r1 #11, r2 #9).
   const readQuery = useBrowserStore(() => explicitReadFilterQuery());
   const viewKey = useBrowserStore(s => pairViewKey(spanningView(s).view));
+  // (the effective variant evidence policy: pairMatrix compares hit definitions under it; Codex 321 r2 #16)
+  const policyKey = useBrowserStore(() => variantStatesPolicyKey());
   // (... and the reads hidden with Hide read now: Codex r2 #5)
   const excludedNow = useReadActionsStore(st => st.excludedReadIds);
   const hiddenKey = useBrowserStore(s => assocHiddenKey(assocHiddenReads(s)));
   const matrix = useMemo(() => pairMatrix(columns, entries, runs, readQuery, viewKey, hiddenKey),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, entries, runs, readQuery, viewKey, hiddenKey, excludedNow]);
+    [columns, entries, runs, readQuery, viewKey, policyKey, hiddenKey, excludedNow]);
   const job = useAssocJob(s => s.job);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState('');

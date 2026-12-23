@@ -2,6 +2,7 @@ import { maxTerminalGapOf } from '../../utils/readPolicyKey';
 import { useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
 import { carrierMenuEntries, handleCarrierMenu } from './carriers/menu';
 import { GraphQuantCard } from './carriers/GraphQuantCard';
+import { useVariantsClassic } from '../variants/variantsClassicFlag';
 import { CarrierNotice } from './carriers/CarrierNotice';
 import { usePanelActive } from '../../hooks/usePanelDisplayStore';
 import { clearPanelReadState, graphRelaxKind, reportPanelReadState } from '../../utils/minFootprintsAutoRelax';
@@ -194,7 +195,9 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   // Graph mode of a dataset panel (DESIGN_GRAPH_PRIMARY §1): the panel's own viewport is the only authority, its
   // members' reads are drawn in sub-bands with their own state; the standalone graph-view panel is unchanged.
   const hostMode = isHost(panel);
-  const quantOpenHere = useBrowserStore(s => Boolean(panelId && s.graphQuant?.open?.panelId === panelId));
+  // The floating Quantify card is the classic layout's host only (3.2.1: Variants › Compare docks it).
+  const classicLayout = useVariantsClassic();
+  const quantOpenHere = useBrowserStore(s => Boolean(panelId && s.graphQuant?.open?.panelId === panelId)) && classicLayout;
   const regs = status?.registrations ?? [];
   const reg: GraphRegistration | null = (state?.registrationId ? regs.find(r => r.id === state.registrationId) : null) ?? null;
   const problem = state ? restoreProblem(state, regs) : null;

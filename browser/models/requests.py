@@ -1239,6 +1239,9 @@ class JupyterBrowserSettingsRequest(BaseModel):
     # Graph carriers (3.2): {"op": "select" | "filter" | "clear" | "split" | "settings", ...} from select_carriers,
     # filter_carriers, clear_carrier_filter, split_by_carrier and set_graph_quant (features/graphPanel/carriers).
     graph_carriers: Optional[Dict[str, Any]] = None
+    # The Variants panel (3.2.1): {"op": "place", tab, view, find_kind, focus, policy} from set_variants_tab, or
+    # {"op": "genotype", action: "group" | "split", title, result, group_keys} from group_by_genotype / split_by_genotype.
+    variants: Optional[Dict[str, Any]] = None
     # The State rules tab (BrowserClient.set_state_rules, HUB_32 P5b): rules, anchorMode, kinds, pickedGenes,
     # bedPath, tablePath, path, run.
     state_rules: Optional[Dict[str, Any]] = None
@@ -1261,6 +1264,8 @@ class JupyterBrowserSettingsSnapshotRequest(JupyterBrowserSettingsRequest):
     hub: Optional[Dict[str, Any]] = None
     # The graph Quantify card's settings and open insertion (BrowserClient.get_graph_quant).
     graph_quant: Optional[Dict[str, Any]] = None
+    # The Variants panel's state (BrowserClient.get_variants_state): tab, find_kind, view, focus, policy, genotype, ...
+    variants_state: Optional[Dict[str, Any]] = None
     # 3.2 Min footprints in the toolbar (BrowserClient.get_read_filters): the default, the auto-relax record and
     # what the filter hides over the read panels in view.
     min_footprints_default: Optional[int] = None

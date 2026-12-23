@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { create } from 'zustand';
 import { useBrowserStore } from '../../stores/browserStore';
 import { serializeState } from '../../stores/historySlice';
 import { deserializeSets } from '../../stores/hydration';
@@ -14,11 +15,24 @@ function signature() {
     s.svCarrierEvidence, s.filteredReadIds, s.readSortOrder, s.svSplits, s.datasets, s.panels]);
 }
 
-export function SavedDifferences() {
+/** Whether the dialog is open: its own button, and Variants › Find › Saved (n) (3.2.1) open the one dialog. */
+export const useSavedDifferencesOpen = create<{ open: boolean; setOpen: (open: boolean) => void }>(set => ({ open: false, setOpen: open => set({ open }) }));
+export const openSavedDifferences = () => useSavedDifferencesOpen.getState().setOpen(true);
+
+/** How many saved items the dialog lists (membership scopes, frozen targets, retired identities): Find's Saved (n). */
+export function savedDifferencesCount(session: { imports: Record<string, unknown>; targets: Record<string, { snapshot: { t?: string } }>;
+  ledger: { lineage: Record<string, unknown> } }): number {
+  return Object.keys(session.imports).length + Object.values(session.targets).filter(t => t.snapshot.t === 'I' || t.snapshot.t === 'D').length
+    + Object.keys(session.ledger.lineage).length;
+}
+
+/** `entry` (default): with its own button at the page's bottom left (3.2.0 and the classic layout). Without (3.2.1, V4):
+ * the dialog only, opened from Variants › Find › Saved (n). */
+export function SavedDifferences({ entry = true }: { entry?: boolean } = {}) {
   const session = useBrowserStore(s => s.differencesSession);
   const datasets = useBrowserStore(s => s.datasets);
   const panels = useBrowserStore(s => s.panels);
-  const [open, setOpen] = useState(false);
+  const { open, setOpen } = useSavedDifferencesOpen();
   const [scope, setScope] = useState('');
   const [metadata, setMetadata] = useState('');
   const [bindingKey, setBindingKey] = useState('');
@@ -28,6 +42,8 @@ export function SavedDifferences() {
   const [loading, setLoading] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
+  // (Unmounted with its host: closed, so the next host opens it closed.)
+  useEffect(() => () => useSavedDifferencesOpen.getState().setOpen(false), []);
   const scopes = Object.keys(session.imports);
   const targets = Object.entries(session.targets).filter(([, t]) => t.snapshot.t === 'I' || t.snapshot.t === 'D');
   const lineage = Object.entries(session.ledger.lineage);
@@ -92,10 +108,11 @@ export function SavedDifferences() {
     setRecompute(null);
   };
   const change = recompute ? membershipChanges(useBrowserStore.getState().clusterAssignments[recompute.stateKey] ?? {}, recompute.response.assignments) : null;
+  if (!entry && !open) return null;
   return <aside className="fixed bottom-2 left-2 z-[90] text-xs">
-    <button className="border rounded bg-white dark:bg-slate-900 p-2" onClick={() => setOpen(!open)}>
+    {entry && <button className="border rounded bg-white dark:bg-slate-900 p-2" onClick={() => setOpen(!open)}>
       Saved differences{unresolved ? ` · ${unresolved} unresolved memberships` : ''}
-    </button>
+    </button>}
     {open && <section role="dialog" aria-label="Saved differences" className="p-3 border rounded bg-white dark:bg-slate-900 max-w-xl max-h-[70vh] overflow-auto">
       <button className="float-right" onClick={() => { pending.current?.abort(); setLoading(false); setOpen(false); }}>Close</button>
       <p>Historical targets and policies stay frozen. Reopen or relink missing files through session restore.</p>

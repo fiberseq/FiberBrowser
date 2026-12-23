@@ -12,6 +12,7 @@ import { VariantsPanel } from './VariantsPanel';
 import { scan, snp } from './variantsTestData';
 import { updateVariantsState, useVariantsStore } from './variantsState';
 import { applyImportedState, collectFrontendState } from '../../api/session';
+import { setVariantsClassic } from './variantsClassicFlag';
 
 vi.mock('./api', async importOriginal => ({
   ...(await importOriginal<typeof import('./api')>()),
@@ -35,12 +36,13 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  setVariantsClassic(false, false);
   vi.mocked(scanSnps).mockReset();
   vi.mocked(groupByAlleles).mockReset();
   vi.mocked(scanSnps).mockResolvedValue(scan(SNPS));
   useVariantsStore.setState({ scans: {}, latest: {}, scanning: {}, hovered: null });
   useBrowserStore.setState({
-    chrom: 'chrSNP', start: 7000, end: 11000, showDuplicateReads: false, _historyStack: [], _historyPointer: -1,
+    chrom: 'chrSNP', start: 7000, end: 11000, showDuplicateReads: false, _historyStack: [], _historyPointer: -1, selectedFeatures: [],
     datasets: [{ id: 'ds1', label: 'snp_demo', path: '/x.bam', data_type: 'bam' }],
     panels: [
       { id: 'p1', contentType: 'dataset', datasetId: 'ds1', subTracks: [{ type: 'reads', visible: true }], collapsed: false, linkGroup: 'default', layoutRow: 0 },
@@ -53,6 +55,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   act(() => root.unmount());
   container.remove();
 });
@@ -61,7 +64,9 @@ const q = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HT
 const qa = (id: string) => [...document.querySelectorAll(`[data-testid="${id}"]`)] as HTMLElement[];
 
 describe('Variants panel', () => {
-  it('renders a legacy saved scan while a fresh scan is pending or fails, keeping the saved calls and selection', async () => {
+  // (The SNP table's own behaviour: the classic layout's SNPs tab; 3.2.1's Find is the pooled table, FindTab.render.test.tsx.)
+  it('renders a legacy saved scan while a fresh scan is pending or fails, keeping the saved calls and selection (classic SNPs tab)', async () => {
+    setVariantsClassic(true, false);
     const session = JSON.parse(readFileSync(resolve(process.cwd(), '../../tests/fixtures/sessions/301-variants.json'), 'utf8'));
     applyImportedState({ ...session, success: true });
     let rejectScan!: (error: Error) => void;
@@ -83,7 +88,8 @@ describe('Variants panel', () => {
     expect(q('variants-source-hp')?.closest('label')?.title).toBe('HP tags were not saved with this scan');
   });
 
-  it('Clear empties the scan and the selection (and forgets them for the next open)', async () => {
+  it('Clear empties the scan and the selection (and forgets them for the next open) (classic SNPs tab)', async () => {
+    setVariantsClassic(true, false);
     act(() => root.render(<VariantsPanel />));
     await wait(650);
     act(() => qa('variants-row')[0].dispatchEvent(new MouseEvent('click', { bubbles: true })));
@@ -110,7 +116,13 @@ describe('Variants panel', () => {
     act(() => updateVariantsState({ tab: 'snps' }));
   });
 
-  it('uses the selected panel region for all dataset layouts', () => {
+  it('uses the selected panel region for all dataset layouts; 3.2.1 Find names the pooled datasets instead', () => {
+    act(() => root.render(<VariantsPanel />));
+    expect(q('variants-scope')?.dataset.pooled).toBe('1');
+    expect(q('variants-scope')?.textContent).toBe('Pooled: snp_demo · this view chrSNP:7,001–11,000');
+    act(() => root.unmount());
+    setVariantsClassic(true, false);
+    root = createRoot(container);
     act(() => root.render(<VariantsPanel />));
     expect(q('variants-scope')?.textContent).toBe('· selected panel region');
     act(() => useBrowserStore.setState(s => ({ panels: [...s.panels, { id: 'p2', contentType: 'dataset', datasetId: 'ds1', subTracks: [], collapsed: false,
@@ -118,7 +130,8 @@ describe('Variants panel', () => {
     expect(q('variants-scope')?.textContent).toBe('· selected panel region');
   });
 
-  it('scans the view (debounced, once), lists the SNPs, and selects with click and shift-click', async () => {
+  it('scans the view (debounced, once), lists the SNPs, and selects with click and shift-click (classic SNPs tab)', async () => {
+    setVariantsClassic(true, false);
     act(() => root.render(<VariantsPanel />));
     expect(scanSnps).not.toHaveBeenCalled();
     await wait(650);
@@ -140,7 +153,8 @@ describe('Variants panel', () => {
     expect(vi.mocked(scanSnps).mock.calls[1][0].start).toBe(7200);
   });
 
-  it('splits the selected SNPs by combination: the panel count, a warning over the limit, then the panels', async () => {
+  it('splits the selected SNPs by combination: the panel count, a warning over the limit, then the panels (classic SNPs tab)', async () => {
+    setVariantsClassic(true, false);
     vi.mocked(groupByAlleles).mockResolvedValue(grouping([14, 10, 8]) as any);
     useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants' ? { ...p, variants: { selected: SNPS.map(x => x.id) } } : p)) }));
     act(() => root.render(<VariantsPanel />));
@@ -174,7 +188,8 @@ describe('Variants panel', () => {
     expect(useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.variants?.splitSoftLimit).toBe(2);
   });
 
-  it('refuses a split over the hard limit', async () => {
+  it('refuses a split over the hard limit (classic SNPs tab)', async () => {
+    setVariantsClassic(true, false);
     vi.mocked(groupByAlleles).mockResolvedValue(grouping(Array.from({ length: 20 }, (_, i) => 40 - i)) as any);
     useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants' ? { ...p, variants: { selected: SNPS.map(x => x.id) } } : p)) }));
     act(() => root.render(<VariantsPanel />));
@@ -192,37 +207,65 @@ describe('Variants panel', () => {
     expect((document.querySelector('[data-testid="variant-split-open"]') as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('Combinations: groups the reads once per request, lists them, and stops saying it is grouping', async () => {
-    vi.mocked(groupByAlleles).mockResolvedValue({ ...grouping([14, 10, 8]), phase: { diploid: false, message: 'Not a two-haplotype pattern' } } as any);
+  // 3.2.1 V5: Genotype groups (3.2.0's Combinations) read the one genotype engine, POST /api/variants/genotype.
+  const engineReply = (counts: number[], extra: Record<string, unknown> = {}) => {
+    const g = { ...grouping(counts), ...extra };
+    const groups = g.groups.map((x, i) => ({ ...x, alleles: [`A${i}`] }));
+    return { source: 'selected', policy: {}, columns: [], region: g.region, notes: [],
+      datasets: [{ ...g, groups, engine: 'alleles', notes: [] }],
+      table: groups.map(x => ({ key: `A${x.id}`, label: x.label, kind: x.kind, alleles: [`A${x.id}`], counts: { ds1: x.count }, shares: { ds1: x.count / 32 } })) };
+  };
+  const stubEngine = (replies: Array<() => Promise<unknown>>) => {
+    const calls: any[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!String(url).includes('/api/variants/genotype')) return { ok: true, json: async () => ({}) } as Response;
+      calls.push(JSON.parse(String(init?.body ?? '{}')));
+      const next = replies[Math.min(calls.length - 1, replies.length - 1)];
+      const body = await next();
+      return { ok: true, json: async () => body } as Response;
+    }));
+    return calls;
+  };
+
+  it('Genotype groups: groups the reads once per request, lists them per dataset, and stops saying it is grouping', async () => {
+    const calls = stubEngine([async () => engineReply([14, 10, 8], { phase: { diploid: false, message: 'Not a two-haplotype pattern' } })]);
     useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants' ? { ...p, variants: { tab: 'combos', selected: SNPS.map(x => x.id) } } : p)) }));
     act(() => root.render(<VariantsPanel />));
     await wait(650);   // the scan
     await wait(400);   // the grouping (debounced)
-    expect(groupByAlleles).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ source: 'selected', datasets: ['ds1'], partial: false, refs: SNPS.map(x => ({ kind: 'snp', id: x.id })) });
     expect(qa('variants-combo').filter(e => e.dataset.kind === 'combo').map(e => e.dataset.count)).toEqual(['14', '10', '8']);
     expect(q('variants-combos-loading')).toBeNull();
     expect(q('variants-phase')?.textContent).toContain('Not a two-haplotype');
-    // Saved for the session (without read names).
-    const saved = useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.variants?.grouping;
-    expect(saved?.groups).toHaveLength(3);
-    expect(saved && 'assignments' in saved).toBe(false);
+    // SNPs only: Group / Split carry the SNP selection's test ids (3.2.0's SNPs tab).
+    expect(q('variants-split')?.dataset.action).toBe('split');
+    expect(q('variants-group')?.dataset.action).toBe('group');
+    // The options are written as `genotype`, and 3.2.0's `combo` beside them.
+    act(() => (q('variants-sv-require-all')!.querySelector('input') ?? q('variants-sv-require-all') as HTMLInputElement).click());
+    const v = useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.variants;
+    expect(v?.genotype).toMatchObject({ requireAll: false, source: 'selected' });
+    expect(v?.combo).toMatchObject({ partial: true });
     await wait(400);
-    expect(groupByAlleles).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].partial).toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it('never shows or splits by the groups of an earlier selection', async () => {
-    vi.mocked(groupByAlleles).mockResolvedValueOnce(grouping([14, 10, 8]) as any).mockReturnValue(new Promise(() => {}));
+    const calls = stubEngine([async () => engineReply([14, 10, 8]), () => new Promise(() => {})]);
     useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants' ? { ...p, variants: { tab: 'combos', selected: SNPS.map(x => x.id) } } : p)) }));
     act(() => root.render(<VariantsPanel />));
     await wait(650);   // the scan (act flushes its render when it ends)
     await wait(400);   // the grouping
     expect(qa('variants-combo').filter(e => e.dataset.kind === 'combo')).toHaveLength(3);
-    // One SNP deselected: the three combinations were for two SNPs. Not shown, not splittable, while the new ones load.
+    // One SNP deselected: the three groups were for two SNPs. Not shown, not splittable, while the new ones load.
     act(() => useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants' ? { ...p, variants: { ...p.variants, selected: [SNPS[0].id] } } : p)) })));
     await wait(400);
-    expect(groupByAlleles).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveLength(2);
     expect(qa('variants-combo')).toHaveLength(0);
-    expect(q('variants-combos-split')).toBeNull();
+    expect((q('variants-split') as HTMLButtonElement).disabled).toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it('a new view cancels a manual scan (Auto off) and drops its result', async () => {
@@ -236,9 +279,10 @@ describe('Variants panel', () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  it('is supported (no Preview mark): its known limitations (local patterns, not phasing) and no lens tab (the lens is its own panel)', async () => {
+  it('is supported (no Preview mark): its known limitations (local patterns, not phasing); the lens opens at Inspect › Reads', async () => {
     act(() => root.render(<VariantsPanel />));
-    expect(q('variants-panel')?.dataset.tab).toBe('snps');
+    expect(q('variants-panel')?.dataset.tab).toBe('find');
+    expect(q('variants-panel')?.dataset.findKind).toBe('all');
     expect(q('variants-limitations')?.textContent).toMatch(/Known limitations/);
     expect(q('variants-limitations')?.textContent).toMatch(/local read-supported patterns/);
     expect(q('variants-limitations')?.textContent).not.toMatch(/Leaving Preview/);
@@ -246,11 +290,14 @@ describe('Variants panel', () => {
     expect(container.querySelectorAll('[data-testid="preview-badge"]')).toHaveLength(0);
     expect(document.body.textContent).not.toMatch(/Insertion lens/);
     act(() => openInsertionLens({ datasetId: 'ds1', chrom: 'chrSNP', pos: 9000, seek: true }));
-    expect(q('variants-panel')?.dataset.tab).toBe('snps');
-    expect(useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens')?.insertionLens).toMatchObject({ pos: 9000 });
+    expect(q('variants-panel')?.dataset.tab).toBe('inspect');
+    expect(q('variants-panel')?.dataset.inspectView).toBe('reads');
+    expect(useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens')).toBeUndefined();
+    expect(useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.insertionLens).toMatchObject({ pos: 9000 });
   });
 
-  it('restores a saved scan without scanning again when Auto is off', async () => {
+  it('restores a saved scan without scanning again when Auto is off (classic SNPs tab)', async () => {
+    setVariantsClassic(true, false);
     useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants' ? { ...p, variants: { autoScan: false, scan: scan(SNPS), selected: ['9000:snv:A/G'] } } : p)) }));
     act(() => root.render(<VariantsPanel />));
     await wait(650);

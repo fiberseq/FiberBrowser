@@ -690,13 +690,13 @@ def _vcf_path(path: str) -> Optional[str]:
     return found
 
 
-def vcf_alleles(dataset, chrom: str, start: int, end: int) -> dict[int, list[str]]:
-    """``{pos0: [REF, ALT1, ...]}`` from the source VCF when it sits next to the
+def vcf_alleles(dataset, chrom: str, start: int, end: int) -> dict[tuple, list[str]]:
+    """``{(pos0, len(REF)): [REF, ALT1, ...]}`` from the source VCF when it sits next to the
     var bigBed (an indexed VCF/BCF); {} otherwise. With a lift, the VCF (on the
     reads' assembly) is read over the view's source intervals and its sites are
     lifted to the target positions the rows are drawn at (a site that fails to
     lift is left out)."""
-    out: dict[int, list[str]] = {}
+    out: dict[tuple, list[str]] = {}
     mapper = _lift_of(dataset)
     windows = [(chrom, start, end)] if mapper is None else mapper.source_intervals(chrom, start, end)
     for path in layer_paths(dataset, VAR_LAYER):
@@ -720,7 +720,9 @@ def vcf_alleles(dataset, chrom: str, start: int, end: int) -> dict[int, list[str
                                 continue
                             pos0 = hit[1]
                         if start <= pos0 < end:
-                            out.setdefault(pos0, [rec.ref, *(rec.alts or ())])
+                            # Keyed by the record's position and REF length, as the layer's rows name a site
+                            # (several VCF records can share a position: a SNV and a deletion, audit 63 D-5).
+                            out.setdefault((pos0, len(rec.ref or "") or 1), [rec.ref, *(rec.alts or ())])
         except Exception:
             continue
     return out
@@ -731,34 +733,115 @@ def vcf_alleles(dataset, chrom: str, start: int, end: int) -> dict[int, list[str
 
 @dataclass
 class Site:
-    pos: int
-    ref_len: int
+    pos: int        # the layer's row coordinate (the VCF record's 0-based POS): how reads name the site
+    ref_len: int    # ... with its REF length
     alleles: list  # labels per VCF allele index
     kind: str
     sid: str
     alt: int = 1  # the VCF allele index shown as ALT (the most common ALT at the site)
+    # The event's canonical geometry (services/variant_identity.py): VCF padding and shared bases trimmed, so a
+    # deletion's position is its first deleted base and an insertion's its anchor, as a SNP scan's (audit 63 D-1).
+    event_pos: int = -1
+    inserted: Optional[str] = None
+
+    @property
+    def key(self) -> tuple:
+        """The site as the layer's rows name it: (POS, REF length)."""
+        return (self.pos, self.ref_len)
+
+    @property
+    def at(self) -> int:
+        """The canonical position its id names."""
+        return self.pos if self.event_pos < 0 else self.event_pos
+
+
+def normalized_event(pos: int, ref: str, alt: str) -> tuple:
+    """A VCF REF/ALT pair as one canonical event: ``(kind, event_pos, a1, a2, inserted)``. Shared suffix and prefix
+    bases are trimmed (keeping one anchor base for an indel), so ``ACG>A`` at 99 is a 2 bp deletion from 100,
+    ``AA>AAT`` an insertion of T anchored at 100, ``AC>GT`` a two-base substitution at 99 (audit 63 Codex m1 #13)."""
+    r, a = str(ref).upper(), str(alt).upper()
+    while len(r) > 1 and len(a) > 1 and r[-1] == a[-1]:
+        r, a = r[:-1], a[:-1]
+    p = 0
+    while len(r) > 1 and len(a) > 1 and r[0] == a[0]:
+        r, a, p = r[1:], a[1:], p + 1
+    if len(r) == len(a):
+        return "snv", pos + p, r, a, None
+    if len(r) == 1 and a.startswith(r):
+        return "ins", pos + p, "ref", f"+{len(a) - 1}", a[1:]
+    if len(a) == 1 and r.startswith(a):
+        return "del", pos + p + 1, "ref", f"-{len(r) - 1}", None
+    # A complex replacement: kind by the length change, at the first differing base.
+    if len(r) > len(a):
+        return "del", pos + p, "ref", f"-{len(r) - len(a)}", None
+    return "ins", pos + p, "ref", f"+{len(a) - len(r)}", None
 
 
 def _site_for(pos: int, ref_len: int, bases: Optional[list[str]], alt_index: int) -> Site:
-    """The Variants panel's entry shape for a site: id ``pos:kind:a1/a2``."""
+    """The Variants panel's entry shape for a site: id ``<event pos>:kind:a1/a2[:<bases>]`` in the one canonical
+    geometry (normalized_event), while ``pos`` / ``ref_len`` keep the layer's own coordinates its reads use."""
+    inserted = None
     if bases:
         labels = list(bases)
         ref, alt = bases[0], bases[alt_index] if alt_index < len(bases) else (bases[1] if len(bases) > 1 else "N")
-        if len(ref) == 1 and len(alt) == 1:
-            kind, a1, a2 = "snv", ref, alt
-        elif len(ref) > len(alt):
-            kind, a1, a2 = "del", "ref", f"-{len(ref) - len(alt)}"
-        elif len(alt) > len(ref):
-            kind, a1, a2 = "ins", "ref", f"+{len(alt) - len(ref)}"
-        else:
-            kind, a1, a2 = "snv", ref, alt
+        kind, at, a1, a2, inserted = normalized_event(pos, ref, alt)
     else:
         labels = ["REF"] + [f"ALT{k}" if k > 1 else "ALT" for k in range(1, 10)]
         if ref_len <= 1:
-            kind, a1, a2 = "snv", "REF", labels[alt_index] if alt_index < len(labels) else "ALT"
+            kind, at, a1, a2 = "snv", pos, "REF", labels[alt_index] if alt_index < len(labels) else "ALT"
         else:
-            kind, a1, a2 = "del", "ref", f"-{ref_len - 1}"
-    return Site(pos, ref_len, labels, kind, f"{pos}:{kind}:{a1}/{a2}", alt_index)
+            # (a VCF deletion is padded by its anchor base: the first deleted base is the next one)
+            kind, at, a1, a2 = "del", pos + 1, "ref", f"-{ref_len - 1}"
+    site = Site(pos, ref_len, labels, kind, f"{at}:{kind}:{a1}/{a2}", alt_index, event_pos=at)
+    # An insertion's known bases are in its id, as a SNP scan's (snp_scan.call_snps): +T and +G are two sites.
+    if inserted and set(inserted) <= set("ACGT"):
+        site.inserted = inserted
+        site.sid = f"{site.sid}:{inserted}"
+    return site
+
+
+def site_of_id(by_id: dict, by_pos: dict, sid) -> Optional[tuple]:
+    """The site a requested SNP id names: its own id, else the one site at its position whose id is compatible
+    (another dataset's call, a 3.2.0 id): the same kind and length, and alleles or inserted bases that do not
+    contradict (variant_identity.snp_ids_compatible). Never another kind or length at that position (Codex audit 63
+    D-5: an insertion request is not answered by a SNV or a deletion there) nor an insertion of other bases (Codex
+    r3). ``by_pos``: position -> a site (or a list of sites: several sites can share a position)."""
+    from services.variant_identity import parse_snp_id, snp_ids_compatible
+    hit = by_id.get(sid)
+    if hit is not None:
+        return hit
+    try:
+        want = parse_snp_id(sid)
+    except ValueError:
+        return None
+    here = by_pos.get(want["pos"])
+    cands = here if isinstance(here, list) else ([here] if here is not None else [])
+    fits = []
+    for cand in cands:
+        try:
+            if snp_ids_compatible(want, parse_snp_id(cand[0].sid)):
+                fits.append(cand)
+        except ValueError:
+            continue
+    return fits[0] if len(fits) == 1 else None
+
+
+def _sid_alleles(sid: str) -> tuple:
+    """A site id's two allele labels (``<pos>:<kind>:<a1>/<a2>[:<bases>]``)."""
+    a1, a2 = str(sid).split(":")[2].split("/", 1)
+    return a1, a2
+
+
+def site_inserted(site: Site) -> Optional[str]:
+    """An insertion site's inserted bases from its VCF alleles (ALT past the shared REF prefix), or None."""
+    if site.inserted:
+        return site.inserted
+    if site.kind != "ins" or not site.alleles or site.alt >= len(site.alleles):
+        return None
+    ref, alt = str(site.alleles[0]), str(site.alleles[site.alt])
+    if not (len(alt) > len(ref) and alt.upper().startswith(ref.upper())):
+        return None
+    return alt[len(ref):].upper()
 
 
 def _letter(site: Site, allele: int) -> Optional[str]:
@@ -767,7 +850,7 @@ def _letter(site: Site, allele: int) -> Optional[str]:
     (ambiguous, or not covering)."""
     if allele == ALLELE_AMBIGUOUS:
         return None
-    a1, a2 = site.sid.split(":", 2)[2].split("/", 1)
+    a1, a2 = _sid_alleles(site.sid)
     if allele == 0:
         return a1
     if allele == site_alt_index(site):
@@ -935,6 +1018,35 @@ def row_visible_names(dataset, chrom: str, start: int, end: int, *, min_footprin
     return frozenset(name for name, a, b, _n in _rows_of(dataset, paths, chrom, start, end) if spans(a, b))
 
 
+def footprint_counts(dataset, chrom: str, start: int, end: int) -> Optional[dict]:
+    """Each read's footprint calls (its footprint-layer rows' blocks, as the read track counts them for Min
+    footprints) over ``[start, end)``; None without a footprint layer (nothing to count)."""
+    companions = getattr(dataset, "companion_layers", None) or {}
+    value = companions.get("footprint") or []
+    paths = list(value if isinstance(value, (list, tuple)) else [value])
+    if getattr(dataset, "layer_type", None) in ("footprint", None, "unknown"):   # (the read track's rule)
+        # (the sample's own file: a footprint bigBed dataset's paths are its footprint rows)
+        variant = set(p for layer in VARIANT_LAYER_TYPES for p in layer_paths(dataset, layer))
+        paths += [p for p in getattr(dataset, "paths", None) or [] if p not in variant]
+    paths = [p for p in paths if str(p).lower().endswith((".bb", ".bigbed"))]
+    if not paths:
+        return None
+    out: dict = {}
+    mapper = _lift_of(dataset)
+    for path in dict.fromkeys(paths):
+        try:
+            windows = [(chrom, start, end)] if mapper is None else mapper.source_intervals(chrom, start, end)
+            for wchrom, wa, wb in windows:
+                _actual, entries = _entries(path, wchrom, wa, wb)
+                for _s, _e, rest in entries:
+                    fields = rest.split("\t")
+                    n = int(fields[6]) if len(fields) > 6 and fields[6].strip().isdigit() else 1
+                    out[fields[0]] = out.get(fields[0], 0) + n
+        except Exception:
+            continue
+    return out
+
+
 def read_set_filter(dataset, chrom: str, start: int, end: int, *, hide_uncalled: bool = True,
                     include_qcfail: bool = False, min_footprints: int = 0, spanning: bool = False,
                     span: Optional[tuple] = None) -> Callable[[str], bool]:
@@ -1020,13 +1132,13 @@ def sites_in_view(dataset, chrom: str, start: int, end: int, params: dict, read_
         counts = t["alleles"]
         alts = [(n, k) for k, n in counts.items() if k > 0]
         alt_index = max(alts)[1] if alts else 1
-        site = _site_for(pos, size, bases.get(pos), alt_index)
+        site = _site_for(pos, size, bases.get((pos, size)), alt_index)
         out.append((site, t))
     return out, rows
 
 
 def _snp_entry(site: Site, t: dict, params: dict, median_depth: float) -> dict:
-    a1, a2 = site.sid.split(":", 2)[2].split("/", 1)
+    a1, a2 = _sid_alleles(site.sid)
     alt = site_alt_index(site)
     n_ref, n_alt = t["alleles"].get(0, 0), t["alleles"].get(alt, 0)
     n_other_alt = sum(n for k, n in t["alleles"].items() if k not in (0, alt))
@@ -1052,9 +1164,11 @@ def _snp_entry(site: Site, t: dict, params: dict, median_depth: float) -> dict:
     min_maf = float(params.get("min_maf", 0) or 0)
     passes = depth >= min_depth and maf >= min_maf and (both or not params.get("both_strands", True))
     return {
-        "id": site.sid, "pos": site.pos, "kind": site.kind,
+        "id": site.sid, "pos": site.at, "kind": site.kind,
         "ref": a1 if site.kind == "snv" and a1 not in ("REF",) else None,
-        "alleles": [a1, a2], "alt": a2, "length": max(0, site.ref_len - 1) if site.kind != "snv" else 0,
+        # (an insertion's length is its inserted bases: REF is the one anchor base)
+        # (an indel's length from its id, as a SNP scan's: the event's bases, never VCF padding; a SNV's its bases')
+        "alleles": [a1, a2], "alt": a2, "length": _sid_length(site),
         "depth": depth, "counts": counts, "minor": minor, "maf": maf,
         "strands": strands, "strand_balance": (round(strands["fwd"]["minor"] / minor, 3) if minor else None),
         "both_strands": bool(both), "daf_safe": None,
@@ -1062,6 +1176,7 @@ def _snp_entry(site: Site, t: dict, params: dict, median_depth: float) -> dict:
                        "DAF conversion are left out of the counts."),
         "low_depth": bool(depth < 0.5 * median_depth), "passes": bool(passes),
         "ambiguous": t["ambiguous"], "ref_len": site.ref_len, "source": "fiberhmm_var",
+        **({"inserted": site_inserted(site)} if site_inserted(site) else {}),
     }
 
 
@@ -1147,11 +1262,12 @@ def _read_scope(body: dict, dataset_id: Optional[str] = None):
     return compile_scope_predicate(validated), json.dumps(validated, sort_keys=True)
 
 
-def _visible(dataset, chrom, start, end, body: dict, view=False, spans=None):
+def _visible(dataset, chrom, start, end, body: dict, view=False, spans=None, state=None):
     """The read set of the layers. ``view``: True, ``[start, end)`` is the displayed view (the SNP scans), so Spanning
     reads only is judged on it; a (start, end) pair, the displayed view to judge it on; padded windows (the SV split's
     callers) never judge it. ``spans``: a displayed view the reads must span whatever the request says (an SV split's
     ``spanning``), judged with Min footprints on the same row (merge audit 63 Codex 321 r2 #2)."""
+    from services.analysis_query import quality_filter_surviving_read_ids
     from services.signal_evidence import body_min_footprints, request_spanning, signal_keeps
     # Signal filters: a bigBed sample's rows carry no signal evidence, so an active filter hides every one of its reads
     # in the read track (working_sets: ``signal_keeps(None)``); the layers' reads follow (merge audit 63 Codex 321 r2 #1).
@@ -1162,15 +1278,37 @@ def _visible(dataset, chrom, start, end, body: dict, view=False, spans=None):
     spanning = bool(span) and request_spanning()
     if spans is not None:
         span, spanning = (int(spans[0]), int(spans[1])), True
+    mf = body_min_footprints(body)
     shown = read_set_filter(dataset, chrom, start, end, hide_uncalled=hide_uncalled, include_qcfail=include_qcfail,
-                            min_footprints=body_min_footprints(body), spanning=spanning, span=span)
-    # (the reads hidden with Hide read: never in a scan, a group or a list, Codex audit 63 G5 #7)
+                            min_footprints=mf, spanning=spanning, span=span)
+    # (the reads hidden with Hide read and optional Keep-only subset: never outside the displayed cohort)
     hidden = _hidden_ids(body)
+    included = _read_ids(body)
     # Max gap (3.1.4's read policy): a read the read track leaves out for its terminal gap is out here too.
     rejected = gap_rejected_read_ids(dataset, chrom, start, end)
     if rejected:
         hidden = frozenset(hidden or ()) | rejected
-    return (lambda name: shown(name) and name not in hidden) if hidden else shown
+    surviving = None
+    if state is not None and _call_layer_paths(dataset) and _lift_of(dataset) is None:
+        qlo, qhi = span if span is not None else (start, end)
+        surviving = quality_filter_surviving_read_ids(
+            state, getattr(dataset, "id", None), chrom, qlo, qhi,
+            include_duplicates=bool(body.get("include_duplicates", False)),
+            include_qcfail=include_qcfail,
+            hide_uncalled=hide_uncalled,
+            min_footprints=mf,
+            spanning=spanning,
+            read_ids=included,
+            exclude_read_ids=hidden or None,
+        )
+    if included is not None or hidden or surviving is not None:
+        return lambda name: (
+            shown(name)
+            and (included is None or name in included)
+            and name not in hidden
+            and (surviving is None or name in surviving)
+        )
+    return shown
 
 
 def _hidden_ids(body: dict) -> frozenset:
@@ -1187,12 +1325,14 @@ def _fp_quality():
     return request_min_fp_quality()
 
 
-def _scan_key(dataset, chrom, start, end, params, read_ids=None, hidden=None, scope_key: Optional[str] = None) -> str:
+def _scan_key(dataset, chrom, start, end, params, read_ids=None, hidden=None, scope_key: Optional[str] = None, state=None) -> str:
     import hashlib
+    from services.read_policy import workspace_read_settings_digest
     from services.signal_evidence import body_min_footprints, request_spanning
     ident = repr((tuple(layer_paths(dataset, VAR_LAYER)), tuple(_stamp(p) for p in layer_paths(dataset, VAR_LAYER)),
                   id(_lift_of(dataset)), scope_key))
     digest = hashlib.sha1(ident.encode()).hexdigest()[:10]
+    ws_digest = workspace_read_settings_digest(state) if state is not None else None
     return "|".join(str(x) for x in (getattr(dataset, "id", ""), chrom, start, end, params.get("min_maf"),
                                      params.get("min_depth"), params.get("both_strands"), params.get("min_bq"),
                                      params.get("include_duplicates"), params.get("include_qcfail"),
@@ -1210,6 +1350,7 @@ def _scan_key(dataset, chrom, start, end, params, read_ids=None, hidden=None, sc
                                      # signal filters and footprint quality: the client stores scans by this key, so
                                      # different read settings must not share one (Codex 321 r2 #11)
                                      f"sig{_signal_key()}", f"fpq{_fp_quality()}",
+                                     *((f"ws{ws_digest}",) if ws_digest is not None else ()),
                                      "fiberhmm_var", digest))
 
 
@@ -1221,7 +1362,7 @@ def snps_payload(state, dataset, body: dict) -> dict:
     params = {**scan_params(body), **{k: body[k] for k in ("hide_uncalled", "min_footprints") if k in body}}
     read_scope, scope_key = _read_scope(body, getattr(dataset, "id", None))
     sites, rows = sites_in_view(dataset, chrom, start, end, params, None,
-                                _visible(dataset, chrom, start, end, body, view=True), read_scope=read_scope)
+                                _visible(dataset, chrom, start, end, body, view=True, state=state), read_scope=read_scope)
     depths = []
     for site, t in sites:
         depths.append(sum(t["alleles"].values()) + t["other"] + t["deleted"])
@@ -1231,7 +1372,7 @@ def snps_payload(state, dataset, body: dict) -> dict:
     hp_counts = Counter(str(r.hp) for r in rows if r.hp >= 0)
     vcf = next((source_vcf_name(p) for p in layer_paths(dataset, VAR_LAYER) if source_vcf_name(p)), None)
     return {
-        "scan_key": _scan_key(dataset, chrom, start, end, params, hidden=_hidden_ids(body), scope_key=scope_key),
+        "scan_key": _scan_key(dataset, chrom, start, end, params, hidden=_hidden_ids(body), scope_key=scope_key, state=state),
         "dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end},
         "params": params, "mode": "basecall", "chemistry": "FiberHMM var layer",
         "reference": "fasta" if any(s["ref"] for s in snps) else "none",
@@ -1246,13 +1387,94 @@ def snps_payload(state, dataset, body: dict) -> dict:
     }
 
 
-def _row_alleles(rows: list) -> dict[str, dict[int, int]]:
-    return {row.read_id: {pos: allele for pos, _z, allele, _q in row.sites} for row in rows}
+def _sid_length(site: Site) -> int:
+    from services.variant_identity import parse_snp_id
+    try:
+        return int(parse_snp_id(site.sid)["length"])
+    except ValueError:
+        return 1
 
 
-def _msp_fraction(dataset, chrom: str, lo: int, hi: int) -> dict[str, float]:
+def _row_alleles(rows: list) -> dict[str, dict[tuple, int]]:
+    """Each read's allele per site, by the site as the rows name it ((POS, REF length)): a SNV and a deletion at one
+    position stay two sites (audit 63 Codex m1 #6)."""
+    return {row.read_id: {(pos, z): allele for pos, z, allele, _q in row.sites} for row in rows}
+
+
+def _msp_fraction(dataset, chrom: str, lo: int, hi: int, *, state=None) -> dict[str, float]:
     """Per read id, the fraction of its bases in ``[lo, hi)`` inside MSP / FIRE
-    blocks (from the sample's MSP companion); {} without one."""
+    blocks (from the sample's MSP companion); {} without one. When active workspace
+    quality filters apply to ``msp``/``fire``, uses filtered compact-layer intervals
+    from ``AnalysisReadQuery`` so removed blocks do not inflate accessibility."""
+    if state is not None and callable(getattr(state, "build_working_set", None)):
+        ds_id = getattr(dataset, "id", None)
+        datasets = getattr(state, "datasets", None) or {}
+        from services.read_quality_filters import _layer_matches, active_quality_filters
+        qfilters = active_quality_filters(state)
+        msp_filtered = any(
+            (_layer_matches(f.get("layer", "*"), "msp") or _layer_matches(f.get("layer", "*"), "fire"))
+            and f.get("min_value", 0) > 0
+            for f in qfilters
+        )
+        if msp_filtered and ds_id and ds_id in datasets:
+            from services.analysis_query import AnalysisReadQuery
+            from services.read_selection import read_body_spans
+            q = AnalysisReadQuery.from_request(
+                state,
+                chrom=chrom,
+                start=lo,
+                end=hi,
+                dataset_ids=[ds_id],
+                include_layers=True,
+                requested_layers=["msp", "fire"],
+                include_layer_qualities=True,
+                include_methylation=False,
+                spanning=False,
+                min_footprints=0,
+                hide_uncalled=False,
+                capability="compact_reads",
+            )
+            ws = q.build_working_set(state, ds_id)
+            span_len = max(1, hi - lo)
+            out_filtered: dict[str, float] = {}
+            for r in ws.reads:
+                layers = r.get("layers") or {}
+                raw_ivs = []
+                for lname in ("msp", "fire"):
+                    layer = layers.get(lname)
+                    if isinstance(layer, dict):
+                        raw_ivs.extend(layer.get("intervals") or [])
+                if not raw_ivs and not layers.get("msp") and not layers.get("fire"):
+                    raw_ivs.extend(r.get("fire") or [])
+                clipped = sorted(
+                    (max(0, int(iv[0])), min(span_len, int(iv[1])))
+                    for iv in raw_ivs
+                    if int(iv[1]) > int(iv[0]) and int(iv[1]) > 0 and int(iv[0]) < span_len
+                )
+                if not clipped:
+                    continue
+                merged: list[list[int]] = []
+                for x, y in clipped:
+                    if merged and x <= merged[-1][1]:
+                        merged[-1][1] = max(merged[-1][1], y)
+                    else:
+                        merged.append([x, y])
+                body = [
+                    (max(0, int(a)), min(span_len, int(b)))
+                    for a, b in read_body_spans(r)
+                    if min(span_len, int(b)) > max(0, int(a))
+                ]
+                denom = sum(b - a for a, b in body)
+                if denom <= 0:
+                    continue
+                covered = sum(
+                    max(0, min(b, y) - max(a, x))
+                    for a, b in body
+                    for x, y in merged
+                )
+                if covered > 0:
+                    out_filtered[str(r["id"])] = covered / denom
+            return out_filtered
     paths = []
     for key in ("msp", "fire"):
         value = (getattr(dataset, "companion_layers", None) or {}).get(key) or []
@@ -1288,10 +1510,10 @@ def alleles_payload(state, dataset, body: dict) -> dict:
     params = {**scan_params(body), **{k: body[k] for k in ("hide_uncalled", "min_footprints") if k in body}}
     read_scope, scope_key = _read_scope(body, getattr(dataset, "id", None))
     sites, rows = sites_in_view(dataset, chrom, start, end, params, None,
-                                _visible(dataset, chrom, start, end, body, view=True), read_scope=read_scope)
+                                _visible(dataset, chrom, start, end, body, view=True, state=state), read_scope=read_scope)
     names = [r.read_id for r in rows]
     meta = {"dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end},
-            "scan_key": _scan_key(dataset, chrom, start, end, params, hidden=_hidden_ids(body), scope_key=scope_key), "mode": "basecall", "tags": None,
+            "scan_key": _scan_key(dataset, chrom, start, end, params, hidden=_hidden_ids(body), scope_key=scope_key, state=state), "mode": "basecall", "tags": None,
             "source": "fiberhmm_var"}
     if str(body.get("source") or "snps") == "hp":
         values = sorted({r.hp for r in rows if r.hp >= 0})
@@ -1310,24 +1532,27 @@ def alleles_payload(state, dataset, body: dict) -> dict:
                 "covering": len(rows) - sizes[untagged], "snps": [], "phase": None, "partial_assigned": 0,
                 "threshold": 0, "distinct": len(values), **meta}
     by_id = {s.sid: (s, t) for s, t in sites}
-    by_pos = {s.pos: (s, t) for s, t in sites}
+    for s_, t_ in sites:
+        # A 3.2.0 layer deletion id named the VCF record's padded POS: it still names its site.
+        if s_.kind == "del" and s_.at != s_.pos:
+            by_id.setdefault(f"{s_.pos}:{s_.sid.split(':', 1)[1]}", (s_, t_))
+    by_pos: dict = {}
+    for s, t in sites:
+        by_pos.setdefault(s.at, []).append((s, t))
     wanted = body.get("snps")
     if wanted == "informative" or wanted is None:
         median = sorted(_snp_entry(s, t, params, 0)["depth"] for s, t in sites)
         med = median[len(median) // 2] if median else 0
         chosen = [s for s, t in sites if _snp_entry(s, t, params, med)["passes"]]
+        asked = [s.sid for s in chosen]
     elif isinstance(wanted, list):
-        chosen = []
+        chosen, asked = [], []
         for sid in wanted:
-            hit = by_id.get(sid)
-            if hit is None:
-                try:
-                    hit = by_pos.get(int(str(sid).split(":", 1)[0]))
-                except ValueError:
-                    hit = None
+            hit = site_of_id(by_id, by_pos, sid)
             if hit is None:
                 raise VariantLayerError(f"site {sid!r} is not in this view", 409)
             chosen.append(hit[0])
+            asked.append(str(sid))
     else:
         raise VariantLayerError("snps must be a list of site ids or 'informative'")
     alleles = _row_alleles(rows)
@@ -1336,17 +1561,22 @@ def alleles_payload(state, dataset, body: dict) -> dict:
                 "partial_assigned": 0, "threshold": 0, "distinct": 0, **meta}
     if len(chosen) == 1 and not body.get("as_combination"):
         result = single_site_groups(chosen[0], names, alleles)
-        _add_accessibility(result, dataset, chrom, chosen[0].pos)
+        _add_accessibility(result, dataset, chrom, chosen[0].at, state=state)
+        result["snps"] = asked
     else:
-        letters = [[_letter(s, alleles[n].get(s.pos, None)) if s.pos in alleles[n] else None for s in chosen]
+        letters = [[_letter(s, alleles[n].get(s.key, None)) if s.key in alleles[n] else None for s in chosen]
                    for n in names]
-        columns = [{"id": s.sid, "name": f"{s.pos + 1:,}", "kind": "snv"} for s in chosen]
+        # (each column under the id it was asked by: a BAM's call and this layer's site of one variant pool into one
+        # genotype column, audit 63 Codex m1 #7; the layer's own id is in site_ids)
+        columns = [{"id": a, "name": f"{s.at + 1:,}", "kind": "snv"} for s, a in zip(chosen, asked)]
         result = snp_scan.genotype_groups(names, letters, columns, partial=bool(body.get("partial", False)),
                                           min_fraction=float(body.get("min_fraction", 0.02) or 0.02),
                                           min_reads=int(body.get("min_reads", 3) or 3))
         result.pop("svs", None)
         result.pop("columns", None)
-        result["snps"] = [s.sid for s in chosen]
+        result["snps"] = asked
+    if asked != [s.sid for s in chosen]:
+        result["site_ids"] = [s.sid for s in chosen]
     result.update(meta)
     return result
 
@@ -1355,7 +1585,7 @@ def single_site_groups(site: Site, names: list, alleles: dict) -> dict:
     """Reads at one site: REF, ALT, other (other ALT, other base, deleted),
     ambiguous after DAF conversion, not covering. Ambiguous reads are not
     counted as covering the site."""
-    a1, a2 = site.sid.split(":", 2)[2].split("/", 1)
+    a1, a2 = _sid_alleles(site.sid)
     alt = site_alt_index(site)
     ref_label = "ref" if a1 in ("ref", "REF") else f"ref {a1}"
     alt_label = f"alt {a2}" if site.kind == "snv" else f"alt {site.kind} {a2}"
@@ -1363,7 +1593,7 @@ def single_site_groups(site: Site, names: list, alleles: dict) -> dict:
             (3, "ambiguous", "Ambiguous (DAF)", "not-informative"), (4, "not-informative", "Not covering", "not-informative")]
     assignments, sizes = {}, Counter()
     for name in names:
-        a = alleles.get(name, {}).get(site.pos)
+        a = alleles.get(name, {}).get(site.key)
         if a is None:
             g = 4
         elif a == ALLELE_AMBIGUOUS:
@@ -1383,12 +1613,12 @@ def single_site_groups(site: Site, names: list, alleles: dict) -> dict:
             "partial_assigned": 0, "threshold": 0, "distinct": 2}
 
 
-def _add_accessibility(result: dict, dataset, chrom: str, pos: int) -> None:
+def _add_accessibility(result: dict, dataset, chrom: str, pos: int, *, state=None) -> None:
     """Each group's mean MSP fraction within +-500 bp of the site (when the
     sample has an MSP layer), in ``accessibility`` and the group's label."""
     lo, hi = max(0, pos - ACCESSIBILITY_HALF_WINDOW), pos + ACCESSIBILITY_HALF_WINDOW + 1
     try:
-        fractions = _msp_fraction(dataset, chrom, lo, hi)
+        fractions = _msp_fraction(dataset, chrom, lo, hi, state=state)
     except Exception:
         fractions = {}
     if not fractions:
@@ -1515,19 +1745,9 @@ def read_extents(dataset, chrom: str, start: int, end: int, layers=_EXTENT_LAYER
                  include_duplicates: bool = True) -> dict[str, tuple[int, int]]:
     """Each read's extent from the sample's footprint / MSP / TF rows overlapping ``[start, end)``
     (without ``include_duplicates``, rows marked ``isDuplicate`` are left out)."""
-    paths: list[str] = []
-    companions = getattr(dataset, "companion_layers", None) or {}
-    for layer in layers:
-        value = companions.get(layer) or []
-        paths.extend(value if isinstance(value, (list, tuple)) else [value])
-    variant = set(p for layer in VARIANT_LAYER_TYPES for p in layer_paths(dataset, layer))
-    other_companions = {p for v in companions.values() for p in (v if isinstance(v, (list, tuple)) else [v])}
-    paths.extend(p for p in getattr(dataset, "paths", None) or [] if p not in other_companions)
     out: dict[str, tuple[int, int]] = {}
     mapper = _lift_of(dataset)
-    for path in dict.fromkeys(paths):
-        if path in variant or not str(path).lower().endswith((".bb", ".bigbed")):
-            continue
+    for path in _extent_paths(dataset, layers):
         dup_at = None if include_duplicates else _duplicate_field(path)
         try:
             windows = [(chrom, start, end)] if mapper is None else mapper.source_intervals(chrom, start, end)
@@ -1567,18 +1787,22 @@ def _reference_extents(dataset, chrom, start, end, sv_rows, visible, include_dup
 
 def sv_split_payload(state, dataset, *, chrom: str, start: int, end: int, t: str, ref: int, length: int,
                      margin: Optional[int] = None, include_duplicates: bool = False,
-                     include_qcfail: bool = False, spanning=None, include_putative: bool = True,
-                     include_ambiguous: bool = False, include_conflicting: bool = False,
-                     conflict_options=None) -> dict:
+                     include_qcfail: bool = False, include_putative: bool = True, include_ambiguous: bool = False,
+                     include_conflicting: bool = False, conflict_options=None, target_end=None, spanning=None) -> dict:
     """``/api/sv/split`` from the sv layer: primary records as carrier (0),
-    reference (1) or not informative (2), of the read track's read set. ``spanning``: a view the reads must span
-    (judged with Min footprints on one row; merge audit 63 Codex 321 r3 #2)."""
+    reference (1) or not informative (2), of the read track's read set. The BAM split's contract (sv_endpoint
+    sv_split_payload): its evidence policy, the request's read scope and hidden reads, ``spanning`` (a displayed view
+    the reads must span) and per-read evidence levels and kinds (Codex audit 63 G4 #17)."""
     from services.analysis_query import notebook_read_filters
     from services.read_selection import compile_filter_groups, read_matches_compiled_groups, read_matches_compiled_scope
     from services.sv_endpoint import allele_floor, classify_compact
     from services.sv_events import SV_SPAN_MARGIN, allele_label
     margin = SV_SPAN_MARGIN if margin is None else max(0, int(margin))
-    visible = _visible(dataset, chrom, start, end, {"include_qcfail": include_qcfail}, spans=spanning)
+    # (Min footprints and Spanning judged together on each row, as the read track: one row_visible_names call, Codex
+    # 321 r2 #2; the reads a split counts never pass the two on different rows)
+    visible = _visible(dataset, chrom, start, end,
+                       {"include_qcfail": include_qcfail, "include_duplicates": include_duplicates},
+                       spans=spanning, state=state)
     read_scope = getattr(state, "_variant_read_scope", None)
     ds_id = getattr(dataset, "id", None)
     # Honor the request-level notebook snapshot when _scoped_state already captured it
@@ -1588,14 +1812,21 @@ def sv_split_payload(state, dataset, *, chrom: str, start: int, end: int, t: str
     else:
         nb_ids = notebook_read_filters().get(ds_id) if ds_id else None
     compiled_nb = compile_filter_groups([[str(x) for x in nb_ids if x]]) if nb_ids is not None else None
+    all_rows = dataset_rows(dataset, SV_LAYER, chrom, start, end)
+    ids = getattr(state, "_variant_read_ids", None)
+    hidden = getattr(state, "_variant_hidden_ids", None) or frozenset()
 
     def in_scope(rid: str) -> bool:
+        if ids is not None and rid not in ids:
+            return False
+        if rid in hidden:
+            return False
         if read_scope is not None and not read_matches_compiled_scope(rid, read_scope):
             return False
         if compiled_nb is not None and not read_matches_compiled_groups(rid, compiled_nb):
             return False
         return True
-    all_rows = dataset_rows(dataset, SV_LAYER, chrom, start, end)
+
     rows = [r for r in _filter_sv_rows(all_rows, hide_supplementary=True, include_duplicates=include_duplicates)
             if visible(r.read_id) and in_scope(r.read_id)]
     extents = {
@@ -1606,30 +1837,27 @@ def sv_split_payload(state, dataset, *, chrom: str, start: int, end: int, t: str
     by_name = classify_compact(((c, c) for c in entries), t=t, ref=ref, length=length, margin=margin,
                                include_duplicates=include_duplicates, include_qcfail=include_qcfail,
                                include_putative=include_putative, include_ambiguous=include_ambiguous,
-                               include_conflicting=include_conflicting, conflict_options=conflict_options)
+                               include_conflicting=include_conflicting, conflict_options=conflict_options,
+                               target_end=target_end)
     # Reads of the footprint / MSP / TF layers with no SV record are reference reads when they span the SV.
     assignments: dict[str, int] = {}
-    evidence_levels: dict[str, Optional[str]] = {}
-    evidence_reasons: dict[str, str] = {}
     counts = [0, 0, 0]
     by_kind = {"cigar": 0, "sa": 0, "clip": 0}
     for name, entry in by_name.items():
         allele = entry["allele"]
-        ev = entry.get("evidence") or {}
         assignments[name] = allele
-        evidence_levels[name] = ev.get("level")
-        if ev.get("reason"):
-            evidence_reasons[name] = ev["reason"]
         counts[allele] += 1
         if allele == 0:
-            by_kind[ev["kind"]] += 1
+            by_kind[entry["evidence"]["kind"]] += 1
+    ev = {name: (entry.get("evidence") or {}) for name, entry in by_name.items()}
     return {"assignments": assignments, "counts": counts, "carriers_by": by_kind,
-            "evidence_counts": {level: sum((entry['evidence'] or {}).get('level') == level for entry in by_name.values())
-                                for level in ('confirmed', 'putative', 'conflicting', 'ambiguous')},
-            "evidence_levels": evidence_levels,
-            "evidence_reasons": evidence_reasons,
-            "include_putative": include_putative, "include_ambiguous": include_ambiguous,
-            "include_conflicting": include_conflicting,
+            "evidence_counts": {level: sum(e.get("level") == level for e in ev.values())
+                                for level in ("confirmed", "putative", "conflicting", "ambiguous")},
+            "evidence_levels": {name: e.get("level") for name, e in ev.items()},
+            "evidence_reasons": {name: e["reason"] for name, e in ev.items() if e.get("reason")},
+            "evidence_kinds": {name: e.get("kind") for name, e in ev.items() if e.get("kind")},
+            "include_conflicting": include_conflicting, "include_putative": include_putative,
+            "include_ambiguous": include_ambiguous,
             "label": allele_label(t, ref, length, chrom), "margin": margin,
             "groups": ["carriers", "reference", "not informative"], "source": "fiberhmm_sv",
             "note": "Reads without an SV record are reference reads when their footprint / MSP / TF rows span the SV."}
@@ -1642,7 +1870,9 @@ def svs_payload(state, dataset, body: dict) -> dict:
     chrom, start, end = _region(body)
     min_len = normalize_min_sv_len(body.get("min_len"))
     read_scope, _scope_key = _read_scope(body, getattr(dataset, "id", None))
-    visible = _visible(dataset, chrom, start, end, body, view=body_spanning_view(body, start, end) or False)
+    # (the SV list judges Spanning on the displayed view, as the BAM one: its own window unless the body names one)
+    visible = _visible(dataset, chrom, start, end, body, view=body_spanning_view(body, start, end) or False,
+                       state=state)
     include_duplicates = bool(body.get("include_duplicates", False))
     all_rows = dataset_rows(dataset, SV_LAYER, chrom, start, end)
     rows = [r for r in _filter_sv_rows(all_rows, hide_supplementary=True, include_duplicates=include_duplicates)
@@ -1661,7 +1891,8 @@ def read_overlay_payload(state, dataset, *, chrom: str, start: int, end: int, la
                          min_sv_len: int = 50, min_mapq: int = 0, hide_supplementary: bool = False,
                          link_split: bool = True, include_qcfail: bool = False,
                          hide_uncalled: Optional[bool] = None, include_duplicates: bool = False,
-                         hidden_reads: Sequence[str] = (), min_footprints: Optional[int] = None) -> dict:
+                         hidden_reads: Sequence[str] = (), read_ids: Optional[Sequence[str]] = None,
+                         min_footprints: Optional[int] = None) -> dict:
     """What the read rows draw from the variant layers when toggled on:
 
     ``reads``: ``{read_id: {'sv': [...], 'var': [[pos, ref_len, allele], ...],
@@ -1672,16 +1903,18 @@ def read_overlay_payload(state, dataset, *, chrom: str, start: int, end: int, la
     for these records (``sv_events.sv_summary_for_reads``); ``sites``: the var
     sites in view (``pos``, ``ref_len``, ``id``). Only the read track's read set
     (``read_set_filter``): Min footprints per row, with Spanning reads only the reads spanning ``[start, end)`` (the
-    panel's view), and never ``hidden_reads`` (the panel's Hide read): the SV band it replaces counts the panel's
-    population (merge audit 63 Codex 321 r3 #8)."""
+    panel's view), ``read_ids`` (Keep only), and never ``hidden_reads`` (the panel's Hide read): the SV band it
+    replaces counts the panel's population (merge audit 63 Codex 321 r3 #8)."""
     from services.sv_events import sv_events_in_view, sv_summary_for_reads
     if end - start > MAX_SPAN:
         raise VariantLayerError(f"Zoom in to {MAX_SPAN // 1_000_000} Mb or less for the variant layers", 413)
     visible = _visible(dataset, chrom, start, end, {"include_qcfail": include_qcfail,
+                                                    "include_duplicates": include_duplicates,
                                                     **({} if hide_uncalled is None else {"hide_uncalled": hide_uncalled}),
                                                     **({} if min_footprints is None else {"min_footprints": min_footprints}),
+                                                    **({"read_ids": sorted(map(str, read_ids))} if read_ids is not None else {}),
                                                     **({"hidden_read_ids": sorted(map(str, hidden_reads))} if hidden_reads else {})},
-                       view=True)
+                       view=True, state=state)
     reads: dict[str, dict] = {}
     pieces: list[dict] = []
     payload: dict = {"dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end}}

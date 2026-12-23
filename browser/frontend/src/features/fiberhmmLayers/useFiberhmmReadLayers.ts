@@ -13,6 +13,7 @@ import {
 } from './model';
 import { useLayerSettings } from './state';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
+import { qualityFiltersCanDropReads, useWorkspaceSettingsKey } from '../variants/workspaceSettingsKey';
 
 const DEBOUNCE_MS = 250;
 const MAX_CACHED = 24;
@@ -34,7 +35,7 @@ export interface FiberhmmReadLayers {
 
 export function useFiberhmmReadLayers(dataset: Pick<Dataset, 'id' | 'data_type' | 'companion_layers' | 'layer_type'> | undefined,
   chrom: string, start: number, end: number, minSvLen: number, hiddenReads?: ReadonlySet<string> | null,
-  spanningOnly?: boolean): FiberhmmReadLayers {
+  spanningOnly?: boolean, includedReads?: ReadonlySet<string> | readonly string[] | null): FiberhmmReadLayers {
   const has = datasetVariantLayers(dataset);
   const raw = useLayerSettings(dataset?.id);
   const settings = useMemo(() => ({ ...raw, sv: raw.sv && has.sv, var: raw.var && has.var }), [raw, has.sv, has.var]);
@@ -44,21 +45,25 @@ export function useFiberhmmReadLayers(dataset: Pick<Dataset, 'id' | 'data_type' 
   const includeDuplicates = useBrowserStore(s => Boolean(s.showDuplicateReads));
   // Not on the meta-locus's virtual contig (no real assembly position for the layers' sites).
   // The request also carries every read filter (fetchJson's signalFilterUrl: Min footprints, Spanning, Max gap, signal
-  // filters, quality), so the cache key holds them too; and the panel's Hide read (merge audit 63 Codex 321 r3 #8).
+  // filters, quality), confirmed workspace read settings, and the panel's Hide read + Keep-only subset.
   const policy = useBrowserStore(readPolicyKeyOf);
+  const workspaceKey = useWorkspaceSettingsKey();
   const hiddenKey = hiddenReads?.size ? JSON.stringify([...hiddenReads].sort()) : '';
+  const includeKey = includedReads != null ? JSON.stringify([...includedReads].sort()) : null;
   const query = dataset && !isMetaChrom(chrom) ? overlayQuery(dataset.id, chrom, start, end, settings, minSvLen,
     { includeQcfail, hideUncalled, includeDuplicates, hiddenReads: hiddenKey ? JSON.parse(hiddenKey) as string[] : null,
+      readIds: includeKey != null ? JSON.parse(includeKey) as string[] : null,
       spanning: spanningOnly ?? null }) : null;
-  const url = query ? `${query}#${policy}` : null;
+  const url = query ? `${query}#${policy}|${workspaceKey}` : null;
   const [state, setState] = useState<{ url: string; overlay: FiberhmmOverlay | null; error: string | null }>({ url: '', overlay: null, error: null });
   // (the population an overlay was made for: a retained one of another population is never drawn)
-  // (with Spanning on, its view too: a retained overlay of another view is another population; Codex 321 r4 #7)
+  // (with Spanning or read-dropping quality filters on, its view too: another view is another population)
   const population = (u: string) => {
     const q = new URLSearchParams(u.slice(u.indexOf('?') + 1, u.indexOf('#')));
-    const span = q.get('spanning') === 'true' || (q.get('spanning') == null && useBrowserStore.getState().spanningOnly)
-      ? `@${q.get('start')}-${q.get('end')}` : '';
-    return `${q.get('hidden_reads') ?? ''}${span}#${u.slice(u.indexOf('#') + 1)}`;
+    const bs = useBrowserStore.getState();
+    const viewSensitive = q.get('spanning') === 'true' || (q.get('spanning') == null && bs.spanningOnly) || qualityFiltersCanDropReads(bs);
+    const span = viewSensitive ? `@${q.get('start')}-${q.get('end')}` : '';
+    return `${q.get('hidden_reads') ?? ''}|${q.get('read_ids') ?? ''}${span}#${u.slice(u.indexOf('#') + 1)}`;
   };
 
   useEffect(() => {

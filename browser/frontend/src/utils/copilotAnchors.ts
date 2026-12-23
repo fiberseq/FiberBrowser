@@ -18,7 +18,7 @@
 import { useBrowserStore } from '../stores/browserStore';
 import { sameChrom } from './chromAliases';
 import { readStoredFlag, writeStoredFlag } from './copilotSettings';
-import { revealTutorialAnchor, showPanelTab, tutorialAnchorById } from './tutorialAnchors';
+import { panelPlaceNow, revealTutorialAnchor, showPanelTab, tutorialAnchorById } from './tutorialAnchors';
 import { watchCondition, watchMilestone, type Watch } from './tutorialMilestones';
 
 /** How a tutorial popover closed: Next, the user reached the step's goal, Skip, timeout, End, or the extra button. */
@@ -863,9 +863,13 @@ export async function highlightForAction(
   // top-of-window even though the action carried a perfectly good
   // panel_type field.
   if ((type === 'open_panel' || type === 'explain' || type === 'try_it') && def) {
-    const panelType = _asStr(action.panel_type) || _asStr((action as { panelType?: unknown }).panelType);
+    const named = _asStr(action.panel_type) || _asStr((action as { panelType?: unknown }).panelType);
+    // A retired panel type goes where it is now (3.2.1: the Insertion lens is Variants › Inspect).
+    const now = named ? panelPlaceNow(named, _asStr(action.tab) || null) : null;
+    const panelType = now?.panel ?? '';
     if (panelType) {
       def = { ...def, panelType };
+      if (now?.tab && now.panel !== named) action = { ...action, tab: now.tab };
     }
   }
   // Hybrid-tutorial fallback: when the planner emits an action type we

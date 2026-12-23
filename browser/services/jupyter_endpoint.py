@@ -515,8 +515,13 @@ def merge_pending_settings(pending: dict, updates: dict) -> dict:
             # Selection changes add up in order (add, remove): the summary keeps them as ordered ops; a replace
             # starts over.
             prev = out[key]
-            ops = list(prev.get("ops") or [{"mode": prev.get("mode", "replace"), "refs": prev.get("refs", [])}])
-            out[key] = {"ops": ops + [{"mode": value.get("mode"), "refs": value.get("refs", [])}]}
+            # (each op keeps whether it is a variant change: select_variants' replace clears the SNP ticks too)
+            flag = lambda d: {"variants": True} if d.get("variants") is True else {}  # noqa: E731
+            ops = list(prev.get("ops") or [{"mode": prev.get("mode", "replace"), "refs": prev.get("refs", []), **flag(prev)}])
+            out[key] = {"ops": ops + [{"mode": value.get("mode"), "refs": value.get("refs", []), **flag(value)}]}
+            # (the latest change's id: the tab acknowledges it once it applied every op, audit 63 Codex m2 #13)
+            if value.get("op_id"):
+                out[key]["op_id"] = value["op_id"]
         else:
             out[key] = value
     # For a tab that applies only this summary (an older build): toggles after a pending follow switch must come

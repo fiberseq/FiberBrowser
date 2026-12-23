@@ -1,4 +1,5 @@
 import { hubWorkspaceEnabled, setHubWorkspaceEnabled, useHubWorkspaceEnabled } from '../../../../features/plots/hubWorkspaceFlag';
+import { setVariantsClassic, useVariantsClassic, variantsClassic } from '../../../../features/variants/variantsClassicFlag';
 import { defineSettings, inSidebar } from '../../../../utils/settingsCatalog';
 import { hubFindParams, setHubFindParam, useHubFindParams } from '../../../../features/hub/findParams';
 import { SidebarSettingToggle } from '../shared/SidebarSetting';
@@ -10,6 +11,13 @@ export const EXPERIMENTAL_SETTINGS = defineSettings({
     keywords: ['hub', 'feature hub', 'workspace', 'full window', 'escape hatch', '3.1 layout', 'classic'],
     location: inSidebar('view.display'),
     toggle: { get: () => hubWorkspaceEnabled(), set: on => setHubWorkspaceEnabled(on) },
+  },
+  variantsClassic: {
+    id: 'view.experimental.variants-classic',
+    label: 'Classic Variants layout (3.2.0)',
+    keywords: ['variants', 'insertion lens', 'lens', 'graph view', 'classic', 'escape hatch', '3.2.0 layout', 'snps', 'combinations', 'svs'],
+    location: inSidebar('view.display'),
+    toggle: { get: () => variantsClassic(), set: on => setVariantsClassic(on) },
   },
   hubFindShortcuts: {
     id: 'view.experimental.hub-find-shortcuts',
@@ -34,6 +42,7 @@ export const EXPERIMENTAL_SETTINGS = defineSettings({
  */
 export function ExperimentalSettings() {
   const hub = useHubWorkspaceEnabled();
+  const classicVariants = useVariantsClassic();
   const find = useHubFindParams();
   return (
     <div data-testid="experimental-settings">
@@ -42,6 +51,12 @@ export function ExperimentalSettings() {
         checked={hub}
         onChange={on => setHubWorkspaceEnabled(on)}
         helpText="The Feature hub full window beside Browser and Plots (H), with Footprints, NFRs and Nucleosomes as its Find tabs. Turning it off brings back the 3.1 layout (those three as rail panels) until FiberBrowser 3.3; ?hub_workspace=0 in the address does the same."
+      />
+      <SidebarSettingToggle
+        setting={EXPERIMENTAL_SETTINGS.variantsClassic}
+        checked={classicVariants}
+        onChange={on => setVariantsClassic(on)}
+        helpText="The Variants panel as in 3.2.0: SNPs, Combinations and SVs tabs, the Insertion lens as a panel of its own and the Graph view tile. Off (the default): one Variants panel with Find, Inspect, Genotype and Compare. Kept for FiberBrowser 3.2.x; ?variants_classic=1 in the address does the same."
       />
       {hub && <>
         <SidebarSettingToggle

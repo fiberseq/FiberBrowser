@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
 import { test as base, expect, pickRandomPort, startServer, stopServer } from './fixtures/server';
-import { openRailTile, pinHubFlag } from './fixtures/panelActions';
+import { openRailTile, pinHubFlag, pinVariantsClassic } from './fixtures/panelActions';
 
 // JSON from an older release deliberately has no dependency on today's TS schema.
 type JsonState = Record<string, any>;
@@ -72,8 +72,12 @@ function checkPeakOwners(actual: JsonState, legacy: JsonState) {
   }
 }
 
-/** Panels a restore keeps: Co-accessibility moved into Plots in 3.1.0 (its panel restores as a Plots plot). */
-const livePanels = (panels: JsonState[]) => panels.filter(p => p.contentType !== 'co-accessibility');
+/**
+ * Panels a restore keeps: Co-accessibility moved into Plots in 3.1.0 (its panel restores as a Plots plot); an Insertion
+ * lens panel merges into Variants in 3.2.1 (an empty one simply goes, the Variants panel unchanged; variantsMigration.ts).
+ */
+const livePanels = (panels: JsonState[]) => panels.filter(p => p.contentType !== 'co-accessibility'
+  && !(p.contentType === 'insertion-lens' && p.insertionLens == null && p.insertionIdentify == null));
 
 function checkLegacyExport(saved: JsonState, source: JsonState) {
   expect(saved.version).toBe('2.0');
@@ -393,5 +397,115 @@ for (const fx of findSessions) test(`hub flag on: ${fx.name} lands in the docked
   expect(await st(page, s => s.panels.filter((p: any) => ['footprint-analysis', 'accessibility', 'nucleosomes'].includes(p.contentType)).length)).toBe(0);
   expect(await st(page, s => JSON.stringify({ tab: s.featureHub.ui.tab, find: s.featureHub.find?.nucleosomes ?? null }))).toBe(before);
   await expect(page.getByTestId('hub-workspace')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+// ------------------------------------------------------------------------------------------------ 3.2.1: one Variants panel
+
+const SHOTS = process.env.FIBERBROWSER_E2E_SHOTS?.trim();
+/** Sessions with the Variants and Insertion lens panels open (3.1.1, 3.2.0 with a graph view and the graph Quantify card),
+ * and where each lands (design §5.1): the focused panel's tab, the other panels' tabs dotted. */
+const variantsSessions = [
+  { name: '311-variants-lens.json', tab: 'inspect', view: 'reads', dots: ['find'], why: 'the focused lens panel', shot: 'v2_02_migrated_lens_inspect_reads.png' },
+  { name: '320-variants-lens-graph.json', tab: 'genotype', view: 'reads', dots: ['compare', 'inspect'], why: 'the focused Variants panel on Combinations',
+    shot: 'v2_01_migrated_320_one_panel_dots.png' },
+];
+
+for (const fx of variantsSessions) test(`variants: ${fx.name} opens one Variants panel at ${fx.tab} (${fx.why}), dots ${fx.dots.join('+')}; saves the 3.2.0 lens panel; re-loads idempotently`, async ({ page, server }, info) => {
+  test.setTimeout(180_000);
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    (window as any).__FIBERBROWSER_E2E_EXPOSE_STORE = true;
+    (window as any).__FIBERBROWSER_E2E_DISABLE_GENOME_AUTOLOAD = true;
+    localStorage.clear(); sessionStorage.clear();
+    localStorage.setItem('fiberbrowser_show_preview_features', 'true');
+    sessionStorage.setItem('fiberhmm_welcome_dismissed', '1');
+  });
+  // (The hub flag is the run's: this migration does not depend on it.)
+  const source: JsonState = JSON.parse(readFileSync(path.join(corpusDir, fx.name), 'utf8').replaceAll('/data/sample.bam', bamPath));
+  const input = info.outputPath(fx.name);
+  writeFileSync(input, JSON.stringify(source));
+  await page.goto(server.baseUrl);
+  await page.waitForFunction(() => Boolean((window as any).__FIBERBROWSER_STORE__?.getState().chroms.length));
+  await restoreFindFile(page, input);
+
+  // One Variants panel (the lens panel merged), at the tab of the focused panel; the other tabs dotted.
+  const kinds = (ps: JsonState[]) => ps.map(p => p.contentType);
+  const expectedKinds = kinds(source.frontend.panels).filter((t: string) => t !== 'insertion-lens');
+  await expect.poll(() => st(page, s => s.panels.map((p: any) => p.contentType))).toEqual(expectedKinds);
+  const v = await st(page, s => s.panels.find((p: any) => p.contentType === 'variants'));
+  expect(v.id).toBe('panel-variants');
+  expect(v.variants).toMatchObject({ tab: fx.tab, inspect: { view: fx.view }, focus: { kind: 'sv', id: 'I:400:70', datasetId: 'sample-a' } });
+  expect([...v.variants.dots].sort()).toEqual(fx.dots);
+  expect(v.insertionLens).toMatchObject({ ref: 400, len: 70 });
+  if (source.frontend.graphQuant) expect(v.variants.compare.graph).toEqual(source.frontend.graphQuant.open);
+  // The full view followed the focused panel to the merged one.
+  expect(await st(page, s => s.fullViewPanelId)).toBe('panel-variants');
+  const body = page.getByTestId('variants-panel');
+  await expect(body).toHaveAttribute('data-tab', fx.tab);
+  await expect(body).toHaveAttribute('data-dots', fx.dots.join(' '));
+  for (const d of fx.dots) await expect(page.locator(`[data-analysis-panel-id="panel-variants"] [data-analysis-tab="${d}"]`)).toContainText('•');
+  await expect(page.locator(`[data-analysis-panel-id="panel-variants"] [data-analysis-tab="${fx.tab}"]`)).not.toContainText('•');
+  if (fx.tab === 'inspect') await expect(page.getByTestId('variants-focus')).toBeVisible();
+  await page.screenshot({ path: info.outputPath('variants-migrated.png') });
+  if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, fx.shot) }); }
+
+  // Saved: the 3.2.1 layout stamp, and for 3.2.0 readers the insertion as a minimized lens panel right after Variants.
+  const download = page.waitForEvent('download');
+  await page.getByTestId('save-session-button').click();
+  const output = path.join(exportDir, `variants-${fx.name}`);
+  await (await download).saveAs(output);
+  const saved = JSON.parse(readFileSync(output, 'utf8'));
+  expect(saved.frontend.variantsLayout).toBe('tabs');
+  const savedKinds = saved.frontend.panels.map((p: JsonState) => [p.contentType, p.variantsLegacy ?? false, p.collapsed]);
+  const at = savedKinds.findIndex((p: unknown[]) => p[0] === 'variants');
+  expect(savedKinds[at + 1]).toEqual(['insertion-lens', true, true]);
+  expect(savedKinds.filter((p: unknown[]) => p[0] === 'insertion-lens')).toHaveLength(1);
+  expect(saved.frontend.panels[at].insertionLens).toBeUndefined();
+  expect(saved.frontend.panels[at + 1].insertionLens).toMatchObject({ ref: 400, len: 70 });
+
+  // Loading that save again (the 3.2.0 shape) merges the lens panel back: the same one panel, tab, dots and lens.
+  const before = await st(page, s => JSON.stringify(s.panels.map((p: any) => [p.id, p.contentType, p.variants?.tab, p.variants?.dots, p.insertionLens?.ref])));
+  await restoreFindFile(page, output);
+  await expect.poll(() => st(page, s => s.panels.filter((p: any) => p.contentType === 'insertion-lens').length)).toBe(0);
+  expect(await st(page, s => JSON.stringify(s.panels.map((p: any) => [p.id, p.contentType, p.variants?.tab, p.variants?.dots, p.insertionLens?.ref])))).toBe(before);
+
+  // The retired lens opener (⌘K "Insertion lens", links, scripts) still lands in this panel at Inspect › Reads.
+  await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().openAnalysisPanel('insertion-lens'));
+  await expect.poll(() => st(page, s => s.panels.filter((p: any) => p.contentType === 'variants').map((p: any) => [p.variants.tab, p.variants.inspect?.view]))).toEqual([['inspect', 'reads']]);
+  expect(await st(page, s => s.panels.some((p: any) => p.contentType === 'insertion-lens'))).toBe(false);
+  // Visiting a dotted tab clears its dot.
+  if (fx.dots.includes('find')) {
+    await page.locator('[data-analysis-panel-id="panel-variants"] [data-analysis-tab="find"]').click();
+    await expect.poll(() => st(page, s => s.panels.find((p: any) => p.contentType === 'variants').variants.dots ?? [])).not.toContain('find');
+  }
+  await expect(page.getByRole('button', { name: 'Dismiss error', exact: true })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('variants classic layout: no merge (the 3.1.1 file opens as 3.2.0 shows it, both panels)', async ({ page, server }, info) => {
+  test.setTimeout(120_000);
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    (window as any).__FIBERBROWSER_E2E_EXPOSE_STORE = true;
+    (window as any).__FIBERBROWSER_E2E_DISABLE_GENOME_AUTOLOAD = true;
+    localStorage.clear(); sessionStorage.clear();
+    sessionStorage.setItem('fiberhmm_welcome_dismissed', '1');
+  });
+  await pinVariantsClassic(page, true);
+  const source: JsonState = JSON.parse(readFileSync(path.join(corpusDir, '311-variants-lens.json'), 'utf8').replaceAll('/data/sample.bam', bamPath));
+  const input = info.outputPath('311-classic.json');
+  writeFileSync(input, JSON.stringify(source));
+  await page.goto(server.baseUrl);
+  await page.waitForFunction(() => Boolean((window as any).__FIBERBROWSER_STORE__?.getState().chroms.length));
+  await restoreFindFile(page, input);
+  await expect.poll(() => st(page, s => s.panels.map((p: any) => [p.id, p.contentType])))
+    .toEqual(source.frontend.panels.map((p: JsonState) => [p.id, p.contentType]));
+  expect(await st(page, s => s.panels.find((p: any) => p.contentType === 'variants').variants.tab)).toBe('svs');
+  await expect(page.locator('[data-analysis-panel-id="panel-insertion-lens"]')).toHaveCount(1);
   expect(errors).toEqual([]);
 });

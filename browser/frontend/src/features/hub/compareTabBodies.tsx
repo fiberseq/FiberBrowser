@@ -11,6 +11,7 @@
  *   Select window live in the Quantify window panel (they act on the metaprofiles above the reads): a Windows row
  *   names them and links there, and a Metaprofile row is that panel's own Metaprofile section.
  */
+import { isVariantStateRef } from '../../api/features';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
@@ -149,6 +150,7 @@ export function QuantifyHubTab({ width }: HubTabProps) {
   const columns = useMemo(() => classColumns(selectionRefsInView({ selectedFeatures: selected, chrom })), [selected, chrom]);
   const plan = useMemo(() => selectionPlan(columns, spec.selectionGroupBy, params.maxK), [columns, spec.selectionGroupBy, params.maxK]);
   const nHits = useMemo(() => selectionHits(selected).total, [selected]);
+  const nVariants = useMemo(() => selected.filter(f => isVariantStateRef(f) && f.hubHit?.stateSpec).length, [selected]);
   const compare: Array<{ value: QuantSpec['comparison']; label: string; title?: string; disabled?: string | null }> = [
     { value: 'selection', label: 'Selection', title: 'The combinations of the selected classes (as Combinations counts them), per dataset',
       disabled: columns.length ? null : 'Select classes first: right-click a class in the tracks above the reads, or a row in the hub.' },
@@ -170,6 +172,16 @@ export function QuantifyHubTab({ width }: HubTabProps) {
         <Row label="Compare by">
           <Pills testId="hub-quant-compare" value={spec.comparison} onChange={v => update({ comparison: v, reference: null })} options={compare} />
           {spec.comparison === 'selection' && <SelectionGroupByControl spec={spec} plan={plan} onChange={patch => update(patch)} testId="hub-quant-group-by" />}
+          {/* 3.2.1 (Variants V5): genotype groups as a comparison. The selected variants' per-read genotypes are the
+              selection's states (one engine), so this is Selection over them; Variants › Genotype counts the same. */}
+          {nVariants > 0 && (
+            <button type="button" className="rounded border border-pink-300 px-2 py-0.5 text-[11px] text-pink-800 hover:bg-pink-50 dark:border-pink-700 dark:text-pink-200 dark:hover:bg-pink-900/20"
+              data-testid="hub-quant-genotype" aria-pressed={spec.comparison === 'selection'}
+              title="Compare the genotype groups of the selected variants (SVs, SNPs, differences, graph bubbles), per dataset: the groups Variants › Genotype shows"
+              onClick={() => update({ comparison: 'selection', reference: null })}>
+              Genotype groups ({nVariants} variant{nVariants === 1 ? '' : 's'})
+            </button>
+          )}
         </Row>
         <Row label="Bounds">
           <Pills testId="hub-quant-bounds" value={spec.bounds} onChange={v => update({ bounds: v })} options={bounds} />

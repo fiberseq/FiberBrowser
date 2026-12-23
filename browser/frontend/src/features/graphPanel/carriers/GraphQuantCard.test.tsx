@@ -50,7 +50,7 @@ describe('GraphQuantCard request identity', () => {
     useBrowserStore.setState(s => ({ graphQuant: { ...s.graphQuant, open: null } }) as never);
   });
 
-  it('merge audit 63 Codex r2 #6 (3.2.1 audit 63 G4 #4): the hidden reads are in the request; hiding a read asks again (no stale answer)', async () => {
+  it('Codex audit 63 G4 #4: the displayed cohort is in the request; hiding a read asks again (no stale answer)', async () => {
     const { graphCohort } = await import('./api');
     const { useReadActionsStore } = await import('../../../stores/readActionsStore');
     vi.mocked(fetchGraphQuant).mockImplementation(async ref => answer(ref, 'ins:A'));
@@ -65,6 +65,16 @@ describe('GraphQuantCard request identity', () => {
     expect(graphCohort('chr3').hidden_reads).toEqual({ A: ['r1', 'r2'] });
     act(() => useReadActionsStore.setState({ excludedReadIds: {} } as never));
     useBrowserStore.setState({ panels: [] } as never);
+  });
+
+  it('the graph cohort keeps a panel\'s Keep only on any chromosome, as the Variants paths (batch 4 final cycle)', async () => {
+    const { graphCohort } = await import('./api');
+    useBrowserStore.setState({ chrom: 'chr1', start: 0, end: 1000, filteredReadIds: { A: new Set(['r1']) },
+      panels: [{ id: 'pA', contentType: 'dataset', datasetId: 'A', subTracks: [{ type: 'reads', visible: true }], collapsed: false,
+        linkGroup: null, layoutRow: 0, viewportOverride: { chrom: 'chr1', start: 0, end: 1000 } }] } as never);
+    expect(graphCohort('chr3').read_ids).toEqual({ A: ['r1'] });
+    expect(graphCohort('chr1').read_ids).toEqual({ A: ['r1'] });
+    useBrowserStore.setState({ panels: [], filteredReadIds: {} } as never);
   });
 
   it('A succeeds, then B fails: B\'s title with its failure, never A\'s numbers', async () => {

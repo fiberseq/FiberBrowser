@@ -10,6 +10,7 @@
  */
 import { create } from 'zustand';
 import { useHubWorkspaceEnabled } from '../plots/hubWorkspaceFlag';
+import { useVariantsClassic } from '../variants/variantsClassicFlag';
 
 export interface HubFindParams {
   hubFindShortcuts: boolean;
@@ -51,10 +52,11 @@ export function setHubFindParam(key: keyof HubFindParams, on: boolean, remember 
   useHubFindParams.setState({ [key]: on } as Partial<HubFindParams>);
 }
 
-/** A key that changes when the Find panels' rail tiles come or go (the flag, or the shortcuts parameter): launcher
- * lists that memoise depend on it. */
+/** A key that changes when retired panels' rail tiles come or go (the hub flag, the shortcuts parameter, the classic
+ * Variants layout's lens and graph view tiles): launcher lists that memoise depend on it. */
 export function useRetiredFindTiles(): string {
   const flag = useHubWorkspaceEnabled();
   const shortcuts = useHubFindParams(s => s.hubFindShortcuts);
-  return `${flag}:${shortcuts}`;
+  const classicVariants = useVariantsClassic();
+  return `${flag}:${shortcuts}:${classicVariants}`;
 }

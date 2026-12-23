@@ -1,5 +1,7 @@
+import { variantScanTarget } from './scanTarget';
 import { useBrowserStore } from '../../stores/browserStore';
 import { usePanelGenomeStore } from '../../stores/panelGenomeStore';
+import { hiddenReadsByDataset } from '../../utils/hiddenReads';
 /**
  * The Variants panel's endpoints (browser/routers/variants.py): SNPs in a view, reads grouped by SNP allele or
  * allele combination (or HP tag), SV clusters in a view and which SNP alleles travel with an SV.
@@ -21,8 +23,6 @@ export const DEFAULT_SNP_PARAMS: SnpParams = { min_maf: 0.1, min_depth: 20, both
 
 export interface ScanTarget {
   genome?: string | null;
-  /** DAF-seq strand filter when the target panel displays a single strand ('CT' or 'GA'; Round 44 H8). */
-  strand?: 'CT' | 'GA';
   readIds?: string[];
   /** The reads hidden with Hide read in the dataset's panels (any-panel rule): never scanned, grouped or listed
    *  (merge audit 63 Codex 32 r3 #3). Sent as hidden_read_ids. */
@@ -32,6 +32,8 @@ export interface ScanTarget {
   excludeReadIds?: string[];
   /** With readIds/filterGroups: the state key of the panel they are (not sent: the scan is that panel's, variantsState). */
   panelKey?: string;
+  /** A DAF panel's strand: only that strand's reads (sent as ``strand``; part of every scan key). */
+  strand?: 'CT' | 'GA';
   datasetId: string;
   chrom: string;
   start: number;
@@ -48,6 +50,9 @@ export interface Snp {
   alleles: [string, string];
   alt: string;
   length: number;
+  /** A small insertion's inserted bases (the reads' consensus; Y / R: a DAF class), when known: the id carries them too
+   *  (`<pos>:ins:ref/+1:T`, services/snp_scan.py). */
+  inserted?: string | null;
   depth: number;
   counts: Record<string, number>;
   minor: number;
@@ -63,7 +68,7 @@ export interface Snp {
 
 export interface SnpScan {
   clientKey?: string;
-  /** The read population it was asked under (useSnpScan's ``population``). */
+  /** The read population it was asked under (useSnpScan scanPopulationKey). */
   population?: string;
   target?: ScanTarget;
   scan_key: string;
@@ -93,6 +98,8 @@ export interface AlleleGroup {
   complete?: number;
   kind: 'combo' | 'other' | 'not-informative';
   merged?: number;
+  /** Its identity across pooled datasets (/api/variants/genotype stamps it: column ids and alleles). */
+  join_key?: string;
 }
 
 export interface AlleleGrouping {
@@ -166,15 +173,30 @@ export interface SvLinkage {
   snps: SvLinkageRow[];
 }
 
+/** The reads hidden with Hide read in a dataset's panels, as a request's hidden_read_ids. */
+export function linkageHidden(datasetId: string): { hidden_read_ids?: string[] } {
+  const ids = hiddenReadsByDataset(useBrowserStore.getState())[datasetId];
+  return ids?.length ? { hidden_read_ids: [...ids].sort() } : {};
+}
+
+/** A request's DAF strand: the target's, else the dataset's selected panel's (variantScanTarget), so every scan,
+ *  grouping, SV list and linkage reads the strand its panel shows (3.1.4 merge Codex #5). */
+function strandOf(target: ScanTarget): { strand?: 'CT' | 'GA' } {
+  const strand = target.strand ?? variantScanTarget(useBrowserStore.getState(), target.datasetId).strand;
+  return strand ? { strand } : {};
+}
+
 function body(target: ScanTarget, params: SnpParams, includeDuplicates: boolean, extra: Record<string, unknown> = {}) {
   return JSON.stringify({
     dataset_id: target.datasetId, chrom: target.chrom, start: Math.floor(target.start), end: Math.ceil(target.end),
     ...(target.readIds !== undefined ? { read_ids: target.readIds } : {}),
-    ...(target.hiddenReadIds?.length ? { hidden_read_ids: target.hiddenReadIds } : {}),
     ...(target.exactReadIds ? { exact_read_ids: true } : {}),
     ...(target.filterGroups?.length ? { filter_groups: target.filterGroups } : {}),
     ...(target.excludeReadIds?.length ? { exclude_read_ids: target.excludeReadIds } : {}),
-    ...(target.strand ? { strand: target.strand } : {}),
+    ...strandOf(target),
+    // The reads hidden with Hide read in this dataset's panels: never scanned, grouped, listed or linked (Codex audit
+    // 63 G5 #1 / #20); the server keys its scans on them.
+    ...(target.hiddenReadIds?.length ? { hidden_read_ids: target.hiddenReadIds } : linkageHidden(target.datasetId)),
     ...params, include_duplicates: includeDuplicates, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...extra,
   });
 }
@@ -213,11 +235,11 @@ export function svsInView(target: ScanTarget, minLen: number, includeDuplicates:
     ...post,
     body: JSON.stringify({ dataset_id: target.datasetId, chrom: target.chrom, start: Math.floor(target.start), end: Math.ceil(target.end),
       ...(target.readIds !== undefined ? { read_ids: target.readIds } : {}),
-      ...(target.hiddenReadIds?.length ? { hidden_read_ids: target.hiddenReadIds } : {}),
       ...(target.exactReadIds ? { exact_read_ids: true } : {}),
       ...(target.filterGroups?.length ? { filter_groups: target.filterGroups } : {}),
       ...(target.excludeReadIds?.length ? { exclude_read_ids: target.excludeReadIds } : {}),
-      ...(target.strand ? { strand: target.strand } : {}),
+      ...(target.hiddenReadIds?.length ? { hidden_read_ids: target.hiddenReadIds } : linkageHidden(target.datasetId)),   // (Hide read too: G6 #1)
+      ...strandOf(target),
       min_len: minLen, include_duplicates: includeDuplicates, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), conflict_options: useBrowserStore.getState().svConflictOptions }),
     signal,
   });

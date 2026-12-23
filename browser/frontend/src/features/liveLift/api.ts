@@ -7,12 +7,13 @@ import { readPolicyParams } from '../../utils/readPolicyParams';
 import { datasetHiddenJson } from '../insertion/datasetHidden';
 import { useBrowserStore } from '../../stores/browserStore';
 import { datasetPanelView, targetPanelView } from '../../utils/panelScope';
+import { qualityFiltersCanDropReads } from '../variants/workspaceSettingsKey';
 
-/** With Spanning reads only, the dataset's panel view on ``chrom`` the inspected reads must span (merge audit 63 Codex
- *  32 r3 #12); null otherwise. */
+/** With Spanning reads only or a read-dropping workspace quality filter, the dataset's panel view on ``chrom``
+ *  where displayed read survival is judged (merge audit 63 Codex 32 r3 #12; 3.2.1 filter parity); null otherwise. */
 export function differenceSpanView(datasetId: string, chrom: string, s = useBrowserStore.getState(),
   panelId?: string | null): [number, number] | null {
-  if (!s.spanningOnly) return null;
+  if (!s.spanningOnly && !qualityFiltersCanDropReads(s)) return null;
   // (the initiating panel's own view when known: another panel of the dataset may show another; Codex 321 r3 #14)
   const v = panelId && s.panels.some(p => p.id === panelId) ? targetPanelView(s, panelId) : datasetPanelView(s, datasetId);
   return v.chrom === chrom && v.end > v.start ? [Math.floor(v.start), Math.ceil(v.end)] : null;

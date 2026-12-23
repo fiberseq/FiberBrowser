@@ -1,4 +1,5 @@
 import { highlightMolecules } from './highlight';
+import { differenceCarrierAction, useReadCohortRevision } from '../variants/genotypeActions';
 import { differenceSpanView } from '../liveLift/api';
 import { applyFrozenDifferenceSplit } from './splits';
 import { openInsertionLens } from '../insertion/insertionLensTarget';
@@ -18,6 +19,7 @@ import { runInspectComparison, useInspectEntry, useMapDataset } from './Assembly
 import { fetchJson } from '../../api/sharedFetch';
 import { callText, INSPECTOR_BUTTON, reasonText } from './inspectorText';
 import type { Dataset } from '../../types';
+import { useQualityFiltersCanDropReads, useWorkspaceSettingsKey } from '../variants/workspaceSettingsKey';
 
 export function MoleculeCalls({ selection, native = false }: { selection: DifferenceSelection; native?: boolean }) {
   const ownDataset = useBrowserStore(s => s.datasets.find(d => d.id === selection.datasetId));
@@ -44,8 +46,12 @@ export function MoleculeCalls({ selection, native = false }: { selection: Differ
   // Every read filter the request carries on its URL (Max gap, Min footprints, signal filters...): another population
   // is another answer, never the old calls (merge audit 63 Codex 321 r2 #4).
   const policyKey = useBrowserStore(s => readPolicyKeyOf(s));
-  // (with Spanning reads only, the panel view the cohort must cover: a pan asks again, Codex 32 r3 #12)
+  const workspaceKey = useWorkspaceSettingsKey();
+  const cohortRev = useReadCohortRevision();
+  const qDrops = useQualityFiltersCanDropReads();
+  // (with Spanning reads only or read-dropping quality filters, the panel view: a pan asks again)
   const spanKey = useBrowserStore(s => JSON.stringify(differenceSpanView(selection.datasetId, selection.chrom, s, selection.panelId)));
+  void qDrops;
   const panel = useBrowserStore(s => s.panels.find(p => p.id === selection.panelId));
   const supported = ['insertion', 'replacement', 'deletion'].includes(selection.difference.kind);
   const q = useMemo<WorkspaceQuery>(() => ({ dataset_id: selection.datasetId, chrom: selection.chrom,
@@ -61,7 +67,7 @@ export function MoleculeCalls({ selection, native = false }: { selection: Differ
       if (!controller.signal.aborted) { if (r.status) setError(`${r.status}: ${r.reason}`); else setResult(r); }
     }).catch(e => { if (!controller.signal.aborted) setError(String(e.message ?? e)); });
     return () => controller.abort();
-  }, [q, policy, showQcFail, policyKey, spanKey, requested, supported, revision]);
+  }, [q, policy, showQcFail, policyKey, workspaceKey, cohortRev, spanKey, requested, supported, revision]);
   const snapshot = result?.targets[0];
   const groups = result && snapshot ? workspaceAssignments(result, selection.datasetId, policy) : null;
   const saved = useBrowserStore(s => s.svSplits[panel?.stateKey ?? selection.datasetId]);
@@ -73,7 +79,9 @@ export function MoleculeCalls({ selection, native = false }: { selection: Differ
   };
   const split = () => {
     if (!result || !groups || !snapshot) return;
-    applyFrozenDifferenceSplit(panel?.stateKey ?? selection.datasetId, q, result);
+    // Split by carrier: the one genotype action (Variants V5), applying this inspector's frozen split.
+    const key = panel?.stateKey ?? selection.datasetId, calls = result;
+    void differenceCarrierAction('difference', 'difference carriers', () => applyFrozenDifferenceSplit(key, q, calls));
     setPreview(false);
   };
   // The reads' consensus is the read allele's sequence; comparing it lets an insertion reach "Confirmed by assembly".

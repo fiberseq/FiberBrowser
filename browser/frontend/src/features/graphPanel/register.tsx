@@ -6,7 +6,8 @@ import { registerGraphQuantState } from './carriers/store';
  * and saved sessions from earlier versions are checked to open unchanged.
  */
 import { lazy } from 'react';
-import { registerAnalysisPanel, registerPanelMigration } from '../../plugins/registry';
+import { registerAnalysisPanel, registerPanelMigration, registerTilelessPanel } from '../../plugins/registry';
+import { variantsClassic } from '../variants/variantsClassicFlag';
 import { registerPanelHeaderExtension } from '../../components/tracks/panelHeaderExtensions';
 import { registerDatasetBody } from '../../components/tracks/datasetBodyExtensions';
 import { useBrowserStore } from '../../stores/browserStore';
@@ -50,6 +51,9 @@ export function registerGraphPanel(): void {
     inUse: state => Boolean(state.panels?.some(p => p.contentType === GRAPH_VIEW_PANEL)),
     graduation: 'It leaves Preview when the graph helper is available on every platform (not only Apple silicon Macs) and sessions saved with earlier versions are checked to open unchanged.',
   });
+  // 3.2.1: no rail tile (Variants holds the VARS group alone); ⌘K "Graph view", links, scripts and Variants › Inspect
+  // open it. The classic layout (`?variants_classic=1`) keeps the tile.
+  registerTilelessPanel(GRAPH_VIEW_PANEL, () => !variantsClassic());
   registerAnalysisPanel({
     contentType: GRAPH_VIEW_PANEL,
     label: 'Graph view',

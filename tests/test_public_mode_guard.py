@@ -624,3 +624,33 @@ def test_loopback_servers_refuse_rebound_host_names(client):
     finally:
         set_allowed_hosts(None)
     assert allowed_hosts_for_bind("0.0.0.0") is None
+
+
+def test_variants_carriers_and_find_serve_visitors_native_parts_only(client, public):
+    """3.2.1 Variants: the carrier façade and the Find merge are allowed (as the other /api/variants/* routes), but
+    their live-lift and graph parts read the host's maps and packages, whose routes are denied here: refused in the
+    route (carriers: 403; Find: those sources' cells say host_only)."""
+    from services.public_mode_guard import PUBLIC_ALLOWED
+    assert ("POST", "/api/variants/carriers") in PUBLIC_ALLOWED and ("POST", "/api/variants/find") in PUBLIC_ALLOWED
+    for body in ({"source": "graph", "registration_id": "x", "feature": "ins:t:1-2:abcdef"},
+                 {"source": "lifted", "dataset_id": "x", "chrom": "chr1", "pos": 10}):
+        resp = client.post("/api/variants/carriers", json=body)
+        assert resp.status_code == 403, body
+        assert "disabled on a public FiberBrowser server" in resp.json()["detail"]
+    resp = client.post("/api/variants/find", json={"chrom": "chr1", "start": 0, "end": 1000})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["graph"]["status"] == "host_only"
+    # 3.2.1 V5: the genotype engine is allowed; its graph and lifted refs are refused in the route (403).
+    assert ("POST", "/api/variants/genotype") in PUBLIC_ALLOWED
+    hit = {"setId": "browser:graph", "hitId": "g", "chrom": "chr1", "start": 1, "end": 1, "stateSpec": {"kind": "graph"}, "datasets": ["x"]}
+    for kind in ("graph", "difference"):
+        resp = client.post("/api/variants/genotype", json={"chrom": "chr1", "start": 0, "end": 1000, "refs": [{"kind": kind, "id": "g", "hit": hit}]})
+        assert resp.status_code == 403, kind
+        assert "disabled on a public FiberBrowser server" in resp.json()["detail"]
+    # 3.2.1 V6: Compare (/api/variants/quantify) is allowed; a lift difference is the host's (403), a graph bubble refused.
+    assert ("POST", "/api/variants/quantify") in PUBLIC_ALLOWED
+    target = {"target_id": "d", "revision": 1, "target_type": "geometry", "chrom": "chr1", "ref_start": 10, "ref_end": 10, "alt_bp": 300}
+    resp = client.post("/api/variants/quantify", json={"ref": {"kind": "difference", "chrom": "chr1", "dataset_id": "x", "target": target}})
+    assert resp.status_code == 403 and "disabled on a public FiberBrowser server" in resp.json()["detail"]
+    resp = client.post("/api/variants/quantify", json={"ref": {"kind": "graph", "chrom": "chr1", "start": 1, "end": 9}})
+    assert resp.status_code == 422 and "insertions only in this release" in resp.json()["detail"]

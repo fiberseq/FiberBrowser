@@ -207,6 +207,7 @@ export interface CompactRead {
   /** Observed alternate-local annotations; independent of map metadata/coverage. */
   alternate_blocks?: Record<string, LiveLiftInsertion>;
   record_sha256?: string;
+  library_id?: string;
   signal?: import('../../../utils/signalFilters').SignalEvidence;
   id: string;
   analysis_id?: string;

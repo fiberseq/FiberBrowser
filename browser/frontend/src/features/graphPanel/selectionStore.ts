@@ -7,6 +7,7 @@
 import { registerStoreExtension } from '../../stores/storeExtensions';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useDifferenceSelection } from '../differences/selectionStore';
+import { routeInspect } from '../differences/inspectRoute';
 import { isGraphSelection, type GraphSelection } from './inspection';
 
 declare module '../../stores/browserStore' {
@@ -40,6 +41,8 @@ registerStoreExtension({
 export function selectGraph(selection: GraphSelection | null, inspect = false): void {
   if (selection && useDifferenceSelection.getState().selection) useDifferenceSelection.getState().select(null);
   useBrowserStore.setState({ graphSelection: selection, graphInspect: Boolean(selection && inspect) } as never);
+  // Inspect (right-click › Inspect, ⌘/Ctrl-click): Variants › Inspect › Graph (differences/inspectRoute.ts).
+  if (selection && inspect) routeInspect({ kind: 'graph', selection });
 }
 
 export function closeGraphInspector(): void {

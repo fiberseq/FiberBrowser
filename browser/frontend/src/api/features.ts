@@ -2,6 +2,7 @@
  * Per-read states of selected features (footprint classes, plugin packs' kinds): browser/routers/features.py.
  * '1' member, '0' evaluated and not a member, '.' not evaluated (or a read name whose molecules disagree).
  */
+import { variantStatesConflictOptions, variantStatesPolicy, variantStatesSnpParams } from './variantStatesPolicy';
 import { fetchJson } from './sharedFetch';
 import { featureKindDef, type FeatureRef } from '../stores/featureStore';
 import { useBrowserStore } from '../stores/browserStore';
@@ -25,11 +26,31 @@ export interface FeatureStates {
   by_dataset: Record<string, Record<string, string>>;
 }
 
+/** 3.2.1 (Variants V5): every variant ref (SVs, SNP hits, lift differences, graph bubbles) carries the shared evidence
+ *  policy in its stateSpec (services/variant_states.py hit_policy), so every reader of per-read states (the hub's
+ *  Combinations, Associate, Quantify by selection, Differential, Find's Δ / q) and Variants › Genotype count the same
+ *  reads the same way. The Variants feature registers the provider; without it, no policy (3.2.0's rules). */
+export { setVariantStatesPolicy } from './variantStatesPolicy';
+const VARIANT_REF_KINDS = new Set(['sv', 'var-snp', 'var-diff', 'graph-bubble']);
+const VARIANT_TYPE_IDS = new Set(['var.sv', 'var.snp', 'var.diff', 'graph.bubble']);
+/** The policy's identity, for caches of states (a change refetches). */
+export const variantStatesPolicyKey = (): string => JSON.stringify([variantStatesPolicy(), variantStatesConflictOptions(), variantStatesSnpParams()]);
+export const isVariantStateRef = (f: FeatureRef): boolean => VARIANT_REF_KINDS.has(f.kind as string) || VARIANT_TYPE_IDS.has(f.hubHit?.typeId ?? '');
+function withVariantPolicy(f: FeatureRef) {
+  const hit = f.hubHit!;
+  const policy = isVariantStateRef(f) ? variantStatesPolicy() : null;
+  if (!policy) return hit;
+  const conflicts = variantStatesConflictOptions();
+  const snpParams = variantStatesSnpParams();
+  return { ...hit, stateSpec: { ...hit.stateSpec, policy, ...(conflicts ? { conflict_options: conflicts } : {}),
+    ...(snpParams ? { snp_params: snpParams } : {}) } };
+}
+
 /** A feature ref as the states providers take it (also /api/plots/differential's refs). Per-dataset kinds (footprint
  *  classes, SVs) carry their dataset; a hub set's ref may name one to restrict to it. */
 // A selected hub hit carries its entry (hubHit) for the selection's sake; the providers get it only when it holds a
 // stateSpec (what selectionRefs sends: scan hits are read by their set and hit ids).
-export const stateRefBody = (f: FeatureRef) => ({ kind: f.kind, source: f.source, id: f.id, ...(f.hubHit?.stateSpec ? { hub_hit: f.hubHit } : {}),
+export const stateRefBody = (f: FeatureRef) => ({ kind: f.kind, source: f.source, id: f.id, ...(f.hubHit?.stateSpec ? { hub_hit: withVariantPolicy(f) } : {}),
   ...(f.datasetId && (featureKindDef(f.kind)?.perDataset || isHubSource(f.source)) ? { dataset_id: f.datasetId } : {}) });
 
 /** Refs per /api/features/states request: the server takes at most this many (services/feature_states.py

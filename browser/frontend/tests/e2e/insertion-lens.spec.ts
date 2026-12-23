@@ -7,7 +7,8 @@
  * cohort. The competing short insertion makes the three clips ambiguous:
  * they enter the drawn/split cohort only after explicitly opting in.
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
+import { openRailTile, pinVariantsClassic } from './fixtures/panelActions';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,8 +30,11 @@ test.use({
   },
 });
 
-test('insertion lens: clipped carriers, and the split groups the same reads', async ({ page, server }) => {
+// 3.2.1: the lens is Variants › Inspect › Reads; the classic layout (?variants_classic=1) keeps 3.2.0's lens panel.
+for (const classic of [false, true]) {
+test(`insertion lens${classic ? ' (classic layout: its own panel)' : ' (Variants › Inspect › Reads)'}: clipped carriers, and the split groups the same reads`, async ({ page, server }) => {
   test.setTimeout(150_000);
+  const host = classic ? 'insertion-lens' : 'variants';
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.setViewportSize({ width: 1500, height: 1000 });
@@ -40,6 +44,7 @@ test('insertion lens: clipped carriers, and the split groups the same reads', as
     localStorage.clear();
     sessionStorage.clear();
   });
+  await pinVariantsClassic(page, classic);
   const firstReads = page.waitForResponse(r => r.url().includes('/api/reads/compact') && r.url().includes('chrT') && r.ok());
   await page.goto(`${server.baseUrl}/?chr=${VIEW.chrom}&start=${VIEW.start}&end=${VIEW.end}`);
   const payload = await (await firstReads).json();
@@ -70,6 +75,14 @@ test('insertion lens: clipped carriers, and the split groups the same reads', as
   await menu.getByRole('menuitem', { name: 'Open this insertion in the lens' }).click();
   const lensReply = await lensResponse;
   const lens = await lensReply.json();
+  // It opens where the lens lives: Variants › Inspect › Reads (3.2.1), with the insertion as the focus; or its panel.
+  await expect(page.locator(`[data-panel-content-type="${host}"]`)).toHaveCount(1);
+  await expect(page.locator(`[data-panel-content-type="${classic ? 'variants' : 'insertion-lens'}"]`)).toHaveCount(0);
+  if (!classic) {
+    await expect(page.getByTestId('variants-panel')).toHaveAttribute('data-tab', 'inspect');
+    await expect(page.getByTestId('variants-panel')).toHaveAttribute('data-inspect-view', 'reads');
+    await expect(page.getByTestId('variants-focus')).toContainText('INS');
+  }
   // Opened on the band's cluster: the same insertion "Split by this SV" takes.
   expect(new URL(lensReply.url()).searchParams.get('length')).toBe(String(ins.len));
   expect(lens.cluster).toMatchObject({ carriers: 24, confirmed: 24, putative: 0,
@@ -113,7 +126,8 @@ test('insertion lens: clipped carriers, and the split groups the same reads', as
   const cb = (await carriers.boundingBox())!;
   const rowPitch = cb.height / lens.carriers.length;
   const hardRow = lens.carriers.findIndex((c: any) => c.hard);
-  await page.mouse.move(cb.x + cb.width * 0.3, cb.y + rowPitch * (hardRow + 0.5));
+  // (3.2.1: the variant card sits above the lens in Inspect, so the row may need scrolling into view: hover by position.)
+  await carriers.hover({ position: { x: cb.width * 0.3, y: rowPitch * (hardRow + 0.5) } });
   await expect(page.getByTestId('insertion-lens-readout')).toContainText('the inserted bases are not in this record');
 
   // Opting in makes all 27 evidence rows carriers of the split.
@@ -128,12 +142,13 @@ test('insertion lens: clipped carriers, and the split groups the same reads', as
   await expect(page.getByTestId('insertion-lens')).toContainText('27 carriers, 16 reference');
 
   // Closing the lens is not clearing it (VAR-7): opened again, the same insertion; Clear empties it.
-  await page.evaluate(() => {
+  await page.evaluate(type => {
     const s = (window as any).__FIBERBROWSER_STORE__.getState();
-    s.closeAnalysisPanel(s.panels.find((p: any) => p.contentType === 'insertion-lens').id);
-  });
+    s.closeAnalysisPanel(s.panels.find((p: any) => p.contentType === type).id);
+  }, host);
   await expect(page.getByTestId('insertion-lens')).toHaveCount(0);
-  await panelButton(page, 'insertion-lens').first().click();
+  // Its tile (classic), or ⌘K "Insertion lens" (3.2.1: Variants › Inspect › Reads).
+  await openRailTile(page, 'insertion-lens');
   await expect(page.getByTestId('insertion-lens-restored')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('insertion-lens-carriers-count')).toHaveText('24 of 40 informative (60%)');
   await expect(includeAmbiguous).toBeChecked();
@@ -141,3 +156,4 @@ test('insertion lens: clipped carriers, and the split groups the same reads', as
   await expect(page.getByTestId('insertion-lens')).toContainText('Open an insertion to see the chromatin inside it');
   expect(errors).toEqual([]);
 });
+}

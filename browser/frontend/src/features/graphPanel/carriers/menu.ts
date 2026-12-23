@@ -6,7 +6,8 @@
 import { create } from 'zustand';
 import { useBrowserStore } from '../../../stores/browserStore';
 import type { GraphSelection } from '../inspection';
-import { featureLabel, featureRefFromSelection, runCarrierAction, type CarrierAction } from './actions';
+import { featureLabel, featureRefFromSelection, type CarrierAction } from './actions';
+import { routeGraphQuant } from './quantRoute';
 
 type Item = { kind: 'item'; action: string; icon: string; label: string; title?: string };
 type Entry = Item | { kind: 'submenu'; id: string; icon: string; label: string; entries: Item[] };
@@ -32,7 +33,10 @@ export function carrierMenuEntries(sel: GraphSelection | null | undefined): Entr
 export function openGraphQuantFor(sel: GraphSelection, panelId: string): void {
   const ref = featureRefFromSelection(sel);
   if (!ref) return;
-  useBrowserStore.getState().openGraphQuant({ panelId, ref, label: featureLabel(ref) });
+  const open = { panelId, ref, label: featureLabel(ref) };
+  useBrowserStore.getState().openGraphQuant(open);
+  // 3.2.1: Variants › Compare docked on it (the classic layout keeps the floating card).
+  routeGraphQuant(open, sel);
 }
 
 /** What a carrier action found (e.g. "No non-carriers are present…"): a plain notice, never an error. */
@@ -46,5 +50,5 @@ export function handleCarrierMenu(action: string, sel: GraphSelection, panelId: 
   if (action === 'gc:quantify') { openGraphQuantFor(sel, panelId); return; }
   const ref = featureRefFromSelection(sel);
   if (!ref) return;
-  runCarrierAction(action.slice(3) as CarrierAction, ref).then(m => useCarrierNotice.getState().set(m), e => onError?.(e?.message ?? String(e)));
+  import('../../variants/genotypeActions').then(m => m.graphCarrierAction(action.slice(3) as CarrierAction, ref)).then(m => useCarrierNotice.getState().set(m), e => onError?.(e?.message ?? String(e)));
 }

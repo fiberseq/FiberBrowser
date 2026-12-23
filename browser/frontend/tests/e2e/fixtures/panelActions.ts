@@ -176,8 +176,52 @@ export async function showRailTile(page: Page, id: string): Promise<Locator> {
   return launcher.first();
 }
 
-/** Click an analysis panel's launcher (its rail tile, unfolding its group first, or its strip chip). */
+/**
+ * Whether the page runs the classic (3.2.0) Variants layout: `?variants_classic=1` in the URL, or its remembered choice
+ * (`fiberbrowser_variants_classic` = 'on'). Off by default (3.2.1: one Variants panel, Find · Inspect · Genotype · Compare).
+ */
+export async function variantsClassicOn(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    try {
+      const url = new URLSearchParams(window.location.search).get('variants_classic');
+      if (url && /^(1|true|on)$/i.test(url)) return true;
+      if (url && /^(0|false|off)$/i.test(url)) return false;
+      return localStorage.getItem('fiberbrowser_variants_classic') === 'on';
+    } catch { return false; }
+  });
+}
+
+/** Pin the classic Variants layout for this page (after a spec's own localStorage.clear() init script). */
+export async function pinVariantsClassic(page: Page, on: boolean): Promise<void> {
+  await page.addInitScript(v => {
+    if (v) localStorage.setItem('fiberbrowser_variants_classic', 'on'); else localStorage.removeItem('fiberbrowser_variants_classic');
+  }, on);
+}
+
+/** The two tiles 3.2.1 removed (their panel types still open: the lens as Variants › Inspect, the graph view as itself). */
+const TILELESS_321 = new Set(['insertion-lens', 'graph-view']);
+
+/** Open a panel type as ⌘K, a link or a script does (the test store; else ⌘K by its title). */
+export async function openPanelType(page: Page, type: string): Promise<void> {
+  const viaStore = await page.evaluate(t => {
+    const s = (window as unknown as { __FIBERBROWSER_STORE__?: { getState: () => { openAnalysisPanel: (x: string) => void } } }).__FIBERBROWSER_STORE__;
+    if (!s) return false;
+    s.getState().openAnalysisPanel(t);
+    return true;
+  }, type);
+  if (viaStore) return;
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByTestId('command-palette-input').fill(type.replace(/-/g, ' '));
+  await page.getByTestId('command-palette').locator(`[role="option"][data-palette-item="panel:${type}"]`).click();
+}
+
+/**
+ * Click an analysis panel's launcher (its rail tile, unfolding its group first, or its strip chip). 3.2.1: the
+ * Insertion lens and Graph view have no tile (unless the classic Variants layout is on): `insertion-lens` opens
+ * Variants › Inspect › Reads and `graph-view` the graph view, as ⌘K does.
+ */
 export async function openRailTile(page: Page, id: string): Promise<void> {
+  if (TILELESS_321.has(id) && !(await variantsClassicOn(page))) { await openPanelType(page, id); return; }
   await (await showRailTile(page, id)).click();
 }
 
@@ -189,6 +233,28 @@ export async function openSettingsTab(page: Page, section: 'file' | 'genome' | '
     await sidebar.waitFor({ state: 'visible' });
   }
   await page.getByTestId(`settings-tab-${section}`).click();
+}
+
+export type VariantsPlace = { tab: 'find' | 'inspect' | 'genotype' | 'compare'; kind?: 'all' | 'snps' | 'indels' | 'svs' | 'insertions' | 'differences' | 'bubbles'; view?: 'reads' | 'graph' | 'sequence' | 'evidence' };
+
+/**
+ * Show a place in the Variants panel (opening it first if it is closed), as a user clicks there: 3.2.1's tab, Find's
+ * kind and Inspect's view; in the classic layout the 3.2.0 tab that holds it (Find › SNPs = SNPs, Find › SVs = SVs,
+ * Genotype = Combinations). Returns the panel.
+ */
+export async function openVariantsAt(page: Page, place: VariantsPlace): Promise<Locator> {
+  const panel = page.locator('[data-panel-content-type="variants"]').first();
+  if (!(await panel.count())) await openRailTile(page, 'variants');
+  await panel.waitFor({ state: 'visible' });
+  if (await variantsClassicOn(page)) {
+    const tab = place.tab === 'genotype' ? 'combos' : place.tab === 'find' && place.kind === 'svs' ? 'svs' : 'snps';
+    await panel.locator(`[data-analysis-tab="${tab}"]`).click();
+    return panel;
+  }
+  await panel.locator(`[data-analysis-tab="${place.tab}"]`).click();
+  if (place.tab === 'find' && place.kind) await panel.locator(`[data-variants-kind="${place.kind}"]`).click();
+  if (place.tab === 'inspect' && place.view) await panel.locator(`[data-testid="variants-inspect-view"] [data-inspect-view="${place.view}"]`).click();
+  return panel;
 }
 
 /**

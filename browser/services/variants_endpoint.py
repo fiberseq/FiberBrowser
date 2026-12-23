@@ -10,6 +10,7 @@ combination re-uses the reads already read.
 """
 from __future__ import annotations
 
+from services.bam_handles import closing_iter as closing
 import threading
 import time
 from typing import Callable, Iterator, Optional
@@ -95,8 +96,8 @@ def _scoped_state(state, body):
     # Resolve and classify before panel scoping, cache lookup or BAM-only validation.
     dataset = _dataset_or_layers(state, body)
     scoped = copy(for_datasets(state, [dataset.id]))
-    # The reads hidden with Hide read in the dataset's panels (the any-panel rule), left out before any scan, grouping
-    # or counting (merge audit 63 Codex 32 r3 #3; 3.2.1 G4 #3).
+    # The reads hidden with Hide read (a request's own list; Genotype's per-dataset hidden_reads), left out before any
+    # scan, grouping or counting (merge audit 63 Codex 32 r3 #3; 3.2.1 G4 #3).
     hidden = body.get("hidden_read_ids")
     if hidden is not None and (not isinstance(hidden, list) or not all(isinstance(x, str) for x in hidden)):
         raise VariantsRequestError("hidden_read_ids must be a list of read names")
@@ -125,16 +126,13 @@ def _scoped_state(state, body):
         scoped._variant_read_scope = None
         scoped._variant_read_scope_key = None
         scoped._variant_read_ids = None
-    # Optional DAF-seq strand restriction ('CT' or 'GA') from a strand-filtered panel (Round 44 H8).
-    raw_strand = body.get("strand")
-    if raw_strand is not None:
-        from services.read_strand import normalize_strand
-        try:
-            scoped._variant_strand = normalize_strand(str(raw_strand))
-        except ValueError as exc:
-            raise VariantsRequestError(str(exc), 400) from None
-    else:
-        scoped._variant_strand = None
+    # A DAF panel's strand (CT / GA): only its records are scanned, grouped, listed or linked, as its read track shows
+    # only them (3.1.4 merge Codex #5 / Round 44 H8).
+    from services.read_strand import normalize_strand
+    try:
+        scoped._variant_strand = normalize_strand(body.get("strand"))
+    except ValueError as exc:
+        raise VariantsRequestError(str(exc), 400) from None
     # Mark that this request explicitly captured the notebook read filter snapshot (even when unrestricted)
     # so downstream SV helpers do not re-read live notebook filters mid-request (Round 41 H8).
     scoped._variant_notebook_snapshot = True
@@ -173,22 +171,46 @@ def _request_spanning() -> bool:
 
 
 def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=None, min_footprints=None,
-             min_fp_quality=None, spanning=None, max_terminal_gap=None,
-             molecule_groups_override=None) -> Iterator:
-    """The view's records for the SNP scan and allele reads: the panel's signal and uncalled-read rules
-    (bam_tags.record_passes_call_rule; None: as the request asked; QC-fail and duplicates are the scan's own options)."""
+             min_fp_quality=None, spanning=None, max_terminal_gap=None, *,
+             molecule_groups_override=None, include_duplicates=None, include_qcfail=None,
+             quality_window=None) -> Iterator:
+    """The view's records for the SNP scan and allele reads: the panel's signal, uncalled-read and workspace
+    quality-filter rules (bam_tags.record_passes_call_rule, analysis_query.quality_filter_surviving_read_ids;
+    None: as the request asked; QC-fail and duplicates are the scan's own options)."""
     from pathlib import Path
     import hashlib
+    from services.analysis_query import quality_filter_surviving_read_ids
     from services.bam_handles import get_bam_handle
     from services.signal_evidence import record_keeps_signal, signal_header
     from services.plasmid_reconcile import contig_links
     from utils.chrom import resolve_reference_name
 
+    ids = getattr(state, "_variant_read_ids", None)
     read_scope = getattr(state, "_variant_read_scope", None)
+    hidden_ids = getattr(state, "_variant_hidden_ids", None)
+    strand = getattr(state, "_variant_strand", None)
+    q_start, q_end = quality_window if quality_window is not None else (int(start), int(end))
+    surviving = quality_filter_surviving_read_ids(
+        state,
+        getattr(dataset, "id", None),
+        chrom,
+        q_start,
+        q_end,
+        include_duplicates=include_duplicates,
+        include_qcfail=include_qcfail,
+        hide_uncalled=hide_uncalled,
+        min_footprints=min_footprints,
+        min_fp_quality=min_fp_quality,
+        spanning=bool(spanning),
+        max_terminal_gap=max_terminal_gap,
+        read_ids=ids,
+        exclude_read_ids=hidden_ids,
+        strand=strand,
+    )
+    if surviving is not None and not surviving:
+        return
     # Multi-library native BAM datasets disambiguate colliding QNAMEs via declared_source_library
     # alignment-record:v1 identities (matching differences/native.qualified_display_rows; Round 37 M6 / Round 38 H8).
-    # Compute qualified identities whenever >=2 declared library groups exist so SNP pileup & allele
-    # grouping keep independent library records distinct rather than collapsing by bare QNAME.
     from collections.abc import Mapping
     raw_mg = getattr(dataset, "molecule_groups", None) if molecule_groups_override is None else molecule_groups_override
     if isinstance(raw_mg, Mapping):
@@ -217,11 +239,7 @@ def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=Non
                                         links=contig_links(state, path=path))
         if actual is None:
             continue
-        hidden_ids = getattr(state, "_variant_hidden_ids", None)
-        variant_strand = getattr(state, "_variant_strand", None)
-        record_strand_fn = None
-        if variant_strand is not None:
-            from services.read_strand import record_strand as record_strand_fn
+        from services.read_strand import record_strand
         from services.read_selection import read_matches_compiled_scope
         provenance = signal_header(bam.header)
         from services.graph_lift import lift_hidden_predicate
@@ -237,32 +255,39 @@ def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=Non
                                      else min_fp_quality)
         lib_name = lib_groups.get(str(Path(path).expanduser().resolve())) if lib_groups else None
         occurrences: dict[str, int] = {}
-        for read in bam.fetch(actual, max(0, int(start)), int(end)):
-            if hidden_ids and read.query_name in hidden_ids:
-                continue
-            if record_strand_fn is not None and record_strand_fn(read) != variant_strand:
-                continue
-            qual_id: Optional[str] = None
-            mol_key: Optional[str] = None
-            if lib_name is not None:
-                serialize = getattr(read, "to_string", None)
-                if callable(serialize):
-                    sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest()
-                    occ = occurrences.get(sha, 0)
-                    occurrences[sha] = occ + 1
-                    mol = MoleculeId("declared_source_library", lib_name, read.query_name)
-                    mol_key = mol.key
-                    qual_id = content_id("alignment-record:v1", [mol.key, sha, occ])
-            if read_scope is not None:
-                candidate = {"id": read.query_name, "analysis_id": qual_id} if qual_id is not None else read.query_name
-                if not read_matches_compiled_scope(candidate, read_scope):
+        # Closed here, on this thread, however the read stops (as sv_endpoint._bam_records): a half-read fetch
+        # iterator finalized on another thread strands the BAM's reader lock.
+        with closing(bam.fetch(actual, max(0, int(start)), int(end))) as fetched:
+            for read in fetched:
+                if ids is not None and read.query_name not in ids:
                     continue
-            if (record_keeps_signal(read, provenance)
-                    and (not gone or gap_record_key(read) not in gone)
-                    and (hidden is None or not hidden(read))
-                    and record_passes_call_rule(read, hide_uncalled, min_footprints, min_fp_quality)
-                    and (not spanning or (read.reference_start <= int(start) and (read.reference_end or 0) >= int(end)))):
-                yield (read, qual_id, mol_key) if qual_id is not None else read
+                if hidden_ids and read.query_name in hidden_ids:
+                    continue
+                if strand is not None and record_strand(read) != strand:
+                    continue
+                if surviving is not None and not surviving.allows_record(read, path):
+                    continue
+                qual_id: Optional[str] = None
+                mol_key: Optional[str] = None
+                if lib_name is not None:
+                    serialize = getattr(read, "to_string", None)
+                    if callable(serialize):
+                        sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest()
+                        occ = occurrences.get(sha, 0)
+                        occurrences[sha] = occ + 1
+                        mol = MoleculeId("declared_source_library", lib_name, read.query_name)
+                        mol_key = mol.key
+                        qual_id = content_id("alignment-record:v1", [mol.key, sha, occ])
+                if read_scope is not None:
+                    candidate = {"id": read.query_name, "analysis_id": qual_id} if qual_id is not None else read.query_name
+                    if not read_matches_compiled_scope(candidate, read_scope):
+                        continue
+                if (record_keeps_signal(read, provenance)
+                        and (not gone or gap_record_key(read) not in gone)
+                        and (hidden is None or not hidden(read))
+                        and record_passes_call_rule(read, hide_uncalled, min_footprints, min_fp_quality)
+                        and (not spanning or (read.reference_start <= int(start) and (read.reference_end or 0) >= int(end)))):
+                    yield (read, qual_id, mol_key) if qual_id is not None else read
 
 
 def _reference(state, chrom: str, start: int, end: int) -> Optional[np.ndarray]:
@@ -353,10 +378,25 @@ def scan_params(body: dict) -> dict:
         "min_footprints": body_min_footprints(body),
         "min_fp_quality": _request_min_fp_quality(),
         "spanning": _request_spanning(),
+        # Insertion calls (audit 63 D-26; today's defaults): the share of an insertion's reads that must agree on its
+        # bases for them to be named, and how a read whose inserted bases are not known is read ("length": by its
+        # length; "other": another allele).
+        "inserted_min_fraction": _float(body.get("inserted_min_fraction"), snp_scan.INSERTED_MIN_FRACTION, 0.0, 1.0),
+        "unknown_read_bases": _choice(body.get("unknown_read_bases"), snp_scan.UNKNOWN_READ_BASES,
+                                      snp_scan.UNKNOWN_READ_BASES_CHOICES, "unknown_read_bases"),
         # Off its default only (default scan identities unchanged); _records applies the request's otherwise.
         **({} if _request_max_terminal_gap() == 500 else {"max_terminal_gap": _request_max_terminal_gap()}),
         **({} if not strand else {"strand": strand}),
     }
+
+
+def _choice(value, default: str, choices, name: str) -> str:
+    if value is None or value == "":
+        return default
+    v = str(value).lower()
+    if v not in choices:
+        raise VariantsRequestError(f"{name} must be one of: {', '.join(choices)}")
+    return v
 
 
 def _region(body: dict) -> tuple[str, int, int]:
@@ -374,21 +414,6 @@ def _region(body: dict) -> tuple[str, int, int]:
         raise VariantsRequestError(f"Zoom in to {MAX_SPAN // 1000} kb or less to find SNPs "
                                    f"(the view is {(end - start) / 1000:.0f} kb)", 413)
     return chrom, start, end
-
-
-def _entry_key(state, dataset_id: str, chrom: str, start: int, end: int, params: dict, stamps) -> tuple:
-    fasta_name = getattr(getattr(state, "fasta", None), "filename", None)
-    if isinstance(fasta_name, bytes):
-        fasta_name = fasta_name.decode("utf-8", "replace")
-    # The reference's identity: its path and, for a local file, its size and mtime (a reload of new content).
-    fasta_id = (str(fasta_name), _stamps([fasta_name]) if fasta_name else None)
-    from services.signal_evidence import signal_filter_key
-    return (dataset_id, chrom, start, end, params["min_bq"], params["min_mapq"], params["max_indel"],
-            params["include_duplicates"], params["include_qcfail"], stamps, str(fasta_id),
-            getattr(state, "_variant_read_scope_key", getattr(state, "_variant_read_ids", None)),
-            getattr(state, "_variant_hidden_ids", None), signal_filter_key(state),
-            params["hide_uncalled"], params.get("min_footprints"), params.get("min_fp_quality"), params.get("spanning"), params.get("max_terminal_gap"),
-            params.get("strand") or getattr(state, "_variant_strand", None))
 
 
 def _entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dict,
@@ -409,11 +434,15 @@ def _entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dic
             return hit
     t0 = time.perf_counter()
     ref = _reference(state, chrom, start, end)
-    pile = snp_scan.pileup(_records(state, dataset, chrom, start, end, params["hide_uncalled"], params.get("min_footprints"),
-                                    params.get("min_fp_quality"), params.get("spanning"), params.get("max_terminal_gap"),
-                                    molecule_groups_override=mg_snapshot), chrom, start, end, ref=ref,
-                           min_bq=params["min_bq"], min_mapq=params["min_mapq"], max_indel=params["max_indel"],
-                           include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"], cancelled=cancelled)
+    # The records are closed on this thread when the pileup stops part-way (an error, a cancel): see _records.
+    with closing(_records(state, dataset, chrom, start, end, params["hide_uncalled"], params.get("min_footprints"),
+                          params.get("min_fp_quality"), params.get("spanning"), params.get("max_terminal_gap"),
+                          molecule_groups_override=mg_snapshot,
+                          include_duplicates=params["include_duplicates"],
+                          include_qcfail=params["include_qcfail"])) as records:
+        pile = snp_scan.pileup(records, chrom, start, end, ref=ref,
+                               min_bq=params["min_bq"], min_mapq=params["min_mapq"], max_indel=params["max_indel"],
+                               include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"], cancelled=cancelled)
     if pile.cancelled:
         raise VariantsCancelled()
     entry = {"key": key, "pile": pile, "dataset": dataset, "chemistry": _chemistry(dataset),
@@ -428,13 +457,55 @@ def _entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dic
     return entry
 
 
+def _entry_key(state, dataset_id: str, chrom: str, start: int, end: int, params: dict, stamps) -> tuple:
+    fasta_name = getattr(getattr(state, "fasta", None), "filename", None)
+    if isinstance(fasta_name, bytes):
+        fasta_name = fasta_name.decode("utf-8", "replace")
+    # The reference's identity: its path and, for a local file, its size and mtime (a reload of new content).
+    fasta_id = (str(fasta_name), _stamps([fasta_name]) if fasta_name else None)
+    from services.read_policy import workspace_read_settings_key
+    from services.signal_evidence import signal_filter_key
+    return (dataset_id, chrom, start, end, params["min_bq"], params["min_mapq"], params["max_indel"],
+            params["include_duplicates"], params["include_qcfail"], stamps, str(fasta_id),
+            getattr(state, "_variant_read_scope_key", getattr(state, "_variant_read_ids", None)),
+            getattr(state, "_variant_hidden_ids", None), signal_filter_key(state),
+            params["hide_uncalled"], params.get("min_footprints"), params.get("min_fp_quality"), params.get("spanning"),
+            params.get("max_terminal_gap"), params.get("strand") or getattr(state, "_variant_strand", None),
+            workspace_read_settings_key(state))
+
+
+def peek_entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dict) -> Optional[dict]:
+    """The cached pileup of exactly this view, else of a cached view on the same files and read filters that
+    contains it; None when there is none. Never reads the BAM (Variants › Find shows cached scans only)."""
+    from services.read_quality_filters import active_quality_filters, quality_filters_require_full_projection
+    dataset = _dataset(state, dataset_id)
+    stamps = _stamps(dataset.paths)
+    if stamps is None:
+        return None
+    mol_groups_key = _canonical_molecule_groups(getattr(dataset, "molecule_groups", None)) or None
+    key = _entry_key(state, dataset_id, chrom, start, end, params, stamps) + (mol_groups_key,)
+    narrow_sensitive = bool(params.get("spanning")) or quality_filters_require_full_projection(active_quality_filters(state))
+    with _LOCK:
+        hit = _CACHE.get(key)
+        if hit is not None:
+            return hit
+        if narrow_sensitive:
+            return None
+        for other, entry in list(_CACHE.items()):
+            if (isinstance(other, tuple) and len(other) == len(key) and other[:2] == key[:2]
+                    and other[2] <= start and end <= other[3] and other[4:] == key[4:]):
+                return entry
+    return None
+
+
 def _called(entry: dict, params: dict) -> dict:
     pile = entry["pile"]
     mode = params["mode"]
     if mode == "auto":
         mode = snp_scan.detect_mode(pile, entry["chemistry"])
     return snp_scan.call_snps(pile, min_maf=params["min_maf"], min_depth=params["min_depth"],
-                              both_strands=params["both_strands"], mode=mode)
+                              both_strands=params["both_strands"], mode=mode,
+                              inserted_min_fraction=params.get("inserted_min_fraction", snp_scan.INSERTED_MIN_FRACTION))
 
 
 def scan_key(dataset_id: str, chrom: str, start: int, end: int, params: dict, identity=None) -> str:
@@ -448,6 +519,10 @@ def scan_key(dataset_id: str, chrom: str, start: int, end: int, params: dict, id
                                      *(() if params.get("min_footprints", 5) == 5 else (f"min-footprints-{params['min_footprints']}",)),
                                      *(() if not params.get("min_fp_quality") else (f"fp-quality-{params['min_fp_quality']}",)),
                                      *(() if not params.get("spanning") else ("spanning",)),
+                                     *(() if params.get("inserted_min_fraction", snp_scan.INSERTED_MIN_FRACTION) == snp_scan.INSERTED_MIN_FRACTION
+                                       else (f"inserted-{params['inserted_min_fraction']}",)),
+                                     *(() if params.get("unknown_read_bases", snp_scan.UNKNOWN_READ_BASES) == snp_scan.UNKNOWN_READ_BASES
+                                       else (f"unknown-bases-{params['unknown_read_bases']}",)),
                                      *(() if params.get("max_terminal_gap", 500) == 500
                                        else (f"max-gap-{params['max_terminal_gap']}",)),
                                      *(() if not params.get("strand")
@@ -488,8 +563,15 @@ def _matrix(state, entry: dict, candidates: list[dict], params: dict,
             cancelled: Optional[Callable[[], bool]]) -> snp_scan.AlleleMatrix:
     """Per-read alleles for ``candidates`` (the cached matrix when it has them all)."""
     ids = [c["id"] for c in candidates]
+    pile = entry["pile"]
+    # DAF reads compare an insertion's bases by conversion class (a deaminated C reads as T): the matrix depends on the
+    # mode, which the pileup's cache key does not hold, so a matrix is reused only for the same mode.
+    daf = daf_mode(params, pile, entry["chemistry"])
+    urb = params.get("unknown_read_bases", snp_scan.UNKNOWN_READ_BASES)
     with entry["lock"]:
-        have = entry.get("matrix_ids")
+        # (reused only for the same mode and unknown-bases rule: neither is in the pileup's key, D-26)
+        have = (entry.get("matrix_ids") if entry.get("matrix_daf", False) == daf
+                and entry.get("matrix_urb", snp_scan.UNKNOWN_READ_BASES) == urb else None)
         if have is not None and set(ids) <= set(have):
             return entry["matrix"]
         # Keep the columns already read (a later request may want them again).
@@ -497,28 +579,58 @@ def _matrix(state, entry: dict, candidates: list[dict], params: dict,
             known = set(ids)
             candidates = list(candidates) + [c for c in entry["matrix_cands"] if c["id"] not in known]
             ids = [c["id"] for c in candidates]
-    pile = entry["pile"]
     if pile.reads is not None:
         # The reads' differences from the reference, kept by the scan: no second pass over the BAM.
-        matrix = snp_scan.alleles_from_pileup(pile, candidates)
+        matrix = snp_scan.alleles_from_pileup(pile, candidates, unknown_read_bases=urb, daf=daf)
     else:
         mg_override = entry.get("mg_snapshot", ())
-        matrix = snp_scan.read_alleles(_records(state, entry["dataset"], pile.chrom, pile.start, pile.end, params["hide_uncalled"], params.get("min_footprints"),
-                                               params.get("min_fp_quality"), params.get("spanning"), params.get("max_terminal_gap"),
-                                               molecule_groups_override=mg_override),
-                                       pile.chrom, pile.start, pile.end, candidates,
-                                       min_bq=params["min_bq"], min_mapq=params["min_mapq"],
-                                       include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"], cancelled=cancelled)
+        with closing(_records(state, entry["dataset"], pile.chrom, pile.start, pile.end, params["hide_uncalled"],
+                              params.get("min_footprints"), params.get("min_fp_quality"), params.get("spanning"),
+                              params.get("max_terminal_gap"),
+                              molecule_groups_override=mg_override,
+                              include_duplicates=params["include_duplicates"],
+                              include_qcfail=params["include_qcfail"])) as records:
+            matrix = snp_scan.read_alleles(records, pile.chrom, pile.start, pile.end, candidates,
+                                           min_bq=params["min_bq"], min_mapq=params["min_mapq"],
+                                           include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"], cancelled=cancelled,
+                                           unknown_read_bases=urb, daf=daf)
         if matrix.cancelled:
             raise VariantsCancelled()
     cur_mg = _canonical_molecule_groups(getattr(entry["dataset"], "molecule_groups", None))
     if cur_mg == entry.get("mg_snapshot", ()):
         with entry["lock"]:
-            entry["matrix"], entry["matrix_ids"], entry["matrix_cands"] = matrix, ids, list(candidates)
+            entry["matrix"], entry["matrix_ids"], entry["matrix_cands"], entry["matrix_daf"] = matrix, ids, list(candidates), daf
+            entry["matrix_urb"] = urb
         with _LOCK:
             if _CACHE.get(entry['key']) is entry:
                 _CACHE[entry['key']] = entry  # Re-account the additional matrix allocation.
     return matrix
+
+
+def daf_mode(params: dict, pile=None, chemistry: Optional[str] = None) -> bool:
+    """Whether reads are DAF data (an insertion's bases then compare by conversion class): the scan's mode when set,
+    else (auto) the scan's rule (``snp_scan.detect_mode``: declared chemistry, else the reads' conversion directions);
+    without a pileup, declared chemistry only."""
+    mode = params.get("mode") or "auto"
+    if mode != "auto":
+        return mode == "daf"
+    if pile is not None:
+        return snp_scan.detect_mode(pile, chemistry) == "daf"
+    chem = (chemistry or "").lower()
+    return chem in ("ddda", "dddb")
+
+
+def dataset_daf_mode(state, dataset, chrom: str, start: int, end: int, params: dict) -> bool:
+    """``daf_mode`` for a dataset's view without scanning it: the scan's mode when set, else a cached scan's pileup of
+    this view (the alleles engine's rule), else the dataset's declared chemistry."""
+    if (params.get("mode") or "auto") != "auto":
+        return params["mode"] == "daf"
+    chem = _chemistry(dataset)
+    try:
+        entry = peek_entry(state, getattr(dataset, "id", None), chrom, int(start), int(end), params)
+    except Exception:  # noqa: BLE001 - no cached scan: declared chemistry only
+        entry = None
+    return daf_mode(params, entry["pile"] if entry else None, chem)
 
 
 def _columns(entry: dict, matrix: snp_scan.AlleleMatrix, candidates: list[dict]) -> list[dict]:
@@ -669,7 +781,17 @@ def _parse_svs(svs) -> list[dict]:
         if length <= 0:
             raise VariantsRequestError("an SV's len must be positive")
         name = str(sv.get("name") or "").strip() or f"{'INS' if sv['t'] == 'I' else 'DEL'} {length:,} bp"
-        out.append({"t": sv["t"], "ref": ref, "len": length, "name": name[:40], "id": f"{sv['t']}:{ref}:{length}"})
+        entry = {"t": sv["t"], "ref": ref, "len": length, "name": name[:40], "id": f"{sv['t']}:{ref}:{length}"}
+        if sv.get("end") is not None:
+            # An explicit target end (a replacement's span, a deletion's own end): the split's target_end.
+            try:
+                end = int(sv["end"])
+            except (TypeError, ValueError):
+                raise VariantsRequestError("an SV's end must be an integer") from None
+            if end < ref:
+                raise VariantsRequestError("an SV's end is before its ref")
+            entry["end"] = end
+        out.append(entry)
     return out
 
 
@@ -721,11 +843,14 @@ def _genotype_payload(state, body, entry, called, matrix, mcands, col_of, candid
             raise VariantsCancelled()
         try:
             res = sv_split_payload(state, dataset_id=dataset_id, chrom=chrom, start=start, end=end, t=sv["t"],
-                                   ref=sv["ref"], length=sv["len"], include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"],
+                                   ref=sv["ref"], length=sv["len"], **({"target_end": sv["end"]} if sv.get("end") is not None else {}),
+                                   include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"],
                                    hide_uncalled=params["hide_uncalled"],
                                    include_putative=bool(body.get("include_putative", True)),
                                    include_ambiguous=bool(body.get("include_ambiguous", False)),
                                    include_conflicting=bool(body.get("include_conflicting", False)), conflict_options=body.get("conflict_options"),
+                                   # Spanning reads only on this view, as the SNP reader judges it (G3 #10)
+                                   spanning=(start, end) if params.get("spanning") else None,
                                    include_molecule_meta=True,
                                    **({"molecule_groups_override": sv_only_mg} if sv_only_mg is not None else {}))
         except SvRequestError as exc:
@@ -797,26 +922,23 @@ def _genotype_payload(state, body, entry, called, matrix, mcands, col_of, candid
 
 
 def _parse_snp_id(sid: str, start: int, end: int) -> dict:
-    """A SNP id ("<pos0>:<kind>:<a1>/<a2>") as a candidate."""
+    """A SNP id ("<pos0>:<kind>:<a1>/<a2>", an insertion's with its known bases: "<pos0>:ins:ref/+1:T") as a
+    candidate, by the one decoder (variant_identity.parse_snp_id); a 3.2.0 insertion id (no bases) reads every
+    insertion of its length. An indel's ``alt`` is its event allele whichever side of the id it is on (Codex audit 63
+    D-10: an insertion-major id is ``+1/ref``)."""
+    from services.variant_identity import parse_snp_id
     try:
-        pos_s, kind, pair = str(sid).split(":", 2)
-        pos = int(pos_s)
-        a1, a2 = pair.split("/", 1)
-    except ValueError:
-        raise VariantsRequestError(f"not a SNP id: {sid!r}") from None
-    if kind not in ("snv", "ins", "del") or not (start <= pos < end):
-        raise VariantsRequestError(f"SNP {sid!r} is not in this view", 409)
-    if kind == "snv" and not (a1 in "ACGT" and a2 in "ACGT" and len(a1) == len(a2) == 1):
+        p = parse_snp_id(sid)
+    except ValueError as exc:
+        raise VariantsRequestError(str(exc)) from None
+    a1, a2 = p["alleles"]
+    if p["kind"] == "snv" and not (a1 in "ACGT" and a2 in "ACGT" and len(a1) == len(a2) == 1):
         raise VariantsRequestError(f"not a SNP id: {sid!r}")
-    length = 0
-    if kind != "snv":
-        label = a1 if a1 != "ref" else a2
-        try:
-            length = abs(int(label))
-        except ValueError:
-            raise VariantsRequestError(f"not a SNP id: {sid!r}") from None
-    return {"id": sid, "pos": pos, "kind": kind, "alleles": [a1, a2], "ref": None, "depth": 0, "length": length,
-            "passes": True, "alt": a2}
+    if not (start <= p["pos"] < end):
+        raise VariantsRequestError(f"SNP {sid!r} is not in this view", 409)
+    length = 0 if p["kind"] == "snv" else p["length"]
+    return {"id": sid, "pos": p["pos"], "kind": p["kind"], "alleles": [a1, a2], "ref": None, "depth": 0, "length": length,
+            "passes": True, "alt": p["alt"] or a2, **({"inserted": p["inserted"]} if p["inserted"] else {})}
 
 
 def _finish(result: dict, dataset_id, chrom, start, end, params, called, entry) -> dict:
@@ -838,28 +960,32 @@ def clear_cache() -> None:
 def _sv_compact(state, dataset_id, chrom, start, end, floor, include_duplicates, cancelled=None, include_qcfail=False,
                 hide_uncalled=None, spanning_view=None, *, molecule_groups_override=None):
     """``spanning_view``: the displayed view (start, end) Spanning reads only is judged on; None never judges it (a
-    fetch window is not a view; merge audit 63 Codex 32 r3 #10, as 3.2.1 G4 #7)."""
+    fetch window is not a view: Codex audit 63 G4 #7)."""
     from services import sv_endpoint
     from services.sv_evidence import select_cohort
     # The provider checks the server cancel scope during collection and spool
     # replay as well as on warm hits. Explicit callers keep their old callback.
     if cancelled is not None and cancelled():
         raise VariantsCancelled()
-    from services.sv_evidence import ScanCancelled
+    from services.sv_evidence import ScanCancelled, resolve_hide_uncalled
+    hide = resolve_hide_uncalled(hide_uncalled)
     try:
         with sv_endpoint._using_sv_mg_override(molecule_groups_override):
-            compact = sv_endpoint.scan_view(state, dataset_id, chrom, start, end, floor, cancelled=cancelled)
+            compact = sv_endpoint.scan_view(state, dataset_id, chrom, start, end, floor, cancelled=cancelled,
+                                            include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                                            hide_uncalled=hide, quality_window=spanning_view or (start, end),
+                                            spanning=bool(spanning_view is not None and _request_spanning()))
     except ScanCancelled:
         raise VariantsCancelled() from None
     if cancelled is not None and cancelled():
         raise VariantsCancelled()
-    from services.sv_evidence import resolve_hide_uncalled
     out = select_cohort(compact, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
-                        hide_uncalled=resolve_hide_uncalled(hide_uncalled))
+                        hide_uncalled=hide)
     if spanning_view is not None and _request_spanning():
         # Spanning reads only, judged on the displayed view (the SV list and linkage pass theirs): the SNP matrix's
-        # reads. A molecule goes with its primary, per source file ((path, QNAME), as select_cohort keeps molecules).
+        # reads (audit 63 M2 #7 / G3 #10). A molecule goes with its primary.
         vs, ve = int(spanning_view[0]), int(spanning_view[1])
+        # (per source file: (path, QNAME), as select_cohort keeps molecules; Codex 321 r1 #13)
         mol = lambda c: (c.get('_key', (None,))[0], c["id"])  # noqa: E731
         spans = {mol(c) for c in out if not c.get("supplementary")
                  and c["reference_start"] <= vs and c["reference_end"] >= ve}

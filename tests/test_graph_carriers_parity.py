@@ -118,8 +118,9 @@ def test_graph_requests_carry_the_read_policy_like_graph_reads():
     assert "hide_uncalled=false" in c.queries[-1]
     c2 = Recorder()
     c2.carrier_status(FID, spanning=False)
-    # the server's defaults, with the call rule always resolved (3.1.4 B-H11 / Codex r2 H2: the client's 5)
-    assert c2.queries[-1] == "min_footprints=5"
+    # The server's defaults but the browser's Spanning reads only (this Recorder's settings): one read snapshot, as
+    # the browser's graph requests carry it (audit 63 D-8).
+    assert c2.queries[-1] == ("spanning=true" if (c2.get_browser_settings() or {}).get("spanning_only") else "")
     c3 = Recorder()
     c3._read_policy = {"min_fp_quality": 80}
     c3.carrier_status(FID, spanning=False)
@@ -136,7 +137,7 @@ def test_graph_quantify_takes_min_footprints_like_quantify_window():
     c.quantify_window(bounds={"graph": {"feature": FID}}, min_footprints=-1)
     assert "min_footprints=-1" in c.queries[-1] and "hide_uncalled=false" in c.queries[-1]
     c.quantify_window(bounds={"graph": {"feature": FID}})
-    assert "min_footprints=5" in c.queries[-1]   # the browser's default, sent (3.1.4: the call rule always resolved)
+    assert "min_footprints" not in c.queries[-1]   # the server's default (5)
 
 
 def test_every_evaluated_dataset_is_in_an_operation_even_with_no_matching_reads():
@@ -190,3 +191,20 @@ def test_the_card_and_the_server_share_every_default():
         assert got == (v if isinstance(v, (str, bool)) else float(v)), k
     assert re.findall(r"'([^']+)'", pairs["measures"]) == list(gcar.DEFAULT_MEASURES)
     assert pairs["comparison"].strip("'") == gcar.COMPARISONS[0]
+
+
+def test_graph_carriers_and_quantify_take_the_calls_read_filters():
+    """Audit 63 Codex m2 #3: carrier_status(read_filters=...) on a graph insertion posted to a bare URL (the dispatch
+    consumed them), and the spanning option came from the settings, not the call's snapshot."""
+    from urllib.parse import parse_qs
+    c = Recorder()
+    rf = {"min_footprints": -1, "min_fp_quality": 150, "signal_filters": {"requireDetectable": True}, "spanning": False}
+    c.carrier_status(FID, read_filters=rf)
+    q = {k: v[0] for k, v in parse_qs(c.queries[-1]).items()}
+    assert q["min_footprints"] == "-1" and q["hide_uncalled"] == "false" and q["min_fp_quality"] == "150"
+    assert '"requireDetectable":true' in q["signal_filters"] and "spanning" not in q
+    assert c.posted("/api/graph/carriers")[-1]["options"]["spanning"] is False      # the snapshot's, not the settings'
+    c.quantify_window(bounds={"graph": {"feature": FID, "read_filters": {"min_footprints": 10}}})
+    q = {k: v[0] for k, v in parse_qs(c.queries[-1]).items()}
+    assert q["min_footprints"] == "10" and q["spanning"] == "true"
+    assert c.posted("/api/graph/quantify")[-1]["options"]["spanning"] is True and "read_filters" not in c.posted("/api/graph/quantify")[-1]["options"]

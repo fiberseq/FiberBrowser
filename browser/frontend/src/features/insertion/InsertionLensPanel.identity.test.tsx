@@ -15,6 +15,7 @@ import { openAltAllelePanel } from '../altAllele/altAllelePanel';
 import { downloadTextFile } from '../../utils/analysisExport';
 import { drawReadTrack } from '../../components/tracks/read-track/ReadTrackCanvas';
 import { applyImportedState, collectFrontendState } from '../../api/session';
+import { setVariantsClassic } from '../variants/variantsClassicFlag';
 
 vi.mock('../../components/tracks/read-track/ReadTrackCanvas', () => ({ drawReadTrack: vi.fn() }));
 vi.mock('../../utils/analysisExport', async importOriginal => ({ ...await importOriginal<typeof import('../../utils/analysisExport')>(), downloadTextFile: vi.fn() }));
@@ -71,6 +72,7 @@ describe('lens actions belong to the current response identity', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetPreviewsForTests(false);
+    setVariantsClassic(false, false);
     useBrowserStore.setState(initial, true);
   });
 
@@ -84,13 +86,15 @@ describe('lens actions belong to the current response identity', () => {
     expect(container.querySelector('[data-testid="insertion-lens-resource"]')?.textContent).toContain('budget exceeded');
     expect((container.querySelector('[data-testid="insertion-lens-identify"]') as HTMLButtonElement).disabled).toBe(true);
     expect(container.textContent).toContain('All inserts FASTA');
+    // (an insertion is named between two bases, as Find names it: audit 63 G5 #23)
+    expect(container.querySelector('[data-testid="insertion-lens-position"]')?.textContent).toBe('chr1:1,000^1,001');
   });
   const finish = async (index: number, ref: number) => {
     await act(async () => { pending[index].resolve(new Response(JSON.stringify(response(ref)))); });
   };
   it('forwards workspace flanks and reloads when the flank selector changes', async () => {
     const workspace:any={query:{dataset_id:'a',chrom:'chr1',start:0,end:10000,target:{}},calls:{targets:[],evidence_policy:{include_putative:true,include_conflicting:false,include_ambiguous:false,include_duplicates:false}}};
-    act(()=>setInsertionLensState({...target('a',1000),workspace}));
+    act(()=>setInsertionLensState({...target('a',1000),workspace}, 'insertion-lens'));
     await act(async()=>root.render(<InsertionLensPanel/>));
     const body=()=>JSON.parse((vi.mocked(fetch).mock.calls.at(-1)![1] as RequestInit).body as string);
     expect(body().flank).toBe(500);
@@ -109,7 +113,7 @@ describe('lens actions belong to the current response identity', () => {
     expect(pending).toHaveLength(1);
     const saved = useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens')!.insertionLens as InsertionLensTarget;
     expect(saved.footprintGrouping).toBe('nuc');
-    await act(async () => { setInsertionLensState({ ...saved, reversed: true }); });
+    await act(async () => { setInsertionLensState({ ...saved, reversed: true }, 'insertion-lens'); });
     expect(pending).toHaveLength(1);
     expect((useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens')!.insertionLens as InsertionLensTarget).footprintGrouping).toBe('nuc');
   });
@@ -147,7 +151,7 @@ describe('lens actions belong to the current response identity', () => {
     await act(async () => { root.render(<InsertionLensPanel />); });
     await finish(0, 1000);
     expect(actions()).not.toBeNull();
-    await act(async () => { setInsertionLensState(target('b', 2000)); });
+    await act(async () => { setInsertionLensState(target('b', 2000), 'insertion-lens'); });
     expect(actions()).toBeNull();
     expect(container.querySelector('[data-testid="insertion-lens-identify"]')).toBeNull();
     expect(container.querySelector('[data-testid="insertion-lens-open-alt-allele"]')).toBeNull();
@@ -179,6 +183,8 @@ describe('lens actions belong to the current response identity', () => {
       .toMatchObject({ includePutative: false, includeAmbiguous: true, includeConflicting: true });
     const saved = JSON.parse(JSON.stringify(collectFrontendState()));
     act(() => { root.render(null); useBrowserStore.setState({ panels: [] }); });
+    // The lens panel as 3.2.0 restores it (the classic layout); 3.2.1's merge into Variants: variantsMigration.test.ts.
+    setVariantsClassic(true, false);
     act(() => applyImportedState({ datasets: [], overlays: [], has_fasta: false, frontend: saved,
       viewport: { chrom: 'chr1', start: 0, end: 10000 } }));
     await act(async () => { root.render(<InsertionLensPanel />); });
@@ -220,8 +226,8 @@ describe('lens actions belong to the current response identity', () => {
 
   it('ignores late responses, including returning to the same dataset and target', async () => {
     await act(async () => { root.render(<InsertionLensPanel />); });
-    await act(async () => { setInsertionLensState(target('b', 2000)); });
-    await act(async () => { setInsertionLensState(target('a', 1000)); });
+    await act(async () => { setInsertionLensState(target('b', 2000), 'insertion-lens'); });
+    await act(async () => { setInsertionLensState(target('a', 1000), 'insertion-lens'); });
     await finish(0, 9999); // cancelled first request for A
     await finish(1, 8888); // cancelled B
     expect(actions()).toBeNull();
@@ -249,11 +255,52 @@ describe('lens actions belong to the current response identity', () => {
     await act(async () => { button.click(); });
     expect(pending[1].url.searchParams.get('dataset_id')).toBe('a');
     expect(pending[1].url.searchParams.get('ref')).toBe('1000');
-    await act(async () => { setInsertionLensState(target('b', 2000)); });
+    await act(async () => { setInsertionLensState(target('b', 2000), 'insertion-lens'); });
     expect(pending[1].signal?.aborted).toBe(true);
     await finish(2, 2000);
     await finish(1, 1000);
     expect(downloadTextFile).not.toHaveBeenCalled();
+  });
+
+  it('audit 63 D-note: a seek with no insertion near the click is said neutrally; a failed lookup stays an error', async () => {
+    await act(async () => { root.render(<InsertionLensPanel />); });
+    await act(async () => { setInsertionLensState({ datasetId: 'b', chrom: 'chr1', pos: 2000, seek: true }, 'insertion-lens'); });
+    const seek = pending.findIndex(p => p.url.pathname === '/api/insertions/clusters');
+    await act(async () => { pending[seek].resolve(new Response(JSON.stringify({ success: true, clusters: [] }))); });
+    expect(container.querySelector('[data-testid="insertion-lens-seek-empty"]')?.textContent).toContain('No insertion of 50 bp');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => { setInsertionLensState({ datasetId: 'b', chrom: 'chr1', pos: 3000, seek: true }, 'insertion-lens'); });
+    const again = pending.map(p => p.url.pathname).lastIndexOf('/api/insertions/clusters');
+    await act(async () => { pending[again].resolve(new Response(JSON.stringify({ success: false, error: 'not a BAM', clusters: [] }))); });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('not a BAM');
+    expect(container.querySelector('[data-testid="insertion-lens-seek-empty"]')).toBeNull();
+  });
+
+  it('G4 #16: a seek answered after another variant became the focus never replaces it', async () => {
+    useBrowserStore.setState(s => ({ panels: [...s.panels, { id: 'v', contentType: 'variants', variants: { focus: { kind: 'sv', id: 'I:500:100' } } }] }) as any);
+    await act(async () => { root.render(<InsertionLensPanel />); });
+    await act(async () => { setInsertionLensState({ datasetId: 'b', chrom: 'chr1', pos: 2000, seek: true }, 'insertion-lens'); });
+    const seek = pending.findIndex(p => p.url.pathname === '/api/insertions/clusters');
+    await act(async () => { useBrowserStore.setState(s => ({ panels: s.panels.map(p => (p.contentType === 'variants'
+      ? { ...p, variants: { focus: { kind: 'sv', id: 'D:900:300' } } } : p)) }) as any); });
+    await act(async () => { pending[seek].resolve(new Response(JSON.stringify({ success: true,
+      clusters: [{ ref: 2000, len: 100, len_lo: 100, len_hi: 100, carriers: 3, reference: 2 }] }))); });
+    // (the superseded seek is cleared too: it never runs again, G5 #19)
+    const lens = useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens')?.insertionLens as any;
+    expect(lens).toBeUndefined();
+    expect((useBrowserStore.getState().panels.find(p => p.contentType === 'variants') as any).variants.focus.id).toBe('D:900:300');
+  });
+
+  it('G5 #19: a seek re-run after its focus was replaced (remount, option change) never asks nor captures the new focus', async () => {
+    const focusA = { kind: 'sv', id: 'I:500:100' };
+    useBrowserStore.setState(s => ({ panels: [...s.panels, { id: 'v', contentType: 'variants', variants: { focus: { kind: 'sv', id: 'D:900:300' } } }] }) as any);
+    await act(async () => { root.render(<InsertionLensPanel />); });
+    const before = pending.filter(p => p.url.pathname === '/api/insertions/clusters').length;
+    // a seek asked under focus A, mounted after B became the focus
+    await act(async () => { setInsertionLensState({ datasetId: 'b', chrom: 'chr1', pos: 2000, seek: true, gen: 7, focusAt: JSON.stringify(focusA) } as any, 'insertion-lens'); });
+    await act(async () => { useBrowserStore.setState({ svConflictOptions: { minClip: 99 } } as any); });
+    expect(pending.filter(p => p.url.pathname === '/api/insertions/clusters').length).toBe(before);
+    expect(useBrowserStore.getState().panels.find(p => p.contentType === 'insertion-lens')?.insertionLens).toBeUndefined();
   });
 
   it('invalidates a loaded response on seek, clear and a dataset revision', async () => {
@@ -262,10 +309,20 @@ describe('lens actions belong to the current response identity', () => {
     await act(async () => { useBrowserStore.setState(s => ({ refreshGeneration: s.refreshGeneration + 1 })); });
     expect(actions()).toBeNull();
     await finish(1, 1000);
-    await act(async () => { setInsertionLensState({ datasetId: 'b', chrom: 'chr1', pos: 2000, seek: true }); });
+    await act(async () => { setInsertionLensState({ datasetId: 'b', chrom: 'chr1', pos: 2000, seek: true }, 'insertion-lens'); });
     expect(actions()).toBeNull();
-    await act(async () => { setInsertionLensState(null); });
+    await act(async () => { setInsertionLensState(null, 'insertion-lens'); });
     await finish(2, 2000); // ignored seek response
     expect(actions()).toBeNull();
+  });
+  it('sends the panel view only with Spanning reads only (audit 63 M2 #7)', async () => {
+    await act(async () => { root.render(<InsertionLensPanel />); });
+    const lensUrl = () => pending.map(p => p.url).filter(u => u.pathname === '/api/insertions/lens').at(-1)!;
+    expect(lensUrl().searchParams.get('view_start')).toBeNull();
+    await act(async () => { useBrowserStore.setState({ spanningOnly: true } as any); });
+    expect(lensUrl().searchParams.get('view_start')).toBe('0');
+    expect(lensUrl().searchParams.get('view_end')).toBe('10000');
+    await act(async () => { useBrowserStore.setState({ start: 500, end: 9000 } as any); });
+    expect(lensUrl().searchParams.get('view_start')).toBe('500');
   });
 });

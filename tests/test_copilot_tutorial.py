@@ -320,3 +320,26 @@ def test_act_multistep_ordinal_peak_and_viewport_tss():
     )
     assert explicit_missing["actions"] == []
     assert any("FAKE_HALLUC" in w for w in explicit_missing["warnings"])
+
+
+def test_variants_321_panel_names_in_plans():
+    # FiberBrowser 3.2.1: the Insertion lens is Variants › Inspect. A plan's names for it (and for Variants) become
+    # the panel types the browser places (the lens's: Variants › Inspect › Reads; ?variants_classic=1: its panel).
+    assert ct.canonical_panel_type("lens") == "insertion-lens"
+    assert ct.canonical_panel_type("Insertion lens") == "insertion-lens"
+    assert ct.canonical_panel_type("insertion_lens") == "insertion-lens"
+    assert ct.canonical_panel_type("identify") == "insertion-lens"
+    assert ct.canonical_panel_type("snps") == "variants"
+    assert ct.canonical_panel_type("genotype") == "variants"
+    assert ct.canonical_panel_type("graph") == "graph-view"
+    assert ct.canonical_panel_type("cluster-detail") == "cluster-detail"
+    assert ct.canonical_panel_type(None) is None
+    plan = _plan([{"type": "open_panel", "panel_type": "lens"}, {"type": "open_panel", "panel_type": "variants", "tab": "genotype"},
+                  {"type": "explain", "text": "The reads inside the insert.", "panel_type": "insertion lens"}])
+    opened = [a for a in plan["actions"] if a["type"] == "open_panel"]
+    assert [a["panel_type"] for a in opened] == ["insertion-lens", "variants"]
+    assert opened[1]["tab"] == "genotype"
+    assert [a.get("panel_type") for a in plan["actions"] if a["type"] == "explain"] == ["insertion-lens"]
+    # Both planners are told where the lens went.
+    assert "the Insertion lens is\n                Variants › Inspect" in ct.TEACH_PROMPT_HEADER
+    assert "The Insertion lens has no panel of its own" in nlc.SYSTEM_PROMPT_HEADER

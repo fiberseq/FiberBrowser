@@ -400,7 +400,8 @@ fiberbrowser quantify --bed sites.bed --anchor start --flank 2000 --bam data.bam
 ## Panels
 
 `open_panel(panel_type)` and `close_panel(panel_type)` accept a panel id or an
-alias. `known_panel_types()` lists the ids:
+alias. `known_panel_types()` lists the ids. A retired Insertion lens name (`insertion-lens`, `lens`, ...) closes what
+it opens: the Variants panel, or the Insertion lens panel in a browser with `?variants_classic=1`:
 
 | Panel on screen | Id | Some aliases |
 |-----------------|----|--------------|
@@ -423,9 +424,9 @@ alias. `known_panel_types()` lists the ids:
 | Layout | `dataset-layout` | `layout` |
 | Nucleosomes (3.2: the hub's Nucleosomes tab) | `nucleosomes` | `nuc`, `nucleosome` |
 | Find sequence | `sequence-search` | `find-sequence`, `sequence` |
-| Variants | `variants` | `snps` |
-| Insertion lens | `insertion-lens` | `insertion` |
-| Graph view | `graph-view` | `graph` |
+| Variants (3.2.1: Find, Inspect, Genotype, Compare) | `variants` | `snps`, `svs`, `genotype` |
+| Insertion lens (3.2.1: Variants › Inspect › Reads; opens Variants there, with a `note`) | `insertion-lens` | `insertion`, `insertions`, `lens`, `identify` |
+| Graph view (3.2.1: no rail tile; ⌘K and scripts open it) | `graph-view` | `graph` |
 | Feature hub | `feature-hub` | `hub` |
 | Quantify window | `quantify-window` | `quantify`, `window-quant` (also `open_quantify()`) |
 
@@ -439,6 +440,15 @@ opens the docked Feature hub at that tab, never the full window, and
 3.2: `open_panel('transcription-state')` opens Find › State rules (the same as
 `set_hub_tab('state-rules')`). A browser that turned the hub workspace off
 (`?hub_workspace=0`, kept for 3.2.x only) opens them as panels, as in 3.1.
+
+In 3.2.1 the Insertion lens is Variants › Inspect › Reads (Identify is Inspect ›
+Sequence, Insertions in view is Find › Insertions). `normalize_panel_type()` names
+the lens's ids and aliases `variants`; `open_panel('insertion-lens')` (or `lens`,
+`insertion`, `insertions`, `identify`) opens the Variants panel at Inspect and its
+reply carries a `note` saying so. A browser with the classic Variants layout
+(`?variants_classic=1`, kept for 3.2.x only; independent of `?hub_workspace=0`)
+opens the Insertion lens panel as in 3.2.0. `open_panel('graph-view')` still opens
+the standalone graph view, which has no rail tile in 3.2.1.
 
 **Not in the client (per-viewer preferences).** The rail's group folds
 (Find, Reads, Variants, Compare, Data, View, Tools; the header of each folds it
@@ -1501,6 +1511,141 @@ checked = client.check_checkpoint_files(cp_id, search_root="/new/data/dir")
 client.restore_checkpoint(cp_id, path_mapping=checked["mapping"])
 ```
 
+### Variants (3.2.1)
+
+The Variants panel's analyses (Find › SNPs, Inspect › Reads / Sequence / Evidence, the one selection) from Python.
+Each method sends the request the browser sends to the same endpoint, so the numbers match the panel:
+
+```python
+snps = client.scan_snps("sample_a", "chr3:1,000,000-1,050,000")       # the SNP tab's scan, one row per call
+snps.attrs["scan"]["median_depth"], snps[["pos", "alleles", "maf", "daf_safe"]]
+ins = {"chrom": "chr3", "pos": 1_020_310, "dataset": "sample_a"}       # the insertion cluster nearest pos
+lens = client.insertion_lens(ins, flank=2000)                          # carriers + reference reads, insert-local
+lens["cluster"], len(lens["carriers"]), lens["consensus"]["method_label"]
+ident = client.identify_insertion(ins)                                 # local search (RepeatMasker naming on)
+ident["result"]["verdict"]
+link = client.variant_linkage({**ins, "len": 310, "t": "I"}, as_dataframe=True)
+client.select_variants(snps[snps.maf > 0.3])                           # tick them in the browser's selection
+```
+
+- **Refs.** Every method takes the contract's variant refs: a FeatureRef of kind `sv` (`id` `"I:<ref>:<len>"` or
+  `"D:<ref>:<len>"`), `var-snp`, `var-diff` or `graph-bubble` (e.g. from `get_feature_selection()`), a hub hit
+  (`set_id`, `hit_id`; `query_hits()` rows), a `scan_snps()` row, or a simple dict: `{"chrom", "pos", "len", "t",
+  "dataset"}` (`t` "I" or "D"; without `len` the lens takes the cluster nearest `pos`), and a lifted difference as
+  `{"dataset", "chrom", "ref_start", "ref_end", "alt_bp", "id"}` (or with its frozen `target`).
+- **Defaults** are the panel's. SNP scan: `min_maf` 0.1, `min_depth` 20, `both_strands` True, `min_bq` 20,
+  `min_mapq` 0, `mode` "auto"; `passing_only` True (the tab hides calls failing a filter); `kind` "all". Lens:
+  `flank` 1000 and `anchor` "consensus" on a BAM; a lifted difference opens as the detailed workspace does
+  (`flank` 0, `anchor` "left"), from `/api/differences/inspect` molecule calls then `/api/differences/lens`.
+  Evidence: putative included, conflicting and ambiguous left out. Duplicate / QC-fail reads follow the client's
+  read policy (`set_read_policy`).
+- **The lens's layout.** Coordinates are insertion-local whatever the anchor; `anchor` and `reverse` are how the
+  browser draws them and are returned in `view` (with the anchor it would use: consensus falls back to stretch
+  without a consensus). Carriers outside the evidence boxes are left out of `carriers`, as the panel leaves them
+  undrawn (`hidden_by_policy` counts them). Footprint pattern groups are computed by the browser (refused).
+- **A graph allele.** Inspect › Graph › Identify this allele sends the allele's bases with its target position.
+  `identify_insertion(bubble_ref, seq=bases)` sends the same request (the length is the bases'); a `graph-bubble`
+  ref without `seq` is refused, since the lens consensus of a dataset's reads is not the graph allele.
+- **Dfam** sends the sequence to dfam.org: `identify_insertion(..., dfam=True)` is refused unless `confirm=True`,
+  before any request. The local search sends nothing; RepeatMasker naming (`rmsk`, on by default as in the tab)
+  sends hit coordinates only.
+- **Read policy.** `insertion_lens()` and `open_alt_allele()` send the client's read policy (`set_read_policy`):
+  duplicates and QC-fail reads, and the uncalled-read rule (`hide_uncalled`) on every request they make, as the
+  browser sends it, so they read the reads the browser's lens reads.
+- **Alt allele** panels are a Preview feature: `open_alt_allele()` is refused while Preview features are off,
+  unless `enable_preview=True`. It builds (or reuses) the dataset on the server and returns it; open it in the
+  browser to see it as a panel.
+- **The panel and Find.** `set_variants_tab()` / `get_variants_state()` drive and read the docked panel (legacy
+  tab names such as "snps", "combos", "lens" are mapped as sessions are). `find_variants()` asks the server-side
+  merge the panel renders: SNP rows come from cached scans, so it scans each aligned dataset first (`scan=None`:
+  when the kinds include SNPs or indels, as Auto scan); a cell without counts keeps its status (`not_scanned`,
+  `lifted_not_scanned`, `no_feature`, `host_only`, ...) in `<dataset>.status`. The policy defaults to the open
+  panel's, else putative in, conflicting / ambiguous out. Each dataset's cell is the one the panel's table shows,
+  chosen the same way (a SNP row reads its SNP call first, a lifted dataset its differences): `<dataset>.source`
+  says which source, `<dataset>.stat` what the number is (`carriers`, or `minor_allele` for a SNP call), with
+  `<dataset>.carriers` (carrier reads), `<dataset>.minor` (a SNP call's minor-allele reads), `<dataset>.n` and
+  `<dataset>.share` (carrier share or minor-allele fraction).
+- **A DAF panel's strand.** When a dataset's selected panel shows one strand (CT or GA), `scan_snps()`,
+  `find_variants()`, `genotype_groups()` and `variant_linkage()` read that strand's reads only, as the panel's read
+  track and its Variants requests do; `scan_snps(strand="CT")` names it explicitly.
+- **One read snapshot per call.** Every Variants method (`scan_snps()`, `find_variants()` and the scans it runs,
+  `inspect_variant()`, `carrier_status()`, `genotype_groups()`, `variant_linkage()`, `insertion_lens()`,
+  `open_alt_allele()`, `quantify_variant()`) takes one read-filter snapshot and sends it with each of its
+  requests, as the browser's Variants requests carry theirs: the open browser's read filters (Min footprints with
+  -1 kept for "All reads, including uncalled", footprint quality, duplicates / QC-fail, Spanning reads only and the
+  signal filters), under the client's read policy (`set_read_policy()`), under the call's own `read_filters={...}`
+  (keys `min_footprints`, `min_fp_quality`, `include_duplicates`, `include_qcfail`, `hide_uncalled`, `spanning`,
+  `signal_filters`; `quantify_variant()` also takes `min_footprints=`). So a scan and the Find that reads it never
+  disagree about the reads. Min footprints and uncalled reads are one setting: `hide_uncalled=False` is -1, and a
+  layer's own `min_footprints` wins over it. A policy naming `include_duplicates` / `include_qcfail` is a layer of the
+  same snapshot. None means "not given"; toggles take True / False (or "true" / "false"), and signal filters are
+  named `hideBackground`, `excludeUnscored`, `requireDetectable`, `requireStructure` (or their snake_case). Graph
+  `carrier_status()` and graph `quantify_window()` bounds take `read_filters` too. `scan_snps()` and
+  `genotype_groups()` also read a dataset's selected panel's read subset (Keep only, a split panel) as that panel's
+  scan and Genotype do; `find_variants()` stays pooled, as Find's.
+- **One reference per pool.** Datasets shown on a panel's own reference pool apart from the main genome's, as Find
+  pools them: `inspect_variant()` asks Find for the pool on the variant's reference (`panel_genome` when it is a
+  panel's own), and `genotype_groups()` defaults to the browser's Genotype pool on the refs' reference
+  (`get_variants_state()["pools"]`, `["dataset_genomes"]`). A variant of another chromosome than the request's region
+  is refused.
+- **One policy for every entry point.** `find_variants()`, `inspect_variant()`, `carrier_status()` and
+  `quantify_variant()` send the policy the browser sends: the given or open panel's policy with duplicates and
+  QC-fail reads as the client's read policy shows them (`set_read_policy()`, as the browser's read toggles), unless
+  the given policy names them; and the browser's SV conflict settings (`get_variants_state()["conflict_options"]`)
+  unless `conflict_options=` is given.
+- **Inspect and carriers.** `inspect_variant()` asks Find ±500 bp around the variant (no counts), takes the row that
+  is the variant (the record the ref names, then the records it keeps in `aliases`, then its key, then an older key
+  that fits exactly one row, then the closest unambiguous match within 10 bp; a small insertion is never matched by
+  closeness), and asks the carrier façade once per alias (at most 6; native SVs over the browser's view when it holds
+  them, else ±2 kb). Keys do not depend on what else is pooled: a small insertion of unknown bases is scoped to its own
+  dataset (`chr3|ins|7000|1|@A`). A SNP scan's insertion call with known bases carries them in its id
+  (`7000:ins:ref/+1:T`); a 3.2.0 id without them still works and reads every insertion of its length.
+  `carrier_status()` takes any variant ref the same way; a graph insertion id keeps the 3.2 graph reply.
+- **Compare.** `quantify_variant(..., comparison="genotype-datasets")` groups reads by Genotype's own request: its
+  view (`genotype_region=`, default the browser's), read scope, SNP filters and phasing; a variant away from that view
+  is refused with where it is.
+- **Genotype.** `genotype_groups()` sends Genotype's request (default: the browser's selection and the panel's
+  options: Require calls at all selected, min fraction 0.02, Label H1 / H2); duplicate / QC-fail reads follow the
+  policy or the client's read policy, as the panel's follow the read track. `group_by_genotype()` and
+  `split_by_genotype()` compute the same reply and the browser applies exactly it; a split opens the top 4 groups
+  (or `groups=`), asks for `max_panels=` above 8 as the dialog does, and never opens more than 16 panels. Both
+  return what the browser tab did: `status` "applied" (a split's `opened` groups and `panel_ids`: only groups holding
+  reads open panels), "queued" (no tab answered in time; look it up later with `genotype_op_status(op_id)`) or
+  "no_informative_reads" (no read is informative here under the read filters: nothing is sent, the engine's notes say
+  why). A tab's refusal raises; with no tab connected they are refused, as panels are a view of the browser.
+- **Quantify by selection** (`quantify(comparison="selection")`) replays the browser's selection with its Variants
+  policy in the variant refs' states (`get_feature_selection()["states_policy"]`), so its counts are the hub's.
+- **Compare.** `quantify_variant(ref, part=..., comparison=...)` is the docked Compare card's table for a native SV or a
+  lift difference: carriers from the carrier façade (an aligned BAM's SV evidence tiers) or the difference's molecule
+  calls (a lifted dataset), an insertion's carriers measured on their own inserted bases (the lens's alt-allele axis)
+  and non-carriers at the junction ± `junction`, a deletion's on the shared sequence next to its breakpoints.
+  `comparison="genotype-datasets"` takes `genotype_refs` (the Genotype engine's refs). It is
+  `quantify_window(bounds={"variant": {"ref": ..., "part": ...}})`; graph insertions stay on
+  `quantify_window(bounds={"graph": ...})`.
+- **Figures.** `scan_snps()` and `variant_linkage(as_dataframe=True)` return DataFrames to plot with pandas or
+  matplotlib (`snps.plot.scatter("pos", "maf")`). The lens picture is drawn by the browser: `lens_figure()` is
+  refused with a message naming the lens's Save PNG raster export. Find's and Genotype's tables are DataFrames (`find_variants()`,
+  `genotype_groups()`): the panel draws no figure of them.
+
+| Method | What it does |
+|---|---|
+| `scan_snps(dataset=None, region=None, min_maf=0.1, min_depth=20, both_strands=True, min_bq=20, min_mapq=0, mode="auto", passing_only=True, kind="all")` | the SNP tab's scan (`/api/variants/snps`) as a DataFrame; `attrs["scan"]` holds its summary |
+| `insertion_lens(ref, flank=None, anchor=None, reverse=False, include_putative=True, include_conflicting=False, include_ambiguous=False, ...)` | one insertion's carriers and reference reads (`/api/insertions/lens`, or `/api/differences/lens` for a lifted difference) |
+| `identify_insertion(ref=None, rmsk=True, dfam=False, confirm=False, wait=True, seq=None, timeout=600)` | Identify (`/api/insertions/identify` and its job); Dfam only with `confirm=True`. A graph allele (Inspect › Graph › Identify this allele): a `graph-bubble` ref with the allele's bases as `seq=`; refused without `seq` |
+| `variant_linkage(ref, region=None, include_putative=True, ..., as_dataframe=False)` | an SV's carriers vs reference reads at each SNP (`/api/variants/sv_linkage`) |
+| `open_alt_allele(ref, include_reference=False, flank=None, enable_preview=False)` | the insertion's alt-allele dataset (`/api/alt_allele/open`); refused with Preview features off |
+| `select_variants(refs, mode="replace", wait=None)` | `select_classes` with variant refs (sv, var-snp, var-diff, graph-bubble); waits for the tab to apply it (`status` applied / queued) so Genotype never reads the previous selection |
+| `lens_figure()` | refused: the lens is drawn by the browser (its Save PNG) |
+| `set_variants_tab(tab, view=None, find_kind=None, focus=None, policy=None)` | show a place of the Variants panel (opening it docked): Find / Inspect (and its view) / Genotype / Compare, the focus, the shared evidence policy |
+| `get_variants_state()` | the panel's tab, Find kind, Inspect view, focus, policy, Genotype options, SNP filters, conflict rules |
+| `find_variants(region=None, kinds="all", datasets=None, filters=None, policy=None, scan=None, conflict_options=None)` | Find's pooled table (`/api/variants/find`): one row per variant, a cell per dataset (counts, or the status saying why none) |
+| `inspect_variant(ref, policy=None, graph=True, conflict_options=None)` | Inspect's card: the Find row the variant is (its aliases) and each alias's carriers (`/api/variants/carriers`) |
+| `carrier_status(ref, datasets=None, policy=None, region=None, conflict_options=None, ...)` | any variant ref's carriers through the façade (`/api/variants/carriers`); graph insertions by id as in 3.2 |
+| `genotype_groups(refs=None, source=None, partial=None, min_fraction=None, policy=None, datasets=None)` | Genotype's table (`/api/variants/genotype`): genotype groups with reads and shares per dataset |
+| `group_by_genotype(refs=None, **options)` | Group in this panel: each dataset's panel grouped by genotype (the engine's reply, applied by the browser) |
+| `split_by_genotype(refs=None, groups=None, top=4, max_panels=8, **options)` | Split into panels: one panel per genotype group per dataset (at most 16) |
+| `genotype_op_status(op_id)` | What the tab did with a Group / Split (by the `op_id` they return): applied, refused or unknown |
+| `quantify_variant(ref, part="interior", comparison="carriers-datasets", measures=None, datasets=None, genotype_refs=None, policy=None, conflict_options=None, seed=None, **options)` | Variants › Compare: a native SV's or lift difference's carriers vs non-carriers (`quantify_window(bounds={'variant': ...})` over `/api/variants/quantify`, the engine's twin); an insertion's interior on the alt-allele axis, a deletion at its junction or flanks; graph deletions / replacements refused ("carriers vs non-carriers on graph bounds: insertions only in this release") |
 ### Aliases
 
 These names call the method shown, or wrap the same endpoint with the frontend's name.

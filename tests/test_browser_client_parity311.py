@@ -385,6 +385,31 @@ def test_panel_types_include_the_31_panels_and_aliases():
     assert "State rules" in BrowserClient.open_panel.__doc__
 
 
+def test_variants_321_open_panel_aliases():
+    # 3.2.1 (CONTRACT §5): one Variants panel. Its names, and the retired Insertion lens panel's, all name it.
+    for alias in ("variants", "snps", "svs", "genotype", "insertion-lens", "insertion", "insertions", "lens", "identify"):
+        assert BrowserClient.normalize_panel_type(alias) == "variants", alias
+    # The graph view keeps its own kind; insertion-lens stays a known panel type (sessions, the classic layout).
+    assert BrowserClient.normalize_panel_type("graph") == "graph-view"
+    assert BrowserClient.normalize_panel_type("graph_view") == "graph-view"
+    assert "insertion-lens" in ANALYSIS_PANEL_TYPES and "graph-view" in ANALYSIS_PANEL_TYPES
+    c = Recorder()
+    for alias in ("variants", "snps", "svs", "genotype"):
+        reply = c.open_panel(alias)
+        assert c.last()[1:3] == ("/api/jupyter/settings", {"open_panel": "variants"})
+        assert "note" not in (reply or {})
+    # The lens's names open Variants at Inspect: the retired type goes to the browser (it opens Variants › Inspect ›
+    # Reads; ?variants_classic=1 the lens panel), and the reply says so.
+    for alias in ("insertion-lens", "insertion", "Insertions", "lens", "identify", "insertion_lens"):
+        reply = c.open_panel(alias)
+        assert c.last()[1:3] == ("/api/jupyter/settings", {"open_panel": "insertion-lens"}), alias
+        assert "Variants › Inspect › Reads" in reply["note"] and "variants_classic" in reply["note"]
+    for alias in ("graph", "graph-view"):
+        c.open_panel(alias)
+        assert c.last()[2] == {"open_panel": "graph-view"}
+    assert "Variants panel" in BrowserClient.open_panel.__doc__ and "Inspect" in BrowserClient.open_panel.__doc__
+
+
 def test_open_panel_of_a_find_tab_posts_its_panel_type():
     c = Recorder()
     for alias, panel in (("footprints", "footprint-analysis"), ("nfrs", "accessibility"), ("nucleosomes", "nucleosomes")):

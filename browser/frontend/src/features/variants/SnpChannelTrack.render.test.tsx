@@ -41,7 +41,8 @@ describe('SNP channel', () => {
     act(() => ticks()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
     const variants = useBrowserStore.getState().panels.find(p => p.contentType === 'variants')?.variants;
     expect(variants?.selected).toEqual(['a', 'b']);
-    expect(variants?.tab).toBe('snps');
+    expect(variants?.tab).toBe('find');
+    expect(variants?.findKind).toBe('snps');
     expect(ticks().filter(t => t.dataset.selected === 'true')).toHaveLength(2);
     act(() => ticks()[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
     expect(useVariantsStore.getState().hovered).toBe('b');
@@ -53,6 +54,18 @@ describe('SNP channel', () => {
     expect(snpScanForView(SCAN, 'chr2L', 7000, 11_000)).toBeNull();
     act(() => root.render(<SnpChannelTrack width={800} height={44} datasetId="ds2" panelId="p1" />));
     expect(container.querySelector('[data-testid="snp-channel-ds2"]')).toBeNull();
+  });
+
+  it("an insertion id without bases ticked in ds2 is not ticked in ds1's channel (audit 63 G5 #12)", () => {
+    const INS = scan([snp(8000, { id: '8000:ins:ref/+1', kind: 'ins', alleles: ['ref', '+1'], length: 1 } as never)]);
+    useVariantsStore.setState({ scans: { k1: INS }, latest: { ds1: 'k1' } } as never);
+    const panels = useBrowserStore.getState().panels.map(p => (p.contentType === 'variants'
+      ? { ...p, variants: { selected: ['8000:ins:ref/+1'], selectedIn: { '8000:ins:ref/+1': ['ds2'] } } } : p));
+    useBrowserStore.setState({ panels } as never);
+    act(() => root.render(<SnpChannelTrack width={800} height={44} datasetId="ds1" panelId="p1" />));
+    const tick = container.querySelector('[data-testid="snp-channel-snp"]') as HTMLElement;
+    expect(tick.dataset.snp).toBe('8000:ins:ref/+1');
+    expect(tick.dataset.selected).toBeUndefined();
   });
 });
 

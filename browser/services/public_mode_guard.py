@@ -118,6 +118,12 @@ PUBLIC_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     # SNPs, allele groups, SVs and SV-SNP linkage of the catalog's reads (a bounded view)
     (_POST, "/api/variants/snps"), (_POST, "/api/variants/alleles"),
     (_POST, "/api/variants/svs"), (_POST, "/api/variants/sv_linkage"),
+    # 3.2.1 Variants: the carrier façade and the Find merge. Native sources only for visitors: their lifted (live-lift
+    # map) and graph (graph package) parts are refused in the route (services/variant_carriers.host_only_refusal), as
+    # the /api/lift/* and /api/graph/* routes are denied here.
+    (_POST, "/api/variants/carriers"), (_POST, "/api/variants/find"), (_POST, "/api/variants/genotype"),
+    # 3.2.1 V6: Compare (carriers vs non-carriers on native SV bounds); its lift-difference part is refused in the route
+    (_POST, "/api/variants/quantify"),
     # FiberHMM var / sv layers of the catalog's bigBeds: which layers, and the read rows' overlay
     (_GET, "/api/fiberhmm_layers/info"), (_GET, "/api/fiberhmm_layers/reads"),
     (_POST, "/api/render"),  # headless engine, no session files (checked in the route)

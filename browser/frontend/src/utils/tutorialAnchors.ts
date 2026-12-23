@@ -10,6 +10,10 @@
  */
 import catalog from '../data/tutorialAnchors.json';
 import { useBrowserStore } from '../stores/browserStore';
+import { variantsClassic } from '../features/variants/variantsClassicFlag';
+import {
+  LEGACY_TAB_MAP, VARIANTS_TABS, showVariantsPlace, type LegacyVariantsTab, type VariantsTab,
+} from '../features/variants/variantsState';
 
 export interface TutorialAnchorReveal {
   panel?: string;
@@ -78,7 +82,28 @@ export function openSidebarSection(section: string, subsection?: string): void {
  *  where "Footprint sizes → Plots" sits). Older tour steps, Copilot plans and links may still name them. */
 export const RETIRED_PANEL_TABS: Readonly<Record<string, Readonly<Record<string, string>>>> = { 'cluster-detail': { vplot: 'overview' } };
 
+/**
+ * A panel type a step, plan or link names, where it is now: 3.2.1 retired the Insertion lens panel into Variants ›
+ * Inspect (`?variants_classic=1` keeps it). Unchanged for every other type.
+ */
+export function panelPlaceNow(panel: string, tab?: string | null): { panel: string; tab?: string } {
+  if (panel === 'insertion-lens' && !variantsClassic()) {
+    const lensTab: Record<string, string> = { lens: 'inspect', identify: 'inspect', insertions: 'find' };
+    return { panel: 'variants', tab: (tab && lensTab[tab]) || 'inspect' };
+  }
+  return { panel, ...(tab ? { tab } : {}) };
+}
+
 export async function showPanelTab(panel: string, requested: string, timeoutMs = 3000): Promise<boolean> {
+  // Variants' tabs: 3.2.0's names (snps, combos, svs, the lens's) and 3.2.1's both go to their place in this layout.
+  if (panel === 'variants' && (requested in LEGACY_TAB_MAP || (VARIANTS_TABS as string[]).includes(requested))) {
+    showVariantsPlace({ tab: requested as VariantsTab | LegacyVariantsTab });
+    return true;
+  }
+  if (panel === 'insertion-lens' && !variantsClassic()) {
+    const to = panelPlaceNow(panel, requested);
+    return showPanelTab(to.panel, to.tab ?? 'inspect', timeoutMs);
+  }
   const tab = RETIRED_PANEL_TABS[panel]?.[requested] ?? requested;
   const tabButton = await waitForVisible(
     `[data-panel-content-type="${panel}"] [data-analysis-tab="${tab}"]`, timeoutMs,

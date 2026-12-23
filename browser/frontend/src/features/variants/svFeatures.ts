@@ -17,6 +17,24 @@ import { insertFamilyName } from '../insertion/identifyModel';
 
 export interface SvLike { t: 'D' | 'I'; ref: number; len: number }
 
+/**
+ * An SV cluster's full geometry where it is more than `t:ref:len` says (a replacement: `ref_len` reference bp replaced by
+ * `alt_len` bp, ending at `end`). Kept on the ref (`svShape`) so focus resolution and a restored session ask for the
+ * same allele (Codex r1 HIGH 2).
+ */
+export interface SvShape { end: number; ref_len: number; alt_len: number }
+
+/** The cluster an SV ref stands for, as the Difference inspector and the evidence requests take it. */
+export interface SvCluster extends SvLike { id: string; end: number; ref_len?: number; alt_len?: number }
+
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** The shape of a cluster (or of a ref's `svShape`) when it carries one, else null. */
+export function svShapeOf(c: Partial<SvShape> | null | undefined): SvShape | null {
+  if (!c || !finite(c.ref_len) || !finite(c.alt_len)) return null;
+  return { end: finite(c.end) ? c.end : NaN, ref_len: c.ref_len, alt_len: c.alt_len };
+}
+
 export const SV_COMBO_MAX = 4;
 
 /** Said under "Require calls at all selected SVs" (audit VAR-6). */
@@ -46,11 +64,15 @@ export function svName(sv: SvLike, datasetId: string, chrom: string): string {
   return svShortName(sv);
 }
 
-export function svFeatureRef(sv: SvLike, datasetId: string, chrom: string, colour?: string): FeatureRef {
+/** An SV's ref; a cluster with its shape (`end`, `ref_len`, `alt_len`: a replacement) keeps it as `svShape`. */
+export function svFeatureRef(sv: SvLike & Partial<SvShape>, datasetId: string, chrom: string, colour?: string): FeatureRef & { svShape?: SvShape } {
+  const shape = svShapeOf(sv);
+  const end = shape ? (Number.isFinite(shape.end) ? shape.end : sv.ref + shape.ref_len) : NaN;
   return {
     kind: 'sv', source: datasetId, id: `${sv.t}:${sv.ref}:${sv.len}`, datasetId, chrom,
     start: sv.ref, end: sv.t === 'D' ? sv.ref + sv.len : sv.ref + 1,
     label: svName(sv, datasetId, chrom), colour: colour ?? (sv.t === 'I' ? '#7c3aed' : '#dc2626'),
+    ...(shape ? { svShape: { end, ref_len: shape.ref_len, alt_len: shape.alt_len } } : {}),
   };
 }
 
@@ -60,6 +82,16 @@ export function svOfFeature(f: FeatureRef): SvLike | null {
   const [t, ref, len] = f.id.split(':');
   if ((t !== 'D' && t !== 'I') || !Number.isFinite(Number(ref)) || !Number.isFinite(Number(len))) return null;
   return { t, ref: Number(ref), len: Number(len) };
+}
+
+/** The cluster an SV ref stands for: its `t:ref:len`, with its shape (`svShape`) when it has one. */
+export function svClusterOfFeature(f: FeatureRef & { svShape?: unknown }): SvCluster | null {
+  const sv = svOfFeature(f);
+  if (!sv) return null;
+  const raw = f.svShape && typeof f.svShape === 'object' ? f.svShape as Partial<SvShape> : null;
+  const shape = svShapeOf(raw);
+  if (!shape) return { id: f.id, ...sv, end: sv.t === 'D' ? sv.ref + sv.len : sv.ref };
+  return { id: f.id, ...sv, end: Number.isFinite(shape.end) ? shape.end : sv.ref + shape.ref_len, ref_len: shape.ref_len, alt_len: shape.alt_len };
 }
 
 /** Whether a cluster (as the SV band draws it) is this SV (positions jitter a little between views). */
@@ -209,40 +241,57 @@ export const useSvComboStore = create<{
   close: () => set({ pending: null }),
 }));
 
-/** "Group in this panel" by the selected SVs' combined genotype. Returns an error message, or null. */
-export async function groupBySelectedSvs(features: FeatureRef[], partial = false, policy: { includePutative?: boolean; includeAmbiguous?: boolean; includeConflicting?: boolean } = {}): Promise<string | null> {
+/**
+ * The selected SVs' combined genotype through the one genotype action (3.2.1 V5, genotypeActions.ts): the dataset's
+ * view and read scope as 3.2.0 read them (svComboPanel / variantScanTarget), grouped in that panel or split into panels.
+ */
+async function svComboAction(action: 'group' | 'split', features: FeatureRef[], partial: boolean,
+  policy: { includePutative?: boolean; includeAmbiguous?: boolean; includeConflicting?: boolean }, origin: 'chip' | 'sv-combo'): Promise<string | null> {
   // Only the SVs (other features also selected are not part of a genotype split; the chip says so).
   const svs = features.filter(f => f.kind === 'sv');
-  const blocked = svs[0]?.datasetId ? svGroupBlocked(svs[0].datasetId) : null;
-  if (blocked) return blocked;
-  try {
-    const grouping = await svGenotypeGrouping(svs, { partial, ...policy });
-    if (typeof grouping === 'string') return grouping;
-    if (!grouping.groups.some(g => g.kind === 'combo' && g.count > 0)) {
-      return `No read is informative at all of ${svSelectionTitle(svs)} in this view${partial ? '' : ' (untick Require calls at all selected SVs to group reads that see some of them)'}.`;
-    }
-    const { groupDatasetPanel } = await import('./alleleActions');
-    // The panel the genotypes were read in (svComboView), the one Cluster's plan names: not a reference copy beside it.
-    const notice = groupDatasetPanel(grouping, svSelectionTitle(svs), svComboPanel(grouping.dataset_id)?.id);
-    return notice.startsWith('Open a read panel') ? notice : null;
-  } catch (e) {
-    return `Could not group the reads by ${svSelectionTitle(svs)}: ${String((e as Error)?.message ?? e).replace(/^API error \d+: /, '')}`;
+  if (!svs.length) return 'Select SVs first (shift-click them in the SV row, or tick them in Variants › SVs).';
+  const datasets = [...new Set(svs.map(f => f.datasetId))];
+  if (datasets.length > 1) return 'The selected SVs are in different datasets: select SVs of one dataset.';
+  if (svs.length > SV_COMBO_MAX) return `${svs.length} SVs selected: combine ${SV_COMBO_MAX} or fewer.`;
+  const datasetId = datasets[0]!;
+  if (action === 'group') {
+    const blocked = svGroupBlocked(datasetId);
+    if (blocked) return blocked;
   }
+  const view = svComboView(datasetId);
+  if (svs.some(f => f.chrom && !sameChrom(f.chrom, view.chrom))) return 'The selected SVs are on another chromosome than the view: go to them first.';
+  const outside = svs.filter(f => !svFeatureInView(f, view));
+  if (outside.length) {
+    const place = svSelectionPlace(outside, view.end - view.start);
+    return `${outside.length === svs.length ? 'The selected SVs are' : `${svSelectionTitle(outside)} ${outside.length === 1 ? 'is' : 'are'}`} not in this view${place ? ` (at ${place.label})` : ''}: go to them first.`;
+  }
+  const s = useBrowserStore.getState();
+  const target = variantScanTarget(s, datasetId, svComboPanel(datasetId)?.id);
+  const { runGenotypeAction } = await import('./genotypeActions');
+  const { variantsPanelState, normalizeVariantsState } = await import('./variantsState');
+  const base = normalizeVariantsState(variantsPanelState()).policy;
+  const out = await runGenotypeAction({
+    action, origin, refs: svs, datasets: [datasetId], title: svSelectionTitle(svs),
+    view: { chrom: target.chrom, start: target.start, end: target.end, ...(target.readIds ? { readIds: { [datasetId]: target.readIds } } : {}),
+      ...(target.genome ? { genome: target.genome } : {}) },
+    options: { requireAll: !partial, minFraction: 0.02, labelH1H2: false, source: 'selected' },
+    policy: { ...base, includePutative: policy.includePutative ?? true, includeAmbiguous: policy.includeAmbiguous ?? false,
+      includeConflicting: policy.includeConflicting ?? false },
+    params: DEFAULT_SNP_PARAMS,
+    panelFor: ds => svComboPanel(ds)?.id,
+  });
+  if (out.ok) return action === 'group' && out.message?.startsWith('Open a read panel') ? out.message : null;
+  return out.message;
+}
+
+/** "Group in this panel" by the selected SVs' combined genotype. Returns an error message, or null. */
+export async function groupBySelectedSvs(features: FeatureRef[], partial = false, policy: { includePutative?: boolean; includeAmbiguous?: boolean; includeConflicting?: boolean } = {},
+  origin: 'chip' | 'sv-combo' = 'chip'): Promise<string | null> {
+  return svComboAction('group', features, partial, policy, origin);
 }
 
 /** "Split into panels" by the selected SVs' combined genotype: the panel-count dialog (top 4, confirm above 8, at most 16). */
-export async function splitBySelectedSvs(features: FeatureRef[], partial = false, policy: { includePutative?: boolean; includeAmbiguous?: boolean; includeConflicting?: boolean } = {}): Promise<string | null> {
-  // Only the SVs (other features also selected are not part of a genotype split; the chip says so).
-  const svs = features.filter(f => f.kind === 'sv');
-  try {
-    const grouping = await svGenotypeGrouping(svs, { partial, ...policy });
-    if (typeof grouping === 'string') return grouping;
-    if (!grouping.groups.some(g => g.kind === 'combo' && g.count > 0)) {
-      return `No read is informative at all of ${svSelectionTitle(svs)} in this view${partial ? '' : ' (untick Require calls at all selected SVs to group reads that see some of them)'}.`;
-    }
-    useSvComboStore.getState().open(grouping, svSelectionTitle(svs));
-    return null;
-  } catch (e) {
-    return `Could not split the reads by ${svSelectionTitle(svs)}: ${String((e as Error)?.message ?? e).replace(/^API error \d+: /, '')}`;
-  }
+export async function splitBySelectedSvs(features: FeatureRef[], partial = false, policy: { includePutative?: boolean; includeAmbiguous?: boolean; includeConflicting?: boolean } = {},
+  origin: 'chip' | 'sv-combo' = 'chip'): Promise<string | null> {
+  return svComboAction('split', features, partial, policy, origin);
 }

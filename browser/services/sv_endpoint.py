@@ -97,11 +97,17 @@ def _bam_records(state, dataset_id: str, chrom: str, start: int, end: int,
             if hidden is not None and hidden(read):
                 return None
             return record_keeps_signal(read, provenance)
-        for bundle in molecule_bundles(bam.fetch(actual, max(0, int(start)), int(end)), eligible):
-            if checkpoint_fn is not None:
-                checkpoint_fn()
-            for read in bundle:
-                yield (read, actual, path, bam) if with_handle else (read, actual)
+        # Closed here, on this thread, however the read stops (a cancelled job, a budget check): a half-read fetch
+        # iterator kept alive by the exception's traceback and finalized on another thread stranded the BAM's
+        # reader lock, and every later read of that BAM on another worker waited for ever.
+        from contextlib import closing
+        with closing(bam.fetch(actual, max(0, int(start)), int(end))) as records, \
+                closing(molecule_bundles(records, eligible)) as bundles:
+            for bundle in bundles:
+                if checkpoint_fn is not None:
+                    checkpoint_fn()
+                for read in bundle:
+                    yield (read, actual, path, bam) if with_handle else (read, actual)
 
 
 def allele_floor(length: int) -> int:
@@ -271,6 +277,9 @@ def _scan_records(state, dataset_id, chrom, start, end, floor, check):
         if entry is None:
             entry = _compact_record(read, file_chrom, floor, reference=reference)
             entry['_key'] = key
+            # A primary's DAF strand: a strand panel's molecules (3.1.4 merge Codex #5); supplementaries follow it.
+            from services.read_strand import record_strand
+            entry['_strand'] = None if read.is_supplementary else record_strand(read)
             entry['_scan_bytes'] = sv_evidence.compact_bytes(entry, floor,
                 reusable=getattr(state, 'fasta', None) is None and not getattr(state, 'fasta_path', None))
         if sha is not None:
@@ -324,9 +333,13 @@ def _attach_qualified_sv_identities(entries: list[dict], dataset, *, molecule_gr
 
 
 def scan_view(state, dataset_id: str, chrom: str, start: int, end: int, floor: int, *,
-              cancelled=None, molecule_groups_override=None) -> list[dict]:
+              cancelled=None, molecule_groups_override=None,
+              include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
+              hide_uncalled: Optional[bool] = None, quality_window: Optional[tuple] = None,
+              spanning: bool = False) -> list[dict]:
     """Compact entries of the dataset's primary records overlapping ``[start, end)``."""
     dataset_id, dataset = _dataset(state, dataset_id)
+    from services.analysis_query import quality_filter_surviving_read_ids
     from services.sv_evidence import scan_region, select_cohort, ScanCancelled
     from services.background_work import checkpoint
     import time
@@ -365,13 +378,34 @@ def scan_view(state, dataset_id: str, chrom: str, start: int, end: int, floor: i
         state, dataset_id, chrom, start, end,
     )
     hidden = getattr(state, '_variant_hidden_ids', None)
-    # (the reads hidden with Hide read, a molecule with its primary: merge audit 63 Codex 32 r3 #3, as 3.2.1 G4 #3)
-    if hidden:
-        out = [c for c in out if c['id'] not in hidden]
-    variant_strand = getattr(state, '_variant_strand', None)
-    if variant_strand and out:
-        out = _filter_molecules_by_daf_strand(out, state, dataset_id, chrom, start, end, variant_strand)
+    # (the reads hidden with Hide read, a molecule with its primary: Codex audit 63 G4 #3)
+    out = [c for c in out if c['id'] not in hidden] if hidden else out
+    mol = lambda c: ((c.get('_key') or (None,))[0], c['id'])  # noqa: E731
+    strand = getattr(state, '_variant_strand', None)
+    if strand and out:
+        if any('_strand' in c for c in out):
+            # A DAF panel's strand: the molecules whose primary is of it, per source file (3.1.4 merge Codex #5).
+            keep = {mol(c) for c in out if c.get('_strand') == strand}
+            out = [c for c in out if mol(c) in keep]
+        else:
+            out = _filter_molecules_by_daf_strand(out, state, dataset_id, chrom, start, end, strand)
+    q0, q1 = quality_window if quality_window is not None else (int(start), int(end))
+    surviving = quality_filter_surviving_read_ids(
+        state, dataset_id, chrom, q0, q1,
+        include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+        hide_uncalled=hide_uncalled,
+        spanning=bool(spanning),
+        read_ids=getattr(state, '_variant_read_ids', None),
+        exclude_read_ids=hidden,
+        strand=strand,
+    )
+    if surviving is not None:
+        keep_mols = {mol(c) for c in out if not c.get('supplementary') and surviving.allows_entry(c)}
+        out = [c for c in out if mol(c) in keep_mols]
     return out
+
+
+_REAL_SCAN_VIEW = scan_view
 
 
 def _filter_molecules_by_daf_strand(entries, state, dataset_id, chrom, start, end, strand: str):
@@ -452,13 +486,14 @@ def _drop_terminal_gap_molecules(entries, state, dataset_id, chrom, start, end, 
 def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int, t: str, ref: int,
                      length: int, margin: Optional[int] = None, include_duplicates: bool = False, include_qcfail: bool = False,
                      include_putative: bool = True, include_ambiguous: bool = False, include_conflicting: bool = False, conflict_options=None, target_end=None, payload_version=1, allele_target=None,
-                     hide_uncalled=None, spanning=None, molecule_groups_override=None, include_molecule_meta: bool = False) -> dict:
+                     hide_uncalled=None, spanning=None, quality_window=None,
+                     molecule_groups_override=None, include_molecule_meta: bool = False) -> dict:
     """Every primary read in ``[start, end)`` as carrier (0), reference (1) or
     not informative (2) for the SV ``t``/``ref``/``length`` (an insertion's
-    clipped reads are carriers: sv_events.carrier_evidence). ``spanning``: a view ``(start, end)``: only molecules whose
-    eligible primary spans it (3.2.1's G3 #10 / r1 #13, ported for the Differences workspace: merge audit 63 Codex
-    321 r3 #2); off by default. ``hide_uncalled``: Min footprints'
-    uncalled-read rule (None: as the request asked, default hide)."""
+    clipped reads are carriers: sv_events.carrier_evidence). ``hide_uncalled``: Min footprints'
+    uncalled-read rule (None: as the request asked, default hide). ``spanning``: a view ``(start, end)``: only
+    molecules whose primary spans it (Spanning reads only, judged on the displayed view; Codex audit 63 G3 #10). Off
+    by default: callers reading a padded window (the carrier façade, associations) never judge Spanning on it."""
     from services.sv_evidence import resolve_hide_uncalled
     hide_uncalled = resolve_hide_uncalled(hide_uncalled)
     if payload_version not in (1, 2):
@@ -482,11 +517,13 @@ def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int
     # (Callers with a state stub, e.g. the Differences adapters, have no dataset registry: native path.)
     dataset = state.get_dataset(dataset_id) if dataset_id and callable(getattr(state, "get_dataset", None)) else None
     if dataset is not None and fvl.has_layer(dataset, fvl.SV_LAYER):
+        # (the same contract as the BAM path: the evidence policy, read scope, Spanning view and the evidence
+        # levels and kinds the carrier façade reads; Codex audit 63 G4 #17)
         return fvl.sv_split_payload(state, dataset, chrom=chrom, start=int(start), end=int(end), t=t, ref=ref,
                                     length=length, margin=margin, include_duplicates=include_duplicates,
-                                    include_qcfail=include_qcfail, spanning=spanning, include_putative=include_putative,
+                                    include_qcfail=include_qcfail, include_putative=include_putative,
                                     include_ambiguous=include_ambiguous, include_conflicting=include_conflicting,
-                                    conflict_options=conflict_options)
+                                    conflict_options=conflict_options, target_end=target_end, spanning=spanning)
     # Freeze canonical molecule_groups once for both SV scan and optional sequence enrichment (Round 41 H8 + M1).
     from services.variants_endpoint import _canonical_molecule_groups
     from services.sv_evidence import select_cohort
@@ -496,7 +533,13 @@ def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int
         else _canonical_molecule_groups(molecule_groups_override)
     )
     with _using_sv_mg_override(mg_snapshot if dataset is not None else None):
-        entries = scan_view(state, dataset_id, chrom, int(start), int(end), allele_floor(length))
+        if scan_view is _REAL_SCAN_VIEW:
+            entries = scan_view(state, dataset_id, chrom, int(start), int(end), allele_floor(length),
+                                include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                                hide_uncalled=hide_uncalled, quality_window=quality_window or spanning or (int(start), int(end)),
+                                spanning=bool(spanning is not None))
+        else:
+            entries = scan_view(state, dataset_id, chrom, int(start), int(end), allele_floor(length))
     # Apply visibility/call-rule policy ONCE so classification, geometry membership, and sequence
     # enrichment all see the exact same eligible evidence population (Round 43 H7).
     eligible_entries = select_cohort(
@@ -553,6 +596,12 @@ def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int
                             for level in ('confirmed', 'putative', 'conflicting', 'ambiguous')},
         "evidence_levels": evidence_levels,
         "evidence_reasons": evidence_reasons,
+        # each read's evidence kind (another allele: 'other'), so the carrier façade tells another allele from no
+        # coverage (Codex audit 63 D-22)
+        "evidence_kinds": {rk: (entry["evidence"] or {}).get("kind")
+                           for name, entry in by_name.items()
+                           if (entry["evidence"] or {}).get("kind")
+                           for rk in molecule_rows.get(name, [name])},
         "include_conflicting": include_conflicting,
         "include_putative": include_putative, "include_ambiguous": include_ambiguous,
         "label": allele_label(t, ref, length, chrom),
@@ -583,18 +632,28 @@ def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int
 
 
 def sv_insert_seq_payload(state, *, dataset_id: str, chrom: str, ref: int, read_id: str, q: int,
-                          length: int, analysis_id: Optional[str] = None) -> dict:
+                          length: int, analysis_id: Optional[str] = None,
+                          include_duplicates: bool = False, include_qcfail: bool = False,
+                          source_path: Optional[str] = None, record_sha256: Optional[str] = None,
+                          view: Optional[tuple] = None) -> dict:
     """Inserted source pieces at ``q``; length selects the displayed allele.
 
     A merged/minimized allele can have a different size from its original I
     pieces. The response length counts the returned bases, excluding M bridges.
     When declared source libraries exist, ``analysis_id`` selects the exact
     alignment record and ambiguous legacy lookups across libraries are rejected
-    (Round 41 H7).
+    (Round 41 H7). Candidates are validated against the active read/quality
+    policy and optional source-file / alignment digest so copied bases never
+    come from a filtered-out or different-file record sharing the same QNAME.
     """
     import hashlib
     from collections.abc import Mapping
     from pathlib import Path
+    from services.analysis_query import _norm_library_path, quality_filter_surviving_read_ids
+    from services.bam_tags import record_passes_call_rule
+    from services.compact_read_loader import gap_record_key
+    from services.signal_bam_input import window_gap_rejected
+    from services.signal_evidence import request_spanning
     q = int(q)
     length = int(length)
     if q < 0 or length <= 0 or length > 1_000_000:
@@ -622,26 +681,60 @@ def sv_insert_seq_payload(state, *, dataset_id: str, chrom: str, ref: int, read_
         from services.differences.calls import MoleculeId
         from services.differences.identity import content_id
 
+    view_span = (int(view[0]), int(view[1])) if view is not None and len(view) == 2 and int(view[1]) > int(view[0]) else None
+    spanning_view = view_span if view_span is not None and request_spanning() else None
+    q0, q1 = view_span if view_span is not None else (max(0, int(ref) - 1), int(ref) + 1)
+    surviving = quality_filter_surviving_read_ids(
+        state, dataset_id, chrom, q0, q1,
+        include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+        spanning=bool(spanning_view is not None),
+    )
+    want_lib = _norm_library_path(source_path) if source_path else None
+    want_sha = str(record_sha256) if record_sha256 else None
+    gap_gone: dict = {}
     base = _SEGMENT_SUFFIX.sub("", read_id)
     exact, by_base = [], []
     all_fetched: list[tuple] = []
     occ_by_path: dict[str, dict[str, int]] = {}
     for item in _bam_records(state, dataset_id, chrom, max(0, int(ref) - 1), int(ref) + 1, with_handle=True):
-        read = item[0]
-        path = item[2] if len(item) > 2 else None
+        if len(item) >= 3:
+            read, actual, path = item[0], item[1], item[2]
+        else:
+            read, actual, path = item[0], item[1], None
         rec_aid = None
         rec_lib = None
-        if lib_groups and path:
+        rec_sha = None
+        if (lib_groups and path) or want_sha is not None:
             serialize = getattr(read, "to_string", None)
             if callable(serialize):
-                sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest()
-                path_occ = occ_by_path.setdefault(path, {})
-                occ = path_occ.get(sha, 0)
-                path_occ[sha] = occ + 1
-                rec_lib = lib_groups.get(str(Path(path).expanduser().resolve()))
-                if rec_lib is not None:
-                    mol = MoleculeId("declared_source_library", rec_lib, read.query_name)
-                    rec_aid = content_id("alignment-record:v1", [mol.key, sha, occ])
+                rec_sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest()
+        if lib_groups and path and rec_sha is not None:
+            path_occ = occ_by_path.setdefault(path, {})
+            occ = path_occ.get(rec_sha, 0)
+            path_occ[rec_sha] = occ + 1
+            rec_lib = lib_groups.get(str(Path(path).expanduser().resolve()))
+            if rec_lib is not None:
+                mol = MoleculeId("declared_source_library", rec_lib, read.query_name)
+                rec_aid = content_id("alignment-record:v1", [mol.key, rec_sha, occ])
+        if getattr(read, "is_duplicate", False) and not include_duplicates:
+            continue
+        if getattr(read, "is_qcfail", False) and not include_qcfail:
+            continue
+        if path is not None:
+            if not record_passes_call_rule(read):
+                continue
+            if spanning_view is not None and (read.reference_start > spanning_view[0] or (read.reference_end or 0) < spanning_view[1]):
+                continue
+            if (path, actual) not in gap_gone:
+                gap_gone[(path, actual)] = window_gap_rejected(path, actual, q0, q1)
+            if gap_gone[(path, actual)] and gap_record_key(read) in gap_gone[(path, actual)]:
+                continue
+            if want_lib is not None and _norm_library_path(path) != want_lib:
+                continue
+        if surviving is not None and not surviving.allows_record(read, path):
+            continue
+        if want_sha is not None and rec_sha != want_sha:
+            continue
         all_fetched.append((read, path, rec_aid, rec_lib))
         if analysis_id:
             if rec_aid == analysis_id:

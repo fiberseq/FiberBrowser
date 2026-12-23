@@ -126,43 +126,47 @@ def _source_records(dataset, plan, *, include_sequence, include_duplicates, budg
             return ((include_duplicates or not read.is_duplicate) and (include_qcfail or not read.is_qcfail)
                     and record_keeps_signal(read, signal) and record_passes_call_rule(read))
 
+        # The raw records (a suspended fetch over the shared reader) are closed on this thread however the
+        # collection stops (as sv_endpoint._bam_records): finalized on another thread they strand its reader lock.
+        from services.bam_handles import closing_iter as closing
         try:
-            for bundle in molecule_bundles(raw_records(), eligible,
-                    raw_budget_bytes=min(16*1024*1024, budget.policy.max_spool_bytes)):
-                occurrences = {}
-                hydrated = _hydrate_bundle(bam, bundle, config, budget)
-                if any(not r.is_supplementary and eligible(r) is False for r in hydrated):
+            with closing(raw_records()) as raw, closing(molecule_bundles(raw, eligible,
+                    raw_budget_bytes=min(16*1024*1024, budget.policy.max_spool_bytes))) as bundles:
+                for bundle in bundles:
+                    occurrences = {}
+                    hydrated = _hydrate_bundle(bam, bundle, config, budget)
+                    if any(not r.is_supplementary and eligible(r) is False for r in hydrated):
+                        budget.source_complete_molecules[path].add(MoleculeId("declared_source_library", groups[path], bundle[0].query_name).key)
+                        continue
+                    for read in hydrated:
+                        if not eligible(read):
+                            continue
+                        molecule = MoleculeId("declared_source_library", groups[path], read.query_name)
+                        if (read.infer_read_length() or 0) > DEFAULT_LIMITS.max_input_bases or sum(read.get_cigar_stats()[1]) > budget.policy.max_cigar_operations:
+                            raise ResourceResult("budget_exceeded", "projection_record_storage", interrupted_molecule=molecule.key)
+                        if read.has_tag("SA") and read.get_tag("SA").count(";") > budget.policy.max_runs:
+                            raise ResourceResult("budget_exceeded", "projection_source_witnesses", interrupted_molecule=molecule.key)
+                        record = SourceAlignment.from_bam(read, molecule)
+                        occurrence = occurrences.get(record.record_sha256, 0)
+                        occurrences[record.record_sha256] = occurrence + 1
+                        if occurrence:
+                            record = SourceAlignment.from_bam(read, molecule, record_occurrence=occurrence)
+                        if record.record_id in seen:
+                            continue
+                        try:
+                            budget.charge("records", 1, budget.policy.max_records)
+                            budget.charge("operations", len(record.cigar), budget.policy.max_cigar_operations)
+                            budget.charge("runs", len(record.witnesses), budget.policy.max_runs)
+                            budget.charge("bases", int(read.query_length or 0) if include_sequence else 0, budget.policy.max_input_bases)
+                        except ResourceResult as exc:
+                            exc.parameters["interrupted_molecule"] = molecule.key
+                            raise
+                        seen.add(record.record_id)
+                        if include_sequence:
+                            record = replace(record, sequence=read.query_sequence,
+                                             qualities=tuple(read.query_qualities) if read.query_qualities is not None else ())
+                        yield record
                     budget.source_complete_molecules[path].add(MoleculeId("declared_source_library", groups[path], bundle[0].query_name).key)
-                    continue
-                for read in hydrated:
-                    if not eligible(read):
-                        continue
-                    molecule = MoleculeId("declared_source_library", groups[path], read.query_name)
-                    if (read.infer_read_length() or 0) > DEFAULT_LIMITS.max_input_bases or sum(read.get_cigar_stats()[1]) > budget.policy.max_cigar_operations:
-                        raise ResourceResult("budget_exceeded", "projection_record_storage", interrupted_molecule=molecule.key)
-                    if read.has_tag("SA") and read.get_tag("SA").count(";") > budget.policy.max_runs:
-                        raise ResourceResult("budget_exceeded", "projection_source_witnesses", interrupted_molecule=molecule.key)
-                    record = SourceAlignment.from_bam(read, molecule)
-                    occurrence = occurrences.get(record.record_sha256, 0)
-                    occurrences[record.record_sha256] = occurrence + 1
-                    if occurrence:
-                        record = SourceAlignment.from_bam(read, molecule, record_occurrence=occurrence)
-                    if record.record_id in seen:
-                        continue
-                    try:
-                        budget.charge("records", 1, budget.policy.max_records)
-                        budget.charge("operations", len(record.cigar), budget.policy.max_cigar_operations)
-                        budget.charge("runs", len(record.witnesses), budget.policy.max_runs)
-                        budget.charge("bases", int(read.query_length or 0) if include_sequence else 0, budget.policy.max_input_bases)
-                    except ResourceResult as exc:
-                        exc.parameters["interrupted_molecule"] = molecule.key
-                        raise
-                    seen.add(record.record_id)
-                    if include_sequence:
-                        record = replace(record, sequence=read.query_sequence,
-                                         qualities=tuple(read.query_qualities) if read.query_qualities is not None else ())
-                    yield record
-                budget.source_complete_molecules[path].add(MoleculeId("declared_source_library", groups[path], bundle[0].query_name).key)
             budget.source_complete_paths.add(path)
         except MoleculeBudgetError as exc:
             raise ResourceResult("budget_exceeded", "projection_molecule_spool") from exc
@@ -268,7 +272,8 @@ def projected_analysis(state, dataset, *, policy=None, **kwargs):
 
 def _projected_analysis(state, dataset, *, chrom, start, end, feature, target=None,
                        policy=None, include_duplicates=False, include_qcfail=False, contexts=None, use_cache=True,
-                       native_dataset_id=None, analysis_scope="lifted_only", evidence_policy=None, budget, view=None):
+                       native_dataset_id=None, analysis_scope="lifted_only", evidence_policy=None, budget, view=None,
+                       read_ids=None, hidden_reads=None, strand=None):
     """A bounded, loaded cohort with independent summary and split gates."""
     from services.lift.capability import require
     from services.lift.registration import require_enabled
@@ -330,18 +335,29 @@ def _projected_analysis(state, dataset, *, chrom, start, end, feature, target=No
     grouped = {}
     for a in records:
         grouped.setdefault(a.molecule.key, []).append(a)
+    if read_ids is not None or hidden_reads:
+        from services.read_cohort import Cohort
+        cohort = Cohort(read_ids, hidden_reads)
+        grouped = {
+            k: aa for k, aa in grouped.items()
+            if cohort.keeps(k, aa[0].molecule.raw_name, *(a.record_id for a in aa))
+        }
+        records = [a for aa in grouped.values() for a in aa]
     # Max gap on the lifted side: the molecules the lifted read track shows here, judged on each projected run as the
     # track judges them (compose._run_filter), never on the source alignment (merge audit 63 Codex 321 r2 #4).
     not_displayed = 0
     if grouped:
         try:
+            from contextlib import nullcontext
+            from services.lift.cohort import using_lift_cohort
             # (over the records' reach: a molecule whose body skips the region, a deletion carrier, is still judged
             # on its projected runs; the rule is per run, not per window). Asked by name: never sampled down.
             reach = max((sum(n for op, n in a.cigar if op in (0, 2, 3, 7, 8)) for a in records), default=0)
             pad = min(int(reach), 100_000)
-            shown = display_molecules(dataset, chrom, max(0, start - pad), end + pad, include_duplicates=include_duplicates,
-                                      include_qcfail=include_qcfail, names={aa[0].molecule.raw_name for aa in grouped.values()},
-                                      span=view)
+            with (using_lift_cohort("display", None, strand) if strand else nullcontext()):
+                shown = display_molecules(dataset, chrom, max(0, start - pad), end + pad, include_duplicates=include_duplicates,
+                                          include_qcfail=include_qcfail, names={aa[0].molecule.raw_name for aa in grouped.values()},
+                                          span=view, state=state, quality_window=view, strand=strand)
         except Exception as exc:  # noqa: BLE001 - a display that can't load: the cohort is unjudged, and says so
             from services.lift.live_lift import LiftRefused
             if not isinstance(exc, (LiftRefused, OSError, ValueError)):
@@ -364,7 +380,8 @@ def _projected_analysis(state, dataset, *, chrom, start, end, feature, target=No
     if native_dataset_id:
         native, native_reasons, native_interrupted = native_bundles(state, native_dataset_id, chrom, start, end,
             include_sequence=bool(target and target.get("target_type") == "exact"),
-            include_duplicates=include_duplicates, include_qcfail=include_qcfail, budget=budget, span=view)
+            include_duplicates=include_duplicates, include_qcfail=include_qcfail, budget=budget,
+            span=view, quality_window=view, read_ids=read_ids, hidden_reads=hidden_reads, strand=strand)
         reasons.extend(native_reasons)
     context_aliases = {}
     for key, aa in [*grouped.items(), *native.items()]:
@@ -604,24 +621,32 @@ class DisplayMembership(set):
 
 
 def display_molecules(dataset, chrom, start, end, *, include_duplicates=False, include_qcfail=False, names=None,
-                      span=None):
+                      span=None, state=None, quality_window=None, strand=None):
     """The molecules the lifted read track shows over ``[start, end)`` (a DisplayMembership): its read rules (Max gap
-    on each projected run, Min footprints and its quality, duplicates, QC-fail, signal filters), and, with Spanning
-    reads only, ``span``, the displayed view the rows must cover (merge audit 63 Codex 32 r3 #6, #12). Judged per
-    record too (``rejected``): a molecule's surviving supplementary never brings back its dropped primary (#7);
-    supplementary records themselves follow the cohort policy (cohort_supplementaries). None when no rule judges
-    projected rows (no terminal-gap rule, no Spanning view, Min footprints 0): the source records' own filters decide.
+    on each projected run, Min footprints and its quality, duplicates, QC-fail, signal filters, active workspace
+    quality filters when ``state`` is given), and, with Spanning reads only, ``span``, the displayed view the rows must
+    cover (merge audit 63 Codex 32 r3 #6, #12). Judged per record too (``rejected``): a molecule's surviving
+    supplementary never brings back its dropped primary (#7); supplementary records themselves follow the cohort policy
+    (cohort_supplementaries). None when no rule judges projected rows (no terminal-gap rule, no Spanning view, Min
+    footprints 0, no read-dropping quality filter): the source records' own filters decide.
     Min footprints is judged on every row, a QC-fail one shown by choice too, as the track's viewport step (r3 #10)."""
+    from services.read_quality_filters import active_quality_filters, quality_filters_require_full_projection
     from services.signal_evidence import (request_max_terminal_gap, request_spanning, max_terminal_gap_for_request,
-                                          min_footprints_for_request)
+                                          min_footprints_for_request, request_min_footprints)
     span = (int(span[0]), int(span[1])) if span is not None and request_spanning() else None
-    from services.signal_evidence import request_min_footprints
-    if request_max_terminal_gap() <= 0 and span is None and request_min_footprints() <= 0:
+    q_drops = state is not None and quality_filters_require_full_projection(active_quality_filters(state))
+    if request_max_terminal_gap() <= 0 and span is None and request_min_footprints() <= 0 and not q_drops and not strand:
         return None
     from services.lift.reads import displayed_lifted_rows
     from services.figure.tracks.reads import strip_segment_suffix
     kw = dict(include_duplicates=include_duplicates, include_qcfail=include_qcfail, names=names, display_filter=False)
-    rows = displayed_lifted_rows(dataset, chrom, int(start), int(end), span=span, **kw)
+    rows = displayed_lifted_rows(dataset, chrom, int(start), int(end), span=span, state=state, **kw)
+    if q_drops and quality_window is not None:
+        qlo, qhi = int(quality_window[0]), int(quality_window[1])
+        if qhi > qlo:
+            qrows = displayed_lifted_rows(dataset, chrom, qlo, qhi, span=span, state=state, **kw)
+            qkept = {str((r.get("live_lift") or {}).get("record") or "").split(":", 1)[0] for r in qrows}
+            rows = [r for r in rows if str((r.get("live_lift") or {}).get("record") or "").split(":", 1)[0] in qkept]
     with max_terminal_gap_for_request(0), min_footprints_for_request(-1):
         every = displayed_lifted_rows(dataset, chrom, int(start), int(end), raw=True, **kw)
     groups = dataset.live_lift.settings.molecule_group_map(dataset.paths, dataset.id)
@@ -642,16 +667,28 @@ def display_molecules(dataset, chrom, start, end, *, include_duplicates=False, i
 
 
 def native_bundles(state, dataset_id, chrom, start, end, *, include_sequence, include_duplicates, budget, include_qcfail=False,
-                   span=None):
+                   span=None, quality_window=None, read_ids=None, hidden_reads=None, strand=None):
     """Independent native adapter. It never requests a map or lifted rows. ``span``: with Spanning reads only, the
     displayed view a molecule's own eligible primary must span (as the read track; merge audit 63 Codex 321 r3 #2)."""
+    from services.analysis_query import quality_filter_surviving_read_ids
+    from services.read_strand import normalize_strand, record_strand
     from services.signal_evidence import request_spanning
+    qwin = quality_window or span or (start, end)
     span = (int(span[0]), int(span[1])) if span is not None and request_spanning() else None
+    inc_ids = frozenset(map(str, read_ids)) if read_ids is not None else None
+    exc_ids = frozenset(str(x) for x in (hidden_reads or ()) if x)
+    norm_strand = normalize_strand(strand)
     spanning = set()
     from services.sv_endpoint import _bam_records
     dataset = state.datasets.get(dataset_id)
     if dataset is None or dataset.data_type != "bam":
         raise ValueError("native_dataset_id must name a native BAM")
+    surviving_ids = quality_filter_surviving_read_ids(
+        state, dataset_id, chrom, int(qwin[0]), int(qwin[1]),
+        include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+        read_ids=inc_ids, exclude_read_ids=exc_ids or None, strand=norm_strand,
+        spanning=bool(span is not None),
+    )
     labels = dict(getattr(dataset, "molecule_groups", ()) or ())
     groups = {p: labels.get(p) or f"{dataset_id}#{i}" for i, p in enumerate(dataset.paths)}
     grouped, seen, reasons, blocked, interrupted = {}, set(), [], set(), set()
@@ -667,7 +704,11 @@ def native_bundles(state, dataset_id, chrom, start, end, *, include_sequence, in
                 gap_gone[(path, actual)] = window_gap_rejected(path, actual, start, end)
             gone = gap_gone[(path, actual)]
             if ((read.is_duplicate and not include_duplicates) or (read.is_qcfail and not include_qcfail)
+                    or (inc_ids is not None and read.query_name not in inc_ids)
+                    or (exc_ids and read.query_name in exc_ids)
+                    or (norm_strand is not None and not read.is_supplementary and record_strand(read) != norm_strand)
                     or not record_passes_call_rule(read)  # Min footprints' uncalled-read rule (request)
+                    or (surviving_ids is not None and not surviving_ids.allows_record(read, path))
                     or (gone and gap_record_key(read) in gone)):  # Max gap (Codex 321 r2 #4, native side)
                 if not read.is_supplementary:
                     blocked.add(molecule.key)

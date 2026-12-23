@@ -64,8 +64,10 @@ export function hasVariantLayers(d: Parameters<typeof datasetVariantLayers>[0]):
 }
 
 /** The read track's read set: QC-fail reads shown by choice; uncalled reads shown only by
- *  Min footprints' "All reads, including uncalled". */
-export interface OverlayReadSet { includeQcfail?: boolean; hideUncalled?: boolean; includeDuplicates?: boolean; hiddenReads?: readonly string[] | null;
+ *  Min footprints' "All reads, including uncalled"; panel Hide read and Keep-only read subsets. */
+export interface OverlayReadSet { includeQcfail?: boolean; hideUncalled?: boolean; includeDuplicates?: boolean;
+  hiddenReads?: readonly string[] | null;
+  readIds?: readonly string[] | null;
   /** The track's effective Spanning reads only (sent explicitly, false included). */
   spanning?: boolean | null }
 
@@ -82,8 +84,9 @@ export function overlayQuery(datasetId: string, chrom: string, start: number, en
     ...(readSet.includeQcfail ? { include_qcfail: 'true' } : {}),
     ...(readSet.includeDuplicates ? { include_duplicates: 'true' } : {}),
     ...(readSet.hideUncalled === false ? { hide_uncalled: 'false' } : {}),
-    // (the panel's Hide read: the overlay's SV band replaces the panel's summary; merge audit 63 Codex 321 r3 #8)
+    // (the panel's Hide read and Keep-only subset: the overlay's SV band replaces the panel's summary)
     ...(readSet.hiddenReads?.length ? { hidden_reads: JSON.stringify([...readSet.hiddenReads].sort()) } : {}),
+    ...(readSet.readIds != null ? { read_ids: JSON.stringify([...readSet.readIds].sort()) } : {}),
     // (the track's effective Spanning reads only, false too: a split view's track turns it off whatever the toolbar
     // says; merge audit 63 Codex 321 r4 #8)
     ...(readSet.spanning != null ? { spanning: String(Boolean(readSet.spanning)) } : {}),

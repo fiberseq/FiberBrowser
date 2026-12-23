@@ -508,3 +508,22 @@ def test_motif_tracks_scan_the_alt_contig_inside_the_insert(client, fixture, alt
         if alt_id:
             client.delete(f"/api/datasets/{alt_id}")
         client.delete(f"/api/datasets/{source['id']}")
+
+
+def test_m2_8_the_build_key_follows_the_read_filters(tmp_path):
+    """Codex audit 63 m2 #8: the persisted build's key had no read filters, so a build at Min footprints -1 was reused
+    at 10 or with Require detectable on."""
+    from services import alt_allele as aa
+    from services.signal_evidence import min_footprints_for_request, signal_filters_for_request
+
+    class S:
+        signal_filters = None
+    d = aa.normalize_definition({"chrom": "chr1", "ref": 100, "length": 50})
+    key = lambda: aa._cache_key([], d, False, "ref", None, None, aa._reads_key(S()))  # noqa: E731
+    with min_footprints_for_request(-1):
+        all_reads = key()
+    with min_footprints_for_request(10):
+        ten = key()
+        with signal_filters_for_request({"requireDetectable": True}):
+            detectable = key()
+    assert len({all_reads, ten, detectable}) == 3

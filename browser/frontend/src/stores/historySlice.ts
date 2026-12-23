@@ -23,7 +23,7 @@ import { toArray, toSet } from './hydration';
 import { migrateSitePanels } from './siteLock';
 import { migratePanelTracks } from './utils';
 import { migrateFindIfOn } from '../features/hub/hubMigration';
-import { canonicalPanelType, migratePanelAliases } from '../plugins/registry';
+import { canonicalPanelType, migratePanelAliases, migrateSavedState } from '../plugins/registry';
 import { applyCoaccSettings, serializeCoaccSettings, type SerializedCoaccSettings } from './coaccStore';
 import { applyExcludedReads, applyPinnedReads, serializeExcludedReads } from './readActionsStore';
 import { migrateColormap, normalizeAnalysisFilterRules, normalizeAnalysisSortRules, normalizeClusterFeatureRules, normalizeFootprintGroups, normalizeTranscriptionStateFilters } from './utils';
@@ -1148,7 +1148,8 @@ function deserializeState(
 ): Partial<BrowserState> {
   // Saved by a build with plugin packs this one doesn't have: their panels (and what only they showed) left out.
   // 3.2 (hub workspace flag on): Find panels in a snapshot become the docked hub's tabs (features/hub/hubMigration.ts).
-  s = withoutMissingPackState(migrateFindIfOn(restoreHubOnly(s as unknown as Record<string, unknown>)) as unknown as SerializedState);
+  // Whole-state migrations (3.2.1: the Insertion lens panels merge into Variants, features/variants/variantsMigration.ts).
+  s = withoutMissingPackState(migrateSavedState(migrateFindIfOn(restoreHubOnly(s as unknown as Record<string, unknown>))) as unknown as SerializedState);
   const differences = restoreDifferencesSession(s as unknown as Record<string, unknown>);
   s = { ...s, ...restoreHistoricalMembership(s, differences) };
   const svSplits = normalizeSvSplits(legacySplitDefinitions(s as unknown as Record<string, unknown>));

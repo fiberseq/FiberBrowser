@@ -22,7 +22,8 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { panelButton, pickRandomPort, startServer, stopServer, type ServerProcess } from './fixtures/server';
+import { pickRandomPort, startServer, stopServer, type ServerProcess } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 const LIFT_BAM = process.env.FIBERBROWSER_TEST_LIFT_BAM ?? '';
 const NATIVE_BAM = process.env.FIBERBROWSER_TEST_LIFT_NATIVE ?? '';
@@ -94,7 +95,7 @@ async function restoreSession(page: Page, file: string) {
 
 async function openGraphView(page: Page): Promise<Locator> {
   const before = await page.getByTestId('graph-panel').count();
-  await panelButton(page, 'graph-view').first().click();
+  await openRailTile(page, 'graph-view');  // 3.2.1: no tile; as ⌘K Graph view (classic: its tile)
   await expect(page.getByTestId('graph-panel')).toHaveCount(before + 1, { timeout: 30_000 });
   const graph = page.getByTestId('graph-panel').nth(before);
   await expect(graph).toHaveAttribute('data-graph-loading', 'false', { timeout: 60_000 });
@@ -395,7 +396,7 @@ test.describe('graph panel navigation gates (Phase F)', () => {
   test.skip(!HAVE_ALU, 'needs the graph helper and the alu package');
 
   async function openGraph(page: Page): Promise<Locator> {
-    await panelButton(page, 'graph-view').first().click();
+    await openRailTile(page, 'graph-view');  // 3.2.1: no tile; as ⌘K Graph view (classic: its tile)
     const graph = page.getByTestId('graph-panel').first();
     await expect(graph).toHaveAttribute('data-graph-loading', 'false', { timeout: 60_000 });
     await expect(graph).toHaveAttribute('data-graph-lanes', /target/, { timeout: 60_000 });

@@ -439,13 +439,19 @@ def _native_lookup(events: dict, row: dict, libs: list) -> dict:
     return {}
 
 
-def _native_rows(state, ds: str, contig: str, w0: int, w1: int) -> list:
+def _native_rows(state, ds: str, contig: str, w0: int, w1: int, *, strand=None,
+                 include_layer_qualities: bool = False) -> list:
     from services.analysis_query import AnalysisReadQuery
     # Spanning: the carriers' own coverage rule (the bound plus its margin, `covers`) decides which reads span the
     # feature; the request's "Spanning reads only" over this padded window would drop reads the bound keeps. Graph
     # mode does not apply Spanning reads only (3.1.3; the graph panel says so). Every other read filter applies.
-    q = AnalysisReadQuery.from_request(state, chrom=contig, start=w0, end=w1, dataset_ids=[ds], capability="analysis",
-                                       include_methylation=True, include_layers=True, spanning=False)
+    q = AnalysisReadQuery.from_request(
+        state, chrom=contig, start=w0, end=w1, dataset_ids=[ds], capability="analysis",
+        include_methylation=True, include_layers=True,
+        include_layer_qualities=bool(include_layer_qualities),
+        strand_by_dataset={ds: strand} if strand else None,
+        spanning=False,
+    )
     return q.build_working_set(state, ds).reads
 
 
@@ -455,28 +461,29 @@ def _qname(r: dict) -> str:
 
 def parse_cohort(body: dict) -> Optional[dict]:
     """The displayed cohort a request carries (Codex audit 63 G4 #4): ``read_ids`` {dataset: [read names]} (a panel's
-    subset; [] an empty one) and ``hidden_reads`` {dataset: [read names]} (Hide read). None: every read."""
-    out = {}
+    subset; [] an empty one) and ``hidden_reads`` {dataset: [read names]} (Hide read), as {dataset: Cohort}
+    (services/read_cohort.py: one identity-aware rule with every Variants engine). None: every read."""
+    from services.read_cohort import cohort_of
     for key in ("read_ids", "hidden_reads"):
         v = body.get(key)
-        if v is None:
-            continue
-        if not isinstance(v, dict) or not all(isinstance(ids, list) and all(isinstance(x, str) for x in ids) for ids in v.values()):
+        if v is not None and not isinstance(v, dict):
             raise CarrierError(f"{key} must map datasets to read names")
-        out[key] = {str(ds): frozenset(ids) for ds, ids in v.items()}
+    named = set((body.get("read_ids") or {})) | set((body.get("hidden_reads") or {}))
+    try:
+        out = {ds: cohort_of({k: body.get(k) for k in ("read_ids", "hidden_reads")}, ds) for ds in named}
+    except ValueError as exc:
+        raise CarrierError(str(exc)) from None
+    out = {ds: c for ds, c in out.items() if not c.everything}
     return out or None
 
 
-def _in_cohort(cohort: Optional[dict], ds: str, *names) -> bool:
-    """Whether a read (any of its names: its id, its analysis id) is in the dataset's displayed cohort."""
-    if not cohort:
+def _in_cohort(cohort: Optional[dict], ds: str, row: dict, *names) -> bool:
+    """Whether a read (its row's identities: id, QNAME, analysis id, record key; plus ``names``) is displayed."""
+    c = (cohort or {}).get(ds)
+    if c is None:
         return True
-    names = [str(n) for n in names if n is not None]
-    hidden = (cohort.get("hidden_reads") or {}).get(ds)
-    if hidden and any(n in hidden for n in names):
-        return False
-    keep = (cohort.get("read_ids") or {}).get(ds)
-    return keep is None or any(n in keep for n in names)
+    from services.read_cohort import row_identities, read_identities
+    return c.keeps_ids(row_identities(row) | read_identities(*names))
 
 
 def evaluate(state, reg, feat: dict, datasets: Optional[list], o: dict, cohort: Optional[dict] = None) -> dict:
@@ -521,7 +528,7 @@ def evaluate(state, reg, feat: dict, datasets: Optional[list], o: dict, cohort: 
                     raise CarrierError(str(exc), exc.code, exc.status) from None
                 for r in got:
                     aid = r.get("analysis_id") or r["id"]
-                    if not _in_cohort(cohort, ds, _qname(r), aid, (r.get("live_lift") or {}).get("qname")):
+                    if not _in_cohort(cohort, ds, r, aid):
                         continue
                     spans = _shift(read_body_spans(r), w0)
                     ok = covers(spans, bd["bound"], o["spanning"], o["margin"])
@@ -550,7 +557,7 @@ def evaluate(state, reg, feat: dict, datasets: Optional[list], o: dict, cohort: 
                     # Two BAMs may share a read name: the unit is the (library, read) pair; the name is kept for panels.
                     aid = f"{r['id']}@{libs.index(str(r['library_id'])) if str(r['library_id']) in libs else r['library_id']}"
                 q = _qname(r)
-                if not _in_cohort(cohort, ds, q, aid):
+                if not _in_cohort(cohort, ds, r, aid):
                     continue
                 e = _native_lookup(events, r, libs)
                 ev = e.get("evidence")

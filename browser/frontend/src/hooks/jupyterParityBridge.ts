@@ -27,13 +27,14 @@ import { applyGraphCarriersUpdate, graphQuantSnapshot } from '../features/graphP
 import { applyConfigUpdate, configSnapshot, invalidateStateRuns, outcomePatch, replacedPatch, requestOpen, requestStateRulesRun, STATE_RULES_CLASSIC_REFUSAL, STATE_RULES_CONFIG_KEYS, peekStateRulesRunRequest, takeStateRulesRunRequest } from '../features/stateRules/config';
 import { openStateRulesTab } from '../features/stateRules/register';
 import { isMinimizedBarPosition, useMinimizedBarStore } from '../stores/minimizedBarStore';
+import { applyVariantsUpdate, variantsSnapshot } from '../features/variants/variantsParity';
 
 type SettingsUpdate = NonNullable<JupyterState['settings_update']>;
 type ParityKeys =
   | 'min_footprints' | 'min_fp_quality' | 'show_duplicate_reads' | 'show_qc_fail_reads' | 'show_diagnostic_layers' | 'minimized_bar_position'
   | 'min_footprints_default' | 'min_footprints_auto_relax' | 'min_footprints_relaxed' | 'reads_hidden_by_min_footprints'
   | 'metaprofile_follow_active_layers' | 'layer_color_overrides' | 'user_layer_colors'
-  | 'window_quant' | 'plots_workspace' | 'plots_gallery' | 'workspace' | 'meta_locus' | 'reversed' | 'hub' | 'graph_quant';
+  | 'window_quant' | 'plots_workspace' | 'plots_gallery' | 'workspace' | 'meta_locus' | 'reversed' | 'hub' | 'graph_quant' | 'variants_state';
 export type ParitySnapshot = Pick<BrowserSettingsSnapshot, ParityKeys>;
 
 const WORKSPACES: readonly WorkspaceView[] = ['browser', 'plots', 'hub'];
@@ -197,6 +198,11 @@ export function applyParitySettings(update: SettingsUpdate): void {
   if (update.feature_selection && typeof update.feature_selection === 'object') applyFeatureSelectionUpdate(update.feature_selection);
   // Graph carriers (3.2): select / filter / clear / split / the graph Quantify card's settings.
   if (update.graph_carriers && typeof update.graph_carriers === 'object') applyGraphCarriersUpdate(update.graph_carriers);
+  // The Variants panel (3.2.1): its place, focus and policy (set_variants_tab), and the genotype actions
+  // (group_by_genotype, split_by_genotype) with the engine's reply the notebook computed.
+  if (update.variants && typeof update.variants === 'object') {
+    void applyVariantsUpdate(update.variants).then(why => { if (why) useBrowserStore.getState().setError?.(why); });
+  }
 }
 
 /** The Feature hub as the notebook reads it back (BrowserClient.get_hub_state). */
@@ -286,5 +292,6 @@ export function paritySnapshot(state: BrowserState = useBrowserStore.getState())
     reversed: state.isReversed,
     hub: hubSnapshot(state),
     graph_quant: graphQuantSnapshot(),
+    variants_state: variantsSnapshot(),
   };
 }

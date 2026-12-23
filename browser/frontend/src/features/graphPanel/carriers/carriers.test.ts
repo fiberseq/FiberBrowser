@@ -157,3 +157,20 @@ describe('the card\'s table', () => {
     expect(Object.values(r.tests).every(t => t == null)).toBe(true);
   });
 });
+
+describe('carrier actions read the displayed cohort (Codex audit 63 G6 #2)', () => {
+  it('Select and Split send the panel\'s Keep only; Keep only carriers (which replaces it) does not', async () => {
+    const { runCarrierAction } = await import('./actions');
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ reads: [], feature: { bp: 310 }, notes: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+    useBrowserStore.setState({ chrom: 'chr3', start: 1000, end: 1200, selectedDatasets: new Set(), panels: [panel('p', 'N')],
+      filteredReadIds: { 'N:p': new Set(['r1']) } } as never);
+    const ref = featureRefFromSelection(sel())!;
+    for (const a of ['select', 'split', 'filter'] as const) await runCarrierAction(a, ref).catch(() => null);
+    vi.unstubAllGlobals();
+    expect(bodies.map(b => (b.read_ids as Record<string, string[]> | undefined)?.N ?? null)).toEqual([['r1'], ['r1'], null]);
+  });
+});

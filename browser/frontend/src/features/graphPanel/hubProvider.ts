@@ -54,7 +54,10 @@ export function graphSets(s: BrowserState, view: HubView): FeatureSet[] {
           label: g.kind === 'group' ? g.type : 'junction', scores: { bp: Math.max(0, ...g.alts.map(a => a.bp)) },
           graph: { registration: reg.id, target: model.target, binding: g.alts[0]?.carriers[0] ?? model.target, anchor: [g.target.start, g.target.end], columns: all, size, paths },
           stateSpec: { kind: 'graph', paths: states },
-          detail: { kind: g.target.start === g.target.end ? 'insertion' : g.alts.every(a => a.bp === 0) ? 'deletion' : 'replacement', locusKey: g.id, revisions: reg.revisions, alleles: g.alts.map(a => ({ id: a.id, bp: a.bp, carriers: a.carriers })), unavailable: g.kind === 'group' ? g.unavailable : g.stops } });
+          detail: { kind: g.target.start === g.target.end ? 'insertion' : g.alts.every(a => a.bp === 0) ? 'deletion' : 'replacement', locusKey: g.id, revisions: reg.revisions, alleles: g.alts.map(a => ({ id: a.id, bp: a.bp, carriers: a.carriers })), unavailable: g.kind === 'group' ? g.unavailable : g.stops },
+          // Variants › Inspect › Graph with this bubble as the focus (3.2.1; the classic layout opens the panel).
+          link: { panel: 'variants', payload: { focus: { kind: 'graph-bubble', source: setId, id: `${setId}:${g.id}`, chrom, start: g.target.start, end: g.target.end,
+            label: `${g.target.start === g.target.end ? 'Insertion' : 'Graph bubble'} ${chrom}:${(g.target.start + 1).toLocaleString()}` } } } });
       }
       if (g.kind === 'group') { walk(g.base.chain); for (const a of g.alts) if (a.family) walk(a.family.chain); }
     } };

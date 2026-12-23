@@ -9,7 +9,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchJson } from '../../api/sharedFetch';
-import { stateRefBody } from '../../api/features';
+import { stateRefBody, variantStatesPolicyKey } from '../../api/features';
 import { useBrowserStore, type BrowserState } from '../../stores/browserStore';
 import { getClusterLabel } from '../../components/tracks/ReadTrack';
 import type { FootprintSizesClusters, FootprintSizesTarget } from '../../components/controls/cluster-detail/useFootprintSizeData';
@@ -187,7 +187,8 @@ export function diffRequestBody(features: HubSelected[], A: DiffSide, B: DiffSid
 
 /** A feature's identity in a Differential key: its set and hit, and a state hit's definition (rules, anchor, run): an
  *  edited State rule with the same ids is another feature (merge audit 63 Codex r1 #14). */
-// (every feature's refs as sent: a footprint family's dataset refs, a state hit's definition; Codex 321 r2 #17)
+// (every feature's refs as sent: a variant ref's evidence policy, conflict rules and SNP parameters, a footprint
+// family's dataset refs, a state hit's definition; Codex 321 r1 #19, r2 #17)
 const featureIdentity = (h: HubSelected): string => `${featureKeyOf(h)}|${JSON.stringify(featureRequest(h).refs)}`;
 
 export function diffRequestKey(plot: PlotSpec, target: FootprintSizesTarget, features: HubSelected[], sides: DiffSides, settingsKey: string,
@@ -198,7 +199,7 @@ export function diffRequestKey(plot: PlotSpec, target: FootprintSizesTarget, fea
     // every read filter, explicit (duplicates, QC-fail, signal filters and the rest): the stable key drops the refresh
     // generation, so they must be here themselves (merge audit 63 Codex r1 #14)
     ...(readQuery ? { readQuery } : {}),
-    spanning: spanningView().view ?? null,   // (the view the request sends, not the plot's target: Codex 321 r1 #19)
+    spanning: spanningView().view ?? null,   // (the view the request sends, not the plot's target: #19)
     group: plot.groupBy, A: sides.A?.id ?? null, B: sides.B?.id ?? null, sig: sides.signature,
     test: d.test, density: d.densityMatch ? d.densityBins : 0, replicate: d.replicateAware, minReads: d.minReads, settingsKey,
   });
@@ -261,11 +262,12 @@ export function useDifferentialData(o: {
   const hiddenKey = useMemo(() => JSON.stringify(hiddenReadsByDataset(useBrowserStore.getState())),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [excluded, target.panels]);
-  // (the Spanning view the request sends: a change is another request, #19)
+  // (the variant evidence policy and the Spanning view the request sends: a change is another request, #19)
+  const policyKey = useBrowserStore(() => variantStatesPolicyKey());
   const viewKey = useBrowserStore(() => JSON.stringify(spanningView().view ?? null));
   const requestKey = useMemo(() => diffRequestKey(plot, target, features, sides, settingsKey, readQuery + (hiddenKey === '{}' ? '' : `|hidden:${hiddenKey}`)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [plot, target, features, sides, settingsKey, readQuery, hiddenKey, viewKey]);
+    [plot, target, features, sides, settingsKey, readQuery, hiddenKey, policyKey, viewKey]);
   const [entry, setEntry] = useState<DiffEntry | null>(seed);
   const entryRef = useRef(entry);
   entryRef.current = entry;

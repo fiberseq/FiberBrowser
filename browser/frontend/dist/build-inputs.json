@@ -14,11 +14,11 @@
       "tailwind.config.js",
       "postcss.config.js"
     ],
-    "files": 1369,
-    "sha256": "726965566c3de6c52970842c8a6fe2fc870084554f6763255eda206e41676c7f"
+    "files": 1407,
+    "sha256": "cb2cd817a74756d9dcc282a3debc4f78e9341805e265fd161b3b1b63ea71773f"
   },
   "outputs": {
-    "files": 72,
-    "sha256": "ead39c3592008bc3297bb2a23cec8e84b758345a712a9757a0860785765b9c29"
+    "files": 73,
+    "sha256": "241ff566a47f6dcfdba9a8819c55d294f17650bf85a8d8c7097f40666233a382"
   }
 }

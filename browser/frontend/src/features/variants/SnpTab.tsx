@@ -8,7 +8,7 @@ import type { Snp, SnpParams, SnpScan } from './api';
 import { AnalysisButton, AnalysisSelect } from '../../components/controls/shared';
 import type { ScanStatus } from './useSnpScan';
 import {
-  nextSnpSelection, shownSnps, snpChange, tableSnpSelection, updateVariantsState, useVariantsStore, type NormalizedVariantsState,
+  nextSnpSelection, showVariantsPlace, shownSnps, snpChange, tableSnpSelection, updateVariantsState, useVariantsStore, type NormalizedVariantsState, ticksOn, withTicksOn,
 } from './variantsState';
 
 const MAX_ROWS = 400;
@@ -30,6 +30,25 @@ function NumberField({ label, value, step, min, max, onChange, title, testId }: 
   );
 }
 
+/** The SNP scan's filters (MAF, depth, strands, base and mapping quality, data type): the SNPs tab's, and Find's Filters ▸. */
+export function SnpFilterFields({ params, setParams }: { params: SnpParams; setParams: (patch: Partial<SnpParams>) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded border border-slate-200 p-2 dark:border-slate-700" data-testid="variants-filters">
+      <NumberField label="MAF ≥" value={params.min_maf} step={0.01} min={0} max={0.5} onChange={v => setParams({ min_maf: v })}
+        title="Minor-allele fraction: the second most common allele's share of the reads there" testId="variants-min-maf" />
+      <NumberField label="Depth ≥" value={params.min_depth} step={1} min={1} max={100000} onChange={v => setParams({ min_depth: Math.round(v) })} testId="variants-min-depth" />
+      <label className="flex items-center gap-1 cursor-pointer" title="The minor allele on both strands (2+ reads each; DAF data: both conversion directions)">
+        <input type="checkbox" checked={params.both_strands} onChange={e => setParams({ both_strands: e.target.checked })} /> Both strands
+      </label>
+      <NumberField label="Base Q ≥" value={params.min_bq} step={1} min={0} max={93} onChange={v => setParams({ min_bq: Math.round(v) })} />
+      <NumberField label="MapQ ≥" value={params.min_mapq} step={1} min={0} max={255} onChange={v => setParams({ min_mapq: Math.round(v) })} />
+      <AnalysisSelect label="Data" value={params.mode} onChange={v => setParams({ mode: v })}
+        title="DAF-seq (DddA / DddB): C>T and G>A on the deaminated strand look like SNPs; only DAF-safe calls pass. Auto: from the dataset's chemistry, else its reads."
+        options={[{ value: 'auto', label: 'Auto' }, { value: 'basecall', label: 'Basecalls (m6A Fiber-seq)' }, { value: 'daf', label: 'DAF-seq (DAF-safe)' }]} />
+    </div>
+  );
+}
+
 export function scanSummary(scan: SnpScan, passingOnly: boolean): string {
   const shown = shownSnps(scan, passingOnly);
   const snvs = shown.filter(s => s.kind === 'snv').length;
@@ -43,7 +62,11 @@ export function scanSummary(scan: SnpScan, passingOnly: boolean): string {
   return parts.join(' · ');
 }
 
-export function SnpTab({ state, scan, status, onScan, onCancel, onSplit, onGroup, busy, notice }: {
+/**
+ * `actions` 'inline' (the classic layout): Split / Group / Combinations on the selection line, as in 3.2.0. 'genotype'
+ * (3.2.1 Find): the selection line goes to Genotype, where Split into panels… and Group in this panel are.
+ */
+export function SnpTab({ state, scan, status, onScan, onCancel, onSplit, onGroup, busy, notice, actions = 'inline' }: {
   state: NormalizedVariantsState;
   scan: SnpScan | null;
   status: ScanStatus;
@@ -53,8 +76,10 @@ export function SnpTab({ state, scan, status, onScan, onCancel, onSplit, onGroup
   onGroup: (ids: string[]) => void;
   busy: boolean;
   notice: string | null;
+  actions?: 'inline' | 'genotype';
 }) {
   const [showFilters, setShowFilters] = useState(false);
+  const inline = actions === 'inline';
   // SNPs and small indels share the table: show both, or one kind (audit VAR-5).
   const [kind, setKind] = useState<'all' | 'snv' | 'indel'>('all');
   const anchor = useRef<string | null>(null);
@@ -64,16 +89,20 @@ export function SnpTab({ state, scan, status, onScan, onCancel, onSplit, onGroup
   const passing = shownSnps(scan, state.passingOnly);
   const rows = kind === 'all' ? passing : passing.filter(s => (kind === 'snv') === (s.kind === 'snv'));
   const nIndels = passing.filter(s => s.kind !== 'snv').length;
-  const selected = state.selected.filter(id => scan?.snps.some(s => s.id === id));
+  // The ticks of this scan's chromosome (Codex audit 63 m1 #5: a SNP id ticked on another chromosome is another call).
+  const tickChrom = scan?.region.chrom;
+  const ticks = ticksOn(state, tickChrom);
+  const setTicks = (next: string[]) => updateVariantsState(withTicksOn(state, tickChrom, next));
+  const selected = ticks.filter(id => scan?.snps.some(s => s.id === id));
   const daf = scan?.mode === 'daf';
   const strandNames = daf ? ['CT', 'GA'] : ['fwd', 'rev'];
   // Plain click: this one; Cmd/Ctrl: add or remove it; Shift: the range from the last clicked row.
   const click = (snp: Snp, e: React.MouseEvent | React.KeyboardEvent) => {
     const mode = e.shiftKey ? 'range' : e.metaKey || e.ctrlKey ? 'add' : 'single';
-    updateVariantsState({ selected: tableSnpSelection(state.selected, snp.id, mode, rows.slice(0, MAX_ROWS).map(r => r.id), anchor.current) });
+    setTicks(tableSnpSelection(ticks, snp.id, mode, rows.slice(0, MAX_ROWS).map(r => r.id), anchor.current));
     anchor.current = snp.id;
   };
-  const toggle = (snp: Snp) => { updateVariantsState({ selected: nextSnpSelection(state.selected, snp.id, true) }); anchor.current = snp.id; };
+  const toggle = (snp: Snp) => { setTicks(nextSnpSelection(ticks, snp.id, true)); anchor.current = snp.id; };
 
   return (
     <div className="px-3 py-2 flex flex-col gap-2 text-[12px]" data-testid="variants-snps">
@@ -86,25 +115,12 @@ export function SnpTab({ state, scan, status, onScan, onCancel, onSplit, onGroup
           <input type="checkbox" checked={state.autoScan} onChange={e => updateVariantsState({ autoScan: e.target.checked })} data-testid="variants-auto" />
           Auto
         </label>
-        <button type="button" className="text-ink-muted underline decoration-dotted" onClick={() => setShowFilters(v => !v)} aria-expanded={showFilters}>
-          Filters: MAF ≥ {params.min_maf}, depth ≥ {params.min_depth}{params.both_strands ? ', both strands' : ''}
+        <button type="button" className="text-ink-muted underline decoration-dotted" onClick={() => setShowFilters(v => !v)} aria-expanded={showFilters}
+          data-testid="variants-filters-toggle">
+          {inline ? 'Filters:' : <>Filters {showFilters ? '▾' : '▸'}</>} MAF ≥ {params.min_maf}, depth ≥ {params.min_depth}{params.both_strands ? ', both strands' : ''}
         </button>
       </div>
-      {showFilters && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded border border-slate-200 p-2 dark:border-slate-700" data-testid="variants-filters">
-          <NumberField label="MAF ≥" value={params.min_maf} step={0.01} min={0} max={0.5} onChange={v => setParams({ min_maf: v })}
-            title="Minor-allele fraction: the second most common allele's share of the reads there" testId="variants-min-maf" />
-          <NumberField label="Depth ≥" value={params.min_depth} step={1} min={1} max={100000} onChange={v => setParams({ min_depth: Math.round(v) })} testId="variants-min-depth" />
-          <label className="flex items-center gap-1 cursor-pointer" title="The minor allele on both strands (2+ reads each; DAF data: both conversion directions)">
-            <input type="checkbox" checked={params.both_strands} onChange={e => setParams({ both_strands: e.target.checked })} /> Both strands
-          </label>
-          <NumberField label="Base Q ≥" value={params.min_bq} step={1} min={0} max={93} onChange={v => setParams({ min_bq: Math.round(v) })} />
-          <NumberField label="MapQ ≥" value={params.min_mapq} step={1} min={0} max={255} onChange={v => setParams({ min_mapq: Math.round(v) })} />
-          <AnalysisSelect label="Data" value={params.mode} onChange={v => setParams({ mode: v })}
-            title="DAF-seq (DddA / DddB): C>T and G>A on the deaminated strand look like SNPs; only DAF-safe calls pass. Auto: from the dataset's chemistry, else its reads."
-            options={[{ value: 'auto', label: 'Auto' }, { value: 'basecall', label: 'Basecalls (m6A Fiber-seq)' }, { value: 'daf', label: 'DAF-seq (DAF-safe)' }]} />
-        </div>
-      )}
+      {showFilters && <SnpFilterFields params={params} setParams={setParams} />}
       {status.kind === 'too-wide' && <div className="text-ink-muted" data-testid="variants-too-wide">{status.message}</div>}
       {status.kind === 'error' && <div className="text-red-600 dark:text-red-400" role="alert">{status.message}</div>}
       {scan && (
@@ -126,14 +142,20 @@ export function SnpTab({ state, scan, status, onScan, onCancel, onSplit, onGroup
           <span className="text-ink-muted" data-testid="variants-selected">
             {selected.length ? `${selected.length} selected` : 'Select SNPs: click; Shift-click selects a range, ⌘/Ctrl-click adds one (in the SNP channel above the reads, Shift-click adds)'}
           </span>
-          <AnalysisButton variant="soft" theme="rose" disabled={!selected.length || busy} onClick={() => onSplit(selected)} data-testid="variants-split"
-            title={selected.length === 1 ? 'One read panel per allele: ref, alt (and other alleles)' : 'One read panel per combination of the selected SNPs\' alleles'}>
-            Split into panels…
-          </AnalysisButton>
-          <AnalysisButton disabled={!selected.length || busy} onClick={() => onGroup(selected)} data-testid="variants-group"
-            title="Colour this dataset's reads by allele (its read panel's clusters)">Group in this panel</AnalysisButton>
-          {selected.length > 0 && <AnalysisButton onClick={() => updateVariantsState({ tab: 'combos', combo: { ...state.combo, source: 'selected' } })}>Combinations</AnalysisButton>}
-          {selected.length > 0 && <AnalysisButton variant="quiet" onClick={() => updateVariantsState({ selected: [] })}>Clear</AnalysisButton>}
+          {inline ? <>
+            <AnalysisButton variant="soft" theme="rose" disabled={!selected.length || busy} onClick={() => onSplit(selected)} data-testid="variants-split"
+              title={selected.length === 1 ? 'One read panel per allele: ref, alt (and other alleles)' : 'One read panel per combination of the selected SNPs\' alleles'}>
+              Split into panels…
+            </AnalysisButton>
+            <AnalysisButton disabled={!selected.length || busy} onClick={() => onGroup(selected)} data-testid="variants-group"
+              title="Colour this dataset's reads by allele (its read panel's clusters)">Group in this panel</AnalysisButton>
+            {selected.length > 0 && <AnalysisButton onClick={() => showVariantsPlace({ tab: 'genotype' }, { combo: { ...state.combo, source: 'selected' } })}>Combinations</AnalysisButton>}
+          </> : selected.length > 0 && (
+            <AnalysisButton variant="soft" theme="rose" data-testid="variants-to-genotype"
+              title="Genotype: split the reads into panels or group them in this panel by the selected SNPs' alleles (with the selected SVs too)"
+              onClick={() => showVariantsPlace({ tab: 'genotype' }, { combo: { ...state.combo, source: 'selected' } })}>Genotype ›</AnalysisButton>
+          )}
+          {selected.length > 0 && <AnalysisButton variant="quiet" onClick={() => setTicks([])}>Clear</AnalysisButton>}
           <span className="ml-auto flex items-center gap-2">
             {(nIndels > 0 || kind !== 'all') && (
               <span data-testid="variants-kind-filter">
@@ -170,7 +192,7 @@ export function SnpTab({ state, scan, status, onScan, onCancel, onSplit, onGroup
             </thead>
             <tbody>
               {rows.slice(0, MAX_ROWS).map(snp => {
-                const isSel = state.selected.includes(snp.id);
+                const isSel = ticks.includes(snp.id);
                 const s0 = snp.strands?.[strandNames[0]], s1 = snp.strands?.[strandNames[1]];
                 return (
                   <tr key={snp.id} data-testid="variants-row" data-snp={snp.id} data-selected={isSel || undefined}

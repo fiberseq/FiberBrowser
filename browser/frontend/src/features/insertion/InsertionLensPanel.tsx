@@ -1,4 +1,11 @@
+import { signalFilterUrl } from '../../utils/signalFilters';
+import { readPolicyUrl } from '../../utils/readPolicyParams';
+import { useLensConsensus } from './lensConsensus';
 import { applyFrozenDifferenceSplit } from '../differences/splits';
+import { inspectDifference, type WorkspaceCalls } from '../differences/api';
+import { displayedReadIds, strandsByDataset } from '../variants/scanTarget';
+import { qualityFiltersCanDropReads, useQualityFiltersCanDropReads, useWorkspaceSettingsKey } from '../variants/workspaceSettingsKey';
+import { useReadCohortRevision } from '../variants/genotypeActions';
 import { footprintGroups, type FootprintGrouping } from '../differences/footprintGroups';
 /**
  * The insertion lens: carrier reads of one insertion drawn in insertion-local
@@ -30,7 +37,7 @@ import { useLayerColorVersion } from '../layerColours/state';
 import { setupHighDpiCanvas, useCanvasRenderVersion } from '../../utils/canvasUtils';
 import { downloadTextFile, safeFilenamePart } from '../../utils/analysisExport';
 import { copyText } from '../../utils/clipboard';
-import { splitBySv } from '../../utils/svAlleleSplit';
+import { differenceCarrierAction, svAlleleAction } from '../variants/genotypeActions';
 import { formatShare } from '../../utils/denominators';
 import type { CompactRead } from '../../components/tracks/read-track/types';
 import {
@@ -39,12 +46,20 @@ import {
   type InsertionCluster, type InsertionLensTarget, type LensAnchor, type LensAxis, type LensLayout,
   type LensProfile, type LensResponse, type LensRowMeta,
 } from './insertionLensModel';
-import { INSERTION_LENS_PANEL, isSeek, setInsertionLensState, useInsertionLensState } from './insertionLensTarget';
+import {
+  INSERTION_LENS_PANEL, VARIANTS_LENS_HOST, dropSeek, isSeek, lensHostFocusKey, openVariantsLens, setInsertionLensState, takeLensRestored, useInsertionLensState,
+  type LensHost,
+} from './insertionLensTarget';
+import { policyOf, updateVariantsPolicy } from '../variants/variantsState';
 import { IdentifyTab, identifyLens, lensIdentifyKey } from './IdentifyTab';
 import { useIdentifyStore } from './identifyStore';
 import { forgetPanelMemory, restorePanelFields } from '../panelMemory';
 
-type Tab = 'lens' | 'identify' | 'insertions';
+/** An insertion's place, between two bases as Find shows it ("1,204,160^1,204,161"; Codex audit 63 G5 #23). */
+const insertionAt = (ref: number) => `${Math.round(ref).toLocaleString()}^${(Math.round(ref) + 1).toLocaleString()}`;
+
+export type LensTab = 'lens' | 'identify' | 'insertions';
+type Tab = LensTab;
 type ClustersResponse = { success: boolean; error?: string; clusters: InsertionCluster[] };
 /** Wait this long after the view last moved before listing its insertions. */
 export const INSERTIONS_SETTLE_MS = 400;
@@ -245,18 +260,35 @@ function LensField({ label, title, testId, children }: { label: string; title?: 
 
 // ---------------------------------------------------------------------------
 
-export function InsertionLensPanel() {
+export interface InsertionLensProps {
+  /** The panel type holding the lens's state: its own panel (default), or Variants (Inspect › Reads). */
+  host?: LensHost;
+  /** Hosted: the tab is the host's (Reads = lens, Sequence = identify, Find › Insertions = insertions)... */
+  tab?: LensTab;
+  /** ...and moving to another one asks the host. */
+  onTab?: (tab: LensTab) => void;
+  /** Hosted: only the body (the host draws the panel shell and the tabs). */
+  embedded?: boolean;
+}
+
+export function InsertionLensPanel({ host = INSERTION_LENS_PANEL, tab: hostTab, onTab, embedded = false }: InsertionLensProps = {}) {
+  const hosted = host === VARIANTS_LENS_HOST;
   // Redraw key for the user's layer colours (Labels → Layer colours).
   const layerColorVersion = useLayerColorVersion();
   // "Open carriers with the insert expanded": a Preview feature (alt-allele panels).
   const previews = usePreviewsEnabled();
-  const state = useInsertionLensState();
+  const state = useInsertionLensState(host);
   const target = state && !isSeek(state) ? state : null;
   const { datasets, darkMode } = useBrowserStore(useShallow(s => ({
     datasets: s.datasets, darkMode: s.darkMode,
   })));
   // Kept while the panel is remounted (the row re-laid out when the reference copies open beside it).
-  const [tab, setTab] = useRememberedState<Tab>(`${INSERTION_LENS_PANEL}:tab`, () => 'lens');
+  const [ownTab, setOwnTab] = useRememberedState<Tab>(`${INSERTION_LENS_PANEL}:tab`, () => 'lens');
+  const tab: Tab = hostTab ?? ownTab;
+  const setTab = useCallback((t: Tab) => (onTab ?? setOwnTab)(t), [onTab, setOwnTab]);
+  // Hosted in Variants, the evidence boxes are the panel's one evidence policy (CONTRACT §1).
+  const hostVariants = useBrowserStore(s => (hosted ? s.panels.find(p => p.contentType === VARIANTS_LENS_HOST)?.variants : undefined));
+  const sharedPolicy = hosted ? policyOf(hostVariants ?? {}) : null;
   const showDuplicateReads = useBrowserStore(s => Boolean(s.showDuplicateReads));
   const showQcFailReads = useBrowserStore(s => Boolean(s.showQcFailReads));
   const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
@@ -264,43 +296,68 @@ export function InsertionLensPanel() {
   const policyKey = useBrowserStore(readPolicyKeyOf);
   const conflictOptions = useBrowserStore(s => s.svConflictOptions);
   const conflictOptionsKey = JSON.stringify(conflictOptions);
-  // Hide read (any panel of the lens's dataset; merge audit 63 Codex 321 r2 #6): in the request, so in its identity.
-  const hiddenReads = useDatasetHiddenJson(target?.datasetId);
-  // (and the seek's dataset: the cluster it opens is ranked without them, Codex 32 r3 #13)
-  const seekHidden = useDatasetHiddenJson(state && isSeek(state) ? state.datasetId : null);
-  // (with Spanning reads only, the seek's dataset view: a pan re-asks, a pending answer of the old view is dropped;
-  // Codex 321 r3 #17)
+  const qDrops = useQualityFiltersCanDropReads();
+  const cohortRev = useReadCohortRevision();
+  const workspaceKey = useWorkspaceSettingsKey();
+  // (with Spanning reads only or a read-dropping workspace quality filter, the seek's dataset view: a pan re-asks,
+  // a pending answer of the old view is dropped; Codex 321 r3 #17; 3.2.1 filter parity)
   const seekView = useBrowserStore(s => {
-    if (!state || !isSeek(state) || !s.spanningOnly) return '';
+    if (!state || !isSeek(state) || (!s.spanningOnly && !qualityFiltersCanDropReads(s))) return '';
     const v = datasetPanelView(s, state.datasetId);
     return `${v.chrom}:${Math.floor(v.start)}-${Math.ceil(v.end)}`;
   });
-  // Spanning reads only: the lens reads the molecules spanning the dataset's panel view (audit 63 M2 #7).
+  // Spanning reads only or read-dropping quality filters: the lens reads survival on the dataset's panel view.
   const spanningOnly = useBrowserStore(s => Boolean(s.spanningOnly));
+  const viewMatters = spanningOnly || qDrops;
   const spanView = useBrowserStore(useShallow(s => {
-    if (!target || !spanningOnly) return { chrom: '', start: 0, end: 0 };
+    if (!target || !viewMatters) return { chrom: '', start: 0, end: 0 };
     const v = datasetPanelView(s, target.datasetId);
     return { chrom: v.chrom, start: Math.floor(v.start), end: Math.ceil(v.end) };
   }));
-  const viewParam: Record<string, string> = spanningOnly && target && spanView.chrom === target.chrom && spanView.end > spanView.start
+  const viewParam: Record<string, string> = viewMatters && target && spanView.chrom === target.chrom && spanView.end > spanView.start
     ? { view_start: String(spanView.start), view_end: String(spanView.end) } : {};
+  // Hide read, Keep only subset, and DAF strand in the lens's dataset: in the request, so in its identity.
+  const hiddenReads = useDatasetHiddenJson(target?.datasetId);
+  const targetReadIdsJson = useBrowserStore(s => {
+    if (!target) return '';
+    const ids = displayedReadIds(s, target.datasetId);
+    return ids ? JSON.stringify(ids) : '';
+  });
+  const targetStrand = useBrowserStore(s => (target ? strandsByDataset(s, [target.datasetId])[target.datasetId] ?? '' : ''));
   const dupParam = { include_duplicates: String(showDuplicateReads), include_qcfail: String(showQcFailReads), conflict_options: conflictOptionsKey, ...viewParam,
-    ...(hiddenReads ? { hidden_reads: hiddenReads } : {}) };
+    ...(hiddenReads ? { hidden_reads: hiddenReads } : {}),
+    ...(targetReadIdsJson ? { read_ids: targetReadIdsJson } : {}),
+    ...(targetStrand ? { strand: targetStrand } : {}) };
   const fetchKey = target ? lensParams(target, dupParam).toString() : '';
-  const requestIdentity = JSON.stringify(target?.workspace ? [target.workspace, target.flank, refreshGeneration, policyKey] : [fetchKey, refreshGeneration, policyKey]);
-  const [loadedResponse, setLoadedResponse] = useState<{ identity: string; data: LensResponse } | null>(null);
+  // The read filters the lens request carries (3.1.3: Min footprints and the uncalled rule included), the whole
+  // read policy (layer-quality rules and Max gap too; audit 63 B-M7), and confirmed workspace read settings
+  // (quality filters, legacy inference, read-end cutoff, including another window's changes).
+  const filtersKey = useBrowserStore(() => signalFilterUrl(readPolicyUrl('/api/insertion_lens')));
+  const targetCohortKey = JSON.stringify([viewParam, hiddenReads, targetReadIdsJson, targetStrand, cohortRev]);
+  const workspaceCallsIdentity = JSON.stringify([refreshGeneration, filtersKey, policyKey, workspaceKey, targetCohortKey]);
+  const requestIdentity = JSON.stringify(target?.workspace ? [target.workspace, target.flank, workspaceCallsIdentity] : [fetchKey, refreshGeneration, filtersKey, policyKey, workspaceKey, cohortRev]);
+  const [loadedResponse, setLoadedResponse] = useState<{ identity: string; data: LensResponse; calls?: WorkspaceCalls } | null>(null);
+  const initialWorkspaceCallsRef = useRef<{ calls: WorkspaceCalls; callsIdentity: string } | null>(null);
   // Guard during render too: effects run after the new target has rendered.
   const response = target && loadedResponse?.identity === requestIdentity ? loadedResponse.data : null;
+  // The consensus for Variants › Inspect's Copy sequence (3.2.1).
+  const consensusSeq = response?.consensus?.seq ?? null;
+  useEffect(() => {
+    useLensConsensus.getState().put(host, consensusSeq && target ? { datasetId: target.datasetId, chrom: target.chrom, genome: target.genome ?? null,
+      pos: target.pos, ref: target.ref ?? null, len: target.len ?? null, seq: consensusSeq } : null);
+  }, [host, consensusSeq, target?.datasetId, target?.chrom, target?.genome, target?.pos, target?.ref, target?.len]); // eslint-disable-line react-hooks/exhaustive-deps
   const currentResponse = useRef(loadedResponse);
   currentResponse.current = response ? loadedResponse : null;
   const exportController = useRef<AbortController | null>(null);
-  const includePutative = target?.workspace?.calls.evidence_policy.include_putative ?? target?.includePutative !== false;
-  const includeConflicting = target?.workspace?.calls.evidence_policy.include_conflicting ?? target?.includeConflicting === true;
-  const includeAmbiguous = target?.workspace?.calls.evidence_policy.include_ambiguous ?? target?.includeAmbiguous === true;
+  const includePutative = target?.workspace?.calls.evidence_policy.include_putative ?? (sharedPolicy ? sharedPolicy.includePutative : target?.includePutative !== false);
+  const includeConflicting = target?.workspace?.calls.evidence_policy.include_conflicting ?? (sharedPolicy ? sharedPolicy.includeConflicting : target?.includeConflicting === true);
+  const includeAmbiguous = target?.workspace?.calls.evidence_policy.include_ambiguous ?? (sharedPolicy ? sharedPolicy.includeAmbiguous : target?.includeAmbiguous === true);
   useEffect(() => () => { exportController.current?.abort(); }, [requestIdentity]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // A seek that finds no insertion near the click: a result of the view, said neutrally (audit 63 D-note).
+  const [seekEmpty, setSeekEmpty] = useState<string | null>(null);
   const [clusters, setClusters] = useState<InsertionCluster[] | null>(null);
   const [clusterError, setClusterError] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
@@ -313,7 +370,7 @@ export function InsertionLensPanel() {
   // Identify: a dot on its tab when a result arrived while it was out of sight.
   const identifyKey = response && target ? lensIdentifyKey(response, target.datasetId, target.genome) : '';
   const identifyEntry = useIdentifyStore(s => (identifyKey ? s.entries[identifyKey] : undefined));
-  const savedIdentify = useBrowserStore(s => s.panels.find(p => p.contentType === INSERTION_LENS_PANEL)?.insertionIdentify);
+  const savedIdentify = useBrowserStore(s => s.panels.find(p => p.contentType === host)?.insertionIdentify);
   const TABS = [
     { key: 'lens' as const, label: 'Lens' },
     { key: 'identify' as const, label: identifyEntry?.unseen ? 'Identify •' : identifyEntry?.status === 'running' ? 'Identify…' : 'Identify' },
@@ -324,12 +381,19 @@ export function InsertionLensPanel() {
     setNotice(text);
     window.setTimeout(() => setNotice(n => (n === text ? null : n)), 2500);
   }, []);
+  /** Show this insertion: Variants › Inspect › Reads with it as the focus (hosted), or this panel's Lens tab. */
+  const openTarget = useCallback((next: InsertionLensTarget) => {
+    if (hosted) { openVariantsLens(next); return; }
+    setTab('lens');
+    setInsertionLensState(next, host);
+  }, [hosted, host, setTab]);
 
   // Opened again (after it was closed, or the splits around it): the last insertion and its Identify result, while
   // its dataset is open (audit VAR-7 / bug 3). Clear starts over.
-  const [restored, setRestored] = useState(false);
+  // (Hosted: the Variants panel restores its memory, the lens's insertion with it, and says so once.)
+  const [restored, setRestored] = useState(() => hosted && takeLensRestored());
   useEffect(() => {
-    if (state) return;
+    if (state || hosted) return;
     const ok = restorePanelFields(INSERTION_LENS_PANEL);
     if (ok) setRestored(true);
     // Once, when the panel opens.
@@ -337,9 +401,10 @@ export function InsertionLensPanel() {
   }, []);
   /** "Clear": the lens empty, its Identify results off the panel, nothing kept for the next open (Close keeps them). */
   const clearLens = () => {
-    forgetPanelMemory(INSERTION_LENS_PANEL);
+    // (Hosted: the panel's memory keeps its scan; it forgets the lens as the fields go.)
+    if (!hosted) forgetPanelMemory(INSERTION_LENS_PANEL);
     useBrowserStore.setState(s => ({
-      panels: s.panels.map(p => (p.contentType === INSERTION_LENS_PANEL ? { ...p, insertionLens: undefined, insertionIdentify: undefined } : p)),
+      panels: s.panels.map(p => (p.contentType === host ? { ...p, insertionLens: undefined, insertionIdentify: undefined } : p)),
     }));
     setLoadedResponse(null);
     setLoading(false);
@@ -349,40 +414,54 @@ export function InsertionLensPanel() {
     setTab('lens');
   };
 
+  // (the seek ranks clusters by the lens's carriers: never by reads hidden in a panel of its dataset, Codex 32 r3 #13)
+  const seekHidden = useDatasetHiddenJson(state && isSeek(state) ? state.datasetId : null);
   // A click position from the read menu: open the cluster nearest it.
   useEffect(() => {
     if (!state || !isSeek(state)) return;
     let cancelled = false;
     const controller = new AbortController();
-    // (the reads the lens reads: the duplicate / QC-fail toggles, Hide read, and with Spanning reads only the molecules
-    // spanning the dataset's panel view, never the ±300 bp search window; merge audit 63 Codex 32 r3 #9, #13)
+    // The focus this seek was asked under: a newer focus (another variant inspected while it runs) wins, and the seek's
+    // answer is dropped rather than replacing it (Codex audit 63 G4 #16).
+    // (the focus the seek was asked under, recorded with it: a re-run never takes a newer focus as its own, G5 #19)
+    const focusNow = lensHostFocusKey;
+    const focusAt = state.focusAt ?? focusNow();
+    if (focusNow() !== focusAt) { dropSeek(state); return; }
+    // (the reads the lens reads: the duplicate / QC-fail toggles, and with Spanning reads only the molecules spanning the
+    // dataset's panel view, never the ±300 bp search window; Codex audit 63 G5 #14)
     const bs = useBrowserStore.getState();
     const pv = datasetPanelView(bs, state.datasetId);
+    const seekReadIds = displayedReadIds(bs, state.datasetId);
+    const seekStrand = strandsByDataset(bs, [state.datasetId])[state.datasetId];
     const params = new URLSearchParams({
       conflict_options: conflictOptionsKey,
       chrom: state.chrom, start: String(Math.max(0, Math.round(state.pos - 300))), end: String(Math.round(state.pos + 300)),
       ...(state.genome ? { panel_genome: state.genome } : {}), dataset_id: state.datasetId, min_len: '50',
       include_duplicates: String(Boolean(bs.showDuplicateReads)), include_qcfail: String(Boolean(bs.showQcFailReads)),
-      ...(bs.spanningOnly && pv.chrom === state.chrom && pv.end > pv.start ? { view_start: String(Math.floor(pv.start)), view_end: String(Math.ceil(pv.end)) } : {}),
+      ...((bs.spanningOnly || qualityFiltersCanDropReads(bs)) && pv.chrom === state.chrom && pv.end > pv.start ? { view_start: String(Math.floor(pv.start)), view_end: String(Math.ceil(pv.end)) } : {}),
       ...(seekHidden ? { hidden_reads: seekHidden } : {}),
+      ...(seekReadIds ? { read_ids: JSON.stringify(seekReadIds) } : {}),
+      ...(seekStrand ? { strand: seekStrand } : {}),
     });
     setLoading(true);
     setError(null);
+    setSeekEmpty(null);
     fetchJson<{ success: boolean; error?: string; clusters: InsertionCluster[] }>(`/api/insertions/clusters?${params}`, { signal: controller.signal })
       .then(res => {
         if (cancelled) return;
+        if (focusNow() !== focusAt) { setLoading(false); dropSeek(state); return; }
         const best = res.success ? pickCluster(res.clusters, state.pos) : null;
         if (!best) {
           setLoading(false);
-          setError(res.error || `No insertion of 50 bp or more within 300 bp of ${state.chrom}:${Math.round(state.pos).toLocaleString()}.`);
+          if (!res.success) setError(res.error || 'Could not look for insertions here');
+          else setSeekEmpty(`No insertion of 50 bp or more within 300 bp of ${state.chrom}:${Math.round(state.pos).toLocaleString()} in the reads shown.`);
           return;
         }
-        setTab('lens');
-        setInsertionLensState(targetForCluster(best, state.datasetId, state.chrom, state));
+        openTarget(targetForCluster(best, state.datasetId, state.chrom, state));
       })
       .catch(err => { if (!cancelled) { setLoading(false); setError(String(err?.message ?? err)); } });
     return () => { cancelled = true; controller.abort(); };
-  }, [state, conflictOptionsKey, policyKey, seekHidden, seekView]);
+  }, [state, conflictOptionsKey, filtersKey, workspaceKey, showDuplicateReads, showQcFailReads, seekHidden, seekView, cohortRev]);
 
   // The lens data. Anchor and reverse are view options: no refetch. Duplicates
   // follow the panels' setting, as "Split by this SV" does (same reads).
@@ -395,11 +474,47 @@ export function InsertionLensPanel() {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    const request = target.workspace ? fetchJson<LensResponse>('/api/differences/lens', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-      body: JSON.stringify({ ...target.workspace.query, frozen_calls: target.workspace.calls, flank: target.flank }),
-    }) : fetchJson<LensResponse>(`/api/insertions/lens?${fetchKey}`, { signal: controller.signal });
-    request
+    if (target.workspace) {
+      const ws = target.workspace;
+      const prev = initialWorkspaceCallsRef.current;
+      const isInitialForCalls = prev == null || prev.calls !== ws.calls;
+      if (isInitialForCalls) {
+        initialWorkspaceCallsRef.current = { calls: ws.calls, callsIdentity: workspaceCallsIdentity };
+      }
+      const needsRefreshFirst = !isInitialForCalls && prev.callsIdentity !== workspaceCallsIdentity;
+      const runWorkspace = async () => {
+        try {
+          let calls = ws.calls;
+          if (needsRefreshFirst) {
+            const refreshed = await inspectDifference(ws.query, ws.calls.evidence_policy, controller.signal);
+            if (cancelled) return;
+            if (refreshed.status) { setLoading(false); setError(`${refreshed.status}: ${refreshed.reason}`); return; }
+            calls = refreshed;
+          }
+          const fetchWsLens = (c: WorkspaceCalls) => fetchJson<LensResponse>('/api/differences/lens', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+            body: JSON.stringify({ ...ws.query, frozen_calls: c, flank: target.flank }),
+          });
+          let res = await fetchWsLens(calls);
+          if (!cancelled && !res.success && (res as { reason?: string }).reason === 'stale_call_snapshot') {
+            const refreshed = await inspectDifference(ws.query, ws.calls.evidence_policy, controller.signal);
+            if (cancelled) return;
+            if (refreshed.status) { setLoading(false); setError(`${refreshed.status}: ${refreshed.reason}`); return; }
+            calls = refreshed;
+            res = await fetchWsLens(calls);
+          }
+          if (cancelled) return;
+          setLoading(false);
+          if (!res.success) { setError(res.error || (res as { reason?: string }).reason || 'Could not load the insertion'); return; }
+          setLoadedResponse({ identity: requestIdentity, data: res, calls });
+        } catch (err) {
+          if (!cancelled) { setLoading(false); setError(String((err as Error)?.message ?? err)); }
+        }
+      };
+      void runWorkspace();
+      return () => { cancelled = true; controller.abort(); };
+    }
+    fetchJson<LensResponse>(`/api/insertions/lens?${fetchKey}`, { signal: controller.signal })
       .then(res => {
         if (cancelled) return;
         setLoading(false);
@@ -418,14 +533,19 @@ export function InsertionLensPanel() {
   const loadClusters = useCallback((signal?: AbortSignal, fresh = false) => {
     if (!listDatasetId) { setClusterError('Open a BAM or choose one in the Library: insertions live in the alignments.'); return; }
     const span = viewEnd - viewStart;
+    const bs = useBrowserStore.getState();
+    const listReadIds = displayedReadIds(bs, listDatasetId);
+    const listStrand = strandsByDataset(bs, [listDatasetId])[listDatasetId];
     const params = new URLSearchParams({
       conflict_options: conflictOptionsKey,
       chrom: viewChrom, start: String(Math.max(0, Math.round(viewStart))), end: String(Math.round(viewEnd)),
       ...(viewGenome ? { panel_genome: viewGenome } : {}), dataset_id: listDatasetId, min_len: span > 200_000 ? '500' : '50',
-      ...(listHidden ? { hidden_reads: listHidden } : {}),
-      // (the lens's reads: the duplicate / QC-fail toggles; Spanning judged on this view; merge audit 63 Codex 32 r3 #9)
+      // (the lens's reads: duplicate / QC-fail toggles; view sent whenever Spanning or read-dropping quality filters active)
       include_duplicates: String(showDuplicateReads), include_qcfail: String(showQcFailReads),
-      ...(spanningOnly ? { view_start: String(Math.max(0, Math.round(viewStart))), view_end: String(Math.round(viewEnd)) } : {}),
+      ...((spanningOnly || qDrops) ? { view_start: String(Math.max(0, Math.round(viewStart))), view_end: String(Math.round(viewEnd)) } : {}),
+      ...(listHidden ? { hidden_reads: listHidden } : {}),
+      ...(listReadIds ? { read_ids: JSON.stringify(listReadIds) } : {}),
+      ...(listStrand ? { strand: listStrand } : {}),
     });
     const show = (res: ClustersResponse) => {
       if (!res.success) { setClusterError(res.error || 'Could not list insertions'); return; }
@@ -433,7 +553,8 @@ export function InsertionLensPanel() {
     };
     setClusterError(null);
     // The data's revision too: a reload of the same dataset ID is a new question.
-    const key = `insertion-clusters|${refreshGeneration}|${policyKey}|${params}`;
+    // (and the read filters + confirmed workspace read settings the request carries: another filter is another list)
+    const key = `insertion-clusters|${refreshGeneration}|${policyKey}|${workspaceKey}|${params}|${filtersKey}`;
     const known = fresh ? undefined : sharedResult<ClustersResponse>(key);
     if (known) { show(known); return; }
     setClusters(null);
@@ -441,8 +562,7 @@ export function InsertionLensPanel() {
       { keep: res => Boolean(res?.success), ttlMs: fresh ? -1 : undefined })
       .then(res => { if (!signal?.aborted) show(res); })
       .catch(err => { if (!signal?.aborted && !isAbortError(err)) setClusterError(String(err?.message ?? err)); });
-  }, [listDatasetId, viewGenome, viewChrom, viewStart, viewEnd, refreshGeneration, conflictOptionsKey, policyKey, listHidden,
-    showDuplicateReads, showQcFailReads, spanningOnly]);
+  }, [listDatasetId, viewGenome, viewChrom, viewStart, viewEnd, refreshGeneration, conflictOptionsKey, filtersKey, policyKey, workspaceKey, showDuplicateReads, showQcFailReads, spanningOnly, qDrops, listHidden, cohortRev]);
 
   const readsReady = useViewReadsReady();
   // Refresh asks again for this view (through the effect, so a view left meanwhile aborts it too).
@@ -463,9 +583,14 @@ export function InsertionLensPanel() {
   const anchor: LensAnchor = target?.anchor ?? 'consensus';
   const reversed = Boolean(target?.reversed);
   const update = (patch: Partial<InsertionLensTarget>) => useBrowserStore.setState(s => ({
-    panels: s.panels.map(p => p.contentType === INSERTION_LENS_PANEL && p.insertionLens && !isSeek(p.insertionLens)
+    panels: s.panels.map(p => p.contentType === host && p.insertionLens && !isSeek(p.insertionLens)
       ? { ...p, insertionLens: { ...p.insertionLens, ...patch } } : p),
   }));
+  /** The evidence boxes: hosted, the Variants panel's one policy; else this lens's own. */
+  const setInclude = (patch: Pick<InsertionLensTarget, 'includePutative' | 'includeConflicting' | 'includeAmbiguous'>) => {
+    if (hosted) updateVariantsPolicy(patch as Record<string, boolean>);
+    else update(patch);
+  };
 
   const rawLayout: LensLayout | null = useMemo(
     () => (response ? layoutLens({ ...response, carriers: response.carriers.filter(c => !c.evidence_level
@@ -584,20 +709,18 @@ export function InsertionLensPanel() {
   }, [response, target, viewChrom, viewStart, viewEnd, datasets]);
   const splitReads = async () => {
     if (!response || !target || !splitView?.stateKey || !splitView.inView) return;
+    // "Group in this panel by this insertion": the one genotype action (Variants V5).
     if(target.workspace) {
-      applyFrozenDifferenceSplit(splitView.stateKey,target.workspace.query,target.workspace.calls);
+      const ws = target.workspace, key = splitView.stateKey;
+      await differenceCarrierAction('lens', insertionName(response), () => applyFrozenDifferenceSplit(key, ws.query, ws.calls));
       say('Applied the frozen target, evidence policy and molecule memberships.'); return;
     }
     if(!response.sv) return;
-    try {
-      const def = await splitBySv(
-        { stateKey: splitView.stateKey, datasetId: target.datasetId, chrom: viewChrom, viewStart, viewEnd, includePutative, includeAmbiguous, includeConflicting },
-        { t: 'I', ref: response.sv.ref, len: response.sv.len },
-      );
-      say(`Grouped by ${def.label}: ${def.counts[0].toLocaleString()} carriers, ${def.counts[1].toLocaleString()} reference, ${def.counts[2].toLocaleString()} not informative (all reads in view)`);
-    } catch (err) {
-      say(`Could not split the reads: ${String((err as Error)?.message ?? err)}`);
-    }
+    const out = await svAlleleAction('group', 'lens',
+      { stateKey: splitView.stateKey, datasetId: target.datasetId, chrom: viewChrom, viewStart, viewEnd, includePutative, includeAmbiguous, includeConflicting },
+      { t: 'I', ref: response.sv.ref, len: response.sv.len });
+    if (!out.ok) say(`Could not split the reads: ${out.error ?? out.message ?? ''}`);
+    else if (out.message) say(out.message.replace(/\.$/, ''));
   };
 
   // ---- exports
@@ -617,9 +740,10 @@ export function InsertionLensPanel() {
     const controller = new AbortController();
     exportController.current = controller;
     try {
+      const activeCalls = snapshot?.calls ?? target.workspace?.calls;
       const res = await (target.workspace ? fetchJson<LensResponse>('/api/differences/lens', {
         method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
-        body:JSON.stringify({...target.workspace.query,frozen_calls:target.workspace.calls,include_sequences:true,consensus:false,flank:target.flank,max_reference:0}),
+        body:JSON.stringify({...target.workspace.query,frozen_calls:activeCalls,include_sequences:true,consensus:false,flank:target.flank,max_reference:0}),
       }) : fetchJson<LensResponse>(`/api/insertions/lens?${lensParams(target, { ...dupParam, include_sequences: 'true', consensus: 'false', max_reference: '0' })}`, { signal: controller.signal }));
       if (controller.signal.aborted || currentResponse.current !== snapshot) return;
       if (!res.success) throw new Error(res.error || 'Could not fetch the inserts');
@@ -672,7 +796,7 @@ export function InsertionLensPanel() {
   const summary = response && cl && (
     <div className="text-[12px] leading-snug" data-testid="insertion-lens-summary">
       <div>
-        <span className="font-semibold text-ink">{response.chrom}:{cl.ref.toLocaleString()}</span>
+        <span className="font-semibold text-ink" data-testid="insertion-lens-position">{response.chrom}:{insertionAt(cl.ref)}</span>
         {' · '}+{cl.len.toLocaleString()} bp
         {(cl.ref_len ?? 0) > 0 && <span> · replaces {cl.ref_len} reference bp with {cl.alt_len} query bp</span>}
         {cl.len_lo !== cl.len_hi && <span className="text-ink-secondary"> (lengths {cl.len_lo.toLocaleString()}–{cl.len_hi.toLocaleString()})</span>}
@@ -709,16 +833,8 @@ export function InsertionLensPanel() {
     </div>
   );
 
-  return (
-    <AnalysisPanelShell
-      tabs={TABS}
-      activeTab={tab}
-      onTabChange={setTab}
-      theme="violet"
-      className="flex flex-col h-full"
-      tabBarClassName="px-2"
-      bodyMode="fill"
-    >
+  const body = (
+    <>
       {tab === 'lens' ? (
         <div className="px-3 py-2 flex flex-col gap-2 text-[12px]" data-testid="insertion-lens">
           {!state && (
@@ -730,6 +846,7 @@ export function InsertionLensPanel() {
             </div>
           )}
           {error && <div className="text-red-600 dark:text-red-400" role="alert">{error}</div>}
+          {seekEmpty && state && isSeek(state) && <div className="text-ink-muted" data-testid="insertion-lens-seek-empty">{seekEmpty}</div>}
           {loading && <div className="text-ink-muted">Loading the insertion's reads…</div>}
           {target && (
             <div className="flex items-center gap-2 text-[11px] text-ink-secondary" data-testid="insertion-lens-restore">
@@ -790,9 +907,9 @@ export function InsertionLensPanel() {
               <span className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-600" />
               <AnalysisButton onClick={savePng}>Save PNG</AnalysisButton>
               <AnalysisButton onClick={downloadProfiles}>Profiles TSV</AnalysisButton>
-              <label><input type="checkbox" checked={includePutative} disabled={Boolean(target?.workspace)} onChange={e => update({ includePutative: e.target.checked })} /> Include putative (hatched; uncheck for confirmed only)</label>
-              <label title="A substantial part of the supporting clip aligns elsewhere"><input type="checkbox" checked={includeConflicting} disabled={Boolean(target?.workspace)} onChange={e => update({ includeConflicting: e.target.checked })} /> Include conflicting (clip aligns elsewhere)</label>
-              <label><input type="checkbox" checked={includeAmbiguous} disabled={Boolean(target?.workspace)} onChange={e => update({ includeAmbiguous: e.target.checked })} /> Include ambiguous</label>
+              <label><input type="checkbox" checked={includePutative} disabled={Boolean(target?.workspace)} onChange={e => setInclude({ includePutative: e.target.checked })} /> Include putative (hatched; uncheck for confirmed only)</label>
+              <label title="A substantial part of the supporting clip aligns elsewhere"><input type="checkbox" checked={includeConflicting} disabled={Boolean(target?.workspace)} onChange={e => setInclude({ includeConflicting: e.target.checked })} /> Include conflicting (clip aligns elsewhere)</label>
+              <label><input type="checkbox" checked={includeAmbiguous} disabled={Boolean(target?.workspace)} onChange={e => setInclude({ includeAmbiguous: e.target.checked })} /> Include ambiguous</label>
               <span className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-600" />
               <AnalysisSelect label="Footprint groups" value={target.footprintGrouping ?? 'none'}
                 onChange={value => update({ footprintGrouping: value as FootprintGrouping })}
@@ -887,7 +1004,7 @@ export function InsertionLensPanel() {
               <tbody>
                 {clusters.map(c => (
                   <tr key={`${c.ref}-${c.len}`} className="border-t border-slate-200 dark:border-slate-700">
-                    <td>{viewChrom}:{c.ref.toLocaleString()}</td>
+                    <td>{viewChrom}:{insertionAt(c.ref)}</td>
                     <td>{c.len.toLocaleString()} bp</td>
                     <td>
                       {(c.confirmed ?? c.carriers).toLocaleString()} confirmed · {c.putative ?? 0} putative · <span title="Supporting clip aligns elsewhere; excluded by default">{c.conflicting ?? 0} conflicting</span> · {c.ambiguous ?? 0} ambiguous
@@ -896,7 +1013,7 @@ export function InsertionLensPanel() {
                     <td className="text-right py-0.5">
                       <AnalysisButton
                         variant="soft" theme="violet"
-                        onClick={() => { setInsertionLensState(targetForCluster(c, listDatasetId, viewChrom, { ...target, genome: viewGenome })); setTab('lens'); }}
+                        onClick={() => openTarget(targetForCluster(c, listDatasetId, viewChrom, { ...target, genome: viewGenome }))}
                       >Open</AnalysisButton>
                     </td>
                   </tr>
@@ -906,8 +1023,27 @@ export function InsertionLensPanel() {
           )}
         </div>
       )}
+    </>
+  );
+  if (embedded) return body;
+  return (
+    <AnalysisPanelShell
+      tabs={TABS}
+      activeTab={tab}
+      onTabChange={setTab}
+      theme="violet"
+      className="flex flex-col h-full"
+      tabBarClassName="px-2"
+      bodyMode="fill"
+    >
+      {body}
     </AnalysisPanelShell>
   );
+}
+
+/** The Insertion lens panel of its own (classic layout, or a session that holds one). */
+export function InsertionLensStandalone() {
+  return <InsertionLensPanel host={INSERTION_LENS_PANEL} />;
 }
 
 export default InsertionLensPanel;

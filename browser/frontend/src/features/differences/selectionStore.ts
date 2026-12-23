@@ -10,6 +10,7 @@ import { liveLiftViewKey } from './persistence';
 import { getDifferences } from '../liveLift/api';
 import { findLoadedDifference, rememberDifferences } from '../liveLift/differenceCache';
 import './persistence';
+import { routeInspect } from './inspectRoute';
 import { expandableAltBlock } from './capabilities';
 import { equivalentInsertions } from '../liveLift/equivalentInsertions';
 
@@ -21,6 +22,8 @@ export const useDifferenceSelection = create<{
   selectionVersion++; set({ selection });
   useBrowserStore.setState(s => ({ differencesSession: { ...s.differencesSession,
     selectionSnapshot: selection ? JSON.parse(JSON.stringify(selection)) : null } }));
+  // An explicit inspection (not a plain click's selection): Variants › Inspect › Evidence (inspectRoute.ts).
+  if (selection && selection.inspect !== false) routeInspect({ kind: 'difference', selection });
 } }));
 
 /** Restore the frozen selection, including unavailable sources and exact target

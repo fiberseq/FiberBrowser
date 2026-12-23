@@ -78,3 +78,21 @@ describe('Find tables: Δ and q from the Differential engine', () => {
     expect(post).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('Codex audit 63 G5 #18: per-feature pairs (Variants Find)', () => {
+  it('a graph-ruled first dataset is never in a pair: B is compared against A, the first dataset the feature reads', async () => {
+    const { computeFindDeltaQ } = await import('./findDeltaQ');
+    const bodies: Array<{ groups: { A: { datasets: string[] }; B: { datasets: string[] } }; features: Array<{ key: string }> }> = [];
+    const post = async (body: unknown) => {
+      bodies.push(body as never);
+      const b = body as { features: Array<{ key: string }> };
+      return { rows: b.features.map(f => ({ key: f.key, delta: 0.2, deltaLo: 0.1, deltaHi: 0.3, q: 0.01, fracA: 0.5, fracB: 0.3, nA: 10, nB: 10, testable: true, reason: null })) } as never;
+    };
+    const feature = { key: 'k', label: 'k', kind: 'var.sv', chrom: 'chr1', start: 1, end: 2,
+      refs: [{ kind: 'sv', source: 'browser:variants-find', id: 'k', hubHit: { datasets: ['A', 'B'] } }] } as never;
+    const res = await computeFindDeltaQ('run-g5-18', [feature], ['G', 'A', 'B'], {}, { perFeatureDatasets: true }, post)!;
+    expect(bodies.map(b => [b.groups.A.datasets[0], b.groups.B.datasets[0]])).toEqual([['B', 'A']]);
+    expect(res.byFeature.k.B).toMatchObject({ delta: 0.2, against: 'A' });
+    expect(res.byFeature.k.A).toBeUndefined();
+  });
+});

@@ -2,9 +2,30 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { differenceSpanView } from '../liveLift/api';
 import { analysisMinMapq } from './displayOptions';
 import { fetchJson } from '../../api/sharedFetch';
+import { displayedReadIds, strandsByDataset } from '../variants/scanTarget';
+import { hiddenReadsByDataset } from '../../utils/hiddenReads';
 import type { MoleculeEnvelope, MoleculeCall } from './contracts';
 import type { LiveLiftInsertion, CompactRead } from '../../components/tracks/read-track/types';
 import type { DifferenceExpansion } from './axis';
+
+/** Displayed panel cohort/strand/viewport carried by every Differences workspace request (inspect,
+ *  observations, alternate-blocks, sequence) so every operation shares the displayed read set. */
+export function differenceCohortParams(datasetId: string, chrom: string, panelId?: string | null): Record<string, unknown> {
+  const s = useBrowserStore.getState();
+  const view = differenceSpanView(datasetId, chrom, s, panelId);
+  const readIds = displayedReadIds(s, datasetId);
+  const hidden = hiddenReadsByDataset(s)[datasetId];
+  const panel = panelId ? s.panels.find(p => p.id === panelId) : undefined;
+  const strand = panel?.strand === 'CT' || panel?.strand === 'GA'
+    ? panel.strand
+    : strandsByDataset(s, [datasetId])[datasetId];
+  return {
+    ...(view ? { view } : {}),
+    ...(readIds ? { read_ids: readIds } : {}),
+    ...(hidden?.length ? { hidden_reads: [...hidden].sort() } : {}),
+    ...(strand ? { strand } : {}),
+  };
+}
 
 export interface FrozenTarget {
   target_id: string; revision: number; target_type: 'geometry' | 'exact'; chrom: string;
@@ -35,13 +56,13 @@ export interface AlternateBlock extends LiveLiftInsertion {
 export interface BlocksResponse { blocks?: AlternateBlock[]; complete?: boolean; status?: string; reason?: string }
 export function inspectDifference(q: WorkspaceQuery, policy: EvidencePolicy, signal?: AbortSignal, panelId?: string | null): Promise<WorkspaceCalls> {
   const min_mapq = analysisMinMapq(useBrowserStore.getState());
-  // With Spanning reads only, the panel view the cohort's projected rows must cover (merge audit 63 Codex 32 r3 #12).
-  const view = differenceSpanView(q.dataset_id, q.chrom, useBrowserStore.getState(), panelId);
-  return fetchJson('/api/differences/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...q, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...policy, policy: { min_mapq }, ...(view ? { view } : {}) }), signal });
+  const cohort = differenceCohortParams(q.dataset_id, q.chrom, panelId);
+  return fetchJson('/api/differences/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...q, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...policy, policy: { min_mapq }, ...cohort }), signal });
 }
-export function getAlternateBlocks(q: WorkspaceQuery, rowIds: string[] | undefined, layers: string[], includeDuplicates: boolean, signal?: AbortSignal, observations=false): Promise<BlocksResponse> {
+export function getAlternateBlocks(q: WorkspaceQuery, rowIds: string[] | undefined, layers: string[], includeDuplicates: boolean, signal?: AbortSignal, observations=false, panelId?: string | null): Promise<BlocksResponse> {
+  const cohort = differenceCohortParams(q.dataset_id, q.chrom, panelId);
   return fetchJson(observations ? '/api/differences/observations' : '/api/differences/alternate-blocks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...q, row_ids: rowIds, layers, include_duplicates: includeDuplicates,
-    include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads) }), signal });
+    include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...cohort }), signal });
 }
 
 /** Enrichment is separate from reference rows and their coverage/caches. */

@@ -11,10 +11,10 @@ Supported features are on in every build, and their results are meant to be used
 
 - **Structural variants on reads**: size-aware deletions and insertions, the Differences row, hover cards, and **Split reads by
   this SV** or **Split into panels by this SV** (carriers, reference, not informative).
-- **The insertion lens** (its own panel, **Insertion lens** on the rail): the chromatin inside a large insertion, with
-  its carrier reads in insertion coordinates, the insert's consensus and per-group profiles. Open it from the reads'
+- **The insertion lens** (since 3.2.1 **Variants › Inspect › Reads**; before, its own panel): the chromatin inside a large insertion, with
+  its carrier reads in insertion coordinates, the insert's consensus and per-group profiles. Open it from a Find row, the reads'
   right-click menu (**Open insertion lens**) or from an insertion on the Differences row (**Open this insertion in the lens**).
-- **Identify** (in the lens): candidate TE families and genome copies of the insert, with a to-scale cartoon and
+- **Identify** (Variants › Inspect › Sequence): candidate TE families and genome copies of the insert, with a to-scale cartoon and
   **Open the reference copies**. The D. melanogaster canonical TE set v10.2 is bundled in every build (CC0); for other
   species Identify downloads Dfam's curated families once. Results are *candidates*: each comes with its identity,
   its coverage of the insert and of the element, and the database and search tool it came from, and Identify can
@@ -25,7 +25,7 @@ Supported features are on in every build, and their results are meant to be used
   experimental, behind **Settings › Read Display › Experimental: Feature hub workspace** (off by default).
 - **The Nucleosomes panel** and **the Feature hub panel** with its scans. See [Nucleosomes](workflows/nucleosome-panel.md)
   and [Feature hub and scans](workflows/feature-hub.md).
-- **The Variants panel** (its own panel, **Variants** on the rail): SNPs in the view (with strand, depth and, on DAF-seq data, deamination checks), the **Combinations** of their alleles,
+- **The Variants panel** (its own panel, **Variants** on the rail; since 3.2.1 its tabs are Find, Inspect, Genotype and Compare, see [Variants](workflows/variants.md)): SNPs in the view (with strand, depth and, on DAF-seq data, deamination checks), the **Genotype groups** (3.2.0: Combinations) of their alleles,
   SVs, and splits of the reads by an allele, by a combination, by 2 to 4 SVs at once, or by SNPs and SVs together. Its
   combinations are **local read-supported allele patterns**: the reads in view grouped by the alleles they carry at the
   chosen sites. They are not a phasing. When two complementary patterns hold most of the reads, they are labelled
@@ -39,7 +39,7 @@ tested, and their controls and limits may still change. They carry the **Preview
 (**Open ▾ → Add live lift…**, the **Add live lift** dialog, a lifted panel's live-lift chip, and the **Linear ⇄ Graph**
 toggle of a panel in or near graph mode; hover the badge for the known limitations). They are on by default and
 **Show preview features** does not hide them, like the footprint-class section. The standalone **Graph view** panel is a
-switchable Preview panel. Graph mode needs the graph helper, built for
+switchable Preview panel (since 3.2.1 without a rail tile: ⌘K and Variants › Inspect › Graph open it). Graph mode needs the graph helper, built for
 Apple silicon Macs for now. See [Setting up live lift and graph mode](workflows/pangenome-setup.md).
 
 ## Preview features

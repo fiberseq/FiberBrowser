@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
-import { hubFlagOn, openRailTile } from './fixtures/panelActions';
+import { hubFlagOn, openRailTile, variantsClassicOn } from './fixtures/panelActions';
 
 const SHOTS = process.env.FIBERBROWSER_RAIL_GROUP_SHOTS?.trim();
 
@@ -61,6 +61,14 @@ test('default folds at 900 px; fold and unfold from the headers, restored after 
   expect(h.indexOf('find:open')).toBe(0);
   for (const id of ['feature-hub', 'cluster-detail', 'read-stats', 'variants']) {
     await expect(page.getByTestId(`panel-rail-${id}`)).toBeVisible();
+  }
+  // 3.2.1: Variants holds the VARS group alone (the Insertion lens is its Inspect › Reads, the graph view opens from
+  // ⌘K); the classic layout (?variants_classic=1) keeps 3.2.0's lens and Graph view tiles.
+  if (await variantsClassicOn(page)) {
+    await expect(page.getByTestId('panel-rail-insertion-lens')).toBeVisible();
+  } else {
+    await expect(page.getByTestId('panel-rail-insertion-lens')).toHaveCount(0);
+    await expect(page.getByTestId('panel-rail-graph-view')).toHaveCount(0);
   }
   if (await hubFlagOn(page)) {
     // 3.2: Footprints, NFRs and Nucleosomes are the hub's Find tabs and the Transcription panel was removed (State

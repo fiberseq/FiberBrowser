@@ -57,7 +57,7 @@ describe('Show insert expanded (carriers only)', () => {
       { t: 'I', ref: 14_200, len: 400, carriers: 3 }, { t: 'I', ref: 15_000, len: 2_010, carriers: 27 }] });
     api.openAltAllele.mockResolvedValue(OK);
     await toggleInsertExpanded('panel-src');
-    expect(api.insertionClustersInView).toHaveBeenCalledWith('ins', 'chrT', 14_000, 16_000, 300);
+    expect(api.insertionClustersInView).toHaveBeenCalledWith('ins', 'chrT', 14_000, 16_000, 300, 'panel-src');
     expect(api.openAltAllele).toHaveBeenCalledWith(expect.objectContaining({ dataset_id: 'ins', chrom: 'chrT', ref: 15_000, length: 2_010 }));
     const alt = panel('panel-src');
     expect(alt.datasetId).toBe(ALT.id);

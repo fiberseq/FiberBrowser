@@ -81,8 +81,9 @@ test('Show preview features: off hides the Preview entry points, on shows them w
   page.on('pageerror', e => errors.push(e.message));
   await open(page, server);
 
-  // Off: the lens and Variants (supported, no Preview mark), not the Preview feature.
-  await expect(panelButton(page, 'insertion-lens')).toBeVisible();
+  // Off: Variants (supported, no Preview mark; 3.2.1: it holds the lens, which has no tile of its own), not the
+  // Preview feature.
+  await expect(panelButton(page, 'insertion-lens')).toHaveCount(0);
   await expect(panelButton(page, 'variants')).toBeVisible();
   await expect(panelButton(page, 'variants').getByTestId('panel-rail-preview-badge')).toHaveCount(0);
   let menu = await svMenu(page);
@@ -101,6 +102,8 @@ test('Show preview features: off hides the Preview entry points, on shows them w
   const kept = await (await page.request.get(`${server.baseUrl}/api/preferences/analysis`)).json();
   expect(kept.show_preview_features).toBe(true);
   await expect(panelButton(page, 'variants').getByTestId('panel-rail-preview-badge')).toHaveCount(0);
+  // 3.2.1: the graph view (a Preview feature) has no tile either; ⌘K and Variants › Inspect open it.
+  await expect(panelButton(page, 'graph-view')).toHaveCount(0);
 
   menu = await svMenu(page);
   await expect(menu.getByRole('menuitem', { name: /Open carriers with the insert expanded/ })).toBeVisible();

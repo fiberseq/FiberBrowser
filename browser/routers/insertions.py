@@ -41,6 +41,28 @@ def _hidden_list(value) -> tuple:
     return tuple(sorted({str(x) for x in names if x}))
 
 
+def _optional_read_ids(value) -> Optional[tuple]:
+    """``read_ids`` (optional JSON list of displayed read names); None when absent, () when empty."""
+    if value is None:
+        return None
+    import json
+    try:
+        names = json.loads(value)
+    except ValueError:
+        raise HTTPException(422, "read_ids is a JSON list of read names") from None
+    if not isinstance(names, list):
+        raise HTTPException(422, "read_ids is a JSON list of read names")
+    return tuple(sorted({str(x) for x in names if x}))
+
+
+def _optional_strand(value) -> Optional[str]:
+    from services.read_strand import normalize_strand
+    try:
+        return normalize_strand(value)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 @router.get("/api/insertions/clusters")
 async def get_insertion_clusters(
     chrom: str = Query(...),
@@ -52,9 +74,11 @@ async def get_insertion_clusters(
     conflict_options: Optional[str] = Query(None),
     include_duplicates: bool = Query(False, description="Include duplicate reads (the read track's Show duplicates)"),
     include_qcfail: bool = Query(False, description="Include SAM QC-fail reads (0x200)"),
-    view_start: Optional[int] = Query(None, ge=0, description="The panel's view, for Spanning reads only"),
+    view_start: Optional[int] = Query(None, ge=0, description="The panel's view, for Spanning reads only and quality filters"),
     view_end: Optional[int] = Query(None, ge=0),
     hidden_reads: Optional[str] = Query(None, description="JSON list of read names hidden in this dataset (Hide read)"),
+    read_ids: Optional[str] = Query(None, description="JSON list of displayed read names (Keep only / panel subset)"),
+    strand: Optional[str] = Query(None, description="DAF panel strand ('CT' or 'GA')"),
     request: Request = None,
     state=Depends(get_state),
 ):
@@ -62,10 +86,14 @@ async def get_insertion_clusters(
     Off the read path (services/background_work.py): identical requests share one answer, a
     client that goes away stops it, and the reads' SV events are cached in tiles."""
     from services.background_work import Cancelled, cancelled_response, dataset_identity, run_background
+    from services.read_policy import analysis_policy_key, workspace_read_settings_key
     hidden = _hidden_list(hidden_reads)
+    included = _optional_read_ids(read_ids)
+    norm_strand = _optional_strand(strand)
     view = (view_start, view_end) if view_start is not None and view_end is not None and view_end > view_start else None
     key = ("insertion_clusters", id(state), chrom, start, end, dataset_id, min_len, tolerance, conflict_options,
-           include_duplicates, include_qcfail, view, hidden,
+           include_duplicates, include_qcfail, view, hidden, included, norm_strand, analysis_policy_key(state),
+           workspace_read_settings_key(state),
            dataset_identity(state, [dataset_id] if dataset_id else list(getattr(state, "dataset_order", []) or [])),
            repr(getattr(state, "chrom_map", None)))
     try:
@@ -73,6 +101,7 @@ async def get_insertion_clusters(
             request, key, insertion_clusters_payload, state, chrom=chrom, start=start, end=end,
             dataset_id=dataset_id, min_len=min_len, tolerance=tolerance, conflict_options=conflict_options,
             include_duplicates=include_duplicates, include_qcfail=include_qcfail, view=view, hidden_reads=hidden,
+            read_ids=included, strand=norm_strand,
         )
     except Cancelled:
         return cancelled_response()
@@ -101,9 +130,11 @@ async def get_insertion_lens(
     layer_names: Optional[str] = Query(None),
     include_methylation: bool = Query(True),
     hide_terminal_gaps: bool = Query(True),
-    hidden_reads: Optional[str] = Query(None, description="JSON list of read names hidden in this dataset (Hide read)"),
-    view_start: Optional[int] = Query(None, ge=0, description="The panel's view, for Spanning reads only"),
+    view_start: Optional[int] = Query(None, ge=0, description="The panel's view, for Spanning reads only and quality filters"),
     view_end: Optional[int] = Query(None, ge=0),
+    hidden_reads: Optional[str] = Query(None, description="JSON list of read names hidden in this dataset (Hide read)"),
+    read_ids: Optional[str] = Query(None, description="JSON list of displayed read names (Keep only / panel subset)"),
+    strand: Optional[str] = Query(None, description="DAF panel strand ('CT' or 'GA')"),
     request: Request = None,
     state=Depends(get_state),
 ):
@@ -111,12 +142,16 @@ async def get_insertion_lens(
     insertion-local coordinates. ``ref``/``length``: the SV cluster (as "Split by
     this SV" takes it); without them the cluster is found at ``pos``."""
     from services.background_work import Cancelled, cancelled_response, dataset_identity, run_background
+    from services.read_policy import analysis_policy_key, workspace_read_settings_key
     from services.sv_alleles import reference_identity
     hidden = _hidden_list(hidden_reads)
-    key = ('insertion_lens', hidden, id(state), chrom, pos, dataset_id, tolerance, len_min, len_max,
+    included = _optional_read_ids(read_ids)
+    norm_strand = _optional_strand(strand)
+    key = ('insertion_lens', hidden, included, norm_strand, id(state), chrom, pos, dataset_id, tolerance, len_min, len_max,
            ref, length, include_duplicates, include_qcfail, flank, max_carriers, max_reference, consensus,
            include_sequences, ml_threshold, layer_names, include_methylation, hide_terminal_gaps,
-           conflict_options, view_start, view_end, reference_identity(state), repr(getattr(state, 'chrom_map', None)),
+           conflict_options, view_start, view_end, analysis_policy_key(state), workspace_read_settings_key(state),
+           reference_identity(state), repr(getattr(state, 'chrom_map', None)),
            dataset_identity(state, [dataset_id] if dataset_id else list(getattr(state, 'dataset_order', []) or [])))
     try:
         payload = await run_background(
@@ -127,6 +162,7 @@ async def get_insertion_lens(
             include_sequences=include_sequences, ml_threshold=ml_threshold,
             layer_names=parse_optional_csv_list(layer_names), include_methylation=include_methylation,
             hide_terminal_gaps=hide_terminal_gaps, conflict_options=conflict_options, hidden_reads=hidden,
+            read_ids=included, strand=norm_strand,
             view=(view_start, view_end) if view_start is not None and view_end is not None and view_end > view_start else None,
         )
     except Cancelled:
@@ -145,6 +181,10 @@ class AltAlleleRequest(BaseModel):
     max_carriers: Optional[int] = None
     include_duplicates: bool = False
     include_qcfail: bool = False
+    read_ids: Optional[list[str]] = None
+    hidden_reads: Optional[list[str]] = None
+    strand: Optional[str] = None
+    view: Optional[list[int]] = Field(None, min_length=2, max_length=2)
 
 
 @router.post("/api/alt_allele/open")
@@ -172,9 +212,11 @@ async def open_alt_allele_endpoint(req: AltAlleleRequest, request: Request = Non
 
     from services.reconstruction_budget import ResourceResult
     from services.background_work import Cancelled, cancelled_response, dataset_identity, run_background
+    from services.read_policy import analysis_policy_key, workspace_read_settings_key
     from services.sv_alleles import reference_identity
     try:
-        key = ('alt_allele', id(state), repr(req.model_dump()), reference_identity(state),
+        key = ('alt_allele', id(state), repr(req.model_dump()), analysis_policy_key(state),
+               workspace_read_settings_key(state), reference_identity(state),
                dataset_identity(state, [req.dataset_id] if req.dataset_id else list(getattr(state, 'dataset_order', []) or [])))
         return ORJSONResponse(await run_background(request, key, run))
     except Cancelled:

@@ -407,9 +407,12 @@ def engine_read(r: dict, offset: int, source: str) -> Optional[dict]:
     """engineRead (plots/useProfileData.ts): a compact read in genomic coordinates for one source."""
     from services.read_columns import IntColumn
     blocks = r.get("aligned_blocks") or []
+    body_span = r.get("body_span")
     ivs = r.get("intervals") or []
     if blocks:
         start, end = min(b[0] for b in blocks), max(b[1] for b in blocks)
+    elif isinstance(body_span, (list, tuple)) and len(body_span) == 2 and body_span[1] > body_span[0]:
+        start, end = offset + int(body_span[0]), offset + int(body_span[1])
     elif type(ivs) is IntColumn and ivs.width is not None and ivs.width >= 2:
         if not len(ivs):
             return None

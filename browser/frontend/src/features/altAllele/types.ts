@@ -57,6 +57,13 @@ export interface AltAllelePanelState {
   /** Reference reads too, the insert drawn as a deletion across them. */
   includeReference?: boolean;
   flank?: number;
+  /** Initiating panel's read cohort/strand/view captured when built (reused on rebuilds like Include reference reads). */
+  cohort?: {
+    readIds?: string[];
+    hiddenReads?: string[];
+    strand?: 'CT' | 'GA';
+    view?: [number, number];
+  };
   /** What the panel showed before (the toggle back); null for a panel opened on the alt allele. */
   restore: {
     datasetId: string | null;

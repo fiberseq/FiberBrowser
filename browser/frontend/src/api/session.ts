@@ -34,6 +34,7 @@ import { deserializeSets } from '../stores/hydration';
 import { migrateSitePanels, withSiteLockSuppressed } from '../stores/siteLock';
 import { migratePanelTracks } from '../stores/utils';
 import { legacyFindPanelsIfOn, migrateFindIfOn } from '../features/hub/hubMigration';
+import { legacyVariantsPanelsIfOn, migrateVariantsIfOn } from '../features/variants/variantsMigration';
 import { canonicalPanelType, migratePanelAliases } from '../plugins/registry';
 import type { PanelConfig } from '../types';
 import { coerceSidebarSection, migrateColormap, normalizeAnalysisFilterRules, normalizeAnalysisSortRules, normalizeClusterFeatureRules, normalizeFootprintGroups, normalizeTranscriptionStateFilters } from '../stores/utils';
@@ -221,8 +222,9 @@ export function collectFrontendState(): Record<string, unknown> {
   const projection = projectionForSave(s);
   if (projection) frontendState.readProjection = projection;
   // The hub's view of the selection, for 3.1.x readers (HUB_32 P2 dual-write), and a legacy panel for the hub's
-  // active Find tab, so 3.1.x opens it (sessionLegacyPanels; hubMigration.ts).
-  return withLegacyHubSelection(legacyFindPanelsIfOn(dualWriteFrontend(frontendState)));
+  // active Find tab, so 3.1.x opens it (sessionLegacyPanels; hubMigration.ts); and the lens Variants › Inspect holds as
+  // a minimized Insertion lens panel, so 3.2.0 shows it (variantsMigration.ts).
+  return withLegacyHubSelection(legacyVariantsPanelsIfOn(legacyFindPanelsIfOn(dualWriteFrontend(frontendState))));
 }
 
 /**
@@ -250,7 +252,7 @@ export async function exportSession(options: ExportSessionOptions = {}): Promise
   const frontendState = collectFrontendState();
   // Embed full history in frontend_state so it persists through backend passthrough
   if (historyStack.length > 0) {
-    frontendState.historySnapshots = historyStack.map(snapshot => ({ ...snapshot, state: withLegacyHubSelection(dualWriteFrontend(snapshot.state as unknown as Record<string, unknown>)) }));
+    frontendState.historySnapshots = historyStack.map(snapshot => ({ ...snapshot, state: withLegacyHubSelection(legacyVariantsPanelsIfOn(dualWriteFrontend(snapshot.state as unknown as Record<string, unknown>))) }));
     frontendState.historyPointer = s._historyPointer;
   }
 
@@ -710,6 +712,9 @@ export function applyImportedState(result: Record<string, unknown>, options: Hyd
   if (result.frontend && typeof result.frontend === 'object') result = { ...result, frontend: restoreHubOnly(result.frontend as Record<string, unknown>) };
   // 3.2 (hub workspace flag on): the Find panels become the docked hub's tabs (features/hub/hubMigration.ts).
   if (result.frontend && typeof result.frontend === 'object') result = { ...result, frontend: migrateFindIfOn(result.frontend as Record<string, unknown>) };
+  // 3.2.1 (not under ?variants_classic=1; the hub flag does not matter): the Insertion lens panels merge into the one
+  // Variants panel, and older floating graph and difference state opens there (features/variants/variantsMigration.ts).
+  if (result.frontend && typeof result.frontend === 'object') result = { ...result, frontend: migrateVariantsIfOn(result.frontend as Record<string, unknown>) };
   const store = useBrowserStore;
   // Highlights, pins and exclusions belong to the session being left.
   useReadActionsStore.getState().reset();

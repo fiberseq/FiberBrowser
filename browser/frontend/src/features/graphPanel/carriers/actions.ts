@@ -11,6 +11,7 @@ import { openSplitPanels, splitRows, type SplitGrouping } from '../../../utils/s
 import type { GraphSelection } from '../inspection';
 import { fetchCarriers, graphCohort, type CarrierStatus, type CarriersResponse, type GraphFeatureRef } from './api';
 import { requestOptions } from './store';
+import { routeGraphQuant } from './quantRoute';
 import { requestGuard, STALE } from '../../../utils/featureClustering';
 
 export const CARRIER_FILTER_TARGET = 'graph-carriers';
@@ -162,13 +163,19 @@ export type CarrierAction = 'select' | 'add' | 'select-non' | 'filter' | 'filter
 export async function runCarrierAction(action: CarrierAction, ref: GraphFeatureRef): Promise<string | null> {
   if (action === 'clear') { clearCarrierFilter(); return null; }
   const st = useBrowserStore.getState();
-  // An answer computed under other read filters, Hide read, session or request options is not applied (merge audit 63
-  // Codex r1 #15). Not the view or the undo pointer: the request reads neither (a selection step moving the pointer
-  // while it ran left the Variants Carriers split never applied).
-  // (... and the reads hidden with Hide read, sent with the request: merge audit 63 Codex r2 #6)
-  const optionsNow = () => { const b = useBrowserStore.getState(); return JSON.stringify([requestOptions(b.graphQuant.settings, b.spanningOnly), graphCohort(ref.contig, b)]); };
-  const current = requestGuard('graph-carriers', { view: false, inputs: optionsNow });
-  const res = await fetchCarriers(ref, requestOptions(st.graphQuant.settings, st.spanningOnly));
+  // (Keep only carriers replaces the panel's subset, so it reads every shown read but the hidden ones; Select and Split
+  // read the displayed reads, a panel's Keep only included: Codex audit 63 G6 #2)
+  const replacesSubset = action === 'filter' || action === 'filter-non';
+  // An answer computed under other read filters, Hide read, session, request options or read cohort is not applied
+  // (merge audit 63 Codex r1 #15). Not the view or the undo pointer: the request reads neither (a selection step moving
+  // the pointer while it ran left the Variants Carriers split never applied).
+  const inputsNow = () => {
+    const b = useBrowserStore.getState();
+    const c = graphCohort(ref.contig, b);
+    return JSON.stringify([requestOptions(b.graphQuant.settings, b.spanningOnly), replacesSubset ? c.hidden_reads ?? null : c]);
+  };
+  const current = requestGuard('graph-carriers', { view: false, inputs: inputsNow });
+  const res = await fetchCarriers(ref, requestOptions(st.graphQuant.settings, st.spanningOnly), undefined, undefined, replacesSubset ? 'hidden' : 'displayed');
   if (!current()) return STALE;
   const label = featureLabel({ ...ref, bp: res.feature.bp });
   const non = action === 'select-non' || action === 'filter-non';
@@ -220,7 +227,9 @@ export function applyGraphCarriersUpdate(raw: unknown): void {
         const ref: GraphFeatureRef = { registrationId: u.registration_id, revisions: u.revisions, target: m[1],
           contig: typeof u.contig === 'string' ? u.contig : s.chrom, position: Number(m[3]), id: u.feature,
           ...(typeof u.bp === 'number' ? { bp: u.bp } : {}) };
-        s.openGraphQuant?.({ panelId: host.id, ref, label: featureLabel(ref) });
+        const open = { panelId: host.id, ref, label: featureLabel(ref) };
+        s.openGraphQuant?.(open);
+        routeGraphQuant(open);
       }
     }
   }

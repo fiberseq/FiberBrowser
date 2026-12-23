@@ -62,13 +62,60 @@ export function rememberPanelFields(contentType: string, fields: (keyof PanelCon
 
 /** The fields kept for a content type (null: nothing, or forgotten). */
 export function rememberedPanelFields(contentType: string): Fields | null {
+  runMoves(contentType);
   return memories.get(contentType)?.kept ?? null;
+}
+
+/**
+ * Change what is kept for a content type while its panel is closed (e.g. Variants' SNP ticks following a selection
+ * changed meanwhile, so the next open restores the current one). `update` returns the new fields (a new object: the
+ * kept one may be the closed panel's own) or null for no change. Returns whether anything changed.
+ */
+export function updateRememberedPanelFields(contentType: string, update: (kept: Fields) => Fields | null): boolean {
+  runMoves(contentType);
+  const memory = memories.get(contentType);
+  if (!memory?.kept) return false;
+  const next = update(memory.kept);
+  if (!next || next === memory.kept) return false;
+  memory.kept = next;
+  return true;
 }
 
 /** "Clear": forget what this panel showed (the next open starts empty). */
 export function forgetPanelMemory(contentType: string): void {
   const memory = memories.get(contentType);
   if (memory) memory.kept = null;
+}
+
+/**
+ * Memories that moved to another panel type (3.2.1: the insertion lens's to Variants, which hosts the lens): what the
+ * old type kept is moved over once, the first time the new type's memory is read while `when` holds.
+ */
+const moves: { from: string; to: string; when: () => boolean }[] = [];
+export function registerPanelMemoryMove(from: string, to: string, when: () => boolean = () => true): void {
+  if (!moves.some(m => m.from === from && m.to === to)) moves.push({ from, to, when });
+}
+
+/**
+ * Move what `from` kept to `to` (only the fields `to` keeps and has not kept itself, and only when both are about the
+ * same data or `to` kept nothing); `from` then forgets it. Returns whether anything moved.
+ */
+export function movePanelMemory(from: string, to: string): boolean {
+  const a = memories.get(from);
+  const b = memories.get(to);
+  if (!a?.kept || !b) return false;
+  if (b.kept && b.keptIdentity && b.keptIdentity !== a.keptIdentity) return false;
+  const fields = b.fields.filter(f => a.kept![f] !== undefined && b.kept?.[f] === undefined);
+  if (!fields.length) return false;
+  b.kept = { ...(b.kept ?? {}), ...Object.fromEntries(fields.map(f => [f, a.kept![f]])) };
+  if (!b.keptIdentity) b.keptIdentity = a.keptIdentity;
+  a.kept = null;
+  a.keptIdentity = '';
+  return true;
+}
+
+function runMoves(to: string): void {
+  for (const m of moves) if (m.to === to && m.when()) movePanelMemory(m.from, to);
 }
 
 /**

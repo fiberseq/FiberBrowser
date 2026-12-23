@@ -261,3 +261,141 @@ def test_cluster_popout_materializer_enforces_read_policy_and_excludes_parent_on
         written = [r.query_name for r in fh.fetch(until_eof=True)]
     assert written == ["member_ok"]
     assert mat["matched_members"] == ["member_ok"]
+
+
+# ---------------------------------------------------------------------------
+# Workspace quality-filter & compact-loader guard (3.2.1 Variants filter parity):
+# Every Variants / Differences / Insertion / SV analysis module that reads BAM
+# records or decodes compact reads directly must resolve the workspace quality
+# filters (active_quality_filters / apply_quality_filters /
+# quality_filter_surviving_read_ids / AnalysisReadQuery / displayed_lifted_rows),
+# and every direct compact-loader call outside loader internals must also carry
+# infer_legacy_layers and short_terminal_footprint_bp.
+
+WORKSPACE_QUALITY_RESOLVERS = {
+    "quality_filter_surviving_read_ids",
+    "apply_quality_filters",
+    "active_quality_filters",
+    "AnalysisReadQuery",
+    "build_working_set",
+    "displayed_lifted_rows",
+    "display_molecules",
+}
+
+VARIANTS_ANALYSIS_MODULES = (
+    "services/variants_endpoint.py",
+    "services/sv_endpoint.py",
+    "services/insertion_lens.py",
+    "services/variant_quant.py",
+    "services/differences/workspace.py",
+    "services/differences/projected_service.py",
+    "services/lift/reads.py",
+    "services/lift/differences.py",
+    "services/fiberhmm_variant_layers.py",
+    "services/hub/provider_states.py",
+)
+
+DIRECT_COMPACT_LOADERS = {"_build_compact_reads_from_bam_region", "build_compact_reads_from_bam"}
+DIRECT_COMPACT_LOADER_INTERNALS = {
+    "services/compact_read_loader.py",
+    "services/read_route_helpers.py",
+    "services/parallel_reads.py",
+    "services/working_sets.py",
+    "services/read_endpoint.py",
+    "services/read_stats.py",
+    "services/signal_bam_input.py",
+    "services/lift/live_lift.py",
+    # Non-Variants internal callers whose upstream callers manage read policy / quality filters:
+    "services/hub/layer_cohort.py",    # nucleosome job records resolved by nuc.observations.resolve
+    "services/meta_locus_decode.py",   # meta-locus worker; working_sets applies quality filters & options
+}
+
+
+def _func_names(tree: ast.AST, func_name: str) -> set[str]:
+    """All identifier/attribute names referenced inside a top-level function ``func_name``."""
+    for node in tree.body if isinstance(tree, ast.Module) else []:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func_name:
+            return _names(node)
+    raise AssertionError(f"Function {func_name!r} not found")
+
+
+# Per-function guard (Codex r1 #18): verifying each record-consuming function individually
+# ensures removing a survivor/quality check from one path cannot be masked by another function
+# in the same module.
+REQUIRED_FUNCTION_GUARDS: tuple[tuple[str, str, set[str]], ...] = (
+    ("services/variants_endpoint.py", "_records", {"quality_filter_surviving_read_ids", "allows_record"}),
+    ("services/sv_endpoint.py", "scan_view", {"quality_filter_surviving_read_ids", "allows_entry"}),
+    ("services/sv_endpoint.py", "sv_insert_seq_payload", {"quality_filter_surviving_read_ids", "allows_record"}),
+    ("services/insertion_lens.py", "_insertion_clusters_payload", {"quality_filter_surviving_read_ids"}),
+    ("services/insertion_lens.py", "_insertion_lens_payload", {"quality_filter_surviving_read_ids"}),
+    ("services/insertion_lens.py", "build_lens", {"apply_quality_filters"}),
+    ("services/alt_allele.py", "open_alt_allele", {"quality_filter_surviving_read_ids"}),
+    ("services/differences/workspace.py", "_query_annotations", {"apply_quality_filters"}),
+    ("services/differences/workspace.py", "_alternate_blocks", {"quality_filter_surviving_read_ids", "allows_record"}),
+    ("services/differences/workspace.py", "sequence", {"quality_filter_surviving_read_ids", "allows_record"}),
+    ("services/differences/projected_service.py", "native_bundles", {"quality_filter_surviving_read_ids", "allows_record"}),
+    ("services/differences/projected_service.py", "display_molecules", {"active_quality_filters", "displayed_lifted_rows"}),
+    ("services/lift/differences.py", "difference_reads", {"active_quality_filters", "apply_quality_filters"}),
+    ("services/fiberhmm_variant_layers.py", "_visible", {"quality_filter_surviving_read_ids"}),
+    ("services/fiberhmm_variant_layers.py", "_msp_fraction", {"active_quality_filters", "AnalysisReadQuery"}),
+    ("services/variant_quant.py", "_deletion_rows", {"active_quality_filters", "apply_quality_filters"}),
+)
+
+
+def test_variants_and_differences_apply_workspace_quality_filters():
+    """Every Variants / Differences / Insertion / SV analysis module and each individual
+    record-consuming function resolves workspace quality filters."""
+    missing = []
+    for rel in VARIANTS_ANALYSIS_MODULES:
+        tree = ast.parse((BROWSER / rel).read_text(encoding="utf-8"))
+        names = _names(tree)
+        if not (names & WORKSPACE_QUALITY_RESOLVERS):
+            missing.append(rel)
+    assert not missing, (
+        "These Variants/Differences modules read records or rows without resolving workspace quality filters "
+        "(quality_filter_surviving_read_ids / apply_quality_filters / active_quality_filters / AnalysisReadQuery): "
+        + ", ".join(missing)
+    )
+    fn_missing = []
+    for rel, fn_name, required in REQUIRED_FUNCTION_GUARDS:
+        tree = ast.parse((BROWSER / rel).read_text(encoding="utf-8"))
+        used = _func_names(tree, fn_name)
+        lacks = sorted(required - used)
+        if lacks:
+            fn_missing.append(f"{rel}::{fn_name} (missing: {', '.join(lacks)})")
+    assert not fn_missing, (
+        "These individual Variants/Differences functions bypass workspace quality filters: "
+        + "; ".join(fn_missing)
+    )
+
+
+def test_direct_compact_read_builders_apply_workspace_read_settings_and_quality_filters():
+    """Outside the shared loader internals, calling _build_compact_reads_from_bam_region directly
+    must apply workspace quality filters and pass infer_legacy_layers + short_terminal_footprint_bp."""
+    offenders = []
+    for root in ROOTS:
+        for path in sorted((BROWSER / root).rglob("*.py")):
+            rel = path.relative_to(BROWSER).as_posix()
+            if rel in DIRECT_COMPACT_LOADER_INTERNALS:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            names = _names(tree)
+            if not (names & DIRECT_COMPACT_LOADERS):
+                continue
+            tokens = names | {
+                n.value for n in ast.walk(tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            }
+            lacks = []
+            if not (names & {"apply_quality_filters", "active_quality_filters"}):
+                lacks.append("quality_filters")
+            if "infer_legacy_layers" not in tokens:
+                lacks.append("infer_legacy_layers")
+            if "short_terminal_footprint_bp" not in tokens and "short_terminal_footprint_bp_for" not in tokens:
+                lacks.append("short_terminal_footprint_bp")
+            if lacks:
+                offenders.append(f"{rel} (missing: {', '.join(lacks)})")
+    assert not offenders, (
+        "Direct compact-read loader callers must apply workspace quality filters and read settings: "
+        + "; ".join(offenders)
+    )

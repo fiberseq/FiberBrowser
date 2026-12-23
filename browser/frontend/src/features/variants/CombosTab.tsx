@@ -5,6 +5,7 @@
  * combinations holding most reads are labelled H1 and H2 (local labels of a diploid here), and the panel says so;
  * otherwise it says why not.
  */
+import { useVariantsClassic } from './variantsClassicFlag';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AlleleGrouping, SnpParams, SnpScan } from './api';
 import { groupColour, groupingTitle, snpIdPosition } from './variantSplit';
@@ -15,15 +16,16 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { sameChrom } from '../../utils/chromAliases';
 import { SV_COMBO_MAX, svOfFeature, svSelectionTitle } from './svFeatures';
 import { hasVariantLayers } from '../fiberhmmLayers/model';
+import { useWorkspaceSettingsKey } from './workspaceSettingsKey';
 
 /** Said where FiberHMM var / sv layers can't do something yet (the server says the same). */
 export const VARIANT_LAYER_NEEDS_BAM = 'Combining SNPs with SVs, and SV–SNP linkage, need the BAM for now: with the FiberHMM var / sv layers, group by the SNPs or by the SVs.';
 import {
-  saveGrouping, snpLabel, updateVariantsState, type ComboOptions, type NormalizedVariantsState,
+  saveGrouping, snpLabel, updateVariantsState, type ComboOptions, type NormalizedVariantsState, ticksOn,
 } from './variantsState';
 
-export function comboRequestKey(scan: SnpScan | null, combo: ComboOptions, selected: string[], svs: string[] = []): string {
-  return JSON.stringify([scan?.scan_key ?? '', combo, combo.source === 'selected' ? selected : [], combo.source === 'selected' ? svs : []]);
+export function comboRequestKey(scan: SnpScan | null, combo: ComboOptions, selected: string[], svs: string[] = [], workspaceKey = ''): string {
+  return JSON.stringify([scan?.scan_key ?? '', combo, combo.source === 'selected' ? selected : [], combo.source === 'selected' ? svs : [], workspaceKey]);
 }
 
 export function CombosTab({ state, scan, duplicates, params, onSplit, onGroup, busy, notice }: {
@@ -37,7 +39,9 @@ export function CombosTab({ state, scan, duplicates, params, onSplit, onGroup, b
   notice: string | null;
 }) {
   const combo = state.combo;
-  const selected = useMemo(() => state.selected.filter(id => scan?.snps.some(s => s.id === id)), [state.selected, scan]);
+  const classic = useVariantsClassic();
+  const snpsTab = classic ? 'the SNPs tab' : 'Find › SNPs';
+  const selected = useMemo(() => ticksOn(state, scan?.region.chrom).filter(id => scan?.snps.some(s => s.id === id)), [state, scan]);
   // SVs selected as features (the SV row, the SVs tab) join the selected SNPs: patterns of SNPs and SVs together.
   const allSvs = useBrowserStore(useShallow(s => s.selectedFeatures.filter(f => f.kind === 'sv' && f.datasetId === scan?.dataset_id)));
   const svs = useMemo(() => allSvs.filter(f => !scan || !f.chrom || sameChrom(f.chrom, scan.region.chrom)), [allSvs, scan]);
@@ -51,7 +55,8 @@ export function CombosTab({ state, scan, duplicates, params, onSplit, onGroup, b
   const layered = useBrowserStore(s => hasVariantLayers(s.datasets.find(d => d.id === scan?.dataset_id)));
   const mixedOnLayers = layered && combo.source === 'selected' && svs.length > 0 && selected.length > 0;
   const withSvs = combo.source === 'selected' && svs.length > 0;
-  const key = comboRequestKey(scan, combo, selected, svIds);
+  const workspaceKey = useWorkspaceSettingsKey();
+  const key = comboRequestKey(scan, combo, selected, svIds, workspaceKey);
   const lastKey = useRef('');
   const setCombo = (patch: Partial<ComboOptions>) => updateVariantsState({ combo: { ...combo, ...patch } });
   const canRun = Boolean(scan) && (combo.source !== 'selected' || selected.length > 0 || svs.length > 0) && (combo.source !== 'hp' || (scan?.hp?.tagged ?? 0) > 0)
@@ -108,7 +113,7 @@ export function CombosTab({ state, scan, duplicates, params, onSplit, onGroup, b
 
   return (
     <div className="px-3 py-2 flex flex-col gap-2 text-[12px]" data-testid="variants-combos">
-      {!scan && <div className="text-ink-muted">Find the SNPs in view first (SNPs tab).</div>}
+      {!scan && <div className="text-ink-muted">Find the SNPs in view first ({snpsTab}).</div>}
       {scan && (
         <>
           <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -146,11 +151,11 @@ export function CombosTab({ state, scan, duplicates, params, onSplit, onGroup, b
             </div>
           )}
           {combo.source === 'selected' && selected.length === 0 && (
-            <div className="text-ink-muted">Select SNPs in the SNPs tab or the SNP channel above the reads (shift-click for several), or use all informative SNPs.</div>
+            <div className="text-ink-muted">Select SNPs in {snpsTab} or the SNP channel above the reads (shift-click for several), or use all informative SNPs.</div>
           )}
           {combo.source === 'selected' && tooManySvs && (
             <div className="text-red-600 dark:text-red-400" role="alert" data-testid="variants-combos-too-many-svs">
-              {svs.length} SVs are selected: a combination takes {SV_COMBO_MAX} or fewer. Untick some in the SVs tab (or shift-click them in the SV row).
+              {svs.length} SVs are selected: a combination takes {SV_COMBO_MAX} or fewer. Untick some in {classic ? 'the SVs tab' : 'Find › SVs'} (or shift-click them in the SV row).
             </div>
           )}
           {mixedOnLayers && (

@@ -67,7 +67,7 @@ def test_insertions_in_view_count_without_hidden_reads_and_tiles_stay_whole(tmp_
     hidden = insertion_lens.find_clusters([fx["bam"]], "chrT", SITE - 500, SITE + 500, hidden_reads=[carrier], **kw)
     assert hidden[0]["carriers"] == shown[0]["carriers"] - 1
     assert insertion_lens.find_clusters([fx["bam"]], "chrT", SITE - 500, SITE + 500, **kw) == shown
-    with insertion_lens.lens_hidden_scope([carrier]):       # a tile filled inside a lens scope is still whole
+    with insertion_lens.lens_read_scope(None, [carrier]):   # a tile filled inside a lens read scope is still whole
         fresh = ResultCache(max_entries=64, ttl_s=60)
         insertion_lens.find_clusters([fx["bam"]], "chrT", SITE - 500, SITE + 500, min_len=1000, tile_cache=fresh)
     assert insertion_lens.find_clusters([fx["bam"]], "chrT", SITE - 500, SITE + 500, min_len=1000, tile_cache=fresh) == shown

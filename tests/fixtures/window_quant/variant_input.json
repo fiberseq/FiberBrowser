@@ -1,0 +1,3848 @@
+{
+ "cases": [
+  {
+   "name": "insertion_interior_carriers_datasets",
+   "comparison": "carriers-datasets",
+   "spec": {
+    "measures": [],
+    "bounds": "window",
+    "comparison": "clusters",
+    "reference": null,
+    "value": "raw",
+    "baseline": "auto",
+    "form": "log2",
+    "stat": "mean",
+    "compare": "off",
+    "ci": "auto",
+    "resamples": 1000,
+    "bootSeed": null,
+    "test": "chi2",
+    "adjust": "bh",
+    "minReads": 20,
+    "readCap": 10000,
+    "seed": 1,
+    "flankFraction": 0.1,
+    "layerUnits": "curve",
+    "readSource": "panel",
+    "familyWindows": "own",
+    "hitUnion": false,
+    "hitCap": 200,
+    "chart": "bar",
+    "view": "chart",
+    "sort": "panel",
+    "sizeFrom": 0,
+    "sizeTo": 90
+   },
+   "defs": [
+    {
+     "id": "graph:opening",
+     "label": "Opening \u2265 150 bp",
+     "source": "graph",
+     "kind": "share",
+     "unit": "share of reads",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+    },
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0\u201390 bp",
+     "source": "size-band",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+    }
+   ],
+   "units": {
+    "graph:opening": {
+     "sv\u0001sv/ref3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del8/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del9/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ]
+    },
+    "layer:nuc": {
+     "sv\u0001sv/ref3/ccs": [
+      286,
+      388,
+      731,
+      1000,
+      1017,
+      1388
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      293,
+      392,
+      728,
+      1000,
+      1021,
+      1392
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      294,
+      396,
+      731,
+      1000,
+      1025,
+      1396
+     ],
+     "sv\u0001sv/del0/ccs": [
+      294,
+      400,
+      735,
+      1000,
+      1029,
+      1400
+     ],
+     "sv\u0001sv/del3/ccs": [
+      294,
+      400,
+      735,
+      1000,
+      1029,
+      1400
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      294,
+      400,
+      735,
+      1000,
+      1029,
+      1400
+     ],
+     "sv\u0001sv/del1/ccs": [
+      299,
+      405,
+      730,
+      1000,
+      1029,
+      1405
+     ],
+     "sv\u0001sv/del4/ccs": [
+      299,
+      405,
+      730,
+      1000,
+      1029,
+      1405
+     ],
+     "sv\u0001sv/del2/ccs": [
+      304,
+      410,
+      725,
+      1000,
+      1029,
+      1410
+     ],
+     "sv\u0001sv/del5/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del6/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del7/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del8/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del9/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ]
+    },
+    "layer:fire": {
+     "sv\u0001sv/ref3/ccs": [
+      102,
+      388,
+      269,
+      1000,
+      371,
+      1388
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      99,
+      392,
+      272,
+      1000,
+      371,
+      1392
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      102,
+      396,
+      269,
+      1000,
+      371,
+      1396
+     ],
+     "sv\u0001sv/del0/ccs": [
+      106,
+      400,
+      265,
+      1000,
+      371,
+      1400
+     ],
+     "sv\u0001sv/del3/ccs": [
+      106,
+      400,
+      265,
+      1000,
+      371,
+      1400
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      106,
+      400,
+      265,
+      1000,
+      371,
+      1400
+     ],
+     "sv\u0001sv/del1/ccs": [
+      106,
+      405,
+      270,
+      1000,
+      376,
+      1405
+     ],
+     "sv\u0001sv/del4/ccs": [
+      106,
+      405,
+      270,
+      1000,
+      376,
+      1405
+     ],
+     "sv\u0001sv/del2/ccs": [
+      106,
+      410,
+      275,
+      1000,
+      381,
+      1410
+     ],
+     "sv\u0001sv/del5/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del6/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del7/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del8/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del9/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ]
+    },
+    "size:band": {
+     "sv\u0001sv/ref3/ccs": [
+      1,
+      3,
+      1,
+      6,
+      2,
+      9
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      1,
+      3,
+      1,
+      6,
+      2,
+      9
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      1,
+      3,
+      1,
+      6,
+      2,
+      9
+     ],
+     "sv\u0001sv/del0/ccs": [
+      0,
+      2,
+      2,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del3/ccs": [
+      0,
+      2,
+      2,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      1,
+      3,
+      1,
+      6,
+      2,
+      9
+     ],
+     "sv\u0001sv/del1/ccs": [
+      0,
+      2,
+      2,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del4/ccs": [
+      0,
+      2,
+      2,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del2/ccs": [
+      0,
+      2,
+      2,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del5/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del6/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del7/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del8/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del9/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ]
+    }
+   },
+   "groups": [
+    {
+     "id": "gc:sv:carrier",
+     "title": "sv \u00b7 carriers (interior)",
+     "color": "#b45309",
+     "dataset": "sv",
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 1
+      }
+     ]
+    },
+    {
+     "id": "gc:sv:non-carrier",
+     "title": "sv \u00b7 non-carriers (junction \u00b1 150 bp)",
+     "color": "#475569",
+     "dataset": "sv",
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 0
+      }
+     ]
+    }
+   ],
+   "assignments": {
+    "graph-carriers|sv": {
+     "sv/ref3/ccs": 1,
+     "sv/ref2/ccs": 1,
+     "sv/ref1/ccs": 1,
+     "sv/del0/ccs": 1,
+     "sv/del3/ccs": 1,
+     "sv/ref0/ccs": 1,
+     "sv/del1/ccs": 1,
+     "sv/del4/ccs": 1,
+     "sv/del2/ccs": 1,
+     "sv/del5/ccs": 0,
+     "sv/del6/ccs": 0,
+     "sv/del7/ccs": 0,
+     "sv/del8/ccs": 0,
+     "sv/del9/ccs": 0,
+     "sv/ni1/ccs": 0,
+     "sv/ref4/ccs": 0,
+     "sv/ref5/ccs": 0,
+     "sv/ref6/ccs": 0,
+     "sv/ref7/ccs": 0
+    }
+   },
+   "boundsBp": 410,
+   "noComparison": false
+  },
+  {
+   "name": "insertion_junction_bootstrap",
+   "comparison": "carriers-datasets",
+   "spec": {
+    "measures": [],
+    "bounds": "window",
+    "comparison": "clusters",
+    "reference": null,
+    "value": "raw",
+    "baseline": "auto",
+    "form": "log2",
+    "stat": "mean",
+    "compare": "off",
+    "ci": "bootstrap",
+    "resamples": 200,
+    "bootSeed": null,
+    "test": "chi2",
+    "adjust": "bh",
+    "minReads": 20,
+    "readCap": 10000,
+    "seed": 7,
+    "flankFraction": 0.1,
+    "layerUnits": "curve",
+    "readSource": "panel",
+    "familyWindows": "own",
+    "hitUnion": false,
+    "hitCap": 200,
+    "chart": "bar",
+    "view": "chart",
+    "sort": "panel",
+    "sizeFrom": 0,
+    "sizeTo": 90
+   },
+   "defs": [
+    {
+     "id": "graph:opening",
+     "label": "Opening \u2265 150 bp",
+     "source": "graph",
+     "kind": "share",
+     "unit": "share of reads",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+    },
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0\u201390 bp",
+     "source": "size-band",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+    }
+   ],
+   "units": {
+    "graph:opening": {
+     "sv\u0001sv/ref3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del8/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del9/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ]
+    },
+    "layer:nuc": {
+     "sv\u0001sv/ref3/ccs": [
+      483,
+      600,
+      693,
+      1000,
+      1222,
+      1688
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      490,
+      600,
+      686,
+      1000,
+      1219,
+      1692
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      494,
+      600,
+      682,
+      1000,
+      1219,
+      1696
+     ],
+     "sv\u0001sv/del0/ccs": [
+      388,
+      600,
+      788,
+      1000,
+      1276,
+      1700
+     ],
+     "sv\u0001sv/del3/ccs": [
+      388,
+      600,
+      788,
+      1000,
+      1276,
+      1700
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      494,
+      600,
+      682,
+      1000,
+      1223,
+      1700
+     ],
+     "sv\u0001sv/del1/ccs": [
+      388,
+      600,
+      788,
+      1000,
+      1281,
+      1705
+     ],
+     "sv\u0001sv/del4/ccs": [
+      388,
+      600,
+      788,
+      1000,
+      1281,
+      1705
+     ],
+     "sv\u0001sv/del2/ccs": [
+      388,
+      600,
+      788,
+      1000,
+      1286,
+      1710
+     ],
+     "sv\u0001sv/del5/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del6/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del7/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del8/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/del9/ccs": [
+      194,
+      300,
+      788,
+      1000,
+      982,
+      1300
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      247,
+      300,
+      682,
+      1000,
+      929,
+      1300
+     ]
+    },
+    "layer:fire": {
+     "sv\u0001sv/ref3/ccs": [
+      117,
+      600,
+      307,
+      1000,
+      466,
+      1688
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      110,
+      600,
+      314,
+      1000,
+      473,
+      1692
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      106,
+      600,
+      318,
+      1000,
+      477,
+      1696
+     ],
+     "sv\u0001sv/del0/ccs": [
+      212,
+      600,
+      212,
+      1000,
+      424,
+      1700
+     ],
+     "sv\u0001sv/del3/ccs": [
+      212,
+      600,
+      212,
+      1000,
+      424,
+      1700
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      106,
+      600,
+      318,
+      1000,
+      477,
+      1700
+     ],
+     "sv\u0001sv/del1/ccs": [
+      212,
+      600,
+      212,
+      1000,
+      424,
+      1705
+     ],
+     "sv\u0001sv/del4/ccs": [
+      212,
+      600,
+      212,
+      1000,
+      424,
+      1705
+     ],
+     "sv\u0001sv/del2/ccs": [
+      212,
+      600,
+      212,
+      1000,
+      424,
+      1710
+     ],
+     "sv\u0001sv/del5/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del6/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del7/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del8/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/del9/ccs": [
+      106,
+      300,
+      212,
+      1000,
+      318,
+      1300
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      53,
+      300,
+      318,
+      1000,
+      371,
+      1300
+     ]
+    },
+    "size:band": {
+     "sv\u0001sv/ref3/ccs": [
+      1,
+      5,
+      2,
+      6,
+      3,
+      11
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      1,
+      5,
+      2,
+      6,
+      3,
+      11
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      1,
+      5,
+      2,
+      6,
+      3,
+      11
+     ],
+     "sv\u0001sv/del0/ccs": [
+      2,
+      4,
+      0,
+      6,
+      2,
+      11
+     ],
+     "sv\u0001sv/del3/ccs": [
+      2,
+      4,
+      0,
+      6,
+      2,
+      11
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      1,
+      5,
+      2,
+      6,
+      3,
+      11
+     ],
+     "sv\u0001sv/del1/ccs": [
+      2,
+      4,
+      0,
+      6,
+      2,
+      11
+     ],
+     "sv\u0001sv/del4/ccs": [
+      2,
+      4,
+      0,
+      6,
+      2,
+      11
+     ],
+     "sv\u0001sv/del2/ccs": [
+      2,
+      4,
+      0,
+      6,
+      2,
+      11
+     ],
+     "sv\u0001sv/del5/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del6/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del7/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del8/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/del9/ccs": [
+      1,
+      2,
+      1,
+      7,
+      2,
+      9
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      1,
+      3,
+      2,
+      6,
+      3,
+      9
+     ]
+    }
+   },
+   "groups": [
+    {
+     "id": "gc:sv:carrier",
+     "title": "sv \u00b7 carriers (breakpoints \u00b1 150 bp)",
+     "color": "#b45309",
+     "dataset": "sv",
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 1
+      }
+     ]
+    },
+    {
+     "id": "gc:sv:non-carrier",
+     "title": "sv \u00b7 non-carriers (junction \u00b1 150 bp)",
+     "color": "#475569",
+     "dataset": "sv",
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 0
+      }
+     ]
+    }
+   ],
+   "assignments": {
+    "graph-carriers|sv": {
+     "sv/ref3/ccs": 1,
+     "sv/ref2/ccs": 1,
+     "sv/ref1/ccs": 1,
+     "sv/del0/ccs": 1,
+     "sv/del3/ccs": 1,
+     "sv/ref0/ccs": 1,
+     "sv/del1/ccs": 1,
+     "sv/del4/ccs": 1,
+     "sv/del2/ccs": 1,
+     "sv/del5/ccs": 0,
+     "sv/del6/ccs": 0,
+     "sv/del7/ccs": 0,
+     "sv/del8/ccs": 0,
+     "sv/del9/ccs": 0,
+     "sv/ni1/ccs": 0,
+     "sv/ref4/ccs": 0,
+     "sv/ref5/ccs": 0,
+     "sv/ref6/ccs": 0,
+     "sv/ref7/ccs": 0
+    }
+   },
+   "boundsBp": 600,
+   "noComparison": false
+  },
+  {
+   "name": "insertion_site_pooled",
+   "comparison": "carriers",
+   "spec": {
+    "measures": [],
+    "bounds": "window",
+    "comparison": "clusters",
+    "reference": null,
+    "value": "raw",
+    "baseline": "auto",
+    "form": "log2",
+    "stat": "mean",
+    "compare": "off",
+    "ci": "auto",
+    "resamples": 1000,
+    "bootSeed": null,
+    "test": "chi2",
+    "adjust": "bh",
+    "minReads": 20,
+    "readCap": 10000,
+    "seed": 1,
+    "flankFraction": 0.1,
+    "layerUnits": "curve",
+    "readSource": "panel",
+    "familyWindows": "own",
+    "hitUnion": false,
+    "hitCap": 200,
+    "chart": "bar",
+    "view": "chart",
+    "sort": "panel",
+    "sizeFrom": 0,
+    "sizeTo": 90
+   },
+   "defs": [
+    {
+     "id": "graph:opening",
+     "label": "Opening \u2265 150 bp",
+     "source": "graph",
+     "kind": "share",
+     "unit": "share of reads",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+    },
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0\u201390 bp",
+     "source": "size-band",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+    }
+   ],
+   "units": {
+    "graph:opening": {
+     "sv\u0001sv/ref3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del8/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del9/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ]
+    },
+    "layer:nuc": {
+     "sv\u0001sv/ref3/ccs": [
+      1017,
+      1388,
+      739,
+      1000,
+      1756,
+      2388
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      1021,
+      1392,
+      742,
+      1000,
+      1763,
+      2392
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      1025,
+      1396,
+      739,
+      1000,
+      1764,
+      2396
+     ],
+     "sv\u0001sv/del0/ccs": [
+      1029,
+      1400,
+      735,
+      1000,
+      1764,
+      2400
+     ],
+     "sv\u0001sv/del3/ccs": [
+      1029,
+      1400,
+      735,
+      1000,
+      1764,
+      2400
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      1029,
+      1400,
+      735,
+      1000,
+      1764,
+      2400
+     ],
+     "sv\u0001sv/del1/ccs": [
+      1029,
+      1405,
+      740,
+      1000,
+      1769,
+      2405
+     ],
+     "sv\u0001sv/del4/ccs": [
+      1029,
+      1405,
+      740,
+      1000,
+      1769,
+      2405
+     ],
+     "sv\u0001sv/del2/ccs": [
+      1029,
+      1410,
+      745,
+      1000,
+      1774,
+      2410
+     ],
+     "sv\u0001sv/del5/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/del6/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/del7/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/del8/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/del9/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      735,
+      1000,
+      735,
+      1000,
+      1470,
+      2000
+     ]
+    },
+    "layer:fire": {
+     "sv\u0001sv/ref3/ccs": [
+      371,
+      1388,
+      261,
+      1000,
+      632,
+      2388
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      371,
+      1392,
+      258,
+      1000,
+      629,
+      2392
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      371,
+      1396,
+      261,
+      1000,
+      632,
+      2396
+     ],
+     "sv\u0001sv/del0/ccs": [
+      371,
+      1400,
+      265,
+      1000,
+      636,
+      2400
+     ],
+     "sv\u0001sv/del3/ccs": [
+      371,
+      1400,
+      265,
+      1000,
+      636,
+      2400
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      371,
+      1400,
+      265,
+      1000,
+      636,
+      2400
+     ],
+     "sv\u0001sv/del1/ccs": [
+      376,
+      1405,
+      260,
+      1000,
+      636,
+      2405
+     ],
+     "sv\u0001sv/del4/ccs": [
+      376,
+      1405,
+      260,
+      1000,
+      636,
+      2405
+     ],
+     "sv\u0001sv/del2/ccs": [
+      381,
+      1410,
+      255,
+      1000,
+      636,
+      2410
+     ],
+     "sv\u0001sv/del5/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/del6/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/del7/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/del8/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/del9/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      265,
+      1000,
+      265,
+      1000,
+      530,
+      2000
+     ]
+    },
+    "size:band": {
+     "sv\u0001sv/ref3/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/del0/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/del3/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/del1/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/del4/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/del2/ccs": [
+      2,
+      9,
+      2,
+      7,
+      4,
+      16
+     ],
+     "sv\u0001sv/del5/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del6/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del7/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del8/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del9/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/ni1/ccs": [
+      2,
+      7,
+      1,
+      6,
+      3,
+      13
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ]
+    }
+   },
+   "groups": [
+    {
+     "id": "gc:all:carrier",
+     "title": "carriers",
+     "color": "#b45309",
+     "dataset": null,
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 1
+      }
+     ]
+    },
+    {
+     "id": "gc:all:non-carrier",
+     "title": "non-carriers",
+     "color": "#475569",
+     "dataset": null,
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 0
+      }
+     ]
+    }
+   ],
+   "assignments": {
+    "graph-carriers|sv": {
+     "sv/ref3/ccs": 1,
+     "sv/ref2/ccs": 1,
+     "sv/ref1/ccs": 1,
+     "sv/del0/ccs": 1,
+     "sv/del3/ccs": 1,
+     "sv/ref0/ccs": 1,
+     "sv/del1/ccs": 1,
+     "sv/del4/ccs": 1,
+     "sv/del2/ccs": 1,
+     "sv/del5/ccs": 0,
+     "sv/del6/ccs": 0,
+     "sv/del7/ccs": 0,
+     "sv/del8/ccs": 0,
+     "sv/del9/ccs": 0,
+     "sv/ni1/ccs": 0,
+     "sv/ref4/ccs": 0,
+     "sv/ref5/ccs": 0,
+     "sv/ref6/ccs": 0,
+     "sv/ref7/ccs": 0
+    }
+   },
+   "boundsBp": 1410,
+   "noComparison": false
+  },
+  {
+   "name": "deletion_junction_carriers_datasets",
+   "comparison": "carriers-datasets",
+   "spec": {
+    "measures": [],
+    "bounds": "window",
+    "comparison": "clusters",
+    "reference": null,
+    "value": "raw",
+    "baseline": "auto",
+    "form": "log2",
+    "stat": "mean",
+    "compare": "off",
+    "ci": "auto",
+    "resamples": 1000,
+    "bootSeed": null,
+    "test": "chi2",
+    "adjust": "bh",
+    "minReads": 20,
+    "readCap": 10000,
+    "seed": 1,
+    "flankFraction": 0.1,
+    "layerUnits": "curve",
+    "readSource": "panel",
+    "familyWindows": "own",
+    "hitUnion": false,
+    "hitCap": 200,
+    "chart": "bar",
+    "view": "chart",
+    "sort": "panel",
+    "sizeFrom": 0,
+    "sizeTo": 90
+   },
+   "defs": [
+    {
+     "id": "graph:opening",
+     "label": "Opening \u2265 150 bp",
+     "source": "graph",
+     "kind": "share",
+     "unit": "share of reads",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+    },
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0\u201390 bp",
+     "source": "size-band",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+    }
+   ],
+   "units": {
+    "graph:opening": {
+     "sv\u0001sv/del0/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del2/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del4/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del6/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del8/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del1/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del3/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del5/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del7/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del9/ccs": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ]
+    },
+    "layer:nuc": {
+     "sv\u0001sv/del0/ccs": [
+      138,
+      300,
+      638,
+      1000,
+      785,
+      2803
+     ],
+     "sv\u0001sv/del2/ccs": [
+      141,
+      300,
+      632,
+      1000,
+      779,
+      2803
+     ],
+     "sv\u0001sv/del4/ccs": [
+      144,
+      300,
+      638,
+      1000,
+      785,
+      2803
+     ],
+     "sv\u0001sv/del6/ccs": [
+      144,
+      300,
+      632,
+      1000,
+      779,
+      2803
+     ],
+     "sv\u0001sv/del8/ccs": [
+      141,
+      300,
+      638,
+      1000,
+      785,
+      2803
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      137,
+      300,
+      341,
+      1000,
+      478,
+      2803
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      137,
+      300,
+      341,
+      1000,
+      478,
+      2803
+     ],
+     "sv\u0001sv/del1/ccs": [
+      147,
+      300,
+      635,
+      1000,
+      782,
+      2803
+     ],
+     "sv\u0001sv/del3/ccs": [
+      145,
+      300,
+      631,
+      1000,
+      778,
+      2803
+     ],
+     "sv\u0001sv/del5/ccs": [
+      141,
+      300,
+      635,
+      1000,
+      782,
+      2803
+     ],
+     "sv\u0001sv/del7/ccs": [
+      147,
+      300,
+      629,
+      1000,
+      776,
+      2803
+     ],
+     "sv\u0001sv/del9/ccs": [
+      141,
+      300,
+      635,
+      1000,
+      782,
+      2803
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      234,
+      300,
+      735,
+      1000,
+      2061,
+      2803
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      137,
+      300,
+      341,
+      1000,
+      478,
+      2803
+     ]
+    },
+    "layer:fire": {
+     "sv\u0001sv/del0/ccs": [
+      156,
+      300,
+      362,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del2/ccs": [
+      150,
+      300,
+      368,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del4/ccs": [
+      156,
+      300,
+      362,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del6/ccs": [
+      150,
+      300,
+      368,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del8/ccs": [
+      156,
+      300,
+      362,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      9,
+      300,
+      159,
+      1000,
+      168,
+      2803
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      13,
+      300,
+      159,
+      1000,
+      176,
+      2803
+     ],
+     "sv\u0001sv/del1/ccs": [
+      153,
+      300,
+      365,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del3/ccs": [
+      149,
+      300,
+      369,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del5/ccs": [
+      153,
+      300,
+      365,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del7/ccs": [
+      147,
+      300,
+      371,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/del9/ccs": [
+      153,
+      300,
+      365,
+      1000,
+      518,
+      2803
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      66,
+      300,
+      265,
+      1000,
+      742,
+      2803
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      13,
+      300,
+      159,
+      1000,
+      172,
+      2803
+     ]
+    },
+    "size:band": {
+     "sv\u0001sv/del0/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/del2/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/del4/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/del6/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/del8/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      0,
+      1,
+      1,
+      3,
+      1,
+      4
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      0,
+      1,
+      1,
+      3,
+      1,
+      4
+     ],
+     "sv\u0001sv/del1/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/del3/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      9
+     ],
+     "sv\u0001sv/del5/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/del7/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/del9/ccs": [
+      0,
+      2,
+      2,
+      6,
+      2,
+      8
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      1,
+      3,
+      1,
+      6,
+      4,
+      18
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      0,
+      1,
+      1,
+      3,
+      1,
+      4
+     ]
+    }
+   },
+   "groups": [
+    {
+     "id": "gc:sv:carrier",
+     "title": "sv \u00b7 carriers (junction (150 bp outside each breakpoint))",
+     "color": "#b45309",
+     "dataset": "sv",
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 1
+      }
+     ]
+    },
+    {
+     "id": "gc:sv:non-carrier",
+     "title": "sv \u00b7 non-carriers (junction (150 bp outside each breakpoint))",
+     "color": "#475569",
+     "dataset": "sv",
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": 0
+      }
+     ]
+    }
+   ],
+   "assignments": {
+    "graph-carriers|sv": {
+     "sv/del0/ccs": 1,
+     "sv/del2/ccs": 1,
+     "sv/del4/ccs": 1,
+     "sv/del6/ccs": 1,
+     "sv/del8/ccs": 1,
+     "sv/ref0/ccs": 0,
+     "sv/ref2/ccs": 0,
+     "sv/ref4/ccs": 0,
+     "sv/ref6/ccs": 0,
+     "sv/clip0/ccs": 1,
+     "sv/clip2/ccs": 1,
+     "sv/del1/ccs": 1,
+     "sv/del3/ccs": 1,
+     "sv/del5/ccs": 1,
+     "sv/del7/ccs": 1,
+     "sv/del9/ccs": 1,
+     "sv/ref1/ccs": 0,
+     "sv/ref3/ccs": 0,
+     "sv/ref5/ccs": 0,
+     "sv/ref7/ccs": 0,
+     "sv/clip1/ccs": 1
+    }
+   },
+   "boundsBp": 300,
+   "noComparison": false
+  },
+  {
+   "name": "deletion_flanks_datasets",
+   "comparison": "datasets",
+   "spec": {
+    "measures": [],
+    "bounds": "window",
+    "comparison": "clusters",
+    "reference": null,
+    "value": "raw",
+    "baseline": "auto",
+    "form": "log2",
+    "stat": "mean",
+    "compare": "off",
+    "ci": "auto",
+    "resamples": 1000,
+    "bootSeed": null,
+    "test": "chi2",
+    "adjust": "bh",
+    "minReads": 20,
+    "readCap": 10000,
+    "seed": 1,
+    "flankFraction": 0.1,
+    "layerUnits": "curve",
+    "readSource": "panel",
+    "familyWindows": "own",
+    "hitUnion": false,
+    "hitCap": 200,
+    "chart": "bar",
+    "view": "chart",
+    "sort": "panel",
+    "sizeFrom": 0,
+    "sizeTo": 90
+   },
+   "defs": [
+    {
+     "id": "graph:opening",
+     "label": "Opening \u2265 150 bp",
+     "source": "graph",
+     "kind": "share",
+     "unit": "share of reads",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+    },
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "source": "layers",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "enrichment": true,
+     "windowed": true
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0\u201390 bp",
+     "source": "size-band",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+    }
+   ],
+   "units": {
+    "graph:opening": {
+     "sv\u0001sv/del0/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del2/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del4/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del6/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del8/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/del1/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del3/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del5/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del7/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/del9/ccs": [
+      1,
+      1,
+      0,
+      1,
+      1,
+      1
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ]
+    },
+    "layer:nuc": {
+     "sv\u0001sv/del0/ccs": [
+      582,
+      1000,
+      732,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del2/ccs": [
+      579,
+      1000,
+      738,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del4/ccs": [
+      588,
+      1000,
+      732,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del6/ccs": [
+      582,
+      1000,
+      738,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del8/ccs": [
+      585,
+      1000,
+      732,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      381,
+      1000,
+      354,
+      1000,
+      735,
+      3503
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      381,
+      1000,
+      354,
+      1000,
+      735,
+      3503
+     ],
+     "sv\u0001sv/del1/ccs": [
+      588,
+      1000,
+      735,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del3/ccs": [
+      582,
+      1000,
+      739,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del5/ccs": [
+      582,
+      1000,
+      735,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del7/ccs": [
+      582,
+      1000,
+      741,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/del9/ccs": [
+      582,
+      1000,
+      735,
+      1000,
+      1323,
+      3503
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      759,
+      1000,
+      711,
+      1000,
+      2562,
+      3503
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      381,
+      1000,
+      354,
+      1000,
+      735,
+      3503
+     ]
+    },
+    "layer:fire": {
+     "sv\u0001sv/del0/ccs": [
+      412,
+      1000,
+      268,
+      1000,
+      680,
+      3503
+     ],
+     "sv\u0001sv/del2/ccs": [
+      412,
+      1000,
+      262,
+      1000,
+      674,
+      3503
+     ],
+     "sv\u0001sv/del4/ccs": [
+      412,
+      1000,
+      268,
+      1000,
+      680,
+      3503
+     ],
+     "sv\u0001sv/del6/ccs": [
+      412,
+      1000,
+      262,
+      1000,
+      674,
+      3503
+     ],
+     "sv\u0001sv/del8/ccs": [
+      412,
+      1000,
+      268,
+      1000,
+      680,
+      3503
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      115,
+      1000,
+      146,
+      1000,
+      261,
+      3503
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      119,
+      1000,
+      146,
+      1000,
+      269,
+      3503
+     ],
+     "sv\u0001sv/del1/ccs": [
+      412,
+      1000,
+      265,
+      1000,
+      677,
+      3503
+     ],
+     "sv\u0001sv/del3/ccs": [
+      412,
+      1000,
+      261,
+      1000,
+      673,
+      3503
+     ],
+     "sv\u0001sv/del5/ccs": [
+      412,
+      1000,
+      265,
+      1000,
+      677,
+      3503
+     ],
+     "sv\u0001sv/del7/ccs": [
+      412,
+      1000,
+      259,
+      1000,
+      671,
+      3503
+     ],
+     "sv\u0001sv/del9/ccs": [
+      412,
+      1000,
+      265,
+      1000,
+      677,
+      3503
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      241,
+      1000,
+      289,
+      1000,
+      941,
+      3503
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      119,
+      1000,
+      146,
+      1000,
+      265,
+      3503
+     ]
+    },
+    "size:band": {
+     "sv\u0001sv/del0/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del2/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del4/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del6/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del8/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/ref0/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/ref2/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/ref4/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/ref6/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/clip0/ccs": [
+      1,
+      4,
+      1,
+      3,
+      2,
+      7
+     ],
+     "sv\u0001sv/clip2/ccs": [
+      1,
+      4,
+      1,
+      3,
+      2,
+      7
+     ],
+     "sv\u0001sv/del1/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del3/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      14
+     ],
+     "sv\u0001sv/del5/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del7/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/del9/ccs": [
+      1,
+      6,
+      2,
+      7,
+      3,
+      13
+     ],
+     "sv\u0001sv/ref1/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/ref3/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/ref5/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/ref7/ccs": [
+      2,
+      8,
+      2,
+      6,
+      6,
+      23
+     ],
+     "sv\u0001sv/clip1/ccs": [
+      1,
+      4,
+      1,
+      3,
+      2,
+      7
+     ]
+    }
+   },
+   "groups": [
+    {
+     "id": "ds:sv",
+     "title": "sv",
+     "color": "#be123c",
+     "dataset": "sv",
+     "match": [
+      {
+       "dataset": "sv",
+       "panelKey": "graph-carriers|sv",
+       "cluster": null
+      }
+     ]
+    }
+   ],
+   "assignments": {
+    "graph-carriers|sv": {
+     "sv/del0/ccs": 1,
+     "sv/del2/ccs": 1,
+     "sv/del4/ccs": 1,
+     "sv/del6/ccs": 1,
+     "sv/del8/ccs": 1,
+     "sv/ref0/ccs": 0,
+     "sv/ref2/ccs": 0,
+     "sv/ref4/ccs": 0,
+     "sv/ref6/ccs": 0,
+     "sv/clip0/ccs": 1,
+     "sv/clip2/ccs": 1,
+     "sv/del1/ccs": 1,
+     "sv/del3/ccs": 1,
+     "sv/del5/ccs": 1,
+     "sv/del7/ccs": 1,
+     "sv/del9/ccs": 1,
+     "sv/ref1/ccs": 0,
+     "sv/ref3/ccs": 0,
+     "sv/ref5/ccs": 0,
+     "sv/ref7/ccs": 0,
+     "sv/clip1/ccs": 1
+    }
+   },
+   "boundsBp": 1000,
+   "noComparison": false
+  }
+ ]
+}

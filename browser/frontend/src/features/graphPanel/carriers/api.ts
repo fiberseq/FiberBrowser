@@ -8,7 +8,8 @@ import { fetchApiText, type ReadRequestOptions } from '../../../api/sharedFetch'
 import { signalFilterUrl } from '../../../utils/signalFilters';
 import { readPolicyUrl } from '../../../utils/readPolicyParams';
 import { useBrowserStore, type BrowserState } from '../../../stores/browserStore';
-import { hiddenReadsByDataset } from '../../hub/selectionParity';
+import { hiddenReadsByDataset } from '../../../utils/hiddenReads';
+import { cohortReadIds } from '../../variants/scanTarget';
 import type { MeasureDef } from '../../windowQuant/measures';
 import type { QuantGroupDef } from '../../windowQuant/engine';
 import type { GraphRevisions } from '../types';
@@ -89,9 +90,13 @@ async function post<T>(url: string, body: unknown, signal?: AbortSignal): Promis
 
 export const featureField = (ref: GraphFeatureRef) => ref.id ?? { target: ref.target, position: ref.position };
 
-export function fetchCarriers(ref: GraphFeatureRef, options: Record<string, unknown>, datasets?: string[], signal?: AbortSignal): Promise<CarriersResponse> {
+/** `cohort`: the displayed reads (graphCohort; G5 #8), or only the hidden reads (`'hidden'`: a carrier action that
+ *  replaces a panel's subset reads every shown read, never a hidden one). */
+export function fetchCarriers(ref: GraphFeatureRef, options: Record<string, unknown>, datasets?: string[], signal?: AbortSignal,
+  cohort: 'displayed' | 'hidden' = 'displayed'): Promise<CarriersResponse> {
+  const c = graphCohort(ref.contig);
   return post('/api/graph/carriers', { registration_id: ref.registrationId, revisions: ref.revisions, feature: featureField(ref), options,
-    ...(datasets ? { datasets } : {}), ...graphCohort(ref.contig) }, signal);
+    ...(datasets ? { datasets } : {}), ...(cohort === 'displayed' ? c : c.hidden_reads ? { hidden_reads: c.hidden_reads } : {}) }, signal);
 }
 
 export function fetchGraphQuant(ref: GraphFeatureRef, q: { options: Record<string, unknown>; measures: string[]; comparison: string; datasets?: string[] },
@@ -102,13 +107,16 @@ export function fetchGraphQuant(ref: GraphFeatureRef, q: { options: Record<strin
 }
 
 /**
- * The displayed reads a graph quantification or carrier action reads (merge audit 63 Codex r2 #6, as 3.2.1's audit 63
- * G4 #4): each dataset's reads hidden with Hide read in any of its panels. Part of the request body, so of every key
- * made from it (GraphQuantCard keys on it too). (`_contig`: the feature's, for 3.2.1's panel subsets.)
+ * The displayed reads a graph quantification reads (Codex audit 63 G4 #4): each dataset's panel subset (Keep only,
+ * cluster focus; [] an empty one) and its reads hidden with Hide read. Part of the request body, so of every key made
+ * from it (GraphQuantCard keys on it too). On any chromosome, as the Variants paths (displayedReadIds, G7 #5): a Keep
+ * only is a read set, whatever contig its panel shows (`_contig`: the feature's, kept for the callers' keys).
  */
 export function graphCohort(_contig: string | null | undefined, s: BrowserState = useBrowserStore.getState()): { read_ids?: Record<string, string[]>; hidden_reads?: Record<string, string[]> } {
+  const ids = [...new Set(s.panels.filter(p => p.contentType === 'dataset' && p.datasetId).map(p => p.datasetId!))];
+  const readIds = cohortReadIds(s, ids);
   const hidden = Object.fromEntries(Object.entries(hiddenReadsByDataset(s)).filter(([, v]) => v.length).map(([ds, v]) => [ds, [...v].sort()]));
-  return { ...(Object.keys(hidden).length ? { hidden_reads: hidden } : {}) };
+  return { ...(Object.keys(readIds).length ? { read_ids: readIds } : {}), ...(Object.keys(hidden).length ? { hidden_reads: hidden } : {}) };
 }
 
 export function fetchGraphFeatures(q: { registrationId: string; revisions: GraphRevisions; target: string; start: number; end: number; minBp?: number },

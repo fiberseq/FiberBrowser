@@ -155,6 +155,8 @@ LEGACY_PRIMARY_DATASET_ID = "primary"
 # The browser's default Min footprints (the toolbar's Filter group): reads with fewer footprint calls, and reads
 # without footprint calls, are hidden until it is lowered. Figures drawn with no browser tab use it too.
 DEFAULT_MIN_FOOTPRINTS = 5
+#: Hide terminal gaps' Max gap (bp) at the browser's default (on, 500 bp; readPolicyKey DEFAULT_MAX_TERMINAL_GAP).
+DEFAULT_MAX_TERMINAL_GAP = 500
 
 
 def min_footprints_sentence(min_footprints: Optional[int]) -> str:
@@ -282,10 +284,16 @@ ANALYSIS_PANEL_ALIASES = {
     "sequence": "sequence-search",
     "sequence-search": "sequence-search",
     "snps": "variants",
+    "svs": "variants",
+    "genotype": "variants",
     "variants": "variants",
-    "insertion": "insertion-lens",
-    "insertions": "insertion-lens",
-    "insertion-lens": "insertion-lens",
+    # 3.2.1: the Insertion lens is Variants › Inspect › Reads (Identify: Inspect › Sequence). These names open the
+    # Variants panel there (open_panel says so in its reply's "note"); `insertion-lens` stays a known panel type.
+    "insertion": "variants",
+    "insertions": "variants",
+    "insertion-lens": "variants",
+    "lens": "variants",
+    "identify": "variants",
     "graph": "graph-view",
     "graph-view": "graph-view",
     "hub": "feature-hub",
@@ -298,6 +306,14 @@ ANALYSIS_PANEL_ALIASES = {
     "accessibility": "accessibility",
     "footprint-classes": "footprint-analysis",
 }
+
+# The names that open Variants at Inspect (3.2.1): the retired Insertion lens panel's. open_panel sends the retired
+# panel type, which the browser opens as Variants › Inspect › Reads (with ?variants_classic=1: the lens panel, as 3.2.0).
+VARIANTS_INSPECT_ALIASES: Tuple[str, ...] = ("insertion-lens", "insertion", "insertions", "lens", "identify")
+VARIANTS_INSPECT_NOTE = (
+    "FiberBrowser 3.2.1: the Insertion lens is Variants › Inspect › Reads (Identify is Inspect › Sequence, Insertions "
+    "in view is Find › Insertions), so this opens the Variants panel at Inspect. A browser with ?variants_classic=1 "
+    "opens the Insertion lens panel as in 3.2.0.")
 
 # Plots and the feature hub's workspace cover the reads: they are workspaces (BrowserClient.set_workspace), not panels.
 WORKSPACES: Tuple[str, ...] = ("browser", "plots", "hub")
@@ -450,6 +466,8 @@ class BrowserClient:
     """Client for interacting with a running FiberBrowser instance."""
     ANALYSIS_PANEL_TYPES = ANALYSIS_PANEL_TYPES
     ANALYSIS_PANEL_ALIASES = ANALYSIS_PANEL_ALIASES
+    VARIANTS_INSPECT_ALIASES = VARIANTS_INSPECT_ALIASES
+    VARIANTS_INSPECT_NOTE = VARIANTS_INSPECT_NOTE
     
     def __init__(self, url: str = "http://localhost:8000", token: Optional[str] = None,
                  workspace: Optional[str] = None):
@@ -663,6 +681,10 @@ class BrowserClient:
             unknown = set(signal_filters) - set(self.SIGNAL_FILTER_KEYS)
             if unknown:
                 raise ValueError(f"signal_filters: unknown filter(s) {', '.join(sorted(unknown))}")
+            # The server's names (hideBackground, ...): a snake-case alias the Variants methods accept is stored by
+            # the name the server reads (merge audit 63 Codex 321 r1: 3.1.4's names + 3.2.1's aliases).
+            names = self.SIGNAL_FILTER_KEYS if isinstance(self.SIGNAL_FILTER_KEYS, dict) else {}
+            signal_filters = {names.get(k, k): v for k, v in signal_filters.items()}
         given = {"include_duplicates": include_duplicates, "include_qcfail": include_qcfail,
                  "hide_uncalled": hide_uncalled, "min_fp_quality": min_fp_quality, "min_footprints": min_footprints,
                  "spanning": spanning, "signal_filters": signal_filters, "max_terminal_gap": max_terminal_gap}
@@ -4060,11 +4082,30 @@ class BrowserClient:
         ``'nucleosomes'`` (and their aliases) open the docked Feature hub at its Find tab (Footprint classes, NFR
         families, Nucleosomes) instead of a panel. ``'transcription-state'`` (``'transcription'``): the Transcription
         panel was removed in 3.2, so it opens Find › State rules (``set_hub_tab('state-rules')`` does the same). A
-        browser that turned the hub workspace off (``?hub_workspace=0``, 3.2.x only) opens the panels as in 3.1."""
+        browser that turned the hub workspace off (``?hub_workspace=0``, 3.2.x only) opens the panels as in 3.1.
+
+        In FiberBrowser 3.2.1 ``'variants'``, ``'snps'``, ``'svs'`` and ``'genotype'`` open the Variants panel.
+        ``'insertion-lens'``, ``'insertion'``, ``'insertions'``, ``'lens'`` and ``'identify'`` open it at Inspect
+        (the Insertion lens is Variants › Inspect › Reads); the reply carries a ``note`` saying so. ``'graph'`` and
+        ``'graph-view'`` still open the standalone graph view."""
+        key = str(panel_type).strip().lower().replace("_", "-").replace(" ", "-")
+        if key in self.VARIANTS_INSPECT_ALIASES:
+            # The retired panel type: the browser opens Variants › Inspect › Reads (classic layout: the lens panel).
+            reply = self._post("/api/jupyter/settings", {"open_panel": "insertion-lens"})
+            if isinstance(reply, dict):
+                reply = {**reply, "note": self.VARIANTS_INSPECT_NOTE}
+            return reply
         return self._post("/api/jupyter/settings", {"open_panel": self.normalize_panel_type(panel_type)})
 
     def close_panel(self, panel_type: str) -> dict:
-        """Close an analysis panel in the live browser from Python/Jupyter."""
+        """Close an analysis panel in the live browser from Python/Jupyter.
+
+        A retired Insertion lens name (``'insertion-lens'``, ``'lens'``, ...) closes what :meth:`open_panel` opened
+        with it: the Variants panel (3.2.1), or the Insertion lens panel in a browser with ``?variants_classic=1``."""
+        key = str(panel_type).strip().lower().replace("_", "-").replace(" ", "-")
+        if key in self.VARIANTS_INSPECT_ALIASES:
+            # The retired panel type, as open_panel sends it: the browser resolves it the same way.
+            return self._post("/api/jupyter/settings", {"close_panel": "insertion-lens"})
         return self._post("/api/jupyter/settings", {"close_panel": self.normalize_panel_type(panel_type)})
 
     def set_hidden_panels(self, panel_types: Sequence[str]) -> dict:
@@ -12784,6 +12825,9 @@ class BrowserClient:
         if "graph" in bounds:
             # Quantify on graph bounds (3.2): a graph insertion's interior, site, junction or flanks.
             return self._quantify_graph(bounds, measures, comparison, seed, q, out_tsv, min_footprints)
+        if "variant" in bounds:
+            # 3.2.1 Variants › Compare: a native SV's or lift difference's carriers vs non-carriers (quantify_variant).
+            return self._quantify_variant(bounds, measures, comparison, seed, q, out_tsv, min_footprints)
         if comparison == "selection" or q.get("comparison") == "selection":
             # A view's clusters are not the selection's groups: quantify(comparison='selection') computes it.
             raise NotImplementedError(self.QUANT_SELECTION_MESSAGE)
@@ -12828,19 +12872,21 @@ class BrowserClient:
         "are in Python: graph_features(), carrier_status() and quantify_window(bounds={'graph': ...}) (its 'result', "
         "'tsv' and the 'profile' along the feature).")
 
-    def _graph_post(self, path: str, body: dict, min_footprints: Optional[int] = None) -> dict:
+    def _graph_post(self, path: str, body: dict, min_footprints: Optional[int] = None,
+                    reads: Optional[dict] = None) -> dict:
         """A graph request with the client's read policy (uncalled reads, duplicate / QC-fail toggles, footprint
         quality) on the URL,
         as the browser sends graph reads, so both judge the same rows. ``min_footprints``: this call's Min footprints
         (None: the server's default, the browser's 5; -1: all reads, including uncalled)."""
-        from urllib.parse import urlencode
-        params = self._add_read_policy_params({}, min_footprints=min_footprints)
-        if min_footprints is not None:
-            # An explicit Min footprints decides the uncalled rule too (-1: All reads, including uncalled; >= 0: called
-            # reads only), over the client's hide_uncalled, so native and lifted carriers read one population (C-14).
-            params["min_footprints"] = int(min_footprints)
-            params["hide_uncalled"] = "false" if int(min_footprints) < 0 else "true"
-        return self._post_json_or_raise(f"{path}?{urlencode(params)}" if params else path, body)
+        # One read snapshot (audit 63 D-8): the browser's read filters under the client's read policy and this call's
+        # Min footprints, as the browser's graph and Compare requests carry them.
+        reads = reads if reads is not None else self._variants_reads(min_footprints=min_footprints)
+        if (min_footprints is not None and int(min_footprints) >= 0 and "hide_uncalled" not in reads["query"]
+                and self.get_read_policy().get("hide_uncalled") is False):
+            # An explicit threshold over the client's "All reads" policy: the graph request says the uncalled rule
+            # it implies (audit 63 C-14; the Variants snapshot leaves it to the URL's threshold).
+            reads = {**reads, "query": {**reads["query"], "hide_uncalled": "true"}}
+        return self._post_json_or_raise(self._variants_url(path, reads), body)
 
     def _graph_registration(self, registration: Optional[str] = None, contig: Optional[str] = None,
                             target: Optional[str] = None) -> tuple:
@@ -12877,22 +12923,30 @@ class BrowserClient:
             raise ValueError("feature: an insertion id from graph_features(), or {'contig' or 'target', 'position'}")
         return {"registration_id": reg["id"], "revisions": reg["revisions"], "feature": feature}
 
-    def _graph_options(self, options: dict) -> dict:
+    def _graph_options(self, options: dict, reads: Optional[dict] = None) -> dict:
         unknown = sorted(set(options) - set(self.GRAPH_CARRIER_OPTIONS))
         if unknown:
             raise ValueError("Unknown graph option(s): " + ", ".join(unknown)
                              + " (options: " + ", ".join(self.GRAPH_CARRIER_OPTIONS) + ")")
         out = {k: v for k, v in options.items() if v is not None}
+        if "spanning" not in out and reads is not None:
+            # The call's resolved snapshot (browser < client policy < the call's read_filters): one value for the URL
+            # and the body (Codex 321 r1: the client policy must not override the call's read_filters).
+            out["spanning"] = bool(reads.get("spanning"))
         if "spanning" not in out and self.get_read_policy().get("spanning") is not None:
             # The client's read policy (set_read_policy(spanning=...)) over the browser's checkbox (merge audit 63
             # Codex r1 #6): the call's own, then the client's, then the browser's.
             out["spanning"] = bool(self.get_read_policy()["spanning"])
         if "spanning" not in out:
-            # The toolbar's "spanning reads" checkbox, as the browser's card reads it (False without a browser).
-            try:
-                out["spanning"] = bool((self.get_browser_settings() or {}).get("spanning_only", False))
-            except Exception:
-                out["spanning"] = False
+            # The toolbar's "spanning reads" checkbox, as the browser's card reads it: the call's read snapshot's (one
+            # snapshot for the URL and the body, audit 63 Codex m2 #3), else the synced settings (False without one).
+            if reads is not None:
+                out["spanning"] = bool(reads.get("spanning"))
+            else:
+                try:
+                    out["spanning"] = bool((self.get_browser_settings() or {}).get("spanning_only", False))
+                except Exception:
+                    out["spanning"] = False
         return out
 
     def graph_features(self, region=None, min_bp: int = 0, *, target: Optional[str] = None,
@@ -12925,7 +12979,8 @@ class BrowserClient:
 
     def carrier_status(self, feature, datasets: Optional[Sequence[str]] = None, *, registration: Optional[str] = None,
                        as_dataframe: bool = False, min_footprints: Optional[int] = None,
-                       read_ids: Optional[dict] = None, hidden_reads: Optional[dict] = None, **options):
+                       read_filters: Optional[dict] = None, read_ids: Optional[dict] = None,
+                       hidden_reads: Optional[dict] = None, **options):
         """Every read's carrier status for one graph insertion: ``carrier``, ``non-carrier`` or ``not covering``.
 
         Graph rows of a lifted dataset are judged by their path (a carrier path's reads that cover the interior; a
@@ -12939,9 +12994,12 @@ class BrowserClient:
             as_dataframe: Return the per-read table as a pandas DataFrame (else the server's dict).
             min_footprints: Min footprints, as the read track's control (None: the server's default, the browser's 5;
                 -1: all reads, including uncalled). Only reads it keeps are counted or give evidence.
-            read_ids: {dataset: [read names]}: only these reads (a panel's subset; [] none). Default: all.
+            read_filters: This call's read filters (as scan_snps; default the open browser's under set_read_policy):
+                one snapshot for the request URL and the ``spanning`` option.
+            read_ids: {dataset: [read names]}: only these reads (a panel's subset; [] none). Default: the open
+                browser's panel subsets on the feature's target contig.
             hidden_reads: {dataset: [read names]} never counted. Default: the reads hidden with Hide read in the
-                open browser (the graph card reads the displayed cohort; merge audit 63 Codex r2 #6).
+                open browser (the graph card reads the displayed cohort; Codex audit 63 G4 #4).
             options: ``part`` ("interior", "site", "junction", "flanks"), ``flank`` (500), ``junction`` (150),
                 ``spanning`` (default: the browser's "spanning reads" checkbox, else False), ``margin`` (50),
                 ``min_allele_fraction`` (0.5), ``native_window`` (50), ``native_non_carriers`` (True).
@@ -12949,12 +13007,13 @@ class BrowserClient:
         Returns ``{"feature", "observations", "reads": [{dataset, id, aid, path, hap, status, evidence}], "counts",
         "notes"}`` (or the reads as a DataFrame).
         """
+        reads = self._variants_reads(read_filters, min_footprints=min_footprints)
         body = self._graph_body(feature, registration)
-        body["options"] = self._graph_options(options)
+        body["options"] = self._graph_options(options, reads)
         if datasets is not None:
             body["datasets"] = list(datasets)
-        body.update(self._graph_cohort(feature, read_ids, hidden_reads))
-        reply = self._graph_post("/api/graph/carriers", body, min_footprints)
+        body.update(self._graph_cohort(body, read_ids, hidden_reads))
+        reply = self._graph_post("/api/graph/carriers", body, reads=reads)
         if as_dataframe:
             return _ensure_pandas().DataFrame(reply.get("reads") or [], columns=["dataset", "id", "aid", "path", "hap", "status", "evidence"])
         return reply
@@ -12968,9 +13027,11 @@ class BrowserClient:
             raise ValueError("bounds={'graph': {'feature': <id>, 'part': 'interior' | 'site' | 'junction' | 'flanks', ...}}")
         g = dict(g)
         feature, registration, datasets = g.pop("feature"), g.pop("registration", None), g.pop("datasets", None)
-        cohort = self._graph_cohort(feature, g.pop("read_ids", None), g.pop("hidden_reads", None))
+        cohort_args = (g.pop("read_ids", None), g.pop("hidden_reads", None))
+        # (its read filters: one snapshot for the URL and the spanning option, audit 63 Codex m2 #3)
+        reads = self._variants_reads(g.pop("read_filters", None), min_footprints=min_footprints)
         body = self._graph_body(feature, registration)
-        body["options"] = self._graph_options(g)
+        body["options"] = self._graph_options(g, reads)
         if datasets is not None:
             body["datasets"] = list(datasets)
         if measures is not None:
@@ -12984,20 +13045,42 @@ class BrowserClient:
             q["seed"] = int(seed)
         body["spec"] = q
         body["compute"] = True
-        body.update(cohort)
-        reply = self._graph_post("/api/graph/quantify", body, min_footprints)
+        body.update(self._graph_cohort(body, *cohort_args))
+        reply = self._graph_post("/api/graph/quantify", body, reads=reads)
         if out_tsv:
             with open(out_tsv, 'w', encoding='utf-8') as handle:
                 handle.write(reply['tsv'] + "\n")
         return reply
 
-    def _graph_cohort(self, feature, read_ids: Optional[dict], hidden_reads: Optional[dict]) -> dict:
-        """graphCohort (graphPanel/carriers/api.ts): the reads a graph quantification or carrier call reads without
-        (merge audit 63 Codex r2 #6). Explicit ``read_ids`` / ``hidden_reads`` as given; else the open browser's Hide
-        read reads."""
+    def _graph_target_contig(self, body: dict) -> Optional[str]:
+        """The contig of a graph request's target (its registration's binding), whichever form names the feature."""
+        f = body.get("feature")
+        target = f.split(":")[1] if isinstance(f, str) and f.count(":") >= 2 else (f or {}).get("target") if isinstance(f, dict) else None
+        try:
+            regs = (self._get("/api/graph/registrations") or {}).get("registrations") or []
+        except Exception:  # noqa: BLE001 - no server answer: unknown
+            return None
+        for reg in regs:
+            if reg.get("id") != body.get("registration_id"):
+                continue
+            for b in reg.get("bindings") or []:
+                if b.get("key") == target:
+                    return (b.get("path") or {}).get("contig")
+        return None
+
+    def _graph_cohort(self, body: dict, read_ids: Optional[dict], hidden_reads: Optional[dict]) -> dict:
+        """graphCohort (graphPanel/carriers/api.ts): the displayed reads a graph quantification reads (Codex audit 63
+        G4 #4). Explicit ``read_ids`` / ``hidden_reads`` as given; else the open browser's Hide read reads, and its panel
+        subsets on any chromosome (a Keep only is a read set, as the Variants paths: Codex audit 63 G7 #5)."""
         out: Dict[str, Any] = {}
         if read_ids is not None:
             out["read_ids"] = {str(k): [str(x) for x in v] for k, v in dict(read_ids).items()}
+        else:
+            scope = (self._browser_variants_state() or {}).get("read_scope")
+            got = {ds: sorted(map(str, v.get("read_ids") or [])) for ds, v in (scope or {}).items()
+                   if isinstance(v, dict) and v.get("read_ids") is not None}
+            if got:
+                out["read_ids"] = got
         if hidden_reads is not None:
             out["hidden_reads"] = {str(k): [str(x) for x in v] for k, v in dict(hidden_reads).items()}
         else:
@@ -13046,7 +13129,11 @@ class BrowserClient:
     def filter_carriers(self, feature, which="carriers", *, datasets: Optional[Sequence[str]] = None,
                         registration: Optional[str] = None, **options) -> dict:
         """Show only a graph insertion's carriers (or non-carriers / not covering) in every panel of each dataset
-        (the read filter "Keep only carriers" sets; clear_carrier_filter() puts the panels' filters back)."""
+        (the read filter "Keep only carriers" sets; clear_carrier_filter() puts the panels' filters back).
+        It replaces the panels' subset, so it reads past it (every read but the hidden ones), as the browser's menu;
+        an explicit ``read_ids`` is honoured (Codex audit 63 G7 #18)."""
+        options = dict(options)
+        options.setdefault("read_ids", {})
         status, whiches, reads = self._carrier_reads(feature, which, datasets, registration, options)
         self._graph_carriers_op({"op": "filter", "which": whiches, "reads": reads, "feature": status["feature"]["id"]})
         return status
@@ -14505,7 +14592,9 @@ class BrowserClient:
         ``hits`` (the hub's view: ``set_id``, ``hit_id``, ``type_id``, ``label``, ``chrom``, ``start``, ``end``,
         ``has_states``), ``not_here``, ``not_combinable``, ``peaks`` (selected peaks, kept apart),
         ``unresolved`` (hub hits the last :meth:`select_classes` could not find), ``params`` (the class selection's
-        ``max_k`` and ``not_covered``) and ``states_query`` (the read settings the browser's states requests carry);
+        ``max_k`` and ``not_covered``), ``states_query`` (the read settings the browser's states requests carry) and
+        ``states_policy`` / ``states_conflict_options`` (the Variants evidence policy and SV conflict rules its states
+        requests put in variant refs' stateSpec; None under ``?variants_classic=1``);
         ``quantify(comparison="selection")`` without classes uses both, so it computes what the browser does."""
         sel = (self._settings_snapshot().get("hub") or {}).get("selection")
         empty = {"refs": [], "classes": [], "hits": [], "not_here": 0, "not_combinable": 0, "peaks": 0, "unresolved": 0}
@@ -14557,6 +14646,9 @@ class BrowserClient:
         ``datasets``; with the browser's selection, ``not_covered``, ``max_k`` and the states request's read settings
         default to the browser's (``get_feature_selection()["params"]``, ``["states_query"]``). Measures are the selected classes' shares (short names or ``sel:<class key>``; default the
         classes not grouped on); layer measures by selection are refused with a message (the browser computes them).
+        With the browser's selection, variant refs (SVs, SNPs, lift differences, graph variants) are read under the
+        browser's Variants evidence policy and SV conflict rules (``get_feature_selection()["states_policy"]``, as
+        its states requests carry them); ``variant_policy`` / ``conflict_options`` fields set them for any classes.
         Returns ``{result, tsv, header, groups, counts, measures, plan, comparison}``.
 
         ``min_footprints``: Min footprints, as in :meth:`quantify_window` (-1: "All reads, including uncalled"); for
@@ -14617,6 +14709,9 @@ class BrowserClient:
         order = q.pop("datasets", None)
         max_k = q.pop("maxK", None)
         not_covered = q.pop("notCovered", None)
+        variant_policy = q.pop("variant_policy", None)
+        conflicts = q.pop("conflict_options", None)
+        sel = None
         measures = q.get("measures")
         if isinstance(measures, str):
             q["measures"] = [measures]
@@ -14645,6 +14740,13 @@ class BrowserClient:
         if states is not None and min_footprints is not None:
             raise ValueError("quantify(comparison='selection'): give states or min_footprints, not both (supplied states "
                              "were read under their own read filters, which Min footprints cannot change)")
+        # (and with its SNP read filters: native SNP states read alleles with them, Codex r2 HIGH 1)
+        snp_params = sel.get("states_snp_params") if sel is not None else None
+        if variant_policy is None and sel is not None:
+            # The browser reads variant refs' states under its Variants policy (3.2.1): so does the replay.
+            variant_policy = sel.get("states_policy")
+            conflicts = conflicts if conflicts is not None else sel.get("states_conflict_options")
+        refs = self._with_variant_policy(refs, variant_policy, conflicts, snp_params)
         if states is None:
             if min_footprints is not None:
                 # The call's Min footprints decides the uncalled rule too (-1: All reads, including uncalled), over the
@@ -14998,6 +15100,3001 @@ class BrowserClient:
         return self._hub_request("post", "/api/state_rules/clear_layers", {})
 
     # ---------- end of the feature hub (3.2) section ----------
+
+    # ---------- Variants (3.2.1) ----------
+    # The Variants panel's analyses from Python, over the endpoints the browser calls (part 1: methods over existing
+    # endpoints). Each public method here has a row in tests/test_variants_parity.py VARIANTS_PARITY and in
+    # docs/jupyter-api.md ("Variants (3.2.1)").
+
+    # The SNP tab's scan defaults (features/variants/api.ts DEFAULT_SNP_PARAMS; services/variants_endpoint.py
+    # scan_params), the lens's defaults (features/insertion/insertionLensModel.ts targetForCluster) and its anchors.
+    VARIANT_SNP_DEFAULTS = {"min_maf": 0.1, "min_depth": 20, "both_strands": True, "min_bq": 20, "min_mapq": 0, "mode": "auto"}
+    # The insertion options (server defaults when absent): Find, its scans and the panel's filters take them too (G5 #21).
+    VARIANT_SNP_OPTIONAL = ("inserted_min_fraction", "unknown_read_bases")
+    VARIANT_SNP_COLUMNS = ("id", "pos", "kind", "ref", "alleles", "alt", "length", "depth", "counts", "minor", "maf",
+                           "strands", "strand_balance", "both_strands", "daf_safe", "daf_reason", "low_depth", "passes",
+                           "dataset_id", "chrom", "scan_key")
+    VARIANT_REF_KINDS = ("sv", "var-snp", "var-diff", "graph-bubble")
+    LENS_ANCHORS = ("left", "right", "stretch", "consensus")
+    LENS_DEFAULT_FLANK = 1000          # native lens (the lens's 1 kb button)
+    LENS_LIFTED_FLANK = 0              # a lifted difference's detailed workspace opens with no flank, anchored left
+    LENS_DEFAULT_TOLERANCE = 50
+    LENS_DEFAULT_MIN_LEN = 50
+    LINKAGE_WINDOW = 10_000            # variant_linkage without a region (and no browser view on the SV): SV ± this
+    DFAM_MESSAGE = ("Searching Dfam online sends the insertion's sequence to dfam.org. Pass confirm=True to send it "
+                    "(the panel asks the same in its 'Search Dfam online…' step); the local search (dfam=False) sends "
+                    "nothing.")
+    ALT_ALLELE_PREVIEW_MESSAGE = (
+        "Alt-allele panels (an insertion's carriers on its alternate allele) are a Preview feature and Preview "
+        "features are off on this computer. Turn on Settings → Show preview features in the browser, or pass "
+        "enable_preview=True (which turns them on, as Settings does).")
+    LENS_FIGURE_MESSAGE = (
+        "The insertion lens picture is drawn by the browser, not by figure engines: export it from the open browser "
+        "with the lens's 'Save PNG' (its raster export, under Variants › Inspect › Reads). Its numbers are in "
+        "Python: insertion_lens() (carriers and reference reads in insertion-local coordinates, the consensus and "
+        "the summary counts) and identify_insertion().")
+
+    def _variants_get(self, path: str, params: dict) -> dict:
+        """GET with the server's own message on an error (``_get`` hides it)."""
+        r = self._http_session().get(f"{self.url}{path}", params=params, timeout=1800)
+        try:
+            reply = r.json()
+        except Exception:
+            reply = {}
+        if r.status_code != 200:
+            raise RuntimeError(reply.get('error') or reply.get('detail') or r.text[:300] or f"{path} failed ({r.status_code})")
+        return reply
+
+    def _variants_put(self, path: str, body: dict) -> dict:
+        r = self._http_session().put(f"{self.url}{path}", json=body, timeout=30)
+        r.raise_for_status()
+        return r.json()
+
+    @staticmethod
+    def _variants_ok(reply: dict, what: str) -> dict:
+        """The lens, alt-allele and Identify routes answer 200 with ``success: false``: raise with their message."""
+        if isinstance(reply, dict) and reply.get("success") is False:
+            raise RuntimeError(reply.get("error") or reply.get("reason") or f"{what} failed")
+        return reply
+
+    @staticmethod
+    def _genome_query(path: str, genome: Optional[str]) -> str:
+        from urllib.parse import quote
+        return f"{path}?panel_genome={quote(str(genome))}" if genome else path
+
+    # The read filters a Variants request carries (the browser's signalFilterUrl query keys).
+    VARIANT_READ_FILTER_KEYS = ("min_footprints", "min_fp_quality", "include_duplicates", "include_qcfail",
+                                "hide_uncalled", "spanning", "signal_filters", "max_terminal_gap")
+
+    # Signal filters by the server's names (services/signal_evidence.py FILTER_KEYS), and their snake_case spellings.
+    SIGNAL_FILTER_KEYS = {"hideBackground": "hideBackground", "excludeUnscored": "excludeUnscored",
+                          "requireDetectable": "requireDetectable", "requireStructure": "requireStructure",
+                          "hide_background": "hideBackground", "exclude_unscored": "excludeUnscored",
+                          "require_detectable": "requireDetectable", "require_structure": "requireStructure"}
+
+    @staticmethod
+    def _flag_value(key: str, value) -> bool:
+        """A read-filter toggle: a bool, 0 / 1, or "true" / "false" (any case); anything else is refused (Codex m2 #9:
+        the string "false" is not true)."""
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str) and value.strip().lower() in ("true", "false", "1", "0"):
+            return value.strip().lower() in ("true", "1")
+        raise ValueError(f"{key} must be True or False, not {value!r}")
+
+    def _browser_quality_filters_can_drop(self) -> bool:
+        """Whether the workspace's active quality filters can drop reads (matching read_quality_filters.py)."""
+        settings = self._settings_snapshot()
+        filters = settings.get("quality_filters")
+        if filters is None and (
+            getattr(self, "_session", None) is not None
+            or "_get" in getattr(self, "__dict__", {})
+            or type(self).get_quality_filters is not BrowserClient.get_quality_filters
+        ):
+            try:
+                filters = self.get_quality_filters()
+            except Exception:  # noqa: BLE001 - offline / stub client
+                filters = []
+        if not isinstance(filters, (list, tuple)):
+            return False
+        for f in filters:
+            if not isinstance(f, dict) or f.get("enabled") is False:
+                continue
+            layer = str(f.get("layer") or "").strip().lower()
+            qname = str(f.get("quality_name") or f.get("qualityName") or "").strip().lower()
+            if layer in ("*", "nuc", "nucleosome") or qname == "nq":
+                return True
+        return False
+
+    def _variants_reads(self, read_filters: Optional[dict] = None, policy: Optional[dict] = None, **given) -> dict:
+        """One effective read-filter snapshot for every request of a Variants call (audit 63 D-8): the open browser's
+        read query (the one its Variants requests carry: variants_state.read_query, else its synced read filters),
+        under this client's read policy (set_read_policy), under an evidence ``policy`` naming duplicates or QC-fail
+        reads (includeDuplicates / includeQcFail), under the call's own values (``read_filters`` and the keyword
+        arguments). None anywhere: not given (the layer below stands).
+
+        Min footprints and uncalled reads are one setting (Codex m2 #1): -1 is "All reads, including uncalled"
+        (``hide_uncalled`` false); a layer's ``min_footprints`` wins over its ``hide_uncalled``; ``hide_uncalled``
+        false is -1, true brings -1 back to the default threshold and leaves any other threshold.
+
+        Returns ``{"query": {param: str}, "include_duplicates", "include_qcfail", "hide_uncalled", "min_footprints",
+        "min_fp_quality", "spanning", "signal_filters"}``: ``query`` goes on the request URL (the server's
+        SignalFilterMiddleware and scan identity read it there), the rest fills the body fields of endpoints that take
+        them."""
+        rf = {k: v for k, v in dict(read_filters or {}).items()}
+        unknown = sorted(set(rf) - set(self.VARIANT_READ_FILTER_KEYS))
+        if unknown:
+            raise ValueError("Unknown read filter(s): " + ", ".join(unknown) + " (read filters: "
+                             + ", ".join(self.VARIANT_READ_FILTER_KEYS) + ")")
+        rf = {k: v for k, v in rf.items() if v is not None}
+        rf.update({k: v for k, v in given.items() if v is not None})
+        settings = self._settings_snapshot()
+        vstate = settings.get("variants_state") if isinstance(settings.get("variants_state"), dict) else {}
+        q: Dict[str, str] = {}
+        if isinstance(vstate.get("read_query"), dict):
+            q = {str(k): str(v) for k, v in vstate["read_query"].items() if k in self.VARIANT_READ_FILTER_KEYS}
+        elif settings:
+            mf = settings.get("min_footprints")
+            if mf is not None and int(mf) != DEFAULT_MIN_FOOTPRINTS:
+                q["min_footprints"] = str(int(mf))
+            if mf is not None and int(mf) < 0:
+                q["hide_uncalled"] = "false"
+            if settings.get("min_fp_quality"):
+                q["min_fp_quality"] = str(int(settings["min_fp_quality"]))
+            if settings.get("show_duplicate_reads"):
+                q["include_duplicates"] = "true"
+            if settings.get("show_qc_fail_reads"):
+                q["include_qcfail"] = "true"
+            if settings.get("spanning_only"):
+                q["spanning"] = "true"
+        # The browser's own: Min footprints (-1 when it shows uncalled reads), the toggles, quality and signal filters.
+        mf = (int(q["min_footprints"]) if "min_footprints" in q else
+              -1 if q.get("hide_uncalled") == "false" else DEFAULT_MIN_FOOTPRINTS)
+        flags = {k: q.get(k) == "true" for k in ("include_duplicates", "include_qcfail", "spanning")}
+        quality = int(q.get("min_fp_quality") or 0)
+        # Hide terminal gaps / Max gap (bp; 0: off): the browser's read query carries it off its default (merge audit 63).
+        gap = int(q["max_terminal_gap"]) if str(q.get("max_terminal_gap", "")).strip().isdigit() else DEFAULT_MAX_TERMINAL_GAP
+        signals = None
+        raw_signals = q.get("signal_filters")     # the browser's own string, sent as it is unless a layer sets them
+        if q.get("signal_filters"):
+            try:
+                signals = {str(k): bool(v) for k, v in json.loads(q["signal_filters"]).items()}
+            except (ValueError, AttributeError):
+                signals = None
+        pol = {}
+        for k, v in dict(policy or {}).items():
+            key = {"includeDuplicates": "include_duplicates", "includeQcFail": "include_qcfail"}.get(k, k)
+            if key in ("include_duplicates", "include_qcfail") and v is not None:
+                pol[key] = v
+        client = {k: v for k, v in self.get_read_policy().items() if v is not None}
+        if client.get("hide_uncalled") is False:
+            # The client's call rule as _call_rule reads it: uncalled reads shown is All reads, whatever threshold
+            # an earlier set_read_policy stored (Codex 321 r2 #9).
+            client["min_footprints"] = -1
+        for layer in (client, pol, rf):
+            for key in ("include_duplicates", "include_qcfail", "spanning"):
+                if key in layer:
+                    flags[key] = self._flag_value(key, layer[key])
+            if "min_fp_quality" in layer:
+                try:
+                    v = int(layer["min_fp_quality"])
+                except (TypeError, ValueError):
+                    raise ValueError(f"min_fp_quality must be an integer 0-255, not {layer['min_fp_quality']!r}") from None
+                if not 0 <= v <= 255:
+                    raise ValueError("min_fp_quality must be 0-255")
+                quality = v
+            if "max_terminal_gap" in layer:
+                try:
+                    v = int(layer["max_terminal_gap"])
+                except (TypeError, ValueError):
+                    raise ValueError(f"max_terminal_gap must be an integer, not {layer['max_terminal_gap']!r}") from None
+                if v < 0 or isinstance(layer["max_terminal_gap"], bool):
+                    raise ValueError("max_terminal_gap must be 0 (off) or more")
+                gap = v
+            if "min_footprints" in layer:
+                if isinstance(layer["min_footprints"], bool):
+                    raise ValueError("min_footprints must be an integer, -1 (all reads, including uncalled) or more")
+                try:
+                    v = int(layer["min_footprints"])
+                except (TypeError, ValueError):
+                    raise ValueError(f"min_footprints must be an integer, not {layer['min_footprints']!r}") from None
+                if v < -1:
+                    raise ValueError("min_footprints must be -1 (all reads, including uncalled) or more")
+                mf = v
+            elif "hide_uncalled" in layer:
+                if not self._flag_value("hide_uncalled", layer["hide_uncalled"]):
+                    mf = -1
+                elif mf < 0:
+                    mf = DEFAULT_MIN_FOOTPRINTS      # uncalled hidden again: back to the default threshold
+            if "signal_filters" in layer:
+                sf = layer["signal_filters"]
+                if isinstance(sf, str):
+                    sf = json.loads(sf)
+                if not isinstance(sf, dict):
+                    raise ValueError("signal_filters must be a dict of filter name -> True/False")
+                out = {}
+                for k, v in sf.items():
+                    name = self.SIGNAL_FILTER_KEYS.get(str(k))
+                    if name is None:
+                        raise ValueError(f"Unknown signal filter {k!r} (signal filters: hideBackground, excludeUnscored, "
+                                         "requireDetectable, requireStructure)")
+                    out[name] = self._flag_value(f"signal_filters.{k}", v)
+                # every filter, in the server's order (the browser sends JSON.stringify of all four)
+                signals = {name: out.get(name, False) for name in dict.fromkeys(self.SIGNAL_FILTER_KEYS.values())}
+                raw_signals = None
+        # The browser's encoding (signalFilterParams): only what differs from the server's defaults.
+        q = {}
+        if mf != DEFAULT_MIN_FOOTPRINTS:
+            q["min_footprints"] = str(mf)
+        if mf < 0:
+            q["hide_uncalled"] = "false"
+        if quality > 0:
+            q["min_fp_quality"] = str(quality)
+        for key, on in flags.items():
+            if on:
+                q[key] = "true"
+        if signals and any(signals.values()):
+            q["signal_filters"] = raw_signals or json.dumps(signals, separators=(",", ":"))
+        if gap != DEFAULT_MAX_TERMINAL_GAP:
+            q["max_terminal_gap"] = str(gap)
+        explicit_min = "min_footprints" in q
+        # The snapshot is final: a key it leaves at the server's default that the client's read policy would fill on
+        # the URL (_with_read_policy) goes explicit, so an explicit default in the call is never replaced by the policy
+        # (merge audit 63 Codex 321 r1 #5). Without a client policy the URL is as the browser sends it.
+        explicit = {"min_footprints": str(mf), "hide_uncalled": "false" if mf < 0 else "true",
+                    "min_fp_quality": str(quality), "max_terminal_gap": str(gap),
+                    "signal_filters": json.dumps({k: bool((signals or {}).get(k)) for k in
+                                                  dict.fromkeys(self.SIGNAL_FILTER_KEYS.values())}, separators=(",", ":")),
+                    **{k: "true" if on else "false" for k, on in flags.items()}}
+        pol_keys = set(self.get_read_policy())
+        for key in self._policy_query():
+            # (Min footprints / the uncalled rule: only when the policy sets them; else the URL's default stands)
+            set_by_policy = (key in pol_keys or key == "hide_uncalled" and "min_footprints" in pol_keys
+                             or key == "min_footprints" and "hide_uncalled" in pol_keys)
+            if key == "hide_uncalled" and "min_footprints" in q:
+                continue          # the URL's threshold decides the uncalled rule (_with_read_policy adds none then)
+            if key not in q and key in explicit and set_by_policy:
+                q[key] = explicit[key]
+        return {"query": q, "include_duplicates": flags["include_duplicates"], "include_qcfail": flags["include_qcfail"],
+                "hide_uncalled": mf >= 0, "min_footprints": mf if explicit_min else None,
+                "min_fp_quality": quality, "spanning": flags["spanning"],
+                "signal_filters": dict(signals) if signals and any(signals.values()) else None,
+                "max_terminal_gap": gap}
+
+    @staticmethod
+    def _variants_url(path: str, reads: dict, genome: Optional[str] = None) -> str:
+        """``path`` with a Variants read snapshot's query (and the panel genome)."""
+        from urllib.parse import urlencode
+        params = dict(reads.get("query") or {})
+        if genome:
+            params["panel_genome"] = str(genome)
+        return f"{path}?{urlencode(params)}" if params else path
+
+    @staticmethod
+    def _uncalled_query(path: str, policy: dict) -> str:
+        """``path`` with the read policy's uncalled-read rule in its query, as the browser's signalFilterUrl sends it
+        on every request (the server reads it there, SignalFilterMiddleware); unchanged when the rule is not set."""
+        if "hide_uncalled" not in policy:
+            return path
+        return f"{path}{'&' if '?' in path else '?'}hide_uncalled={str(bool(policy['hide_uncalled'])).lower()}"
+
+    def _variants_region(self, region) -> tuple:
+        """(chrom, start, end) from ``"chr3:1,000-2,000"``, ``(chrom, start, end)``, a dict, or None (the view)."""
+        if region is None:
+            region = self.get_region()
+        if isinstance(region, str):
+            return self._parse_region_string(region)
+        if isinstance(region, dict):
+            return str(region["chrom"]), int(region["start"]), int(region["end"])
+        chrom, start, end = region
+        return str(chrom), int(start), int(end)
+
+    def _variant_ref(self, ref, dataset: Optional[str] = None) -> dict:
+        """One variant ref as ``{kind, dataset, chrom, t, ref, len, pos, id, target, row}``.
+
+        Accepted: a FeatureRef dict (``kind`` sv / var-snp / var-diff / graph-bubble, ``source``, ``id``, ``dataset_id``,
+        ``chrom``, ``start``, ``end``; an ``sv`` id is ``"<I|D>:<ref>:<len>"``), a hub hit (``set_id`` + ``hit_id``, or a
+        query_hits() row), a scan_snps() row, or a simple dict: ``{"chrom", "pos" (or "ref" / "start"), "len" (or
+        "length"), "t" ("I" / "D"), "dataset"}``; a lifted difference as ``{"dataset", "chrom", "ref_start",
+        "ref_end", "alt_bp", "id"}`` or with its frozen ``target``."""
+        if hasattr(ref, "to_dict") and not isinstance(ref, dict):
+            ref = ref.to_dict()
+        if not isinstance(ref, dict):
+            raise ValueError("A variant ref is a dict: a FeatureRef (kind, source, id), a hub hit (set_id, hit_id), a "
+                             "scan_snps() row, or {'chrom', 'pos', 'len', 'dataset'}")
+        r = dict(ref)
+        if isinstance(r.get("hit"), dict) and (r.get("set_id") or r.get("setId")):
+            r = {**dict(r["hit"]), "set_id": r.get("set_id") or r.get("setId")}
+        for camel, snake in (("datasetId", "dataset_id"), ("setId", "set_id"), ("hitId", "hit_id"), ("hubHit", "hub_hit")):
+            if camel in r and snake not in r:
+                r[snake] = r.pop(camel)
+        out: Dict[str, Any] = {"kind": None, "dataset": r.get("dataset") or r.get("dataset_id") or dataset,
+                               "chrom": r.get("chrom"), "t": None, "ref": None, "len": None, "pos": None,
+                               "id": r.get("id"), "target": None, "row": r}
+        set_id, hit_id = str(r.get("set_id") or ""), str(r.get("hit_id") or "")
+        kind = r.get("kind")
+        if "scan_key" in r and kind in ("snv", "ins", "del"):
+            kind = "var-snp"                                         # a scan_snps() row (its 'kind' is the SNP's)
+        if not kind and set_id:
+            kind = ("sv" if set_id == "browser:sv" else "var-diff" if set_id.startswith("browser:diff:")
+                    else "var-snp" if set_id.startswith("browser:snp:") else "graph-bubble"
+                    if set_id.startswith("browser:graph:") else None)
+            if kind is None:
+                raise ValueError(f"Not a variant hub hit: set {set_id!r}")
+        if kind and kind not in self.VARIANT_REF_KINDS:
+            raise ValueError(f"Not a variant ref (kind {kind!r}): variants are " + ", ".join(self.VARIANT_REF_KINDS))
+        if kind == "sv" and hit_id.startswith("sv:") and not r.get("id"):
+            chrom, t, p, n = hit_id[3:].rsplit(":", 3)            # the hub's 'sv:<chrom>:<t>:<ref>:<len>'
+            out["chrom"] = out["chrom"] or chrom
+            r["id"] = f"{t}:{p}:{n}"
+            legacy = [x for x in r.get("legacyRefs") or [] if isinstance(x, dict)]
+            if not out["dataset"] and legacy:
+                out["dataset"] = legacy[0].get("datasetId") or legacy[0].get("dataset_id")
+        if kind == "sv":
+            parts = str(r.get("id") or "").split(":")
+            if len(parts) != 3 or parts[0] not in ("I", "D"):
+                raise ValueError(f"An sv ref's id is '<I|D>:<ref>:<len>' (got {r.get('id')!r})")
+            out.update(kind="sv", t=parts[0], ref=int(parts[1]), len=int(parts[2]), pos=int(parts[1]))
+            out["dataset"] = out["dataset"] or r.get("source")
+            return out
+        if kind == "var-diff" or (kind is None and (isinstance(r.get("target"), dict) or "alt_bp" in r)):
+            out["kind"] = "var-diff"
+            if set_id.startswith("browser:diff:"):
+                out["dataset"] = out["dataset"] or set_id[len("browser:diff:"):]
+                out["id"] = out["id"] or hit_id
+            src = str(r.get("source") or "")
+            if src.startswith("browser:diff:"):
+                out["dataset"] = out["dataset"] or src[len("browser:diff:"):]
+            target = r.get("target") if isinstance(r.get("target"), dict) else None
+            if target is None:
+                # A Find row's difference: its target in its hub hit's spec, or in its dataset's (stateSpec.byDataset,
+                # Codex audit 63 G3 #7)
+                hub = r.get("hub_hit") if isinstance(r.get("hub_hit"), dict) else {}
+                spec = hub.get("stateSpec") if isinstance(hub.get("stateSpec"), dict) else {}
+                by = spec.get("byDataset") if isinstance(spec.get("byDataset"), dict) else {}
+                subs = [by.get(out["dataset"])] if out["dataset"] else list(by.values())
+                own = [x for x in subs if isinstance(x, dict) and x.get("kind") == "difference" and isinstance(x.get("target"), dict)]
+                target = spec.get("target") if isinstance(spec.get("target"), dict) else (own[0]["target"] if len(own) == 1 else None)
+                if target is not None and len(own) == 1 and own[0].get("item_id") and not out["id"]:
+                    out["id"] = own[0]["item_id"]
+            detail = r.get("detail") if isinstance(r.get("detail"), dict) else {}
+            if target is None:
+                start = r.get("ref_start", r.get("t_start", r.get("start")))
+                end = r.get("ref_end", r.get("t_end", r.get("end")))
+                alt_bp = r.get("alt_bp", detail.get("alt_bp"))
+                if start is None or end is None or alt_bp is None or not out["chrom"]:
+                    raise ValueError("A lifted difference needs chrom, ref_start, ref_end and alt_bp (or its frozen "
+                                     "'target'), plus its dataset")
+                target = {"target_id": str(out["id"] or f"{out['chrom']}:{int(start)}-{int(end)}:{int(alt_bp)}"),
+                          "revision": 1, "target_type": "geometry", "chrom": out["chrom"],
+                          "ref_start": int(start), "ref_end": int(end), "alt_bp": int(alt_bp)}
+            out["target"] = target
+            out["chrom"] = out["chrom"] or target.get("chrom")
+            out.update(t="I" if int(target.get("alt_bp") or 0) > 0 else "D", ref=int(target["ref_start"]),
+                       len=int(target.get("alt_bp") or 0) or (int(target["ref_end"]) - int(target["ref_start"])),
+                       pos=int(target["ref_start"]))
+            return out
+        if kind == "var-snp":
+            out["kind"] = "var-snp"
+            out["pos"] = int(r["pos"]) if r.get("pos") is not None else (int(r["start"]) if r.get("start") is not None else None)
+            # The dataset and chromosome its id ('snp:<dataset>:<chrom>:<id>'), set or hub hit name, when the ref does
+            # not say; two that disagree are refused (Codex audit 63 D-17 / G3 #16: never another chromosome's call).
+            rid = str(r.get("hit_id") or r.get("id") or "")
+            parts = rid.split(":", 3) if rid.startswith("snp:") and rid.count(":") >= 3 else None
+            hub = r.get("hub_hit") if isinstance(r.get("hub_hit"), dict) else {}
+            chroms = {str(c) for c in (out["chrom"], parts[2] if parts else None, hub.get("chrom")) if c}
+            if len({self._canonical_chrom(c) for c in chroms}) > 1:
+                raise ValueError(f"This SNP ref names two chromosomes ({', '.join(sorted(chroms))})")
+            out["chrom"] = out["chrom"] or (parts[2] if parts else None) or hub.get("chrom")
+            from_set = set_id[len("browser:snp:"):].split(":", 1)[0] if set_id.startswith("browser:snp:") else None
+            out["dataset"] = out["dataset"] or (parts[1] if parts and parts[1] else None) or from_set or (
+                (hub.get("datasets") or [None])[0])
+            return out
+        # A graph bubble (its target coordinates) or a simple dict: chrom + position (+ length, type).
+        out["kind"] = kind or "sv"
+        p = next((r[k] for k in ("pos", "ref", "position", "start") if r.get(k) is not None), None)
+        if p is None or not out["chrom"]:
+            raise ValueError("A variant ref needs chrom and pos (or a FeatureRef id): {'chrom': 'chr3', 'pos': ..., "
+                             "'len': ..., 'dataset': ...}")
+        n = r.get("len", r.get("length", r.get("bp")))
+        t = r.get("t") or r.get("type")
+        t = {"insertion": "I", "ins": "I", "deletion": "D", "del": "D"}.get(str(t).lower(), t) if t else None
+        if t is not None and t not in ("I", "D"):
+            raise ValueError(f"t is 'I' (insertion) or 'D' (deletion), got {t!r}")
+        out.update(t=t, pos=int(p), ref=int(p) if n is not None else None, len=int(n) if n is not None else None)
+        return out
+
+    def _insertion_only(self, v: dict, what: str) -> None:
+        if v["kind"] == "var-snp":
+            raise ValueError(f"{what} is for insertions; a SNP's reads by allele: genotype the SNP in the browser's "
+                             "Variants panel (Genotype), or get its allele counts from scan_snps()")
+        if v["t"] == "D":
+            raise ValueError(f"{what} is for insertions; this ref is a deletion (its carriers: variant_linkage(), or "
+                             "the SV row's Group / Split in the browser)")
+
+    def scan_snps(self, dataset: Optional[str] = None, region=None, *, min_maf: float = 0.1, min_depth: int = 20,
+                  both_strands: bool = True, min_bq: int = 20, min_mapq: int = 0, mode: str = "auto",
+                  passing_only: bool = True, kind: str = "all", read_ids: Optional[Sequence[str]] = None,
+                  include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
+                  genome: Optional[str] = None, as_dataframe: bool = True, read_filters: Optional[dict] = None,
+                  inserted_min_fraction: Optional[float] = None, unknown_read_bases: Optional[str] = None,
+                  hidden_read_ids: Optional[Sequence[str]] = None, strand: Optional[str] = None,
+                  _reads: Optional[dict] = None, _pooled: bool = False):
+        """SNPs and small indels in a region, as the Variants panel's SNP scan finds them (``/api/variants/snps``,
+        the same request the browser sends, so the counts are the same).
+
+        Args:
+            dataset: Dataset id (a BAM; a lifted dataset is refused by the server, as in the browser). None: the
+                first loaded dataset.
+            region: ``"chr3:1,000-2,000"``, ``(chrom, start, end)``, or None for the browser's view (at most 300 kb).
+            min_maf / min_depth / both_strands / min_bq / min_mapq / mode: the SNP tab's filters (defaults 0.1, 20,
+                True, 20, 0, "auto"; ``mode``: "auto", "basecall" or "daf" for the DAF-safe rule).
+            passing_only: Only calls passing every filter (the tab's default; False = "Show calls failing a filter").
+            kind: "all", "snv" (SNPs) or "indel" (the tab's Show).
+            read_ids: Scan only these reads (a split panel's scan). Default: the dataset's selected panel's reads in the
+                open browser when that panel shows a subset on this chromosome (Keep only, a split panel; as the
+                panel's own scan), else every read. Pass ``[]`` for an explicitly empty subset.
+            hidden_read_ids: Never scan these reads. Default: the reads hidden with Hide read in the open browser's
+                panels of this dataset.
+            strand: A DAF dataset's strand, "CT" or "GA": only that strand's reads, as a strand panel's read track
+                shows them. Default: the open browser's selected panel's strand for this dataset, else both.
+            include_duplicates / include_qcfail: Default: the client's read policy (set_read_policy), else the
+                open browser's toggles, else hidden.
+            genome: The dataset's own reference (a panel genome), when it has one.
+            inserted_min_fraction: The share of an insertion's reads that must agree on its bases for them to be
+                named (server default 0.6). ``unknown_read_bases``: how a read whose inserted bases are unknown is
+                read, "length" (by its length, the default) or "other" (another allele).
+            read_filters: The read filters (``min_footprints`` with -1 for all reads, ``min_fp_quality``,
+                ``include_duplicates``, ``include_qcfail``, ``hide_uncalled``, ``spanning``, ``signal_filters``).
+                Default: the open browser's, under set_read_policy: the reads the read track shows, as the
+                browser's scan reads them (the scan is cached under them; find_variants() uses the same).
+
+        Returns a DataFrame, one row per call (columns ``VARIANT_SNP_COLUMNS``: id, pos (0-based), kind, alleles,
+        counts, depth, maf, strands, strand_balance, daf_safe, passes, ..., with dataset_id, chrom and scan_key so a
+        row can go to select_variants()); ``df.attrs["scan"]`` holds the scan's summary (n_reads, median_depth, mode,
+        chemistry, directions, hp, params, elapsed_ms, cached). ``as_dataframe=False`` returns the server's dict with
+        ``snps`` filtered the same way. Plot it with pandas (``df.plot.scatter("pos", "maf")``); the SNP channel
+        track itself is drawn by the browser.
+        """
+        if kind not in ("all", "snv", "indel"):
+            raise ValueError("kind is 'all', 'snv' or 'indel'")
+        if mode not in ("auto", "daf", "basecall"):
+            raise ValueError("mode is 'auto', 'daf' or 'basecall'")
+        chrom, start, end = self._variants_region(region)
+        reads = _reads if _reads is not None else self._variants_reads(
+            read_filters, include_duplicates=include_duplicates, include_qcfail=include_qcfail)
+        if not dataset:
+            # (the first loaded dataset, as the server resolves it, named before its displayed and hidden reads are
+            # looked up: the documented default scans its displayed reads too; Codex audit 63 G9 #8)
+            try:
+                loaded = [d.get("id") for d in self.get_datasets() if isinstance(d, dict) and d.get("id")]
+            except Exception:  # noqa: BLE001 - no dataset list: the server resolves it
+                loaded = []
+            dataset = loaded[0] if loaded else dataset
+        body: Dict[str, Any] = {"dataset_id": dataset, "chrom": chrom, "start": int(math.floor(start)),
+                                "end": int(math.ceil(end))}
+        if read_ids is None and not _pooled:
+            read_ids = self._browser_read_scope(dataset, chrom)
+        if read_ids is not None:
+            body["read_ids"] = [str(x) for x in read_ids]
+        # The reads hidden with Hide read (default: the open browser's in this dataset's panels, as the browser's
+        # requests send them; Codex audit 63 G5 #1): never scanned.
+        if hidden_read_ids is None and not _pooled:
+            hidden_read_ids = self._browser_hidden_reads([dataset]).get(dataset)
+        if hidden_read_ids:
+            body["hidden_read_ids"] = sorted(str(x) for x in hidden_read_ids)
+        # A strand panel's strand (the open browser's, as its SNP scan sends it; 3.1.4 merge Codex #5).
+        if strand is None and not _pooled:
+            strand = self._browser_strands([dataset]).get(dataset)
+        if strand:
+            body["strand"] = str(strand).upper()
+        # The read filters ride on the URL only (as the browser's signalFilterUrl sends them), the duplicate / QC-fail
+        # options in the body too, from the same snapshot: Find then peeks exactly this scan.
+        body.update({"min_maf": float(min_maf), "min_depth": int(min_depth), "both_strands": bool(both_strands),
+                     "min_bq": int(min_bq), "min_mapq": int(min_mapq), "mode": mode,
+                     "include_duplicates": reads["include_duplicates"], "include_qcfail": reads["include_qcfail"]})
+        if inserted_min_fraction is not None:
+            body["inserted_min_fraction"] = float(inserted_min_fraction)
+        if unknown_read_bases is not None:
+            body["unknown_read_bases"] = str(unknown_read_bases)
+        scan = self._post_json_or_raise(self._variants_url("/api/variants/snps", reads, genome), body)
+        snps = [s for s in scan.get("snps") or []
+                if (not passing_only or s.get("passes", True))
+                and (kind == "all" or (kind == "snv") == (s.get("kind") == "snv"))]
+        region_out = scan.get("region") or {"chrom": chrom}
+        if not as_dataframe:
+            return {**scan, "snps": snps}
+        rows = [{**s, "dataset_id": scan.get("dataset_id"), "chrom": region_out.get("chrom", chrom),
+                 "scan_key": scan.get("scan_key")} for s in snps]
+        df = _ensure_pandas().DataFrame(rows, columns=list(self.VARIANT_SNP_COLUMNS))
+        df.attrs["scan"] = {k: v for k, v in scan.items() if k != "snps"}
+        return df
+
+    def insertion_lens(self, ref, *, flank: Optional[int] = None, anchor: Optional[str] = None, reverse: bool = False,
+                       include_putative: bool = True, include_conflicting: bool = False, include_ambiguous: bool = False,
+                       tolerance: Optional[int] = None, len_min: Optional[int] = None, len_max: Optional[int] = None,
+                       max_carriers: Optional[int] = None, max_reference: Optional[int] = None, consensus: bool = True,
+                       include_sequences: bool = False, footprint_groups: str = "off",
+                       include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
+                       conflict_options: Optional[dict] = None, dataset: Optional[str] = None,
+                       genome: Optional[str] = None, min_mapq: Optional[int] = None,
+                       read_filters: Optional[dict] = None) -> dict:
+        """One insertion's reads as the insertion lens (Variants › Inspect › Reads) shows them: carriers (CIGAR and
+        clipped) and spanning reference reads in insertion-local coordinates, the consensus and its method.
+
+        A native insertion asks ``/api/insertions/lens``; a lifted difference (a ``var-diff`` ref, or one with a
+        frozen ``target`` / ``alt_bp``) asks ``/api/differences/inspect`` for its molecule calls, then
+        ``/api/differences/lens`` with them, as the browser's detailed workspace does.
+
+        Args:
+            ref: A variant ref (see select_variants): e.g. an ``sv`` FeatureRef, ``{"chrom": "chr3", "pos": ...,
+                "dataset": ...}`` (the cluster nearest ``pos``), or ``{"chrom", "pos", "len", "dataset"}``.
+            flank: Reference flank each side (bp; the lens offers 500/1000/2000/5000; default 1000, lifted 0).
+            anchor: "consensus" (default; lifted "left"), "left", "right" or "stretch": how the browser lays out
+                inserts. The coordinates returned are insertion-local either way; ``view`` records the choice and the
+                anchor the browser would use (consensus falls back to stretch without a consensus).
+            reverse: Draw reverse-complemented (recorded in ``view``; the coordinates are not flipped).
+            include_putative / include_conflicting / include_ambiguous: The lens's evidence boxes (True / False /
+                False): carriers outside them are left out of ``carriers``, as the panel leaves them undrawn
+                (``hidden_by_policy`` counts them). A lifted difference also judges its molecule calls by them.
+            tolerance / len_min / len_max / max_carriers / max_reference / consensus / include_sequences: the
+                server's parameters (defaults as the lens sends them).
+            footprint_groups: "off". Nucleosome / MSP pattern groups are computed by the browser's lens: refused.
+            include_duplicates / include_qcfail: Default: the client's read policy, else hidden. The policy's
+                uncalled-read rule (``set_read_policy(hide_uncalled=...)``) goes with every request, as the browser
+                sends it.
+            dataset / genome: The dataset (default: the ref's) and its own reference, if it has one.
+
+        Returns the server's lens payload (``cluster``, ``carriers``, ``reference``, ``consensus``, ``chrom``, ...)
+        with ``view`` ({flank, anchor, effective_anchor, reversed, policy}) and ``hidden_by_policy``. The lens
+        picture: lens_figure() (refused: the browser draws it).
+        """
+        v = self._variant_ref(ref, dataset)
+        self._insertion_only(v, "The insertion lens")
+        if footprint_groups not in ("off", None, "none"):
+            raise NotImplementedError("Footprint groups (nucleosome / MSP pattern) are computed by the browser's lens "
+                                      "(Variants › Inspect › Reads); insertion_lens() returns the reads they come from")
+        lifted = v["kind"] == "var-diff"
+        anchor = anchor or ("left" if lifted else "consensus")
+        if anchor not in self.LENS_ANCHORS:
+            raise ValueError("anchor is one of " + ", ".join(self.LENS_ANCHORS))
+        flank = int(self.LENS_LIFTED_FLANK if lifted else self.LENS_DEFAULT_FLANK) if flank is None else int(flank)
+        if not 0 <= flank <= 5000:
+            raise ValueError("flank is 0-5000 bp")
+        if not v["dataset"]:
+            raise ValueError("Which dataset? Pass dataset= (or a ref with its dataset)")
+        # One read snapshot (audit 63 D-8): the browser's read filters under set_read_policy and this call's values.
+        reads = self._variants_reads(read_filters, include_duplicates=include_duplicates, include_qcfail=include_qcfail)
+        dup, qc = reads["include_duplicates"], reads["include_qcfail"]
+        if lifted:
+            target = v["target"]
+            query: Dict[str, Any] = {"dataset_id": v["dataset"], "chrom": v["chrom"],
+                                     "start": max(0, int(target["ref_start"]) - 1000),
+                                     "end": int(target["ref_end"]) + 1000, "target": target,
+                                     "analysis_scope": "lifted_only"}
+            inspect_body = {**query, "include_qcfail": qc, "include_duplicates": dup,
+                            "include_putative": bool(include_putative), "include_conflicting": bool(include_conflicting),
+                            "include_ambiguous": bool(include_ambiguous)}
+            if min_mapq is not None:
+                inspect_body["policy"] = {"min_mapq": int(min_mapq)}
+            dv = self._dataset_span_view(v["dataset"], v["chrom"], genome)
+            if dv is not None and (
+                reads.get("spanning")
+                or (self._browser_quality_filters_can_drop() and dv[0] <= int(target["ref_end"]) and dv[1] >= int(target["ref_start"]))
+            ):
+                # Propagate displayed view for Spanning and read-dropping workspace quality filters (3.2.1 parity).
+                inspect_body["view"] = dv
+            own = self._browser_read_scope(v["dataset"], v["chrom"])
+            if own is not None:
+                inspect_body["read_ids"] = sorted(map(str, own))
+            hidden = self._browser_hidden_reads([v["dataset"]]).get(v["dataset"])
+            if hidden:
+                inspect_body["hidden_reads"] = sorted(map(str, hidden))
+            st = self._browser_strands([v["dataset"]]).get(v["dataset"])
+            if st:
+                inspect_body["strand"] = st
+            calls = self._post_json_or_raise(self._variants_url("/api/differences/inspect", reads, genome), inspect_body)
+            if calls.get("status"):
+                raise RuntimeError(f"{calls['status']}: {calls.get('reason')}")
+            lens_body = {**query, "frozen_calls": calls, "flank": flank, "consensus": bool(consensus),
+                         "include_sequences": bool(include_sequences), "include_duplicates": dup, "include_qcfail": qc}
+            if max_reference is not None:
+                lens_body["max_reference"] = int(max_reference)
+            reply = self._post_json_or_raise(self._variants_url("/api/differences/lens", reads, genome), lens_body)
+            if reply.get("status") and not reply.get("carriers"):
+                raise RuntimeError(f"{reply['status']}: {reply.get('reason')}")
+        else:
+            params: Dict[str, Any] = {"chrom": v["chrom"], "pos": int(round(v["pos"])), "dataset_id": v["dataset"]}
+            if v["len"] is not None:      # the SV cluster: as the lens opens on it (targetForCluster)
+                params.update(tolerance=int(tolerance if tolerance is not None else self.LENS_DEFAULT_TOLERANCE),
+                              len_min=int(len_min if len_min is not None else max(1, math.floor(v["len"] * 0.8))),
+                              flank=flank)
+                lm = len_max if len_max is not None else math.ceil(v["len"] * 1.2)
+            else:                         # a position: the cluster nearest it
+                params.update(tolerance=int(tolerance if tolerance is not None else self.LENS_DEFAULT_TOLERANCE),
+                              len_min=int(len_min if len_min is not None else self.LENS_DEFAULT_MIN_LEN), flank=flank)
+                lm = len_max
+            params.update(reads["query"])   # the read filters, as the browser's signalFilterUrl sends them
+            params.update(include_duplicates=str(dup).lower(), include_qcfail=str(qc).lower())
+            if conflict_options is not None:
+                params["conflict_options"] = json.dumps(conflict_options, separators=(",", ":"))
+            if genome:
+                params["panel_genome"] = genome
+            if lm is not None:
+                params["len_max"] = int(lm)
+            if v["len"] is not None:
+                params["ref"], params["length"] = int(round(v["ref"])), int(round(v["len"]))
+            for key, value in (("max_carriers", max_carriers), ("max_reference", max_reference)):
+                if value is not None:
+                    params[key] = int(value)
+            if not consensus:
+                params["consensus"] = "false"
+            if include_sequences:
+                params["include_sequences"] = "true"
+            site_anchor = int(round(v["ref"] if v["len"] is not None else v["pos"]))
+            dv = self._dataset_span_view(v["dataset"], v["chrom"], genome)
+            if dv is not None and (
+                reads.get("spanning")
+                or (self._browser_quality_filters_can_drop() and dv[0] <= site_anchor <= dv[1])
+            ):
+                # Propagate displayed view for Spanning and read-dropping workspace quality filters (3.2.1 parity).
+                params["view_start"], params["view_end"] = dv
+            own = self._browser_read_scope(v["dataset"], v["chrom"])
+            if own is not None:
+                params["read_ids"] = json.dumps(sorted(map(str, own)), separators=(",", ":"))
+            # The reads hidden with Hide read in the dataset's panels (the hosted lens's hidden_reads; r3 #6).
+            hidden = self._browser_hidden_reads([v["dataset"]]).get(v["dataset"])
+            if hidden:
+                params["hidden_reads"] = json.dumps(sorted(map(str, hidden)), separators=(",", ":"))
+            st = self._browser_strands([v["dataset"]]).get(v["dataset"])
+            if st:
+                params["strand"] = st
+            reply = self._variants_ok(self._variants_get("/api/insertions/lens", params), "The insertion lens")
+        allowed = {"confirmed"} | ({"putative"} if include_putative else set()) \
+            | ({"conflicting"} if include_conflicting else set()) | ({"ambiguous"} if include_ambiguous else set())
+        carriers = reply.get("carriers") or []
+        drawn = [c for c in carriers if not c.get("evidence_level") or c.get("evidence_level") in allowed]
+        has_consensus = bool((reply.get("consensus") or {}).get("length"))   # effectiveAnchor: consensus.length
+        return {**reply, "carriers": drawn, "hidden_by_policy": len(carriers) - len(drawn),
+                "view": {"flank": flank, "anchor": anchor, "reversed": bool(reverse),
+                         "effective_anchor": "stretch" if anchor == "consensus" and not has_consensus else anchor,
+                         "policy": {"include_putative": bool(include_putative),
+                                    "include_conflicting": bool(include_conflicting),
+                                    "include_ambiguous": bool(include_ambiguous)},
+                         "dataset": v["dataset"], "lifted": lifted}}
+
+    def _identify_poll(self, job_id: str, timeout: float, poll: float) -> dict:
+        import time
+        deadline = time.monotonic() + float(timeout)
+        while True:
+            job = self._variants_get(f"/api/insertions/identify/jobs/{job_id}", {})
+            status = job.get("status")
+            if status not in ("running", "queued", "pending", None) or (status is None and job.get("success") is False):
+                return job
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Identify job {job_id} is still running after {timeout:.0f} s (it keeps running on "
+                                   "the server; call identify_insertion again for its result)")
+            time.sleep(max(0.05, float(poll)))
+
+    def identify_insertion(self, ref=None, *, rmsk: bool = True, dfam: bool = False, confirm: bool = False,
+                           wait: bool = True, seq: Optional[str] = None, library_id: Optional[str] = None,
+                           engine: str = "auto", force: bool = False, organism: Optional[str] = None,
+                           genome: Optional[str] = None, timeout: float = 600, poll: float = 1.0,
+                           dataset: Optional[str] = None, **lens_options) -> dict:
+        """Identify an insertion (Variants › Inspect › Sequence): its consensus searched against the TE library,
+        genes and the genome, locally (``/api/insertions/identify`` and its job), as the Identify tab does.
+
+        Args:
+            ref: A variant ref; its consensus comes from insertion_lens(ref, **lens_options). Or pass ``seq``.
+                A graph allele (Inspect › Graph › Identify this allele): pass the ``graph-bubble`` ref with the
+                allele's bases as ``seq``, as the browser sends them (its target position; length = the bases');
+                a graph ref without ``seq`` is refused (the lens consensus of a dataset's reads is not the allele).
+            rmsk: Name reference copies from UCSC RepeatMasker (sends hit coordinates, never the sequence, to UCSC;
+                the tab's default is on).
+            dfam: Also search Dfam online. That sends the sequence to dfam.org, so it is refused unless
+                ``confirm=True`` (DFAM_MESSAGE); nothing is sent before the check.
+            wait: Poll the job until it ends (every ``poll`` s, at most ``timeout`` s); False returns the job id.
+            library_id / engine / force / organism / genome: the TE library, "auto" / "blast" / "minimap2", recompute
+                (skip the server's cache), the Dfam organism, and the dataset's own reference.
+
+        Returns ``{"status": "done" | "running" | "cancelled" | "missing" | "error", "result" (verdict, TE / gene /
+        genome tables, TSD, reference copies), "job_id", "seq", "cached"}``, with ``"dfam"`` ({hits, url} or the job)
+        when asked. ``status`` "missing": the server restarted and lost the job (run it again).
+        """
+        if dfam and confirm is not True:
+            raise PermissionError(self.DFAM_MESSAGE)
+        chrom = start = length = None
+        graph = ref is not None and self._variant_ref(ref, dataset)["kind"] == "graph-bubble"
+        if graph and seq is None:
+            raise ValueError("Identify this allele works on a graph allele's bases: pass them as seq= with the "
+                             "graph-bubble ref (the browser reads them from the carrying path); without seq the lens "
+                             "consensus of a dataset's reads would be identified, not the graph allele")
+        if seq is None:
+            if ref is None:
+                raise ValueError("Pass a variant ref (its lens consensus is identified) or seq=")
+            lens = self.insertion_lens(ref, dataset=dataset, genome=genome, **lens_options)
+            seq = (lens.get("consensus") or {}).get("seq")
+            if not seq:
+                raise RuntimeError("No consensus to identify for this insertion (the lens built none: too few full "
+                                   "carrier sequences); pass seq= to identify a sequence of your own")
+            cluster = lens.get("cluster") or {}
+            chrom, start, length = lens.get("chrom"), cluster.get("ref"), cluster.get("len")
+        elif ref is not None:
+            v = self._variant_ref(ref, dataset)
+            chrom, start, length = v["chrom"], v["ref"] if v["ref"] is not None else v["pos"], v["len"]
+            if graph:
+                length = len(seq)                                   # alleleLens: the allele's own length
+        body: Dict[str, Any] = {"seq": seq, "chrom": chrom, "ref": start, "length": length, "rmsk": bool(rmsk),
+                                "library_id": library_id, "force": bool(force)}
+        if engine != "auto":
+            body["engine"] = engine
+        res = self._post_json_or_raise(self._genome_query("/api/insertions/identify", genome), body)
+        if res.get("success") is False:
+            raise RuntimeError((res.get("error") or "Could not start Identify")
+                               + (" (no BLAST or minimap2 found)" if res.get("missing_tools") else ""))
+        out: Dict[str, Any] = {"seq": seq, "job_id": res.get("job_id"), "cached": bool(res.get("cached"))}
+        if res.get("status") == "done" and res.get("result") is not None:
+            out.update(status="done", result=res["result"])
+        elif not res.get("job_id"):
+            raise RuntimeError("The server did not start an Identify job")
+        elif not wait:
+            out.update(status="running", result=None)
+        else:
+            job = self._identify_poll(res["job_id"], timeout, poll)
+            out.update(status=job.get("status") or "error", result=job.get("result"),
+                       **({"error": job["error"]} if job.get("error") else {}))
+        if dfam:
+            d = self._post_json_or_raise("/api/insertions/identify/dfam", {"seq": seq, "opt_in": True, "organism": organism})
+            if d.get("success") is False or not d.get("job_id"):
+                raise RuntimeError(d.get("error") or "Could not start the Dfam search")
+            if not wait:
+                out["dfam"] = {"status": "running", "job_id": d["job_id"]}
+            else:
+                job = self._identify_poll(d["job_id"], timeout, 2 * poll)
+                r = job.get("result") or {}
+                out["dfam"] = {"status": job.get("status"), "hits": r.get("hits"), "url": r.get("url"),
+                               **({"error": job["error"]} if job.get("error") else {})}
+        return out
+
+    def variant_linkage(self, ref, region=None, *, include_putative: bool = True, include_conflicting: bool = False,
+                        include_ambiguous: bool = False, min_maf: float = 0.1, min_depth: int = 20,
+                        both_strands: bool = True, min_bq: int = 20, min_mapq: int = 0, mode: str = "auto",
+                        min_reads: Optional[int] = None, read_ids: Optional[Sequence[str]] = None,
+                        include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
+                        conflict_options: Optional[dict] = None, dataset: Optional[str] = None,
+                        genome: Optional[str] = None, as_dataframe: bool = False,
+                        read_filters: Optional[dict] = None):
+        """Which SNP alleles travel with an SV (the SV row's "SNP linkage", Inspect › Evidence › Linkage):
+        ``/api/variants/sv_linkage``, its carriers vs its reference reads at each SNP of the region.
+
+        Args:
+            ref: An SV ref with its type and length (an ``sv`` FeatureRef, or ``{"chrom", "pos", "len", "t",
+                "dataset"}``; ``t`` defaults to "I").
+            region: The SNPs' region: ``"chr3:1,000-2,000"`` / a tuple; None = the browser's view when it shows the
+                SV, else the SV ± LINKAGE_WINDOW (10 kb).
+            include_*: The evidence policy (True / False / False, as the SVs tab).
+            min_maf ... mode: the SNP scan's filters (the SNP tab's defaults). ``min_reads``: server default 10.
+
+        Returns the server's dict (``sv``, ``counts`` carriers / reference / not_informative, ``tested``, ``linked``,
+        ``snps``: per SNP the minor allele's fraction in carriers and in reference reads, ``linked``); with
+        ``as_dataframe=True`` the ``snps`` rows as a DataFrame (the dict in ``df.attrs["linkage"]``).
+        """
+        v = self._variant_ref(ref, dataset)
+        if v["kind"] in ("var-snp", "var-diff"):
+            raise ValueError("variant_linkage takes an SV (an sv ref or {'chrom', 'pos', 'len', 't', 'dataset'}); "
+                             "a lifted difference's molecule calls: insertion_lens() on its ref")
+        if v["len"] is None:
+            raise ValueError("variant_linkage needs the SV's length: an sv ref id '<I|D>:<ref>:<len>' or 'len'")
+        t, sv_ref, sv_len = v["t"] or "I", int(v["ref"]), int(v["len"])
+        sv_end = sv_ref + (sv_len if t == "D" else 1)
+        if region is None:
+            # (the dataset's own panel view first, as the browser's linkage reads it: Spanning reads only is judged on
+            # the view the reads are displayed in, never the main one; G7 #8)
+            dv = (self._browser_variants_state() or {}).get("dataset_views") if v.get("dataset") else None
+            own_view = dv.get(str(v["dataset"])) if isinstance(dv, dict) else None
+            if isinstance(own_view, dict) and own_view.get("end") is not None \
+                    and self._canonical_chrom(own_view.get("chrom")) == self._canonical_chrom(v["chrom"]) \
+                    and int(own_view["start"]) <= sv_ref and int(own_view["end"]) >= sv_end:
+                region = (str(own_view["chrom"]), int(own_view["start"]), int(own_view["end"]))
+        if region is None:
+            try:
+                view = self.get_region() or {}
+                if str(view.get("chrom")) == str(v["chrom"]) and int(view["start"]) <= sv_ref and int(view["end"]) >= sv_end:
+                    region = (view["chrom"], int(view["start"]), int(view["end"]))
+            except Exception:
+                region = None
+            if region is None:
+                region = (v["chrom"], max(0, sv_ref - self.LINKAGE_WINDOW), sv_end + self.LINKAGE_WINDOW)
+        chrom, start, end = self._variants_region(region)
+        reads = self._variants_reads(read_filters, include_duplicates=include_duplicates, include_qcfail=include_qcfail)
+        body: Dict[str, Any] = {"dataset_id": v["dataset"], "chrom": chrom, "start": int(math.floor(start)),
+                                "end": int(math.ceil(end))}
+        if read_ids is not None:
+            body["read_ids"] = [str(x) for x in read_ids]
+        else:
+            # The dataset's displayed reads, as the browser's linkage asks (its panel subset on this chromosome; G6 #13)
+            own = self._browser_read_scope(v["dataset"], chrom) if v.get("dataset") else None
+            if own is not None:
+                body["read_ids"] = sorted(map(str, own))
+        hidden = self._browser_hidden_reads([v["dataset"]]).get(v["dataset"]) if v.get("dataset") else None
+        if hidden:
+            body["hidden_read_ids"] = hidden
+        if v.get("dataset") and (st := self._browser_strands([v["dataset"]]).get(v["dataset"])):
+            body["strand"] = st                    # (a strand panel's reads only; 3.1.4 merge Codex #5)
+        body.update({"min_maf": float(min_maf), "min_depth": int(min_depth), "both_strands": bool(both_strands),
+                     "min_bq": int(min_bq), "min_mapq": int(min_mapq), "mode": mode,
+                     "include_duplicates": reads["include_duplicates"], "include_qcfail": reads["include_qcfail"],
+                     "t": t, "ref": sv_ref, "len": sv_len})
+        if conflict_options is not None:
+            body["conflict_options"] = conflict_options
+        body.update({"include_conflicting": bool(include_conflicting), "include_putative": bool(include_putative),
+                     "include_ambiguous": bool(include_ambiguous)})
+        if min_reads is not None:
+            body["min_reads"] = int(min_reads)
+        reply = self._post_json_or_raise(self._variants_url("/api/variants/sv_linkage", reads, genome), body)
+        if not as_dataframe:
+            return reply
+        df = _ensure_pandas().DataFrame(reply.get("snps") or [],
+                                        columns=["id", "pos", "alleles", "carriers", "reference", "diff", "linked"])
+        df.attrs["linkage"] = {k: val for k, val in reply.items() if k != "snps"}
+        return df
+
+    def open_alt_allele(self, ref, *, include_reference: bool = False, flank: Optional[int] = None,
+                        max_carriers: Optional[int] = None, include_duplicates: Optional[bool] = None,
+                        include_qcfail: Optional[bool] = None, dataset: Optional[str] = None,
+                        enable_preview: bool = False, read_filters: Optional[dict] = None) -> dict:
+        """Build (or reuse) an insertion's alt-allele dataset: its carriers re-aligned onto flank + insert consensus
+        + flank (``/api/alt_allele/open``, as Inspect › Reads "Open as a panel (insert expanded)" does). The server
+        adds the dataset; the open browser shows it as a panel when you open it there.
+
+        Alt-allele panels are a Preview feature: with Preview features off this is refused
+        (ALT_ALLELE_PREVIEW_MESSAGE) unless ``enable_preview=True``, which turns them on as Settings does.
+
+        Args:
+            ref: An insertion ref (an ``sv`` FeatureRef, or ``{"chrom", "pos", "len", "dataset"}``).
+            include_reference: Also place the reference reads (the panel's "Include reference reads").
+            flank / max_carriers: The server's defaults unless given.
+            include_duplicates / include_qcfail: Default: the client's read policy, else hidden; its uncalled-read
+                rule (``set_read_policy(hide_uncalled=...)``) goes with the request, as the browser sends it.
+
+        Returns ``{"dataset", "genome", "genome_key", "locus", "layout", "alt_allele", "built"}``.
+        """
+        v = self._variant_ref(ref, dataset)
+        self._insertion_only(v, "An alt-allele panel")
+        if v["kind"] == "var-diff":
+            raise ValueError("Alt-allele panels re-align a BAM's carriers; a lifted dataset's difference: "
+                             "insertion_lens() (its detailed workspace)")
+        prefs = self._get("/api/preferences/analysis") or {}
+        if prefs.get("show_preview_features") is not True:
+            if not enable_preview:
+                raise RuntimeError(self.ALT_ALLELE_PREVIEW_MESSAGE)
+            self._variants_put("/api/preferences/analysis", {"show_preview_features": True})
+        reads = self._variants_reads(read_filters, include_duplicates=include_duplicates, include_qcfail=include_qcfail)
+        body: Dict[str, Any] = {"dataset_id": v["dataset"], "chrom": v["chrom"]}
+        if v["len"] is not None:
+            body.update(ref=int(v["ref"]), length=int(v["len"]))
+        body["pos"] = int(v["pos"])
+        body["include_reference"] = bool(include_reference)
+        if flank is not None:
+            body["flank"] = int(flank)
+        if max_carriers is not None:
+            body["max_carriers"] = int(max_carriers)
+        body.update(include_duplicates=reads["include_duplicates"], include_qcfail=reads["include_qcfail"])
+        own = self._browser_read_scope(v["dataset"], v["chrom"])
+        if own is not None:
+            body["read_ids"] = sorted(map(str, own))
+        hidden = self._browser_hidden_reads([v["dataset"]]).get(v["dataset"])
+        if hidden:
+            body["hidden_reads"] = sorted(map(str, hidden))
+        st = self._browser_strands([v["dataset"]]).get(v["dataset"])
+        if st:
+            body["strand"] = st
+        site_anchor = int(v["ref"] if v["len"] is not None else v["pos"])
+        dv = self._dataset_span_view(v["dataset"], v["chrom"])
+        if dv is not None and (
+            reads.get("spanning")
+            or (self._browser_quality_filters_can_drop() and dv[0] <= site_anchor <= dv[1])
+        ):
+            body["view"] = dv
+        return self._variants_ok(self._post_json_or_raise(self._variants_url("/api/alt_allele/open", reads), body),
+                                 "The alt-allele panel")
+
+    def _variant_selection_item(self, ref, dataset: Optional[str]) -> dict:
+        if hasattr(ref, "to_dict") and not isinstance(ref, dict):
+            ref = ref.to_dict()
+        r = dict(ref) if isinstance(ref, dict) else ref
+        if isinstance(r, dict):
+            for camel, snake in (("datasetId", "dataset_id"), ("hubHit", "hub_hit"), ("setId", "set_id"), ("hitId", "hit_id")):
+                if camel in r and snake not in r:
+                    r[snake] = r.pop(camel)
+            if r.get("kind") in self.VARIANT_REF_KINDS and r.get("source") and r.get("id"):
+                return {k: val for k, val in r.items() if val is not None}          # a FeatureRef as it is
+        v = self._variant_ref(r, dataset)
+        row = v["row"]
+        if row.get("set_id") and row.get("hit_id") and not row.get("kind"):
+            return row                                                               # a hub hit
+        if v["kind"] == "sv":
+            if v["len"] is None:
+                raise ValueError("An SV to select needs its length: {'chrom', 'pos', 'len', 't', 'dataset'}")
+            if not v["dataset"]:
+                raise ValueError("An SV is selected per dataset: pass its dataset")
+            t = v["t"] or "I"
+            item = {"kind": "sv", "source": v["dataset"], "id": f"{t}:{v['ref']}:{v['len']}", "dataset_id": v["dataset"],
+                    "chrom": v["chrom"], "start": v["ref"], "end": v["ref"] + (v["len"] if t == "D" else 1),
+                    "label": f"{'+' if t == 'I' else '−'}{v['len']:,} bp"}
+            shape = row.get("svShape") or row.get("sv_shape")
+            if isinstance(shape, dict):
+                item["sv_shape"] = shape        # a replacement's geometry goes with it (Codex audit 63 D-13)
+            return item
+        if v["kind"] == "var-snp":
+            ds, scan_key, chrom = v["dataset"], row.get("scan_key"), v["chrom"]
+            if not (ds and scan_key and chrom and row.get("id")):
+                raise ValueError("A SNP to select is a scan_snps() row (its dataset_id, chrom, scan_key and id)")
+            n, k = int(row.get("length") or 0), row.get("kind")
+            end = v["pos"] + (n if k == "del" else 0 if k == "ins" else 1)
+            alleles = list(row.get("alleles")) if row.get("alleles") is not None else None
+            set_id, hit_id = f"browser:snp:{ds}:{scan_key}", f"snp:{ds}:{chrom}:{row['id']}"
+            label = f"{'/'.join(map(str, alleles))} @ {v['pos'] + 1}" if alleles and len(alleles) == 2 else str(row["id"])
+            # A complete FeatureRef with its hub hit and state spec, as Find's rowRef makes it (audit 63 D-25): the
+            # browser selects it whether or not it has this scan itself (a scan run here, with Auto off, is the
+            # server's, not the tab's), so a replacement never leaves the previous selection in place.
+            spec: Dict[str, Any] = {"kind": "snp", "alleles": alleles or [], "variantKind": k or "snv",
+                                    "length": n or 1}
+            if row.get("alt") is not None:
+                spec["alt"] = row["alt"]
+            parsed = self._parse_snp_id(str(row["id"]))
+            inserted = row.get("inserted") or (parsed or {}).get("inserted")
+            if inserted:
+                spec["inserted"] = inserted
+            hub_hit = {"setId": set_id, "hitId": hit_id, "typeId": "var.snp", "chrom": chrom, "start": v["pos"],
+                       "end": end, "anchor": v["pos"], "hasStates": bool(alleles), "stateSpec": spec, "datasets": [ds],
+                       "label": label}
+            return {"kind": "var-snp", "source": set_id, "id": hit_id, "dataset_id": ds, "chrom": chrom,
+                    "start": v["pos"], "end": end, "label": label, "colour": "#e11d48", "hub_hit": hub_hit}
+        if v["kind"] == "var-diff":
+            if not (v["dataset"] and v["id"]):
+                raise ValueError("A lifted difference to select needs its dataset and id")
+            t = v["target"]
+            return {"set_id": f"browser:diff:{v['dataset']}", "hit_id": str(v["id"]), "type_id": "var.diff",
+                    "chrom": v["chrom"], "start": int(t["ref_start"]), "end": int(t["ref_end"])}
+        raise ValueError("A graph bubble to select is its FeatureRef or hub hit (get_feature_selection(), query_hits())")
+
+    def select_variants(self, refs, *, mode: str = "replace", dataset: Optional[str] = None,
+                        wait: Optional[float] = None) -> dict:
+        """Select variants in the open browser's one selection (``select_classes`` with variant refs: kinds ``sv``,
+        ``var-snp``, ``var-diff``, ``graph-bubble``), as ticking Find rows does; Genotype, Compare and the hub read it.
+
+        ``refs``: one ref or a list (a DataFrame's rows too, e.g. scan_snps()): FeatureRefs (kind, source, id; from
+        get_feature_selection()), hub hits (set_id, hit_id; query_hits() rows), scan_snps() rows, simple SVs
+        ``{"chrom", "pos", "len", "t", "dataset"}`` and lifted differences ``{"dataset", "id", "chrom",
+        "ref_start", "ref_end", "alt_bp"}``. A scan_snps() row is sent as a complete FeatureRef (its hub hit and
+        per-read state spec), so the browser selects it even when it has not run that scan itself. A difference is
+        found among the browser's hub sets (a lifted dataset's Differences in view); one it does not list is counted
+        in ``get_feature_selection()["unresolved"]``, and a replacement none of whose refs resolve clears the
+        selection rather than leaving the previous one active. ``mode``: "replace", "add" or "remove".
+
+        With a browser tab connected it waits up to ``wait`` seconds (default GENOTYPE_OP_WAIT) for the tab to apply
+        the change (audit 63 Codex m2 #13) and returns ``status`` "applied" with ``selected`` (refs now selected) and
+        ``unresolved``, or "queued" (the tab has not answered: genotype_groups() on the selection then refuses until
+        it does, rather than read the previous selection). With no tab (a headless server) the change is only
+        queued."""
+        import time
+        import uuid
+        if mode not in ("replace", "add", "remove"):
+            raise ValueError("mode is 'replace', 'add' or 'remove'")
+        if hasattr(refs, "to_dict") and hasattr(refs, "columns"):
+            refs = refs.to_dict("records")
+        if isinstance(refs, dict):
+            refs = [refs]
+        items = [self._variant_selection_item(r, dataset) for r in refs or []]
+        op_id = uuid.uuid4().hex
+        # (marked a variant change, an empty one too: the tab then clears the SNP channel's ticks, G3 #20)
+        reply = self._post("/api/jupyter/settings", {"feature_selection": {"mode": mode, "refs": self._selection_items(items),
+                                                                           "op_id": op_id, "variants": True}})
+        out = dict(reply) if isinstance(reply, dict) else {"reply": reply}
+        out["op_id"] = op_id
+        # Pending before any return: a queued change keeps Genotype on the selection from reading the previous one
+        # (G3 #20: the no-tab branch returned first).
+        self._pending_selection = op_id
+        if not self._browser_variants_state() and not (self._settings_snapshot().get("hub") or {}):
+            out["status"] = "queued"
+            return out
+        deadline = time.monotonic() + float(self.GENOTYPE_OP_WAIT if wait is None else wait)
+        while True:
+            ack = self._selection_ack(op_id)
+            if ack is not None:
+                self._pending_selection = None
+                return {**out, "status": "applied", "selected": ack.get("selected"), "unresolved": ack.get("unresolved")}
+            if time.monotonic() >= deadline:
+                out["status"] = "queued"
+                return out
+            time.sleep(0.25)
+
+    def _selection_ack(self, op_id: str) -> Optional[dict]:
+        sel = (self._settings_snapshot().get("hub") or {}).get("selection")
+        if not isinstance(sel, dict):
+            return None
+        # the last op, or one of the tab's recent ones (another notebook may have changed it since: G3 #20)
+        for op in [sel.get("op"), *(sel.get("ops") or [])]:
+            if isinstance(op, dict) and op.get("op_id") == op_id:
+                return op
+        return None
+
+    def _selection_settled(self) -> None:
+        """Genotype on the selection reads the browser's: a select_variants the tab has not applied yet would leave it
+        reading the previous selection (audit 63 Codex m2 #13). Waits up to GENOTYPE_OP_WAIT, then refuses."""
+        import time
+        pending = getattr(self, "_pending_selection", None)
+        if not pending:
+            return
+        deadline = time.monotonic() + float(self.GENOTYPE_OP_WAIT)
+        while self._selection_ack(pending) is None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The browser has not applied the last select_variants() yet: its Genotype would read "
+                                   "the previous selection. Pass refs=[...] or retry once the tab is open.")
+            time.sleep(0.25)
+        self._pending_selection = None
+
+    # Variants › Compare (V6): services/variant_quant.py's options (the graph card's tunables + the lens caps).
+    VARIANT_QUANT_OPTIONS = ("part", "flank", "junction", "margin", "spanning", "opening_bp", "axis", "interior_bins",
+                             "flank_bins", "size_from", "size_to", "max_carriers", "max_reference")
+    VARIANT_QUANT_GRAPH_REFUSAL = "carriers vs non-carriers on graph bounds: insertions only in this release"
+
+    def quantify_variant(self, ref, part: str = "interior", comparison: str = "carriers-datasets",
+                         measures: Optional[Sequence[str]] = None, datasets: Optional[Sequence[Any]] = None, *,
+                         genotype_refs: Optional[Sequence[dict]] = None, policy: Optional[dict] = None,
+                         conflict_options: Optional[dict] = None, seed: Optional[int] = None, out_tsv: Optional[str] = None,
+                         **options) -> dict:
+        """Variants › Compare: a native SV's or lift difference's carriers vs non-carriers, the table the docked card
+        shows (``quantify_window(bounds={'variant': ...})``: the server's units, the engine's Python twin, the same
+        Wilson / bootstrap intervals and seeds).
+
+        Args:
+            ref: A variant ref (see select_variants): an ``sv`` FeatureRef or ``{"chrom", "pos", "len", "t",
+                "dataset"}``, or a lifted difference (``var-diff``, or ``{"dataset", "chrom", "ref_start", "ref_end",
+                "alt_bp", "id"}``). A graph insertion is quantified with ``quantify_window(bounds={'graph': ...})``;
+                graph deletions and replacements are refused.
+            part: "interior" (carriers on the alt-allele axis: each read's own inserted bases; non-carriers at the
+                junction), "site", "junction" or "flanks". A deletion has no interior: "junction" or "flanks".
+            comparison: "carriers-datasets" (default), "carriers", "genotype-datasets" (the genotype groups of
+                ``genotype_refs``, as /api/variants/genotype takes them, with Genotype's source, partial and min
+                fraction: the open panel's, else the defaults; ``genotype_source`` / ``genotype_partial`` /
+                ``genotype_min_fraction`` override). The groups are Genotype's own: its view (``genotype_region``,
+                default the browser's), each dataset's read scope, the panel's SNP filters and phasing, as
+                genotype_groups() reads them; a variant of another chromosome than that view is refused) or
+                "datasets".
+            measures: Default ["graph:opening", "layer:fire", "layer:nuc"] (also "layer:tf", "layer:m6a", "size:band").
+            datasets: Dataset ids (or ``{"dataset_id", "sv" | "target"}``) to compare; default as the browser's
+                Compare pools them: the ref's dataset, then Find's pool on its reference (no browser: the ref's dataset).
+            policy: The evidence policy (``{"includePutative": True, ...}``); default the open panel's, as Compare
+                sends it (duplicates and QC-fail reads as the client's read policy shows them).
+            conflict_options: The SV clip-conflict options; default the browser's (get_variants_state()).
+            options: ``min_footprints`` (-1: all reads, including uncalled) and ``read_filters`` (as scan_snps;
+                default the open browser's read filters under set_read_policy), ``flank`` (500), ``junction`` (150),
+                ``margin`` (50), ``spanning`` (default: the read filters' Spanning reads only, else False), ``opening_bp`` (150), ``axis``, ``interior_bins``,
+                ``flank_bins``, ``size_from``, ``size_to``, ``max_carriers`` (500), ``max_reference`` (500).
+
+        Returns the server's payload with ``result`` (cells, groups, tests), ``tsv``, ``header``, ``counts``,
+        ``notes`` and the ``profile`` along the variant.
+        """
+        g_opts = {k: options.pop(k, None) for k in ("genotype_source", "genotype_partial", "genotype_min_fraction",
+                                                    "genotype_region")}
+        # The read filters (audit 63 D-8): Min footprints as quantify_window() takes it (-1: all reads, including
+        # uncalled), the others as read_filters={...}; default the open browser's under set_read_policy.
+        min_footprints = options.pop("min_footprints", None)
+        read_filters = options.pop("read_filters", None)
+        variant = dict(ref=ref, part=part, **options)
+        if read_filters is not None:
+            variant["read_filters"] = dict(read_filters)
+        if datasets is not None:
+            variant["datasets"] = list(datasets)
+        if genotype_refs is None and comparison == "genotype-datasets" \
+                and self._genotype_options(None, None, None, g_opts["genotype_source"])["source"] != "selected":
+            # HP tags, informative SNPs and haplotypes need no selected variants (CompareTab genotypeWhy; G4 #13)
+            genotype_refs = []
+        if genotype_refs is not None:
+            # As the card sends it: the refs plus Genotype's source, partial and min fraction (the open panel's, else
+            # the Genotype defaults; genotype_source= / genotype_partial= / genotype_min_fraction= override).
+            # Genotype's own request is built once the compared datasets and read filters are known (Codex audit 63
+            # D-12: CompareTab sends genotypeBody with Genotype's view, read scope, SNP filters and phasing).
+            variant["genotype"] = {"refs": list(genotype_refs), "_as_genotype": {
+                "source": g_opts["genotype_source"], "partial": g_opts["genotype_partial"],
+                "min_fraction": g_opts["genotype_min_fraction"], "region": g_opts["genotype_region"]}}
+        if policy is not None:
+            variant["policy"] = dict(policy)
+        if conflict_options is not None:
+            variant["conflict_options"] = dict(conflict_options)
+        return self.quantify_window(bounds={"variant": variant}, measures=measures, comparison=comparison, seed=seed,
+                                    out_tsv=out_tsv, min_footprints=min_footprints)
+
+    def _quant_ref_of_aliases(self, row: dict, chrom, order=("target", "sv")) -> Optional[dict]:
+        """A Find row's comparable alias as a /api/variants/quantify ref, in ``order`` (a lift difference first for a
+        SNP-only subject; a row with a native SV is that SV first, as the browser's rowRef: G7 #13)."""
+        al = self._compare_aliases(row)
+        for want in order:
+            for ds, a in al.items():
+                if want == "target" and "target" in a:
+                    return {"kind": "difference", "chrom": chrom, "dataset_id": ds, "target": a["target"],
+                            "id": str(a["target"].get("target_id"))}
+                if want == "sv" and "sv" in a:
+                    sv = a["sv"]
+                    return {"kind": "sv", "chrom": chrom, "dataset_id": ds, "sv": sv, "id": f"{sv['t']}:{sv['ref']}:{sv['len']}"}
+        return None
+
+    def _variant_quant_ref(self, ref) -> dict:
+        """The /api/variants/quantify ref of a variant ref (refusing what Compare does not take)."""
+        if isinstance(ref, dict) and (ref.get("kind") == "graph-bubble" or str(ref.get("set_id") or ref.get("setId") or "").startswith("browser:graph:")):
+            start, end = ref.get("start"), ref.get("end")
+            if start is not None and end is not None and int(end) > int(start):
+                raise NotImplementedError(self.VARIANT_QUANT_GRAPH_REFUSAL)
+            raise ValueError("A graph insertion is quantified on graph bounds: quantify_window(bounds={'graph': "
+                             "{'feature': <id from graph_features()>, 'part': ...}})")
+        # A find_variants row itself (its kind is the variant's: ins, del, ...): its comparable alias, as the row
+        # menu's Compare (Codex audit 63 G6 #18), before the variant-ref check that only takes refs.
+        row0 = ref.to_dict() if hasattr(ref, "to_dict") and not isinstance(ref, dict) else ref
+        if isinstance(row0, dict) and row0.get("variantKey") and isinstance(row0.get("aliases"), list):
+            has_sv = any(isinstance(a, dict) and a.get("source") == "sv" for a in row0["aliases"])
+            got = self._quant_ref_of_aliases(row0, row0.get("chrom"), ("sv", "target") if has_sv else ("target", "sv"))
+            if got is not None:
+                return got
+        v = self._variant_ref(ref)
+        if v["kind"] == "var-snp":
+            # A Find row seen as a SNP call and as a lift difference or SV: Compare takes the source it can compare
+            # (compareModel.ts compareSubject; Codex audit 63 M1 #18), by the row's per-dataset rules.
+            row = v["row"] or {}
+            pooled = row.get("pooled_hit") or row.get("pooledHit") or {}
+            by = (pooled.get("stateSpec") or {}).get("byDataset") if isinstance(pooled, dict) else None
+            for ds, sub in (by or {}).items() if isinstance(by, dict) else ():
+                if isinstance(sub, dict) and sub.get("kind") == "difference" and isinstance(sub.get("target"), dict):
+                    return {"kind": "difference", "chrom": v["chrom"] or pooled.get("chrom"), "dataset_id": ds, "target": sub["target"],
+                            "id": str(sub.get("item_id") or sub["target"].get("target_id"))}
+            for ds, sub in (by or {}).items() if isinstance(by, dict) else ():
+                if isinstance(sub, dict) and sub.get("kind") == "sv" and sub.get("t") in ("I", "D") and sub.get("length") \
+                        and sub.get("start") is not None:
+                    sv = {"t": sub["t"], "ref": int(sub["start"]), "len": int(sub["length"]),
+                          **({"end": int(sub["ref_end"])} if sub.get("ref_end") is not None else {})}
+                    return {"kind": "sv", "chrom": v["chrom"] or pooled.get("chrom"), "dataset_id": ds, "sv": sv,
+                            "id": f"{sv['t']}:{sv['ref']}:{sv['len']}"}
+            # ... else its Find row's aliases (a find_variants row) or a handed-off hit (hub_hit), as the footer's
+            # Compare resolves the selected SNP's row (G5 #22).
+            if not by:
+                got = self._quant_ref_of_aliases(row, v["chrom"] or row.get("chrom"))
+                if got is not None:
+                    return got
+            raise ValueError("Compare takes SVs and lift differences; a SNP's reads by allele: genotype_groups() / "
+                             "the browser's Variants › Genotype")
+        if v["kind"] == "var-diff":
+            return {"kind": "difference", "chrom": v["chrom"], "dataset_id": v["dataset"], "target": v["target"],
+                    "id": str(v["id"] or v["target"].get("target_id"))}
+        if v["t"] is None or v["len"] is None:
+            raise ValueError("An SV to compare needs its type and length: {'chrom', 'pos', 'len', 't', 'dataset'} "
+                             "(or an sv FeatureRef)")
+        sv = {"t": v["t"], "ref": int(v["ref"]), "len": int(v["len"])}
+        # compareModel.ts: a shaped SV (a replacement, either classification) sends end, ref_len and alt_len; a
+        # deletion its own end (Codex audit 63 D-13)
+        row = v["row"] or {}
+        shape = row.get("svShape") or row.get("sv_shape")
+        ref_end = self._sv_ref_end(v)
+        if isinstance(shape, dict) and all(isinstance(shape.get(k), (int, float)) for k in ("ref_len", "alt_len")):
+            sv.update(end=int(ref_end), ref_len=int(shape["ref_len"]), alt_len=int(shape["alt_len"]))
+        elif v["t"] == "D" and ref_end is not None:
+            sv["end"] = int(ref_end)
+        return {"kind": "sv", "chrom": v["chrom"], "dataset_id": v["dataset"], "sv": sv, "id": f"{v['t']}:{sv['ref']}:{sv['len']}"}
+
+    def _compare_aliases(self, raw) -> dict:
+        """{dataset: {"sv": ...} | {"target": ...}}: a Find row's per-dataset aliases (compareModel.ts aliasesOfRow),
+        from its ``aliases`` (a find_variants row) or its pooled hit's per-dataset rules (a selected Find ref)."""
+        if hasattr(raw, "to_dict") and not isinstance(raw, dict):
+            raw = raw.to_dict()
+        if not isinstance(raw, dict):
+            return {}
+        # The pooled hit's per-dataset rules first (complete geometry, frozen targets); a row's own aliases fill the
+        # datasets it does not name. A selected browser ref carries both: its compact aliases never replace or hide
+        # the hit's rules (Codex audit 63 G6 #12).
+        out: dict = {}
+        hit = self._nested_find_hit(raw)
+        by = ((hit or {}).get("stateSpec") or {}).get("byDataset")
+        for ds, sub in (by.items() if isinstance(by, dict) else []):
+            if not isinstance(sub, dict):
+                continue
+            if sub.get("kind") == "difference" and isinstance(sub.get("target"), dict):
+                out[ds] = {"target": sub["target"]}
+            elif sub.get("kind") == "sv" and sub.get("t") in ("I", "D") and sub.get("length") and sub.get("start") is not None:
+                # (an insertion rule with a reference end is a replacement: its span is kept, as ref_len, so the
+                # carrier classifier reads it; G8 #3)
+                rep = sub["t"] == "I" and sub.get("ref_end") is not None and int(sub["ref_end"]) > int(sub["start"])
+                out[ds] = {"sv": {"t": sub["t"], "ref": int(sub["start"]), "len": int(sub["length"]),
+                                  **({"end": int(sub["ref_end"])} if sub.get("ref_end") is not None else {}),
+                                  **({"ref_len": int(sub["ref_end"]) - int(sub["start"])} if rep else {})}}
+        aliases = raw.get("aliases")
+        for a in (aliases if isinstance(aliases, list) else []):
+            ds = a.get("dataset") if isinstance(a, dict) else None
+            if not isinstance(ds, str) or ds in out:
+                continue
+            if a.get("source") == "sv" and a.get("t") in ("I", "D") and a.get("ref") is not None and a.get("len") is not None:
+                out[ds] = {"sv": {"t": a["t"], "ref": int(a["ref"]), "len": int(a["len"]),
+                                  **{k: int(a[k]) for k in ("end", "ref_len", "alt_len") if isinstance(a.get(k), (int, float))}}}
+            # (a difference the pooled rules do not cover, e.g. past Find's count budget: its own alias, G7 #11)
+            elif a.get("source") == "diff":
+                target = a.get("target") if isinstance(a.get("target"), dict) else {
+                    "target_id": str(a.get("id") or raw.get("variantKey")), "revision": 1, "target_type": "geometry",
+                    "chrom": raw.get("chrom"), "ref_start": raw.get("start"), "ref_end": raw.get("end"),
+                    "alt_bp": int(a.get("alt_bp") or 0)}
+                out[ds] = {"target": target}
+        return out
+
+    def _quantify_variant(self, bounds: dict, measures, comparison, seed, q: dict, out_tsv,
+                          min_footprints: Optional[int] = None) -> dict:
+        b = bounds.pop("variant")
+        if bounds:
+            raise ValueError("Variant bounds take only 'variant': {'ref', 'part', ...}; got also " + ", ".join(sorted(bounds)))
+        if not isinstance(b, dict) or "ref" not in b:
+            raise ValueError("bounds={'variant': {'ref': <variant ref>, 'part': 'interior' | 'site' | 'junction' | 'flanks', ...}}")
+        b = dict(b)
+        raw_ref = b.pop("ref")
+        ref = self._variant_quant_ref(raw_ref)
+        datasets, genotype, policy = b.pop("datasets", None), b.pop("genotype", None), b.pop("policy", None)
+        reads = self._variants_reads(b.pop("read_filters", None), policy=policy, min_footprints=min_footprints)
+        conflicts = self._browser_conflict_options(b.pop("conflict_options", None))
+        unknown = sorted(set(b) - set(self.VARIANT_QUANT_OPTIONS))
+        if unknown:
+            raise ValueError("Unknown option(s): " + ", ".join(unknown) + " (options: " + ", ".join(self.VARIANT_QUANT_OPTIONS) + ")")
+        options = {k: v for k, v in b.items() if v is not None}
+        if "spanning" not in options:
+            options["spanning"] = bool(reads["spanning"])
+        body: Dict[str, Any] = {"ref": ref, "options": options, "compute": True,
+                                "comparison": comparison or q.pop("comparison", None) or "carriers-datasets"}
+        if datasets is None and ref.get("dataset_id"):
+            # compareModel.ts compareDatasets: the subject's dataset, then Find's pool on its reference (G3 #14)
+            _g, pooled = self._browser_pool(ref["dataset_id"], "find")
+            ids = list(dict.fromkeys([ref["dataset_id"], *(pooled or [])]))
+            # ... each with its own alias of the variant (the Find row's SV cluster or lift difference), as the
+            # browser's Compare sends them (compareDatasets; Codex audit 63 G5 #13).
+            aliases = self._compare_aliases(raw_ref)
+            datasets = [dict({"dataset_id": ds}, **aliases[ds]) if ds in aliases and ds != ref["dataset_id"] else ds for ds in ids]
+        elif datasets is not None:
+            # (named datasets as bare ids get the same per-dataset aliases; a dict the caller gives is kept: G7 #10)
+            aliases = self._compare_aliases(raw_ref)
+            datasets = [dict({"dataset_id": ds}, **aliases[ds]) if isinstance(ds, str) and ds in aliases and ds != ref.get("dataset_id")
+                        else ds for ds in datasets]
+        body["datasets"] = list(datasets) if datasets is not None else None
+        if body["datasets"] is None:
+            raise ValueError("Which dataset? Pass datasets= (or a ref with its dataset)")
+        if isinstance(genotype, dict) and "_as_genotype" in genotype:
+            g = dict(genotype)
+            o = g.pop("_as_genotype") or {}
+            region = o.get("region")
+            # The subject's reference: a panel genome's pool reads in its own panel view, never the main one
+            # (genotypeReadScope; Codex audit 63 G4 #6).
+            sub_genome = self._browser_pool(ref.get("dataset_id"), "find")[0] if ref.get("dataset_id") else None
+            if region is None and sub_genome:
+                region = self._browser_pool_view(sub_genome)
+            if region is None and not sub_genome:
+                try:
+                    region = self.get_region()
+                except Exception:  # noqa: BLE001 - no browser: the subject's window (the server's, 3.2.1 V6)
+                    region = None
+            ids = [d if isinstance(d, str) else d.get("dataset_id") for d in body["datasets"]]
+            # One request either way (G3 #12): with no view the server reads the subject's window, so the request
+            # is built on the subject's chromosome (its SNP filters, read scope and phasing) and its view left out.
+            full, _title = self._genotype_request(g["refs"], o.get("source"), o.get("partial"), o.get("min_fraction"),
+                                                  None, policy, ids, region if region is not None else (ref["chrom"], 0, 1),
+                                                  None, None, None, reads)
+            # (the source's own pool, as genotypeSourcePool: haplotypes from lifted datasets, HP tags and informative
+            # SNPs from aligned ones; G5 #17)
+            src = o.get("source") or "selected"
+            if src in ("haplotype", "hp", "informative"):
+                try:
+                    loaded = self.get_datasets() or []
+                except Exception:  # noqa: BLE001 - no dataset list: every compared dataset as aligned
+                    loaded = []
+                lifted = {d.get("id") for d in loaded if isinstance(d, dict) and d.get("data_type") == "bam_livelift"}
+                full["datasets"] = [d for d in ids if (d in lifted) == (src == "haplotype")]
+                if not full["datasets"]:
+                    raise ValueError("Haplotype groups come from a lifted dataset: none is compared here." if src == "haplotype"
+                                     else "HP tags and informative SNPs are read from an aligned BAM: none is compared here.")
+            else:
+                full.pop("datasets", None)
+            full.pop("_panel_genome", None)
+            if region is None:
+                for k in ("chrom", "start", "end"):
+                    full.pop(k, None)
+            genotype = full
+        if genotype is not None:
+            # (Compare's conflict rules, its own or the browser's, are the genotype's too: the nested ones win on the
+            # server, so one resolved policy goes to both, G3 #12)
+            if conflicts is not None and isinstance(genotype, dict):
+                genotype = dict(genotype, conflict_options=conflicts)
+            body["genotype"] = genotype
+        # The reads hidden with Hide read in the compared datasets' panels (compareModel.ts variantQuantBody, Codex
+        # audit 63 D-19): never measured while hidden.
+        ids = {d if isinstance(d, str) else d.get("dataset_id") for d in body["datasets"]}
+        hidden = self._browser_hidden_reads(ids)
+        if hidden:
+            body["hidden_reads"] = hidden
+        # Each compared dataset's displayed reads, measured in every comparison (CompareTab read_ids, G3 #13).
+        single = len(ids) == 1
+        scoped = {ds: r for ds in ids if ds and (r := self._browser_read_scope(ds, ref.get("chrom"), single)) is not None}
+        if scoped:
+            body["read_ids"] = {k: [str(x) for x in v] for k, v in scoped.items()}
+        strands = self._browser_strands(ids)
+        if strands:
+            body["strands"] = strands
+        # Each compared dataset's displayed view (for Spanning reads only and read-dropping workspace quality filters).
+        sv_info = ref.get("sv") or ref.get("target") or {}
+        anchor_lo = sv_info.get("ref", sv_info.get("ref_start"))
+        anchor_hi = sv_info.get("end", sv_info.get("ref_end", anchor_lo))
+        q_drops = self._browser_quality_filters_can_drop()
+        views = {}
+        if reads.get("spanning") or q_drops:
+            for ds in sorted(d for d in ids if d):
+                try:
+                    g = self._browser_pool(ds, "find")[0]
+                except Exception:  # noqa: BLE001 - no pool: the main view
+                    g = None
+                dv = self._dataset_span_view(ds, ref.get("chrom"), g)
+                if dv is not None and (
+                    reads.get("spanning")
+                    or anchor_lo is None
+                    or (dv[0] <= int(anchor_hi if anchor_hi is not None else anchor_lo) and dv[1] >= int(anchor_lo))
+                ):
+                    views[ds] = dv
+        if views:
+            body["views"] = views
+        # Compare's policy and conflict settings (CompareTab: the panel's effective policy, svConflictOptions).
+        body["policy"] = self._browser_evidence_policy(policy, reads)
+        if conflicts is not None:
+            body["conflict_options"] = conflicts
+        if measures is not None:
+            body["measures"] = [measures] if isinstance(measures, str) else list(measures)
+        q.pop("bounds", None)
+        if seed is not None:
+            q["seed"] = int(seed)
+        body["spec"] = q
+        # On the subject's panel's own reference (compareModel.ts fetchVariantQuant, G3 #14).
+        genome = self._browser_pool(ref.get("dataset_id"), "find")[0] if ref.get("dataset_id") else None
+        reply = self._post_json_or_raise(self._variants_url("/api/variants/quantify", reads, genome), body)
+        if out_tsv:
+            with open(out_tsv, 'w', encoding='utf-8') as handle:
+                handle.write(reply['tsv'] + "\n")
+        return reply
+
+    def lens_figure(self, *args, **kwargs):
+        """Refused: the insertion lens is drawn by the browser (LENS_FIGURE_MESSAGE names its raster export)."""
+        raise NotImplementedError(self.LENS_FIGURE_MESSAGE)
+
+    # ---- part 2 (V7b): the panel's state, Find, Inspect's card, carriers of any variant, Genotype ----
+
+    # The panel's places (features/variants/variantsState.ts VARIANTS_TABS, INSPECT_VIEWS, FIND_KINDS, LEGACY_TAB_MAP).
+    VARIANTS_TABS = ("find", "inspect", "genotype", "compare")
+    VARIANTS_INSPECT_VIEWS = ("reads", "graph", "sequence", "evidence", "reads+graph")
+    VARIANTS_FIND_KINDS = ("all", "snps", "indels", "svs", "insertions", "differences", "bubbles")
+    VARIANTS_LEGACY_TABS = {"snps": ("find", "snps", None), "svs": ("find", "svs", None), "combos": ("genotype", None, None),
+                            "lens": ("inspect", None, "reads"), "identify": ("inspect", None, "sequence"),
+                            "insertions": ("find", "insertions", None)}
+    # The shared evidence policy's defaults (services/variant_policy.py EvidencePolicy, variantIdentity.ts).
+    VARIANT_POLICY_DEFAULTS = {"includePutative": True, "includeConflicting": False, "includeAmbiguous": False,
+                               "includeDuplicates": False, "includeQcFail": False}
+    # Find's request defaults (services/variant_find.py MAX_COUNTS_DEFAULT) and the merge's kinds.
+    FIND_MAX_COUNTS = 40
+    # Inspect's card (features/variants/inspect/inspectModel.ts INSPECT_DEFAULTS).
+    INSPECT_DEFAULTS = {"find_pad": 500, "max_carrier_requests": 6, "native_window": 2000, "fuzzy_margin_bp": 10,
+                        "het_share": (0.2, 0.8), "zygosity_min_reads": 8}
+    # Genotype's options (genotypeModel.ts DEFAULT_GENOTYPE_OPTIONS; services/variant_genotype.py) and the split
+    # dialog's limits (variantSplit.ts SPLIT_DEFAULT_TOP / SPLIT_SOFT_LIMIT / SPLIT_HARD_LIMIT).
+    GENOTYPE_DEFAULTS = {"source": "selected", "require_all": True, "min_fraction": 0.02, "label_h1h2": True}
+    GENOTYPE_SOURCES = ("selected", "informative", "hp", "haplotype")
+    GENOTYPE_MIN_READS = 3
+    SPLIT_DEFAULT_TOP = 4
+    SPLIT_SOFT_LIMIT = 8
+    SPLIT_HARD_LIMIT = 16
+    # The SV rule's floor (services/sv_events.py SV_EVIDENCE_FLOOR; a drift test keeps them one): a saved Find SV spec
+    # below it is refused, as the hub refuses it.
+    SV_EVIDENCE_FLOOR_BP = 10
+    GENOTYPE_HIT_MESSAGE = (
+        "A lifted difference or a graph variant is grouped by its per-read states, which need its hub hit (with its "
+        "stateSpec): pass the ref as get_feature_selection()['refs'] gives it (its 'hub_hit'), or a query_hits() row.")
+
+    def _variants_post(self, path: str, body: dict, genome: Optional[str] = None, reads: Optional[dict] = None) -> dict:
+        """POST with the call's read snapshot (_variants_reads: the browser's read filters under the client's read
+        policy, as its signalFilterUrl sends them) on the URL, and the panel genome."""
+        return self._post_json_or_raise(self._variants_url(path, reads if reads is not None else self._variants_reads(), genome),
+                                        body)
+
+    @classmethod
+    def _variant_policy(cls, policy) -> dict:
+        """A full EvidencePolicy (camelCase) from a dict in either spelling; unknown fields are refused."""
+        snake = {"include_putative": "includePutative", "include_conflicting": "includeConflicting",
+                 "include_ambiguous": "includeAmbiguous", "include_duplicates": "includeDuplicates",
+                 "include_qcfail": "includeQcFail"}
+        out = dict(cls.VARIANT_POLICY_DEFAULTS)
+        for k, v in dict(policy or {}).items():
+            name = k if k in out else snake.get(k)
+            if name is None:
+                raise ValueError(f"unknown policy field {k!r} (fields: {', '.join(cls.VARIANT_POLICY_DEFAULTS)})")
+            if not isinstance(v, bool):
+                raise ValueError(f"policy.{name} must be True or False")
+            out[name] = v
+        return out
+
+    def _browser_variants_state(self) -> dict:
+        state = self._settings_snapshot().get("variants_state")
+        return dict(state) if isinstance(state, dict) else {}
+
+    def _panel_policy(self, policy) -> dict:
+        """The policy given, else the open Variants panel's (get_variants_state), else the defaults."""
+        if policy is None:
+            policy = self._browser_variants_state().get("policy")
+        return self._variant_policy(policy)
+
+    # The read-policy fields a SNP parameter dict can carry (services/variants_endpoint.py scan_params): the call's read
+    # snapshot sets them, never a reused scan's ``params`` (audit 63 Codex m2 #4).
+    SNP_READ_FIELDS = ("include_duplicates", "include_qcfail", "hide_uncalled", "min_footprints", "min_fp_quality", "spanning")
+
+    def _snp_read_params(self, params: Optional[dict], reads: dict, toggles: bool = True) -> dict:
+        """SNP calling parameters with their read fields from the call's read snapshot: duplicates and QC-fail in the
+        body (as the browser's Find sends them), uncalled reads / Min footprints / quality / spanning left to the
+        request URL's query (the one place the server reads them when the body does not). ``toggles`` False: no
+        duplicate / QC-fail fields either (Genotype takes them from its policy, variant_genotype._alleles_body)."""
+        out = {k: v for k, v in dict(params or {}).items() if k not in self.SNP_READ_FIELDS}
+        if toggles:
+            out["include_duplicates"] = bool(reads.get("include_duplicates"))
+            out["include_qcfail"] = bool(reads.get("include_qcfail"))
+        return out
+
+    def _browser_read_scope(self, dataset: Optional[str], chrom: Optional[str] = None, single: bool = False) -> Optional[list]:
+        """The dataset's selected panel's read subset in the open browser (variants_state.read_scope: Keep only, a
+        split panel; [] an empty one), else None: every read (Codex audit 63 m2 #6)."""
+        st = self._browser_variants_state()
+        scope = st.get("genotype_read_scope") if single and isinstance(st.get("genotype_read_scope"), dict) else st.get("read_scope")
+        entry = scope.get(str(dataset)) if isinstance(scope, dict) and dataset is not None else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("read_ids"), list):
+            return None
+        # (on any chromosome: a Keep only is a read set; a panel on another one shows none of ``chrom``'s reads
+        # outside it, Codex audit 63 G7 #5)
+        return [str(x) for x in entry["read_ids"]]
+
+    def _browser_pool(self, dataset: Optional[str], which: str) -> tuple:
+        """(genome, dataset ids) of the open browser's pool on ``dataset``'s reference (its panel's own genome, else
+        the main one): ``which`` "find" (Find's and Inspect's) or "genotype" (Genotype's selected-variants pool), as
+        variants_state publishes them (Codex audit 63 D-14). (None, None) without a browser."""
+        st = self._browser_variants_state()
+        pools, genomes = st.get("pools"), st.get("dataset_genomes")
+        if not isinstance(pools, dict):
+            return None, None
+        genome = (genomes or {}).get(str(dataset)) if dataset is not None and isinstance(genomes, dict) else None
+        entry = pools.get(genome or "")
+        ids = entry.get(which) if isinstance(entry, dict) else None
+        return genome or None, ([str(x) for x in ids] if isinstance(ids, list) else None)
+
+    def _browser_pool_view(self, genome: Optional[str]) -> Optional[tuple]:
+        """(chrom, start, end) Genotype reads a pool on ``genome`` in (its first member's panel view, genotypeReadScope),
+        as variants_state publishes it; None without one."""
+        pools = self._browser_variants_state().get("pools")
+        entry = pools.get(genome or "") if isinstance(pools, dict) else None
+        v = entry.get("view") if isinstance(entry, dict) else None
+        if isinstance(v, dict) and all(k in v for k in ("chrom", "start", "end")):
+            return str(v["chrom"]), int(v["start"]), int(v["end"])
+        return None
+
+    def _browser_snp_params(self) -> dict:
+        """The open panel's SNP filters (variants_state.params), else none."""
+        browser = self._browser_variants_state()
+        return dict(browser.get("params")) if isinstance(browser.get("params"), dict) else {}
+
+    def _effective_policy(self, policy, reads: Optional[dict] = None) -> dict:
+        """genotypeModel.ts effectivePolicy (= variantsState.ts effectiveEvidencePolicy, Find's): the policy's tiers,
+        duplicates / QC-fail from the read track's Show duplicates / QC-fail alone (here: the call's read snapshot,
+        _variants_reads)."""
+        out = self._panel_policy(policy)
+        if reads is None:
+            reads = self._variants_reads()
+        out["includeDuplicates"] = bool(reads.get("include_duplicates"))
+        out["includeQcFail"] = bool(reads.get("include_qcfail"))
+        return out
+
+    def _browser_evidence_policy(self, policy, reads: Optional[dict] = None) -> dict:
+        """The policy the browser's Find, Inspect, carriers and Compare send (variantsState.ts effectiveEvidencePolicy):
+        the policy given, else the open panel's, with duplicates and QC-fail reads as the read track shows them (here
+        the client's read policy, set_read_policy), unless the given policy names them itself (Codex r2 HIGH 7)."""
+        out = self._panel_policy(policy)
+        if reads is None:
+            reads = self._variants_reads(policy=policy)
+        # (a policy naming them is a layer of the call's snapshot, _variants_reads: the scan, the SNP parameters and
+        # this policy read the same reads, audit 63 Codex m2 #2)
+        out["includeDuplicates"] = bool(reads.get("include_duplicates", False))
+        out["includeQcFail"] = bool(reads.get("include_qcfail", False))
+        return out
+
+    def _browser_conflict_options(self, conflict_options) -> Optional[dict]:
+        """The SV clip-conflict options given, else the browser's (get_variants_state()['conflict_options'],
+        the store's svConflictOptions every Variants request sends); None: the server's defaults."""
+        if conflict_options is not None:
+            return dict(conflict_options)
+        browser = self._browser_variants_state().get("conflict_options")
+        return dict(browser) if isinstance(browser, dict) else None
+
+    def set_variants_tab(self, tab: str, view: Optional[str] = None, *, find_kind: Optional[str] = None,
+                         focus=None, policy: Optional[dict] = None) -> dict:
+        """Show a place of the open browser's Variants panel (opening it docked, as every Variants action does):
+        ``tab`` "find", "inspect", "genotype" or "compare" (3.2.0's "snps", "svs", "combos", "lens", "identify" and
+        "insertions" are mapped as a session's are), ``view`` Inspect's view ("reads", "graph", "sequence",
+        "evidence", "reads+graph"), ``find_kind`` Find's kind chip ("all", "snps", "indels", "svs", "insertions",
+        "differences", "bubbles"), ``focus`` the one variant Inspect shows (a variant ref: an ``sv`` / ``var-snp`` /
+        ``var-diff`` / ``graph-bubble`` FeatureRef, a hub hit or a simple SV dict) and ``policy`` the shared evidence
+        policy (``{"includePutative": True, ...}``; snake_case too; fields left out keep their defaults). Kept with
+        the session; get_variants_state() reads it back."""
+        tab = str(tab or "").strip().lower()
+        kind, v = find_kind, view
+        if tab in self.VARIANTS_LEGACY_TABS:
+            tab, k0, v0 = self.VARIANTS_LEGACY_TABS[tab]
+            kind, v = kind or k0, v or v0
+        if tab not in self.VARIANTS_TABS:
+            raise ValueError("tab is one of " + ", ".join(self.VARIANTS_TABS))
+        if v is not None and v not in self.VARIANTS_INSPECT_VIEWS:
+            raise ValueError("view is one of " + ", ".join(self.VARIANTS_INSPECT_VIEWS))
+        if v is not None and tab != "inspect":
+            raise ValueError("view is Inspect's: pass tab='inspect'")
+        if kind is not None and kind not in self.VARIANTS_FIND_KINDS:
+            raise ValueError("find_kind is one of " + ", ".join(self.VARIANTS_FIND_KINDS))
+        op: Dict[str, Any] = {"op": "place", "tab": tab}
+        if v is not None:
+            op["view"] = v
+        if kind is not None:
+            op["find_kind"] = kind
+        if focus is not None:
+            op["focus"] = self._variant_focus_ref(focus)
+        if policy is not None:
+            op["policy"] = self._variant_policy(policy)
+        return self._post("/api/jupyter/settings", {"variants": op})
+
+    @staticmethod
+    def _sv_ref_end(v: dict) -> Optional[int]:
+        """An SV ref's replaced span end, whatever its classification (svFeatures.ts svClusterOfFeature; Codex audit 63
+        D-13): its shape's end (else ref + ref_len), a deletion's own end; None for a plain insertion."""
+        row = v.get("row") or {}
+        t = v.get("t") or "I"
+        shape = row.get("svShape") or row.get("sv_shape")
+        if isinstance(shape, dict) and all(isinstance(shape.get(k), (int, float)) for k in ("ref_len", "alt_len")):
+            e = shape.get("end")
+            return int(e) if isinstance(e, (int, float)) and math.isfinite(e) else int(v["ref"]) + int(shape["ref_len"])
+        end = row.get("end")
+        if t == "D" and isinstance(end, (int, float)) and int(end) > int(v["ref"]) + 1:
+            return int(end)
+        return None
+
+    def _variant_focus_ref(self, ref) -> dict:
+        """A ref as the panel's focus (a FeatureRef in camelCase, as variants.focus holds it)."""
+        item = self._variant_selection_item(ref, None)
+        if item.get("kind") in self.VARIANT_REF_KINDS:
+            out = {"kind": item["kind"], "source": item["source"], "id": item["id"]}
+            for snake, camel in (("dataset_id", "datasetId"), ("chrom", "chrom"), ("start", "start"), ("end", "end"),
+                                 ("label", "label"), ("variant_key", "variantKey"), ("variantKey", "variantKey"),
+                                 ("hub_hit", "hubHit"), ("datasetId", "datasetId"), ("hubHit", "hubHit"),
+                                 ("sv_shape", "svShape"), ("svShape", "svShape"),   # a replacement's span (svFeatures.ts)
+                                 ("aliases", "aliases")):   # the variant's records (Codex r3: resolved by them first)
+                if item.get(snake) is not None:
+                    out[camel] = item[snake]
+            return out
+        # A hub hit: its kind from the set (hub/kinds.ts), the hit as its ref.
+        type_kind = {"var.sv": "sv", "var.diff": "var-diff", "var.snp": "var-snp", "graph.bubble": "graph-bubble"}
+        set_id = str(item.get("set_id") or "")
+        kind = type_kind.get(item.get("type_id") or "") or (
+            "var-diff" if set_id.startswith("browser:diff:") else "var-snp" if set_id.startswith("browser:snp:")
+            else "graph-bubble" if set_id.startswith("browser:graph:") else "sv")
+        out = {"kind": kind, "source": set_id, "id": str(item.get("hit_id"))}
+        if set_id.startswith("browser:diff:"):
+            out["datasetId"] = set_id[len("browser:diff:"):]
+        for k in ("chrom", "start", "end", "label"):
+            if item.get(k) is not None:
+                out[k] = item[k]
+        return out
+
+    def get_variants_state(self) -> dict:
+        """The open browser's Variants panel, as it reports it: ``open`` (the panel is open), ``tab``, ``find_kind``,
+        ``view`` (Inspect's), ``focus`` (the one focused variant, or None), ``policy`` (the shared evidence policy),
+        ``genotype`` (Genotype's options: source, require_all, min_fraction, label_h1h2), ``params`` (the SNP scan's
+        filters), ``passing_only``, ``conflict_options`` (the SV row's conflict rules) and ``classic`` (the
+        ``?variants_classic=1`` layout). With no browser synced yet: the defaults, ``open`` False."""
+        state = self._browser_variants_state()
+        g = dict(self.GENOTYPE_DEFAULTS)
+        out = {"open": False, "tab": "find", "find_kind": "all", "view": "reads", "focus": None,
+               "policy": dict(self.VARIANT_POLICY_DEFAULTS), "genotype": g, "params": dict(self.VARIANT_SNP_DEFAULTS),
+               "passing_only": True, "conflict_options": None, "classic": False}
+        out.update(state)
+        return out
+
+    def find_variants(self, region=None, *, kinds="all", datasets: Optional[Sequence[str]] = None,
+                      filters: Optional[dict] = None, policy: Optional[dict] = None, scan: Optional[bool] = None,
+                      max_counts: Optional[int] = None, match: Optional[dict] = None, as_dataframe: bool = True,
+                      conflict_options: Optional[dict] = None, read_filters: Optional[dict] = None,
+                      graph_bases_max: Optional[int] = None):
+        """Variants › Find: the view's variants merged by variantKey across SV rows, SNP scans, live-lift differences
+        and graph insertions, one row per variant with a cell per dataset (``POST /api/variants/find``, the merge the
+        panel renders).
+
+        Args:
+            region: ``"chr3:1,000-2,000"``, ``(chrom, start, end)``, or None for the browser's view.
+            kinds: "all" or any of "snps", "indels", "svs", "insertions", "differences", "bubbles" (Find's chips).
+            datasets: The pooled datasets (default: the open browser's Find pool on the main reference, as the
+                panel pools; without a browser every loaded dataset, in the server's order).
+            filters: The SNP scan's filters (``min_maf``, ``min_depth``, ``both_strands``, ``min_bq``, ``min_mapq``,
+                ``mode``; default the panel's, VARIANT_SNP_DEFAULTS), ``passing_only`` (True: calls failing a filter
+                are left out, as Find's Show failing off) and ``min_len`` (the SV row's minimum length; default the
+                server's).
+            policy: The shared evidence policy (default: the open panel's, else putative in, conflicting and
+                ambiguous out). Duplicates and QC-fail reads follow the client's read policy (set_read_policy), as the
+                browser's follow its read toggles, unless ``policy`` names them.
+            scan: Scan SNPs first in each aligned dataset of the pool (the merge reads cached scans only, as the panel's
+                Auto scan does before it asks). Default: when the kinds include SNPs or indels.
+            max_counts: Carrier counts computed for rows without a cell of their own (server default 40).
+            graph_bases_max: How many unresolved small graph insertions one request reads the bases of, every package and
+                target together (server default 200); the rest are read by a later request.
+            match: The identity layer's match options (services/variant_identity.py), as the server takes them.
+            conflict_options: The SV clip-conflict options (default: the browser's SV conflict settings,
+                get_variants_state()['conflict_options'], as Find sends them; none set: the server's).
+            read_filters: The read filters (as scan_snps; default the open browser's under set_read_policy). One
+                snapshot is taken for the call: the SNP scans it runs and the merge use the same reads, so a cell
+                never says ``not_scanned`` because the two disagreed.
+
+        Returns a DataFrame, one row per variant: ``variantKey``, ``kind``, ``chrom``, ``start``, ``end``, ``length``,
+        ``matched``, ``seen_as``, ``find_kinds``, ``aliases``, ``cells`` (per dataset, per source: counts, or the
+        status saying why there are none, e.g. ``not_scanned``, ``lifted_not_scanned``, ``no_feature``), and for
+        each dataset the cell the table shows, chosen as the panel chooses it (a SNP row reads its SNP call first;
+        a lifted dataset its differences): ``<dataset>.source`` (sv, snp, diff or graph), ``<dataset>.stat``
+        ("carriers", or "minor_allele" for a SNP call), ``<dataset>.carriers`` (carrier reads; None for a SNP call),
+        ``<dataset>.minor`` (a SNP call's minor-allele reads), ``<dataset>.n`` (reads), ``<dataset>.share`` (carrier
+        share or minor-allele fraction) and ``<dataset>.status`` ("counted" or the status).
+        ``df.attrs["find"]`` holds the rest of the reply (region, policy, datasets with each source's status, graph,
+        kind_counts). ``as_dataframe=False`` returns the server's dict. Plot it with pandas; the table is the
+        browser's."""
+        # The browser's Find scope (the tab's dataset's panel, on its own reference) when neither the view nor the
+        # pool is named (FindTab scope; Codex audit 63 G4 #6): never the main view for a pool on another reference.
+        # Named datasets are read on their own reference and, without a region, in their pool's view (Find's scope when
+        # it is that reference's; G5 #13): never the main view and reference for a pool on another assembly.
+        explicit_region = region is not None
+        find_genome = None
+        named = [str(x) for x in datasets] if datasets is not None else None
+        if named:
+            find_genome = self._browser_pool(named[0], "find")[0]
+            # (one pooled request reads one reference: named datasets the browser shows on different ones are refused,
+            # never read in the first one's coordinates; G7 #9)
+            refs = {self._browser_pool(d, "find")[0] for d in named}
+            if len(refs) > 1:
+                raise ValueError("datasets: these are shown on different references ("
+                                 + ", ".join(sorted(r or "main" for r in refs)) + "); find_variants() reads one at a time")
+        fs = self._browser_variants_state().get("find_scope") if region is None else None
+        # (named datasets that are not Find's scope dataset: the first one's own panel view when the browser publishes
+        # it, never another panel's view on the same reference; G6 #11)
+        dv = self._browser_variants_state().get("dataset_views") if region is None and named else None
+        own = dv.get(named[0]) if isinstance(dv, dict) else None
+        # (also with no Find scope at all, e.g. a lifted-only workspace: G7 #9)
+        if named and (not isinstance(fs, dict) or fs.get("dataset") not in named) and isinstance(own, dict) and own.get("chrom") \
+                and own.get("end") is not None:
+            region = (str(own["chrom"]), int(own["start"]), int(own["end"]))
+            fs = None
+        if isinstance(fs, dict) and fs.get("chrom") and fs.get("end") is not None \
+                and (named is None or (fs.get("genome") or None) == find_genome):
+            find_genome = fs.get("genome") or None
+            region = (str(fs["chrom"]), int(fs["start"]), int(fs["end"]))
+        elif region is None and find_genome:
+            region = self._browser_pool_view(find_genome)
+        chrom, start, end = self._variants_region(region)
+        ks = [kinds] if isinstance(kinds, str) else list(kinds or ["all"])
+        bad = [k for k in ks if k not in self.VARIANTS_FIND_KINDS]
+        if bad:
+            raise ValueError("kinds: any of " + ", ".join(self.VARIANTS_FIND_KINDS) + f" (got {', '.join(map(str, bad))})")
+        f = dict(filters or {})
+        allowed = list(self.VARIANT_SNP_DEFAULTS) + list(self.VARIANT_SNP_OPTIONAL)
+        unknown = sorted(set(f) - set(allowed) - {"passing_only", "min_len"})
+        if unknown:
+            raise ValueError("Unknown filter(s): " + ", ".join(unknown) + " (filters: "
+                             + ", ".join(allowed + ["passing_only", "min_len"]) + ")")
+        browser = self._browser_variants_state()
+        params = {**self.VARIANT_SNP_DEFAULTS, **(browser.get("params") if isinstance(browser.get("params"), dict) else {}),
+                  **{k: v for k, v in f.items() if k in allowed and v is not None}}
+        passing_only = bool(f.get("passing_only", browser.get("passing_only", True)))
+        reads = self._variants_reads(read_filters, policy=policy)
+        dup, qc = reads["include_duplicates"], reads["include_qcfail"]
+        ids = list(datasets) if datasets is not None else None
+        if ids is None:
+            # The browser's Find pool (G3 #14: the panel never pools another reference's datasets); [] stays [].
+            pools = self._browser_variants_state().get("pools")
+            entry = pools.get(find_genome or "") if isinstance(pools, dict) else None
+            ids = [str(x) for x in entry["find"]] if isinstance(entry, dict) and isinstance(entry.get("find"), list) else None
+        # With Spanning reads only, a dataset is judged on the view its panel shows; Find reads one region, so a dataset
+        # the browser shows on another view is left out (its counts, scans and statistics alike) and said, as FindTab
+        # (merge audit 63 Codex 321 r3 #11, r4 #1 #2 #6). An explicit region is every dataset's view.
+        other_view: List[str] = []
+        if reads.get("spanning") and not explicit_region:
+            dv = self._browser_variants_state().get("dataset_views")
+            keep = (fs or {}).get("dataset") if isinstance(fs, dict) else None
+            if isinstance(dv, dict) and dv:
+                for ds in (ids if ids is not None else list(dv)):
+                    v = dv.get(str(ds))
+                    if str(ds) == keep or not isinstance(v, dict) or v.get("end") is None:
+                        continue
+                    if not (v.get("chrom") and self._canonical_chrom(v["chrom"]) == self._canonical_chrom(chrom)
+                            and int(math.floor(v["start"])) == int(math.floor(start)) and int(math.ceil(v["end"])) == int(math.ceil(end))):
+                        other_view.append(str(ds))
+                if other_view:
+                    ids = [str(d) for d in (ids if ids is not None else list(dv)) if str(d) not in other_view]
+        if scan is None:
+            scan = "all" in ks or "snps" in ks or "indels" in ks
+        # Each pooled dataset's displayed reads on this chromosome (FindTab readIds; Codex audit 63 G4 #5): its scan and
+        # its rows read that subset.
+        scopes = {}
+        for ds in (ids or []):
+            sc = self._browser_read_scope(ds, chrom)
+            if sc is not None:
+                scopes[ds] = sorted(str(x) for x in sc)
+        # ... and each one's reads hidden with Hide read (G5 #1): never counted, listed or scanned.
+        hidden = self._browser_hidden_reads(ids if ids is not None else [d.get("id") for d in self.get_datasets()
+                                                                         if isinstance(d, dict) and d.get("id")])
+        # ... and each one's DAF strand where its panel shows one (3.1.4 merge Codex #5).
+        strands = self._browser_strands(ids if ids is not None else [d.get("id") for d in self.get_datasets()
+                                                                     if isinstance(d, dict) and d.get("id")])
+        if scan:
+            loaded = {d.get("id"): d for d in self.get_datasets() if isinstance(d, dict)}
+            for ds in (ids if ids is not None else list(loaded)):
+                dtype = (loaded.get(ds) or {}).get("data_type")
+                if dtype not in (None, "bam"):
+                    continue                       # a lifted dataset refuses SNP scans (its cells say so)
+                try:
+                    self.scan_snps(ds, (chrom, start, end), passing_only=False, as_dataframe=False, _reads=reads, _pooled=True,
+                                   **({"read_ids": scopes[ds]} if ds in scopes else {}),
+                                   **({"hidden_read_ids": hidden[ds]} if hidden.get(ds) else {}),
+                                   **({"strand": strands[ds]} if strands.get(ds) else {}),
+                                   **{k: params[k] for k in self.VARIANT_SNP_DEFAULTS},
+                                   **{k: params[k] for k in self.VARIANT_SNP_OPTIONAL if params.get(k) is not None})
+                except Exception:  # noqa: BLE001 - too wide, not a BAM: the cell's status says why
+                    pass
+        body: Dict[str, Any] = {"chrom": chrom, "start": int(math.floor(start)), "end": int(math.ceil(end)),
+                                "policy": self._browser_evidence_policy(policy, reads),
+                                "snp_params": self._snp_read_params(params, reads),
+                                "snp_failing": not passing_only}
+        if ids is not None:
+            body["datasets"] = ids
+        if scopes:
+            body["read_ids"] = scopes
+        if hidden:
+            body["hidden_reads"] = hidden
+        if strands:
+            body["strands"] = strands
+        if "all" not in ks:
+            body["kinds"] = ks
+        if f.get("min_len") is not None:
+            body["min_len"] = int(f["min_len"])
+        if max_counts is not None:
+            body["max_counts"] = int(max_counts)
+        if graph_bases_max is not None:
+            body["graph_bases_max"] = int(graph_bases_max)
+        if match is not None:
+            body["match"] = dict(match)
+        conflicts = self._browser_conflict_options(conflict_options)
+        if conflicts is not None:
+            body["conflict_options"] = conflicts
+        reply = self._variants_post("/api/variants/find", body, genome=find_genome, reads=reads)
+        if other_view and isinstance(reply, dict):
+            reply["other_view"] = other_view
+            reply.setdefault("notes", []).append(", ".join(other_view) + ": shown on another view; with Spanning reads only, "
+                                                 "Find reads the datasets shown on this view (pass region= or go to one view)")
+        if not as_dataframe:
+            return reply
+        return self._find_frame(reply)
+
+    @staticmethod
+    def _find_cell_order(row: dict, pool_kind: Optional[str]) -> list:
+        """findModel.ts cellOrder: the sources a dataset's cell is read from, in order (the first with counts is shown,
+        else the first status). A SNP row (an SNV / MNV, or seen as a SNP and not as an SV) reads its SNP call first;
+        a lifted dataset reads its differences before an aligned dataset's SVs (audit 63 D-21; shared golden
+        tests/fixtures/variants/variant_identity_golden.json "cell_order")."""
+        seen = row.get("seen_as") or []
+        snp_row = row.get("kind") in ("snv", "mnv") or ("snp" in seen and "sv" not in seen)
+        if snp_row:
+            return ["snp", "diff", "graph"] if pool_kind == "lifted" else ["snp", "sv", "graph"]
+        return ["diff", "graph", "sv"] if pool_kind == "lifted" else ["sv", "graph", "diff"]
+
+    @classmethod
+    def _find_cell(cls, cell: dict, row: Optional[dict] = None, pool_kind: Optional[str] = None) -> dict:
+        """One dataset's cell as Find's table shows it (findModel.ts cellView): the source it is read from, the
+        statistic (``minor_allele`` for a SNP call: its minor-allele reads and fraction; ``carriers`` otherwise:
+        carrier reads and share), the reads, and else the status saying why there are no counts."""
+        order = cls._find_cell_order(row or {}, pool_kind)
+        out = {"source": None, "stat": None, "carriers": None, "minor": None, "n": None, "share": None, "status": None}
+        for src in order:
+            c = cell.get(src)
+            if isinstance(c, dict) and isinstance(c.get("carriers"), (int, float)) and not isinstance(c.get("carriers"), bool):
+                n = c.get("n")
+                if src == "snp":
+                    share = c["maf"] if isinstance(c.get("maf"), (int, float)) else (c["carriers"] / n if n else None)
+                    out.update(source=src, stat="minor_allele", minor=c["carriers"], n=n, share=share, status="counted")
+                else:
+                    out.update(source=src, stat="carriers", carriers=c["carriers"], n=n,
+                               share=(c["carriers"] / n if n else None), status="counted")
+                return out
+        for src in order:
+            c = cell.get(src)
+            if isinstance(c, dict) and c.get("status"):
+                out["status"] = c["status"]
+                return out
+        a = cell.get("all")
+        if isinstance(a, dict) and a.get("status"):
+            out["status"] = a["status"]
+        return out
+
+    FIND_CELL_FIELDS = ("source", "stat", "carriers", "minor", "n", "share", "status")
+
+    def _find_frame(self, reply: dict):
+        pd = _ensure_pandas()
+        pool = [(d["dataset_id"], d.get("kind")) for d in reply.get("datasets") or []]
+        base = ["variantKey", "kind", "chrom", "start", "end", "length", "matched", "seen_as", "find_kinds", "aliases", "cells"]
+        rows = []
+        for r in reply.get("rows") or []:
+            row = {k: r.get(k) for k in base if k != "find_kinds"}
+            row["find_kinds"] = r.get("findKinds")
+            for ds, kind in pool:
+                cell = self._find_cell((r.get("cells") or {}).get(ds) or {}, r, kind)
+                for x in self.FIND_CELL_FIELDS:
+                    row[f"{ds}.{x}"] = cell[x]
+            rows.append(row)
+        cols = base + [f"{ds}.{x}" for ds, _k in pool for x in self.FIND_CELL_FIELDS]
+        df = pd.DataFrame(rows, columns=cols)
+        df.attrs["find"] = {k: v for k, v in reply.items() if k != "rows"}
+        return df
+
+    # -- Inspect's card
+
+    def _variant_ref_loose(self, ref, dataset: Optional[str] = None) -> dict:
+        """_variant_ref, also taking a lift difference as the browser's one selection holds it (``var-diff`` with
+        its dataset, chrom, start and end but no allele size): what its carriers and its card need."""
+        try:
+            return self._variant_ref(ref, dataset)
+        except ValueError:
+            r = ref.to_dict() if hasattr(ref, "to_dict") and not isinstance(ref, dict) else ref
+            if not isinstance(r, dict):
+                raise
+            r = {("dataset_id" if k == "datasetId" else "set_id" if k == "setId" else "hit_id" if k == "hitId" else k): v
+                 for k, v in r.items()}
+            src = str(r.get("source") or r.get("set_id") or "")
+            if not (r.get("kind") == "var-diff" or src.startswith("browser:diff:")) or r.get("start") is None or not r.get("chrom"):
+                raise
+            ds = r.get("dataset") or r.get("dataset_id") or dataset or (src[len("browser:diff:"):] if src.startswith("browser:diff:") else None)
+            start = int(r["start"])
+            end = int(r.get("end") if r.get("end") is not None else start)
+            return {"kind": "var-diff", "dataset": ds, "chrom": r["chrom"], "t": None, "ref": None, "len": None, "pos": start,
+                    "id": r.get("id") or r.get("hit_id"), "target": {"ref_start": start, "ref_end": end}, "row": r}
+
+    def _focus_info(self, v: dict) -> dict:
+        """inspectModel.ts describeFocus: kind, start, end, length of a ref."""
+        r = v["row"]
+        if v["kind"] in ("sv", "var-diff") and v["t"] in ("I", "D") and v["len"] is not None:
+            kind = "ins" if v["t"] == "I" else "del"
+            start = int(v["ref"])
+            end = start if kind == "ins" else int((v["target"] or {}).get("ref_end") or start + int(v["len"]))
+            return {"kind": kind, "start": start, "end": end, "length": int(v["len"])}
+        start = int(r.get("start") if r.get("start") is not None else v["pos"] or 0)
+        end = int(r.get("end") if r.get("end") is not None else start)
+        if v["kind"] == "var-snp":
+            # The call its id names (an insertion, a deletion or a substitution of its length), not always a one-base
+            # SNV (Codex audit 63 D-17; inspectModel.ts describeFocus).
+            rid = str(r.get("hit_id") or r.get("id") or "")
+            p = self._parse_snp_id(rid.split(":", 3)[3] if rid.startswith("snp:") and rid.count(":") >= 3 else rid)
+            if p is not None:
+                if p["kind"] == "ins":
+                    return {"kind": "ins", "start": p["pos"] + 1, "end": p["pos"] + 1, "length": p["length"]}
+                # (variant_identity.from_snp's span: a deletion's length, else one base)
+                return {"kind": "del" if p["kind"] == "del" else "snv", "start": p["pos"],
+                        "end": p["pos"] + (p["length"] if p["kind"] == "del" else 1), "length": p["length"]}
+            return {"kind": "snv", "start": start, "end": max(end, start + 1), "length": 1}
+        kind = "ins" if start == end else "rep"
+        key = str(r.get("variantKey") or r.get("variant_key") or "")
+        parts = key.split("|")
+        length = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else None
+        return {"kind": kind, "start": start, "end": end if kind != "ins" else start, "length": length}
+
+    @staticmethod
+    def _canonical_chrom(name) -> str:
+        """services/variant_identity.py canonical_chrom (``3``/``chr3`` -> ``chr3``, ``MT`` -> ``chrM``)."""
+        s = str(name or "")
+        core = s[3:] if s.lower().startswith("chr") else s
+        if core.upper() in ("M", "MT"):
+            return "chrM"
+        if core.isdigit() or core.upper() in ("X", "Y"):
+            return "chr" + core.upper()
+        return s
+
+    @staticmethod
+    def _parse_snp_id(sid) -> Optional[dict]:
+        """services/variant_identity.py parse_snp_id, the one SNP id decoder (shared golden ``snp_ids``), or None:
+        ``pos`` (an insertion's anchor), ``kind``, ``alleles``, ``alt`` (an indel's event allele whichever side of the
+        id it is on; None for a SNV), ``length``, ``inserted`` and ``boundary``."""
+        import re
+        text = str(sid if sid is not None else "")
+        parts = text.split(":")
+        if len(parts) not in (3, 4) or not re.match(r"^[0-9]{1,12}$", parts[0]) or parts[1] not in ("snv", "ins", "del"):
+            return None
+        pos, kind = int(parts[0]), parts[1]
+        if pos >= 2 ** 32:                     # (variant_identity.MAX_SNP_POS)
+            return None
+        pair = parts[2].split("/")
+        if len(pair) != 2 or not all(pair):
+            return None
+        a1, a2 = pair
+        alt, length = None, 1
+        if kind == "snv":
+            label = re.compile(r"^(?:[ACGTN]+|REF|ALT\d*)$")
+            if not (label.match(a1) and label.match(a2)) or a1 == a2:
+                return None
+            if set(a1 + a2) <= set("ACGTN"):
+                if len(a1) != len(a2):
+                    return None
+                length = len(a1)
+        else:
+            labels = [a for a in (a1, a2) if a != "ref"]
+            sign = "+" if kind == "ins" else "-"
+            if len(labels) != 1 or not re.match(r"^[+-][1-9]\d*$", labels[0]) or labels[0][0] != sign:
+                return None
+            alt, length = labels[0], int(labels[0][1:])
+            if length > 100_000:               # (variant_identity.MAX_SNP_INDEL)
+                return None
+        inserted = None
+        if len(parts) == 4:
+            inserted = parts[3].strip().upper()
+            if kind != "ins" or not inserted or not set(inserted) <= set("ACGTYR") or len(inserted) != length:
+                return None
+        return {"id": text, "pos": pos, "kind": kind, "alleles": [a1, a2], "alt": alt, "length": length,
+                "inserted": inserted, "boundary": pos + 1 if kind == "ins" else pos}
+
+    def _resolve_find_row(self, rows: list, v: dict, info: dict) -> tuple:
+        """inspectModel.ts resolveFindRow (variantRefIdentity.ts: one order, Codex r3): the ref's own records (its
+        ``aliases``, or an SV of its dataset by id or t/ref/len, a difference or SNP by id; a 3.2.0 SNP id without an
+        insertion's bases names the call that has them), else the ref's variantKey, else an older key that fits exactly
+        one row (same chromosome, kind, position and length, no contradicting bases, alleles or dataset), else the
+        closest row by |Δposition| + |Δlength| when unambiguous (never a small insertion of unknown bases: under
+        ``unknown_insertion="separate"`` it is its own variant)."""
+        r = v["row"]
+        ds = v["dataset"]
+        # Only rows on the ref's chromosome (Codex audit 63 D-6: an alias is a local id, the same on another chromosome
+        # is another variant).
+        chrom = r.get("chrom") or info.get("chrom")
+        if chrom:
+            want = self._canonical_chrom(chrom)
+            rows = [row for row in rows if not row.get("chrom") or self._canonical_chrom(row["chrom"]) == want]
+
+        def dsof(a):
+            return a.get("dataset") or a.get("datasetId")
+
+        def snp_names(saved, sid):
+            saved, sid = str(saved), str(sid)
+            if saved == sid:
+                return True
+            p = sid.split(":")
+            return len(saved.split(":")) == 3 and len(p) == 4 and ":".join(p[:3]) == saved
+
+        sv_ref = v["kind"] == "sv" and v["t"] in ("I", "D") and v["len"] is not None
+        src = {"var-diff": "diff", "var-snp": "snp"}.get(v["kind"])
+        rid = str(r.get("hit_id") or r.get("id") or "")
+        snp_id = rid.split(":", 3)[3] if src == "snp" and rid.startswith("snp:") and rid.count(":") >= 3 else rid
+        own = [a for a in (r.get("aliases") or []) if isinstance(a, dict) and a.get("id")]
+
+        def named(row):          # the record the ref names (its kind, dataset and id)
+            for a in row.get("aliases") or []:
+                if sv_ref and a.get("source") == "sv" and dsof(a) == ds and a.get("t") == v["t"] and (
+                        a.get("id") == f"{v['t']}:{v['ref']}:{v['len']}"
+                        or (int(a.get("ref", -1)) == v["ref"] and int(a.get("len", -1)) == v["len"])):
+                    return True
+                if src and a.get("source") == src and (
+                        snp_names(snp_id, a.get("id")) if src == "snp" else str(a.get("id")) in (rid, snp_id)) and (
+                        not ds or not dsof(a) or dsof(a) == ds) and not (src == "diff" and not ds and "|" in rid):
+                    return True
+            return False
+
+        def saved(row):          # the rest of its row's records when the ref was made
+            return any(o.get("source") == a.get("source") and (o.get("dataset") or None) == (dsof(a) or None) and (
+                o.get("hap") is None or a.get("hap") is None or str(o["hap"]) == str(a["hap"])) and (
+                snp_names(o["id"], a.get("id")) if o.get("source") == "snp" else str(o["id"]) == str(a.get("id")))
+                for a in row.get("aliases") or [] for o in own)
+        for test in (named, saved):
+            for row in rows:
+                if test(row):
+                    return row, []
+        key = r.get("variantKey") or r.get("variant_key")
+        # A ref naming a SNP call takes only a row of that call's geometry (variantRefIdentity.ts snpRowFits): a key
+        # saved before the insertion convention moved can be a neighbour's key now (audit 63 Codex m1 #3).
+        named_snp = self._parse_snp_id(snp_id) if src == "snp" else next(
+            (self._parse_snp_id(o["id"]) for o in own if o.get("source") == "snp"), None)
+
+        def fits(row):
+            p = named_snp
+            if not p:
+                return True
+            if row.get("kind") not in (("snv", "mnv") if p["kind"] == "snv" else (p["kind"],)):
+                return False
+            if int(row.get("start", -1)) != (p["boundary"] if p["kind"] == "ins" else p["pos"]):
+                return False
+            if p["kind"] != "snv" and row.get("length") is not None and int(row["length"]) != p["length"]:
+                return False
+            m = re.search(r"\|\+([ACGTYR]+)(?:\||$)", str(row.get("variantKey") or ""))
+            return not (p["inserted"] and m and m.group(1) != p["inserted"])
+        if key:
+            hit = next((row for row in rows if row.get("variantKey") == key and fits(row)), None)
+            if hit is not None:
+                return hit, []
+            legacy = [row for row in self._legacy_key_rows(
+                rows, str(key), ds or next((o.get("dataset") for o in own if o.get("dataset")), None), v["kind"]) if fits(row)]
+            if len(legacy) == 1:
+                return legacy[0], []
+        if info["kind"] == "ins" and info["length"] is not None and info["length"] < 50 and not sv_ref:
+            return None, []      # a small insertion is exact (its anchor, length and bases): never the nearest one
+        if named_snp:
+            return None, []      # a SNP call is exact too: never a neighbouring call (audit 63 Codex m1 #3)
+        scores = []
+        for row in rows:
+            same = {"ins": ("ins",), "del": ("del",), "snv": ("snv", "mnv")}.get(info["kind"], (row.get("kind"),))
+            if row.get("kind") not in same:
+                continue
+            dpos = abs(int(row["start"]) - info["start"])
+            dlen = abs(int(row.get("length") or 0) - info["length"]) if info["length"] is not None else 0
+            n = max(int(row.get("length") or 0), info["length"] or 0)
+            if dpos <= 50 and dlen <= max(50, 0.05 * n):
+                scores.append((dpos + dlen, int(row["start"]), row))
+        scores.sort(key=lambda x: (x[0], x[1]))
+        if not scores:
+            return None, []
+        margin = self.INSPECT_DEFAULTS["fuzzy_margin_bp"]
+        if len(scores) == 1 or scores[1][0] - scores[0][0] > margin:
+            return scores[0][2], []
+        return None, [s[2] for s in scores if s[0] - scores[0][0] <= margin]
+
+    @staticmethod
+    def _key_parts(key: str) -> Optional[dict]:
+        parts = str(key).split("|")
+        if len(parts) < 4:
+            return None
+        out = {"base": "|".join(parts[:4]), "seq": None, "scope": None, "alleles": None, "alt": None}
+        for p in parts[4:]:
+            if p.startswith("+"):
+                out["seq"] = p[1:]
+            elif p.startswith("@"):
+                out["scope"] = p[1:].split("#")[0]
+            elif p.startswith(">"):
+                out["alt"] = p[1:]
+            elif "/" in p:
+                out["alleles"] = p
+        return out
+
+    def _legacy_key_rows(self, rows: list, key: str, dataset: Optional[str], kind: Optional[str]) -> list:
+        """variantRefIdentity.ts legacyKeyRows: rows an older key (and the ref's dataset) may be."""
+        k = self._key_parts(key)
+        if not k:
+            return []
+        out = []
+        for row in rows:
+            p = self._key_parts(row.get("variantKey") or "")
+            if not p or p["base"] != k["base"]:
+                continue
+            if k["seq"] and k["seq"] != p["seq"]:
+                continue
+            if k["alleles"] and p["alleles"] and k["alleles"] != p["alleles"]:
+                continue
+            # (a substitution known only by its ALT, m1 #12: never another ALT, nor a pair without it)
+            if k["alt"] and ((p["alt"] and p["alt"] != k["alt"]) or (p["alleles"] and k["alt"] not in p["alleles"].split("/"))):
+                continue
+            if p["alt"] and k["alleles"] and p["alt"] not in k["alleles"].split("/"):
+                continue
+            aliases = row.get("aliases") or []
+            datasets = {a.get("dataset") or a.get("datasetId") for a in aliases} - {None}
+            if k["scope"]:
+                scope_ds, _, hap = k["scope"].partition(":")
+                if scope_ds not in datasets and not any(a.get("source") == scope_ds for a in aliases):
+                    continue
+                if hap and not any((a.get("dataset") or a.get("datasetId")) == scope_ds and str(a.get("hap") or "") == hap
+                                   for a in aliases):
+                    continue
+            if dataset and kind != "graph-bubble" and dataset not in datasets:
+                continue
+            out.append(row)
+        return out
+
+    def _carrier_requests(self, row: Optional[dict], v: dict, info: dict, graph: bool) -> list:
+        """inspectModel.ts carrierRequests: one request per alias of the row (or the ref alone), at most 6."""
+        out, seen = [], set()
+        limit = self.INSPECT_DEFAULTS["max_carrier_requests"]
+        try:
+            view = self.get_region() or {}
+        except Exception:  # noqa: BLE001 - no browser: the SV's window
+            view = {}
+
+        def push(req):
+            k = (req["source"], req["dataset_id"] if req["dataset_id"] else json.dumps(req["body"].get("feature"), sort_keys=True))
+            if k in seen:
+                # a richer alias (its replaced span known) replaces a geometry-free request (inspectModel.ts)
+                for i, x in enumerate(out):
+                    if (x["source"], x["dataset_id"] if x["dataset_id"] else json.dumps(x["body"].get("feature"), sort_keys=True)) == k \
+                            and req["body"].get("ref_end") is not None and x["body"].get("ref_end") is None:
+                        out[i] = req
+                return
+            if len(out) >= limit:
+                return
+            seen.add(k)
+            out.append(req)
+        chrom = (row or {}).get("chrom") or v["chrom"]
+
+        def native(ds, t, ref, length, ref_end=None):
+            # (a replaced span's end, for an insertion-classified replacement too: Codex audit 63 D-13)
+            end = ref_end if ref_end is not None else (ref if t == "I" else ref + length)
+            w = self.INSPECT_DEFAULTS["native_window"]
+            if str(view.get("chrom")) == str(v["chrom"] or chrom) and int(view.get("start", 1e18)) <= ref and int(view.get("end", -1)) >= end:
+                lo, hi = int(math.floor(view["start"])), int(math.ceil(view["end"]))
+            else:
+                lo, hi = max(0, ref - w), end + w
+            body = {"source": "native", "dataset_id": ds, "chrom": v["chrom"] or chrom, "start": lo, "end": hi,
+                    "t": t, "ref": ref, "len": length}
+            if ref_end is not None:
+                body["ref_end"] = ref_end
+            push({"label": ds, "dataset_id": ds, "source": "native", "body": body})
+        if v["kind"] == "sv" and v["dataset"] and v["t"] in ("I", "D") and v["len"] is not None:
+            native(v["dataset"], v["t"], int(v["ref"]), int(v["len"]), self._sv_ref_end(v))
+        for a in (row or {}).get("aliases") or []:
+            ds = a.get("dataset") or a.get("datasetId")
+            if a.get("source") == "sv" and ds and a.get("t") in ("I", "D"):
+                ref_end = a.get("end") if isinstance(a.get("ref_len"), (int, float)) and isinstance(a.get("end"), (int, float)) else None
+                native(ds, a["t"], int(a["ref"]), int(a["len"]), int(ref_end) if ref_end is not None else None)
+            elif a.get("source") == "diff" and ds:
+                body = {"source": "lifted", "dataset_id": ds, "chrom": chrom, "pos": int(row["start"]),
+                        "end": max(int(row["start"]), int(row["end"]))}
+                if a.get("id"):
+                    body["item_id"] = a["id"]
+                push({"label": ds, "dataset_id": ds, "source": "lifted", "body": body})
+            elif a.get("source") == "graph" and graph and a.get("registration_id") and a.get("id"):
+                push({"label": "graph", "dataset_id": None, "source": "graph",
+                      "body": {"source": "graph", "registration_id": a["registration_id"], "revisions": a.get("revisions"),
+                               "feature": a["id"]}})
+        return out
+
+    def _lift_boundary(self, req: dict) -> None:
+        """A lift difference's own boundary by its id (useInspectData: the row's position is its representative's)."""
+        b = req["body"]
+        if not b.get("item_id"):
+            return
+        pad = self.INSPECT_DEFAULTS["find_pad"]
+        try:
+            ds = next((d for d in self.get_datasets() if d.get("id") == req["dataset_id"]), {}) or {}
+            key = ((ds.get("live_lift") or {}).get("key")) or ""
+            res = self._get("/api/lift/differences", {"dataset_id": req["dataset_id"], "lift_key": key, "chrom": b["chrom"],
+                                                      "start": max(0, int(b["pos"]) - pad), "end": int(b["end"]) + pad,
+                                                      "min_bp": 0}) or {}
+            item = next((d for d in res.get("items") or []
+                         if d.get("id") == b["item_id"] or str(b["item_id"]) in (d.get("aliases") or [])), None)
+            if item:
+                b["pos"], b["end"] = int(item["t_start"]), int(item["t_end"])
+        except Exception:  # noqa: BLE001 - the row's position stands, as in the browser
+            pass
+
+    def _graph_alias_cohort(self) -> dict:
+        """A graph alias's displayed reads (it has no one dataset): every dataset's panel subset and hidden reads as
+        per-dataset maps, as Inspect's graph request sends them (Codex audit 63 G7 #7)."""
+        scope = self._browser_variants_state().get("read_scope")
+        ids = {str(k): sorted(map(str, v["read_ids"])) for k, v in (scope or {}).items()
+               if isinstance(v, dict) and isinstance(v.get("read_ids"), list)} if isinstance(scope, dict) else {}
+        try:
+            every = [d.get("id") for d in self.get_datasets() if isinstance(d, dict) and d.get("id")]
+        except Exception:  # noqa: BLE001 - no dataset list: the panels' subsets alone
+            every = list(ids)
+        hidden = {k: v for k, v in self._browser_hidden_reads(every).items() if v}
+        return {**({"read_ids": ids} if ids else {}), **({"hidden_reads": hidden} if hidden else {})}
+
+    def _dataset_span_view(self, dataset: str, chrom: str, genome: Optional[str] = None) -> Optional[list]:
+        """The dataset's own panel view on ``chrom`` in the open browser (variants_state.dataset_views, as the browser's
+        datasetPanelView), else its pool's or the main view (a browser that publishes no dataset view); None when no view
+        is on ``chrom``. Spanning reads only is judged on it (merge audit 63 Codex 321 r3 #4-#6)."""
+        try:
+            views = (self._browser_variants_state() or {}).get("dataset_views")
+        except Exception:  # noqa: BLE001 - no browser state: the fallbacks below
+            views = None
+        own = views.get(str(dataset)) if isinstance(views, dict) else None
+        if isinstance(own, dict) and own.get("chrom") and own.get("end") is not None:
+            if self._canonical_chrom(own["chrom"]) != self._canonical_chrom(chrom):
+                return None
+            return [int(math.floor(own["start"])), int(math.ceil(own["end"]))]
+        try:
+            pv = self._browser_pool_view(genome) if genome else None
+            vc_, vs_, ve_ = pv if pv is not None else self._variants_region(None)
+        except Exception:  # noqa: BLE001 - no browser view: no Spanning judgement
+            return None
+        if vc_ is None or self._canonical_chrom(vc_) != self._canonical_chrom(chrom):
+            return None
+        return [int(math.floor(vs_)), int(math.ceil(ve_))]
+
+    def _displayed_view(self, dataset: str, chrom: str, info: dict) -> Optional[list]:
+        """The dataset's panel view in the open browser when it shows the focus (useInspectData displayedView), else
+        None: Spanning reads only is judged on it, never on a padded search window."""
+        views = self._browser_variants_state().get("dataset_views")
+        v = views.get(str(dataset)) if isinstance(views, dict) else None
+        if not isinstance(v, dict) or not v.get("chrom") or self._canonical_chrom(v["chrom"]) != self._canonical_chrom(chrom):
+            return None
+        lo, hi = int(v["start"]), int(v["end"])
+        return [lo, hi] if lo <= int(info["start"]) and hi >= max(int(info["start"]) + 1, int(info["end"])) else None
+
+    def inspect_variant(self, ref, *, policy: Optional[dict] = None, graph: bool = True,
+                        dataset: Optional[str] = None, conflict_options: Optional[dict] = None,
+                        read_filters: Optional[dict] = None) -> dict:
+        """Variants › Inspect's card for one variant: what it is, the pooled Find row it is (its "seen as" aliases),
+        and each alias's carriers per dataset (``/api/variants/find`` around it with no counts, then one
+        ``/api/variants/carriers`` request per alias, under the shared policy), as the card asks for them.
+
+        Args:
+            ref: A variant ref (see select_variants): an ``sv`` / ``var-diff`` / ``graph-bubble`` / ``var-snp``
+                FeatureRef, a hub hit, a ``scan_snps()`` row, ``{"chrom", "pos", "len", "t", "dataset"}``.
+            policy: The shared evidence policy (default: the open panel's, else the defaults; duplicates and
+                QC-fail reads as the client's read policy shows them, as Find).
+            graph: Count the graph alias's carriers too (the card's Graph view; a Preview view in the browser).
+            conflict_options: The SV clip-conflict options (the browser's SV conflict settings), sent with the Find
+                request and the native carrier requests as the card sends them; default: the browser's
+                (get_variants_state()['conflict_options']), else the server's.
+
+        Returns ``{focus: {kind, chrom, start, end, length}, row (the Find row, or None), ambiguous (rows that match
+        about as well: none taken), find (the reply), carriers: [{label, dataset_id, source, request, response |
+        error}], zygosity: {word, from} | None}``. A SNP's card shows its allele counts (``row``'s cells), no carrier
+        requests, as in the browser. Graph and lifted sources are the host's: on a public server their requests are
+        refused (``error``)."""
+        v = self._variant_ref_loose(ref, dataset)
+        if not v["chrom"]:
+            raise ValueError("inspect_variant needs the variant's chrom")
+        reads = self._variants_reads(read_filters, policy=policy)   # one snapshot for the Find and every carrier request
+        pol = self._browser_evidence_policy(policy, reads)
+        conflict_options = self._browser_conflict_options(conflict_options)
+        info = self._focus_info(v)
+        pad = self.INSPECT_DEFAULTS["find_pad"]
+        out: Dict[str, Any] = {"focus": {"kind": info["kind"], "chrom": v["chrom"], "start": info["start"],
+                                         "end": info["end"], "length": info["length"], "ref_kind": v["kind"],
+                                         "dataset": v["dataset"]},
+                               "row": None, "ambiguous": [], "find": None, "carriers": [], "zygosity": None}
+        # Find's pool on the focus's reference, as useInspectData sends it (Codex audit 63 D-14)
+        genome, pooled = self._browser_pool(v["dataset"], "find")
+        # each dataset's displayed reads, hidden reads, and DAF strand, as useInspectData's inspectCohort
+        scopes = {ds: sorted(map(str, sc)) for ds in (pooled or []) if (sc := self._browser_read_scope(ds, v["chrom"])) is not None}
+        pool_strands = self._browser_strands(pooled or [])
+        try:
+            find = self._variants_post("/api/variants/find", {
+                "chrom": v["chrom"], "start": max(0, info["start"] - pad), "end": max(info["start"], info["end"]) + pad + 1,
+                "policy": pol, "max_counts": 0, **({"conflict_options": conflict_options} if conflict_options else {}),
+                # the panel's SNP filters with the snapshot's reads: the scan Find cached is the one looked up (m2 #5)
+                "snp_params": self._snp_read_params({**self.VARIANT_SNP_DEFAULTS, **self._browser_snp_params()}, reads),
+                **({"datasets": pooled} if pooled is not None else {}), **({"read_ids": scopes} if scopes else {}),
+                **({"hidden_reads": hid} if (hid := self._browser_hidden_reads(pooled or [])) else {}),
+                **({"strands": pool_strands} if pool_strands else {}),
+                # (the padded lookup is a search window: each dataset's displayed view showing the focus, G5 #14)
+                **({"views": {ds: self._displayed_view(ds, v["chrom"], info) for ds in pooled}} if pooled else {})},
+                genome=genome, reads=reads)
+            out["find"] = find
+            out["row"], out["ambiguous"] = self._resolve_find_row(find.get("rows") or [], v, info)
+        except RuntimeError as exc:
+            out["find_error"] = str(exc)
+        if v["kind"] == "var-snp":
+            return out
+        reqs = self._carrier_requests(out["row"], v, info, graph)
+        for req in reqs:
+            if req["source"] == "lifted":
+                self._lift_boundary(req)
+        results = []
+        for req in reqs:
+            ds = req["dataset_id"]
+            own = scopes.get(ds) if ds in scopes else self._browser_read_scope(ds, v["chrom"])
+            hidden = self._browser_hidden_reads([ds]).get(ds) if ds else None
+            ds_strand = (pool_strands.get(ds) if ds in pool_strands else self._browser_strands([ds]).get(ds)) if ds else None
+            # (native and lifted alike: the lifted façade judges Spanning on the view too; Codex 321 r3 #5)
+            shown = self._displayed_view(ds, v["chrom"], info) if req["source"] in ("native", "lifted") and ds else None
+            body = {**req["body"], "policy": pol, "include_reads": req["source"] != "native",
+                    **(self._graph_alias_cohort() if req["source"] == "graph" else {}),
+                    **({"view": shown} if shown else {}),
+                    **({"read_ids": sorted(map(str, own))} if own is not None else {}),
+                    **({"hidden_read_ids": hidden} if hidden else {}),
+                    **({"strand": ds_strand} if req["source"] == "native" and ds_strand else {}),
+                    **({"conflict_options": conflict_options} if req["source"] == "native" and conflict_options else {})}
+            entry = {"label": req["label"], "dataset_id": req["dataset_id"], "source": req["source"], "request": body}
+            try:
+                # (on the dataset's own reference, as useInspectData's carriers request, G3 #14)
+                entry["response"] = self._variants_post("/api/variants/carriers", body,
+                                                        self._browser_pool(req["dataset_id"], "find")[0], reads=reads)
+            except RuntimeError as exc:
+                entry["error"] = str(exc)
+            results.append(entry)
+        out["carriers"] = results
+        out["zygosity"] = self._zygosity([e["response"] for e in results if "response" in e])
+        return out
+
+    def _zygosity(self, responses: list) -> Optional[dict]:
+        """inspectModel.ts zygosityOf: the graph's word, else from the native carrier share."""
+        g = next((r for r in responses if r.get("source") == "graph" and (r.get("variant") or {}).get("zygosity")
+                  not in (None, "none")), None)
+        if g:
+            return {"word": g["variant"]["zygosity"], "from": "graph"}
+        nat = next((r for r in responses if r.get("source") == "native"), None)
+        if not nat:
+            return None
+        c = nat.get("counts") or {}
+        n = int(c.get("carrier", 0)) + int(c.get("non_carrier", 0))
+        if n < self.INSPECT_DEFAULTS["zygosity_min_reads"] or not c.get("carrier"):
+            return None
+        share = c["carrier"] / n
+        lo, hi = self.INSPECT_DEFAULTS["het_share"]
+        return {"word": "homozygous" if share > hi else "heterozygous" if share >= lo else "low carrier share", "from": "native"}
+
+    # -- carriers of any variant (the façade)
+
+    #: The graph section's carrier_status (graph insertions by id or {contig | target, position}), kept as it is.
+    _graph_carrier_status = carrier_status
+
+    @staticmethod
+    def _graph_feature_input(feature) -> bool:
+        """Whether carrier_status gets the graph section's input: an ``ins:`` id, graph_features() rows, or
+        ``{contig | target, position}`` (no variant-ref fields)."""
+        if isinstance(feature, str):
+            return feature.startswith("ins:")
+        if isinstance(feature, dict):
+            if str(feature.get("id") or "").startswith("ins:") and not feature.get("kind"):
+                return True
+            return bool(feature.get("contig") or feature.get("target")) and feature.get("position") is not None \
+                and not feature.get("kind") and not feature.get("dataset") and not feature.get("dataset_id")
+        return False
+
+    def _graph_bubble_body(self, v: dict) -> dict:
+        """A graph-bubble ref's façade request: its set names the registration, revisions and target binding."""
+        src = str(v["row"].get("source") or v["row"].get("set_id") or "")
+        if not src.startswith("browser:graph:"):
+            raise ValueError("A graph-bubble ref's source is its hub set 'browser:graph:<registration>:<revisions>:<binding>'")
+        rest = src[len("browser:graph:"):]
+        reg, _, tail = rest.partition(":")
+        revisions, _, binding = tail.rpartition(":")
+        start, end = v["row"].get("start"), v["row"].get("end")
+        if start is None or end is None or int(start) != int(end):
+            raise ValueError("Carriers vs non-carriers on graph bounds: insertions only in this release (this graph "
+                             "bubble is not an insertion; its paths' states: get_feature_states())")
+        return {"source": "graph", "registration_id": reg, "revisions": json.loads(revisions),
+                "feature": {"target": binding, "position": int(start)}}
+
+    def carrier_status(self, feature, datasets: Optional[Sequence[str]] = None, *, registration: Optional[str] = None,
+                       as_dataframe: bool = False, policy: Optional[dict] = None, region=None,
+                       conflict_options: Optional[dict] = None, read_filters: Optional[dict] = None, **options):
+        """Every read's carrier status for one variant.
+
+        A graph insertion (an id from graph_features(), its dict, or ``{"contig": "chr3", "position": <boundary>}``)
+        is judged by the graph rule (``/api/graph/carriers``) exactly as in 3.2: statuses ``carrier``,
+        ``non-carrier``, ``not covering``; ``options`` as there (``part``, ``flank``, ``junction``, ``spanning``,
+        ``margin``, ``min_allele_fraction``, ``native_window``, ``native_non_carriers``). Returns ``{"feature",
+        "observations", "reads": [{dataset, id, aid, path, hap, status, evidence}], "counts", "notes"}``.
+
+        Any other variant ref (an ``sv`` FeatureRef or ``{"chrom", "pos", "len", "t", "dataset"}``, a lifted
+        difference ``var-diff``, a ``graph-bubble`` insertion) goes through the carrier façade
+        (``/api/variants/carriers``, as Inspect's card): each source keeps its rule (native SV evidence tiers,
+        live-lift difference alleles, graph path carriage) and answers in one shape and vocabulary: ``carrier``
+        (with ``tier``), ``non_carrier``, ``not_covering``, ``conflicting``, ``ambiguous``, ``other_allele``, under
+        the shared ``policy`` (default: the open panel's; duplicates and QC-fail reads as the client's read policy
+        shows them, as the browser's read toggles). ``region`` (native SVs): the reads' window (default: the
+        browser's view when it holds the SV, else the SV ± 2 kb, as the card). ``conflict_options`` (native SVs):
+        the SV clip-conflict options (default: the browser's, get_variants_state()['conflict_options']). Returns
+        the façade's reply
+        (``source``, ``rule``, ``variant``, ``counts``, ``tiers``, ``datasets``, ``reads``, ``notes``).
+
+        ``as_dataframe=True`` returns the per-read rows as a DataFrame."""
+        if feature is None or self._graph_feature_input(feature):
+            return self._graph_carrier_status(feature, datasets, registration=registration, as_dataframe=as_dataframe,
+                                              read_filters=read_filters, **options)
+        if options:
+            raise ValueError("Graph options (" + ", ".join(sorted(options)) + ") are for graph insertions by id; a "
+                             "variant ref's carriers follow its source's rule")
+        v = self._variant_ref_loose(feature)
+        if v["kind"] == "var-snp":
+            raise ValueError("A SNP has alleles, not carriers: its reads by allele are genotype_groups([snp]) (or "
+                             "scan_snps() for its counts)")
+        if v["kind"] == "graph-bubble":
+            body = self._graph_bubble_body(v)
+            if datasets is not None:
+                body["datasets"] = list(datasets)
+        elif v["kind"] == "var-diff":
+            if not v["dataset"]:
+                raise ValueError("A lifted difference's carriers need its dataset")
+            t = v["target"]
+            body = {"source": "lifted", "dataset_id": v["dataset"], "chrom": v["chrom"], "pos": int(t["ref_start"]),
+                    "end": int(t["ref_end"])}
+            info = {"start": int(t["ref_start"]), "end": int(t["ref_end"])}   # (its displayed view: r3 #5)
+            if v["id"]:
+                body["item_id"] = str(v["id"])
+        else:
+            if v["len"] is None:
+                raise ValueError("An SV's carriers need its type and length: an sv ref id '<I|D>:<ref>:<len>', or "
+                                 "{'chrom', 'pos', 'len', 't', 'dataset'}")
+            if not v["dataset"]:
+                raise ValueError("An SV's carriers are per dataset: pass its dataset")
+            t, ref, length = v["t"] or "I", int(v["ref"]), int(v["len"])
+            ref_end = self._sv_ref_end(dict(v, t=t))
+            info = {"kind": "ins" if t == "I" else "del", "start": ref, "end": ref if t == "I" else (ref_end or ref + length),
+                    "length": length}
+            if region is not None:
+                chrom, lo, hi = self._variants_region(region)
+                body = {"source": "native", "dataset_id": v["dataset"], "chrom": chrom, "start": int(lo), "end": int(hi),
+                        "t": t, "ref": ref, "len": length, **({"ref_end": ref_end} if ref_end is not None else {})}
+            else:
+                vv = dict(v, t=t)
+                body = self._carrier_requests(None, vv, info, False)[0]["body"]
+        reads = self._variants_reads(read_filters, policy=policy)
+        body["policy"] = self._browser_evidence_policy(policy, reads)
+        body["include_reads"] = True
+        # The dataset's displayed reads, as Inspect's card asks (its panel subset on this chromosome, its hidden
+        # reads; Codex audit 63 G5 #2).
+        ds = body.get("dataset_id")
+        if body.get("source") == "graph" and "read_ids" not in body and "hidden_reads" not in body:
+            body.update(self._graph_alias_cohort())
+        if ds:
+            own = self._browser_read_scope(ds, body.get("chrom"))
+            if own is not None and "read_ids" not in body:
+                body["read_ids"] = sorted(map(str, own))
+            hidden = self._browser_hidden_reads([ds]).get(ds)
+            if hidden and "hidden_read_ids" not in body:
+                body["hidden_read_ids"] = hidden
+            # (the dataset's displayed view, where Spanning reads only is judged; never the padded window: G6 #13)
+            if body.get("source") in ("native", "lifted") and "view" not in body:
+                shown = self._displayed_view(ds, body.get("chrom") or v["chrom"], info)
+                if shown is not None:
+                    body["view"] = shown
+            if body.get("source") == "native" and "strand" not in body:
+                st = self._browser_strands([ds]).get(ds)
+                if st:
+                    body["strand"] = st
+        if body.get("source") == "native":
+            conflicts = self._browser_conflict_options(conflict_options)
+            if conflicts is not None:
+                body["conflict_options"] = conflicts
+        reply = self._variants_post("/api/variants/carriers", body, reads=reads)
+        if as_dataframe:
+            return _ensure_pandas().DataFrame(reply.get("reads") or [],
+                                              columns=["dataset_id", "id", "status", "tier", "raw", "hap", "read"])
+        return reply
+
+    # -- Genotype
+
+    def _genotype_options(self, partial, min_fraction, label_h1h2, source) -> dict:
+        """The options given, else the open panel's Genotype options, else GENOTYPE_DEFAULTS."""
+        g = dict(self.GENOTYPE_DEFAULTS)
+        b = self._browser_variants_state().get("genotype")
+        if isinstance(b, dict):
+            g.update({k: b[k] for k in g if b.get(k) is not None})
+        if partial is not None:
+            g["require_all"] = not bool(partial)
+        if min_fraction is not None:
+            g["min_fraction"] = float(min_fraction)
+        if label_h1h2 is not None:
+            g["label_h1h2"] = bool(label_h1h2)
+        if source is not None:
+            g["source"] = source
+        if g["source"] not in self.GENOTYPE_SOURCES:
+            raise ValueError("source is one of " + ", ".join(self.GENOTYPE_SOURCES))
+        if not 0 <= float(g["min_fraction"]) <= 0.5:
+            raise ValueError("min_fraction is 0-0.5")
+        return g
+
+    @staticmethod
+    def _is_engine_ref(r) -> bool:
+        """An already engine-form ref (genotypeModel.ts engineRef, as /api/variants/genotype takes it): a SNP with its
+        ``snp`` object, an SV with ``sv`` and its dataset, a difference / graph state with its hub ``hit``."""
+        if not isinstance(r, dict) or "set_id" in r or "setId" in r:
+            return False
+        k = r.get("kind")
+        return ((k == "snp" and isinstance(r.get("snp"), dict) and bool(r["snp"].get("id")))
+                or (k == "sv" and isinstance(r.get("sv"), dict) and bool(r.get("dataset_id")))
+                or (k in ("difference", "graph") and isinstance(r.get("hit"), dict)))
+
+    def _genotype_ref(self, ref) -> dict:
+        """genotypeModel.ts engineRef: one ref as the engine takes it (an engine-form ref as it is: Codex audit 63
+        G3 #12, both documented forms)."""
+        if hasattr(ref, "to_dict") and not isinstance(ref, dict):
+            ref = ref.to_dict()
+        r = dict(ref) if isinstance(ref, dict) else ref
+        if self._is_engine_ref(r):
+            return r
+        found = self._find_hit_ref(r) if isinstance(r, dict) else None
+        if found is not None:
+            return found
+        hit = r.get("hub_hit") or r.get("hubHit") if isinstance(r, dict) else None
+        states_kind = {"var-diff": "difference", "graph-bubble": "graph"}.get(r.get("kind") if isinstance(r, dict) else None) \
+            or {"var.diff": "difference", "graph.bubble": "graph"}.get((hit or {}).get("typeId") if isinstance(hit, dict) else None)
+        if states_kind:
+            # Read by its per-read states (the hub's resolver): the hit is the ref (genotypeModel.ts engineRef).
+            if not isinstance(hit, dict) or not isinstance(hit.get("stateSpec"), dict):
+                raise ValueError(self.GENOTYPE_HIT_MESSAGE)
+            return {"kind": states_kind, "id": str(r.get("id") or r.get("hit_id") or hit.get("hitId")),
+                    "label": r.get("label") or hit.get("label") or states_kind, "hit": hit}
+        v = self._variant_ref(r)
+        row = v["row"]
+        if v["kind"] == "var-snp":
+            rid = str(row.get("hit_id") or row.get("id") or "")
+            sid = rid.split(":", 3)[3] if rid.startswith("snp:") and rid.count(":") >= 3 else rid
+            p = self._parse_snp_id(sid)
+            if p is None:
+                raise ValueError(f"A SNP's id is '<pos>:<kind>:<allele>/<allele>' (an insertion's with its bases: "
+                                 f"'<pos>:ins:ref/+1:T') as scan_snps() gives it (got {sid!r})")
+            a1, a2 = p["alleles"]
+            # One decoder (Codex audit 63 D-10): an indel's event allele, length and bases are the id's, whichever side
+            # of it the event is on (an insertion-major id is '+1/ref'); a SNV's alt is the scan row's when it has one.
+            snv_alt = row.get("alt") if row.get("alt") in (a1, a2) else a2
+            snp = {"id": sid, "pos": p["pos"], "kind": p["kind"],
+                   "alleles": list(row["alleles"]) if "scan_key" in row and row.get("alleles") is not None else [a1, a2],
+                   "alt": snv_alt if p["kind"] == "snv" else p["alt"], "length": p["length"]}
+            seq = p["inserted"] or (row.get("inserted") if p["kind"] == "ins" else None)
+            if seq:
+                snp["inserted"] = str(seq).upper()
+            # (an insertion between its anchor and the next base, as Find names it: G5 #23)
+            at = f"{int(snp['pos']) + 1:,}^{int(snp['pos']) + 2:,}" if p["kind"] == "ins" else f"{int(snp['pos']) + 1:,}"
+            label = row.get("label") or f"{a1}>{a2} @ {at}"
+            out = {"kind": "snp", "id": sid, "label": label, "snp": snp}
+            if v.get("chrom"):
+                out["chrom"] = str(v["chrom"])     # the engine refuses another chromosome's (Codex audit 63 m1 #4)
+            ds = v["dataset"] or ((hit.get("datasets") or [None])[0] if isinstance(hit, dict) else None)
+            if ds:
+                out["dataset_id"] = ds
+            return self._with_pooled_hit(out, row)
+        if v["kind"] == "sv" and v["len"] is not None:
+            t = v["t"] or "I"
+            if not v["dataset"] and isinstance(hit, dict) and hit.get("datasets"):
+                v["dataset"] = hit["datasets"][0]
+            if not v["dataset"]:
+                raise ValueError("An SV is grouped per dataset: pass its dataset")
+            sv = {"t": t, "ref": int(v["ref"]), "len": int(v["len"])}
+            ref_end = self._sv_ref_end(dict(v, t=t, row=row))
+            if ref_end is not None:
+                sv["end"] = ref_end
+            n = sv["len"]                          # svFeatures.ts svShortName: "INS 2k", "DEL 350"
+            size = (f"{n / 1000:.1f}".removesuffix(".0") + "k") if n >= 1000 else str(n)
+            name = f"{'INS' if t == 'I' else 'DEL'} {size}"
+            return self._with_pooled_hit({"kind": "sv", "id": f"{t}:{sv['ref']}:{sv['len']}", "label": row.get("label") or name,
+                                          "dataset_id": v["dataset"], **({"chrom": str(v["chrom"])} if v.get("chrom") else {}),
+                                          "sv": sv}, row)
+        raise ValueError(self.GENOTYPE_HIT_MESSAGE)
+
+    def _find_hit_ref(self, r: dict) -> Optional[dict]:
+        """A raw Find hit (``browser:variants-find``, as get_feature_selection()['hits'] or a forwarded hub hit gives
+        it) as the engine takes it (Codex audit 63 G3 #7): a lift difference or graph insertion by its hit; an SV or
+        SNP row by its spec (t / length / ref_end, or a dataset's SNP call) with the hit for each dataset's own rule.
+        None when ``r`` is not one."""
+        hit = r.get("hit") if isinstance(r.get("hit"), dict) else r
+        # (get_feature_selection()['hits'] spells them in snake case)
+        hit = dict(hit)
+        for snake, camel in (("set_id", "setId"), ("hit_id", "hitId"), ("type_id", "typeId"), ("state_spec", "stateSpec")):
+            if snake in hit and camel not in hit:
+                hit[camel] = hit.pop(snake)
+        set_id = str(r.get("set_id") or r.get("setId") or hit.get("setId") or "")
+        if set_id != "browser:variants-find":
+            return None
+        if not isinstance(hit.get("stateSpec"), dict):
+            # A selection summary (no stateSpec): the selected ref holding this hit (Codex audit 63 G4 #9).
+            try:
+                sel_refs = (self.get_feature_selection() or {}).get("refs") or []
+            except Exception:  # noqa: BLE001 - no browser
+                sel_refs = []
+            # (a ticked pooled Find row holds it as pooled_hit; a handed-off one as hub_hit)
+            full = next((h for x in sel_refs if isinstance(x, dict)
+                         for h in (x.get("hub_hit"), x.get("hubHit"), x.get("pooled_hit"), x.get("pooledHit"))
+                         if isinstance(h, dict) and h.get("hitId") == hit.get("hitId") and isinstance(h.get("stateSpec"), dict)), None)
+            if full is None:
+                raise ValueError("This Find hit is a selection summary (no per-read rule): pass the Find row's ref "
+                                 "(get_feature_selection()['refs'])")
+            hit = dict(full)
+        spec = hit["stateSpec"]
+        if spec.get("kind") == "sv" and not isinstance(spec.get("byDataset"), dict) and int(spec.get("length") or 0) < self.SV_EVIDENCE_FLOOR_BP:
+            raise ValueError(f"This saved Find row ({spec.get('length')} bp) is below the SV rule's {self.SV_EVIDENCE_FLOOR_BP} bp "
+                             "floor: tick it again in Variants › Find to read each dataset by its own call")
+        hit = dict(hit, setId=set_id)
+        hit_id = str(hit.get("hitId") or r.get("hit_id") or "")
+        label = str(hit.get("label") or r.get("label") or hit_id)
+        chrom = {"chrom": str(hit["chrom"])} if hit.get("chrom") else {}
+        type_id = hit.get("typeId")
+        if type_id in ("var.diff", "graph.bubble") or spec.get("kind") in ("difference", "graph"):
+            kind = "graph" if type_id == "graph.bubble" or spec.get("kind") == "graph" else "difference"
+            return {"kind": kind, "id": hit_id, "label": label, "hit": hit, **chrom}
+        if spec.get("kind") == "sv" and spec.get("t") in ("I", "D") and spec.get("length") and hit.get("start") is not None:
+            sv = {"t": spec["t"], "ref": int(hit["start"]), "len": int(spec["length"]),
+                  **({"end": int(spec["ref_end"])} if spec.get("ref_end") is not None else {})}
+            return {"kind": "sv", "id": f"{sv['t']}:{sv['ref']}:{sv['len']}", "label": label,
+                    "dataset_id": (hit.get("datasets") or [None])[0], "sv": sv, "hit": hit, **chrom}
+        by = spec.get("byDataset") if isinstance(spec.get("byDataset"), dict) else {}
+        sid = next((s.get("snpId") for s in by.values() if isinstance(s, dict) and s.get("kind") == "snp" and s.get("snpId")), None)
+        if spec.get("kind") == "snp" and sid:
+            return {"kind": "snp", "id": sid, "label": label, "snp": {"id": sid}, "hit": hit, **chrom}
+        raise ValueError("This Find hit names no variant the engine can read (pass the Find row's ref: get_feature_selection()['refs'])")
+
+    @staticmethod
+    def _nested_find_hit(row: dict) -> Optional[dict]:
+        """The Find hit a SNP or SV ref carries, whichever published field holds it (``pooled_hit`` / ``pooledHit`` of a
+        ticked pooled row, ``hub_hit`` / ``hubHit`` of a handed-off or saved one), in the hub's camel case; None
+        without one (genotypeModel.ts findHitOf; Codex audit 63 G5 #10)."""
+        for key in ("pooled_hit", "pooledHit", "hub_hit", "hubHit"):
+            h = row.get(key)
+            if not isinstance(h, dict):
+                continue
+            h = dict(h)
+            for snake, camel in (("set_id", "setId"), ("hit_id", "hitId"), ("type_id", "typeId"), ("state_spec", "stateSpec")):
+                if snake in h and camel not in h:
+                    h[camel] = h.pop(snake)
+            if h.get("setId") == "browser:variants-find" and isinstance(h.get("stateSpec"), dict):
+                return h
+        return None
+
+    def _with_pooled_hit(self, out: dict, row: dict) -> dict:
+        """A pooled Find row's rules go with its SV or SNP ref, as engineRef sends them (Codex audit 63 G3 #3): the
+        engine reads each dataset by its own (stateSpec.byDataset). A saved row's hit without them goes too, after the
+        same below-floor refusal the engine makes (G5 #10): it is never dropped for the ref's generic rule."""
+        hit = self._nested_find_hit(row)
+        if hit is not None:
+            spec = hit["stateSpec"]
+            if spec.get("kind") == "sv" and not isinstance(spec.get("byDataset"), dict) \
+                    and int(spec.get("length") or 0) < self.SV_EVIDENCE_FLOOR_BP:
+                raise ValueError(f"This saved Find row ({spec.get('length')} bp) is below the SV rule's "
+                                 f"{self.SV_EVIDENCE_FLOOR_BP} bp floor: tick it again in Variants › Find to read each "
+                                 "dataset by its own call")
+            out["hit"] = hit
+        return out
+
+    def _genotype_title(self, refs: list) -> str:
+        """genotypeModel.ts inputsTitle."""
+        if len(refs) > 4:
+            return f"{len(refs)} variants"
+        return " + ".join(str(r.get("label") or r.get("id") or (r.get("snp") or {}).get("id") or r.get("kind")) for r in refs) or "genotype"
+
+    def _browser_strands(self, datasets) -> dict:
+        """{dataset: "CT" | "GA"} for the datasets whose selected panel in the open browser shows one DAF strand
+        (variants_state.strands, scanTarget.ts strandsByDataset); {} without a browser."""
+        try:
+            st = self._browser_variants_state() or {}
+        except Exception:  # noqa: BLE001 - no browser: both strands
+            st = {}
+        strands = st.get("strands") if isinstance(st.get("strands"), dict) else {}
+        want = set(datasets)
+        return {ds: v for ds, v in strands.items() if ds in want and v in ("CT", "GA")}
+
+    def _browser_hidden_reads(self, datasets) -> dict:
+        """{dataset: [read ids]} hidden with Hide read in the open browser's panels of ``datasets``
+        (selectionParity hiddenReadsByDataset); {} without a browser."""
+        try:
+            sel = self.get_feature_selection()
+        except Exception:  # noqa: BLE001 - no browser: nothing is hidden
+            sel = {}
+        hidden = (sel or {}).get("hidden_reads") if isinstance((sel or {}).get("hidden_reads"), dict) else {}
+        want = set(datasets)
+        return {ds: sorted(map(str, v)) for ds, v in hidden.items() if ds in want and v}
+
+    def _genotype_request(self, refs, source, partial, min_fraction, label_h1h2, policy, datasets, region, params,
+                          read_ids, genome, reads: Optional[dict] = None) -> tuple:
+        opts = self._genotype_options(partial, min_fraction, label_h1h2, source)
+        if refs is None and opts["source"] == "selected":
+            self._selection_settled()
+            sel = self.get_feature_selection()
+            refs = [r for r in sel.get("refs") or [] if r.get("kind") in self.VARIANT_REF_KINDS]
+            # SNPs ticked only in the SNP channel: Genotype's inputs too (variants_state.snp_ticks, G4 #11)
+            # (one SNP id on one chromosome is one input, whichever datasets selected it: the tab's genotypeInputs; G7 #14)
+            held = set()
+            kept = []
+            for r in refs:
+                parts = str(r.get("id") or "").split(":", 3)
+                if r.get("kind") == "var-snp" and len(parts) == 4:
+                    k = (parts[3], self._canonical_chrom(str(r.get("chrom") or parts[2])))
+                    if k in held:
+                        continue
+                    held.add(k)
+                kept.append(r)
+            refs = kept
+            fs = self._browser_variants_state().get("find_scope") or {}
+            for t in self._browser_variants_state().get("snp_ticks") or []:
+                if not isinstance(t, dict) or not t.get("id"):
+                    continue
+                for chrom in (t.get("chroms") or [None]):
+                    on = chrom or fs.get("chrom") or ""
+                    if (str(t["id"]), self._canonical_chrom(str(on))) in held:
+                        continue
+                    # (one input per id and chromosome, as the tab's genotypeInputs: an id without bases ticked in two
+                    # datasets is one column, read by anchor and length in each; G6 #10)
+                    for ds in (t.get("datasets") or [fs.get("dataset") or ""])[:1]:
+                        refs.append({"kind": "var-snp", "source": "snp-channel", "id": f"snp:{ds}:{on}:{t['id']}",
+                                     "chrom": on or None, **({"dataset_id": ds} if ds else {})})
+            if not refs:
+                raise ValueError("Select variants first (select_variants), or pass refs=[...]")
+        if hasattr(refs, "to_dict") and hasattr(refs, "columns"):
+            refs = refs.to_dict("records")
+        if isinstance(refs, dict):
+            refs = [refs]
+        engine = [dict(self._genotype_ref(r), **({"_channel_tick": True} if isinstance(r, dict) and r.get("source") == "snp-channel" else {}))
+                  for r in (refs or [])]
+        # (every input's own datasets first: a SNP given from two datasets pools both; Codex audit 63 G9 #4)
+        own = list(dict.fromkeys([r["dataset_id"] for r in engine if r["kind"] in ("sv", "snp") and r.get("dataset_id")]
+                                 + [d for r in engine for d in ((r.get("hit") or {}).get("datasets") or [])]))
+        # (given refs too, e.g. a replayed selection or scan_snps() rows: one input per SNP id and chromosome, after
+        # conversion to the engine form; G8 #11, G9 #12)
+        seen, kept = set(), []
+        for r in engine:
+            if r.get("kind") == "snp":
+                k = (str(r.get("id")), self._canonical_chrom(str(r.get("chrom") or "")))
+                if k in seen:
+                    continue
+                seen.add(k)
+            kept.append(r)
+        engine = kept
+        if datasets is None:
+            # The open browser's Genotype pool on the refs' reference, as the tab pools selected variants (Codex audit
+            # 63 D-14); without a browser the refs' own datasets, else every loaded one.
+            pool_genome, pooled = self._browser_pool(own[0] if own else None, "genotype") if opts["source"] == "selected" else (None, None)
+            # (an explicit empty pool stays empty; the pool's reference and its view are Genotype's, G3 #14)
+            datasets = pooled if pooled is not None else own or [d.get("id") for d in self.get_datasets() if isinstance(d, dict) and d.get("id")]
+            if genome is None and pool_genome:
+                genome = pool_genome
+                view = self._browser_pool_view(pool_genome)
+                if region is None and view is not None:
+                    region = view
+        chrom, start, end = self._variants_region(region)
+        # Channel-only ticks on the asked chromosome only, as the tab reads ticksOn(state, chrom) (G4 #11): a tick of
+        # another chromosome is skipped, never sent to be refused.
+        engine = [r for r in engine if not (isinstance(r, dict) and r.get("_channel_tick")
+                                            and r.get("chrom") and self._canonical_chrom(r["chrom"]) != self._canonical_chrom(chrom))]
+        for r in engine:
+            if isinstance(r, dict):
+                r.pop("_channel_tick", None)
+        browser = self._browser_variants_state()
+        p = dict(params) if params is not None else {**self.VARIANT_SNP_DEFAULTS, **(browser.get("params") or {})}
+        if reads is not None:
+            p = self._snp_read_params(p, reads, toggles=False)
+        body: Dict[str, Any] = {"chrom": chrom, "start": int(math.floor(start)), "end": int(math.ceil(end)),
+                                "datasets": list(datasets), "refs": engine if opts["source"] == "selected" else [],
+                                "source": opts["source"], "partial": not opts["require_all"],
+                                "min_fraction": float(opts["min_fraction"]), "auto_phase": bool(opts["label_h1h2"]),
+                                "policy": self._effective_policy(policy, reads), "params": p,
+                                "conflict_options": browser.get("conflict_options")}
+        if read_ids is None:
+            # each dataset's selected panel's read subset on this chromosome, as Genotype's readScope sends it (m2 #6)
+            # (one dataset: the cohort Genotype groups when it is alone, genotype_read_scope, G3 #15)
+            single = len(body["datasets"]) == 1
+            scoped = {ds: ids for ds in body["datasets"] if (ids := self._browser_read_scope(ds, chrom, single)) is not None}
+            read_ids = scoped or None
+        if read_ids is not None:
+            body["read_ids"] = {k: [str(x) for x in v] for k, v in dict(read_ids).items()}
+        # the reads hidden with Hide read: never grouped (genotypeModel genotypeBody hidden_reads, Codex audit 63 G4 #3)
+        hidden = self._browser_hidden_reads(body["datasets"])
+        if hidden:
+            body["hidden_reads"] = hidden
+        strands = self._browser_strands(body["datasets"])   # (genotypeBody strands; 3.1.4 merge Codex #5)
+        if strands:
+            body["strands"] = strands
+        if genome:
+            body["_panel_genome"] = genome
+        return body, self._genotype_title(engine) if engine else opts["source"]
+
+    def genotype_groups(self, refs=None, *, source: Optional[str] = None, partial: Optional[bool] = None,
+                        min_fraction: Optional[float] = None, policy: Optional[dict] = None,
+                        datasets: Optional[Sequence[str]] = None, region=None, label_h1h2: Optional[bool] = None,
+                        params: Optional[dict] = None, read_ids: Optional[dict] = None, genome: Optional[str] = None,
+                        as_dataframe: bool = True, read_filters: Optional[dict] = None):
+        """Variants › Genotype: the reads of each pooled dataset grouped by their genotype at the selected variants
+        (``POST /api/variants/genotype``, the one engine every Group / Split button runs; SNPs and native SVs
+        through ``/api/variants/alleles``, the rest through the hub's per-read states, so Hub › Combinations counts
+        the same).
+
+        Args:
+            refs: Variant refs (default: the browser's one selection, as Genotype's chips): SNPs (scan_snps() rows,
+                ``var-snp`` refs), SVs (``sv`` refs, ``{"chrom", "pos", "len", "t", "dataset"}``), and lifted
+                differences / graph variants with their hub hit (``get_feature_selection()["refs"]``). At most 8, of
+                which at most 4 SVs, differences and graph variants.
+            source: "selected" (the refs), "informative" (informative SNPs), "hp" (HP tag), "haplotype" (a lifted
+                dataset's haplotypes). Default: the panel's, else "selected".
+            partial: Group reads that see only some of the variants ("?" where a read has no call); default False
+                (Require calls at all selected). ``min_fraction`` (0.02): groups under this share merge into Other.
+            label_h1h2: Label two complementary SNP combinations holding most reads H1 / H2 (default True).
+            policy: The shared evidence policy (default: the panel's); duplicate / QC-fail reads also follow the
+                client's read policy, as the browser's follow the read track's toggles.
+            datasets: The pooled datasets (default: the open browser's Genotype pool on the refs' reference, as
+                the tab pools them; without a browser the refs' own, else every loaded dataset). ``region``: the view
+                (default: the browser's). ``params``: the SNP scan filters (default: the panel's). ``read_ids``:
+                ``{dataset: [read names]}`` to group only those reads (default: each dataset's selected panel's
+                subset in the open browser on this chromosome, as the panel's Genotype reads it; else every read).
+                ``read_filters``: the read filters (as scan_snps; default the open browser's under set_read_policy).
+
+        Returns a DataFrame of the genotype groups (``key``: the group's identity across datasets, its column ids and
+        alleles in the one column order, SNPs by position then the other refs; ``label``, ``kind`` combo / other / not-informative,
+        ``alleles``, then per dataset its reads and share: ``<dataset>``, ``<dataset>.share``); ``df.attrs["genotype"]``
+        holds the engine's reply (per dataset: engine, groups, read assignments, notes saying why a dataset could not
+        be grouped). ``as_dataframe=False`` returns the reply. The table is the browser's (no figure)."""
+        reads = self._variants_reads(read_filters, policy=policy)
+        body, title = self._genotype_request(refs, source, partial, min_fraction, label_h1h2, policy, datasets, region,
+                                             params, read_ids, genome, reads)
+        # (on the pool's own reference when the browser's Genotype pool is on one, G3 #14)
+        genome = body.pop("_panel_genome", None) or genome
+        reply = self._variants_post("/api/variants/genotype", body, genome, reads=reads)
+        reply = {**reply, "title": title}
+        if not as_dataframe:
+            return reply
+        pd = _ensure_pandas()
+        ds_ids = [d["dataset_id"] for d in reply.get("datasets") or []]
+        rows = []
+        for r in reply.get("table") or []:
+            row = {"key": r["key"], "label": r["label"], "kind": r["kind"], "alleles": r.get("alleles")}
+            for ds in ds_ids:
+                row[ds] = (r.get("counts") or {}).get(ds, 0)
+                row[f"{ds}.share"] = (r.get("shares") or {}).get(ds)
+            rows.append(row)
+        df = pd.DataFrame(rows, columns=["key", "label", "kind", "alleles"] + [c for ds in ds_ids for c in (ds, f"{ds}.share")])
+        df.attrs["genotype"] = reply
+        return df
+
+    # How long group_by_genotype / split_by_genotype wait for the tab to say what it did (seconds).
+    GENOTYPE_OP_WAIT = 15.0
+    GENOTYPE_OP_NO_TAB = (
+        "{what} is done by the browser tab (it groups or opens read panels, a view of the browser), and no browser tab "
+        "is connected to this server (a headless server has none). The genotype groups and their reads are here: "
+        "genotype_groups() (as_dataframe=False: each dataset's read assignments), and quantify_variant(..., "
+        "comparison='genotype-datasets') compares them.")
+    GENOTYPE_OP_QUEUED = (
+        "Queued: no browser tab has applied it yet (none answered within {wait:g} s). It is applied when a tab polls; "
+        "get_variants_state()['ops'] then says what the tab did.")
+
+    def _genotype_op(self, action: str, reply: dict, title: str, group_keys: Optional[list] = None,
+                     wait: Optional[float] = None) -> tuple:
+        """Queue a Group / Split for the browser tab and wait for its acknowledgement (audit 63 D-24): ``(op_id, ack)``,
+        the tab's ``{op_id, ok, message, panel_ids, ...}`` or None when no tab answered within ``wait`` seconds (look
+        it up later with genotype_op_status(op_id)). With no tab connected at all (no Variants state synced: a
+        headless server) it is refused before anything is queued."""
+        import time
+        import uuid
+        if not self._browser_variants_state():
+            raise RuntimeError(self.GENOTYPE_OP_NO_TAB.format(what="Group in this panel" if action == "group"
+                                                             else "Split into panels"))
+        op_id = uuid.uuid4().hex
+        op: Dict[str, Any] = {"op": "genotype", "action": action, "title": title, "result": reply, "op_id": op_id}
+        if group_keys is not None:
+            op["group_keys"] = list(group_keys)
+        self._post("/api/jupyter/settings", {"variants": op})
+        deadline = time.monotonic() + float(self.GENOTYPE_OP_WAIT if wait is None else wait)
+        while True:
+            ack = self._find_op_ack(op_id)
+            if ack is not None:
+                return op_id, ack
+            if time.monotonic() >= deadline:
+                return op_id, None
+            time.sleep(0.25)
+
+    def _find_op_ack(self, op_id: str) -> Optional[dict]:
+        for ack in self._browser_variants_state().get("ops") or []:
+            if isinstance(ack, dict) and ack.get("op_id") == op_id:
+                return ack
+        return None
+
+    def genotype_op_status(self, op_id: str) -> dict:
+        """What the browser tab did with a group_by_genotype / split_by_genotype operation (by the ``op_id`` they
+        return): ``status`` "applied" (with the tab's ``panel_ids`` and ``group_keys`` for a split), "refused" (with
+        its ``message``) or "unknown" (no tab has acknowledged it: still pending, or the tab that took it is gone;
+        the tab keeps its last 20 acknowledgements)."""
+        ack = self._find_op_ack(str(op_id))
+        if ack is None:
+            return {"op_id": str(op_id), "status": "unknown"}
+        return {**ack, "status": "applied" if ack.get("ok") else "refused"}
+
+    def _genotype_op_result(self, reply: dict, ack: Optional[dict], wait: Optional[float], op_id: Optional[str] = None) -> dict:
+        if ack is None:
+            return {**reply, "status": "queued", "op_id": op_id, "op_message": self.GENOTYPE_OP_QUEUED.format(
+                wait=float(self.GENOTYPE_OP_WAIT if wait is None else wait))}
+        if not ack.get("ok"):
+            raise RuntimeError(f"The browser refused it: {ack.get('message') or 'no reason given'}")
+        return {**reply, "status": "applied", "op_id": op_id, "op_message": ack.get("message")}
+
+    def _no_informative(self, reply: dict, hint: str = "") -> dict:
+        """No read is informative here under the read filters: ordinary data, not an error (audit 63 Codex m2 #12, the
+        D-note's neutral empty result). Nothing is sent to the tab."""
+        why = next((n for d in reply.get("datasets") or [] for n in d.get("notes") or []), None)
+        return {**reply, "status": "no_informative_reads", "op_id": None, "opened": [], "panels": 0, "panel_ids": [],
+                "requested": [], "op_message": why or f"No read is informative at all of {reply['title']} here{hint}."}
+
+    @staticmethod
+    def _live_genotype(reply: dict) -> list:
+        """The datasets whose reads were grouped (applyResult's `live`)."""
+        return [d for d in reply.get("datasets") or []
+                if d.get("engine") and any(g.get("kind") == "combo" and g.get("count", 0) > 0 for g in d.get("groups") or [])]
+
+    def group_by_genotype(self, refs=None, *, wait: Optional[float] = None, **options) -> dict:
+        """Group in this panel: each pooled dataset's read panel groups its reads by genotype at the variants (one
+        named group per genotype, Other and Not informative), as Genotype's "Group in this panel" (and every old
+        Group button) does. Options as genotype_groups(). The engine's reply is computed here and the browser
+        applies exactly it. Returns the reply (``genotype_groups(..., as_dataframe=False)``) with ``status``:
+        "applied" (the tab grouped the panels) or "queued" (no tab answered within ``wait`` seconds, default
+        GENOTYPE_OP_WAIT); a tab's refusal raises RuntimeError with its reason, and with no browser tab connected
+        (a headless server) it is refused: use genotype_groups()."""
+        options.pop("as_dataframe", None)
+        reply = self.genotype_groups(refs, as_dataframe=False, **options)
+        if not self._live_genotype(reply):
+            return self._no_informative(reply, " (pass partial=True to group reads that see some of them)")
+        op_id, ack = self._genotype_op("group", reply, reply["title"], wait=wait)
+        return self._genotype_op_result(reply, ack, wait, op_id)
+
+    def split_by_genotype(self, refs=None, *, groups: Optional[Sequence[str]] = None, top: int = SPLIT_DEFAULT_TOP,
+                          max_panels: int = SPLIT_SOFT_LIMIT, wait: Optional[float] = None, **options) -> dict:
+        """Split into panels: one read panel per genotype group per pooled dataset, beside their source panels and
+        moving with the view, as Genotype's "Split into panels…" opens them (the same split: an insertion's carriers
+        keep their rule). Options as genotype_groups().
+
+        Args:
+            groups: The genotype groups to open, by key or label (the table's ``key`` / ``label``); default the
+                ``top`` (4) groups by reads, as the dialog ticks them.
+            max_panels: The dialog's soft limit (8): asking for more panels raises unless you raise it; never more
+                than SPLIT_HARD_LIMIT (16) at a time.
+
+        Returns the engine's reply with what the browser tab did (audit 63 D-24): ``status`` "applied" with
+        ``opened`` (the group keys), ``panels`` (how many panels it opened) and ``panel_ids`` (theirs), or "queued"
+        (no tab answered within ``wait`` seconds, default GENOTYPE_OP_WAIT: nothing opened yet; ``requested`` holds
+        the keys). A tab's refusal raises RuntimeError with its reason. With no browser tab connected (a headless
+        server) it is refused before anything is queued: split panels are a view of the browser; genotype_groups()
+        has the groups' reads."""
+        options.pop("as_dataframe", None)
+        reply = self.genotype_groups(refs, as_dataframe=False, **options)
+        live = self._live_genotype(reply)
+        if not live:
+            return self._no_informative(reply)
+        # (a combination no read holds opens no panel: never ranked, counted or reported, Codex m2 #10)
+        combos = [r for r in reply.get("table") or [] if r.get("kind") == "combo"
+                  and sum(int(v or 0) for v in (r.get("counts") or {}).values()) > 0]
+        if groups is None:
+            ranked = sorted(combos, key=lambda r: -sum((r.get("counts") or {}).values()))
+            keys = [r["key"] for r in ranked[:max(0, int(top))]]
+        else:
+            want = [groups] if isinstance(groups, str) else list(groups)
+            keys = []
+            for w in want:
+                hit = next((r for r in combos if r["key"] == w or r["label"] == w), None)
+                if hit is None:
+                    raise ValueError(f"No genotype group {w!r}: the groups are " + ", ".join(r["label"] for r in combos))
+                keys.append(hit["key"])
+        if not keys:
+            raise ValueError("Tick at least one group.")
+        # one panel per ticked group per pooled dataset, as the browser opens them (utils/splitPanels.ts
+        # openSplitPanels: a group with no reads in a dataset is still its panel there; Codex audit 63 G3 #19)
+        panels = len(keys) * max(1, len(live))
+        if panels > self.SPLIT_HARD_LIMIT:
+            raise ValueError(f"{panels} panels is too many: at most {self.SPLIT_HARD_LIMIT} at a time. Lower top or pass "
+                             "fewer groups.")
+        if panels > max(1, min(self.SPLIT_HARD_LIMIT, int(max_panels))):
+            raise ValueError(f"This opens {panels} panels (more than {max_panels}). Pass max_panels={panels} to open "
+                             "them (the dialog asks the same).")
+        op_id, ack = self._genotype_op("split", reply, reply["title"], keys, wait=wait)
+        out = self._genotype_op_result(reply, ack, wait, op_id)
+        if ack is None:
+            return {**out, "opened": [], "panels": 0, "panel_ids": [], "requested": keys}
+        ids = [str(x) for x in ack.get("panel_ids") or []]
+        # the groups the tab opened panels for (its acknowledgement names them), never what was asked (Codex m2 #10)
+        opened = set(str(k) for k in ack.get("group_keys") or [])
+        return {**out, "opened": [k for k in keys if k in opened], "panels": len(ids), "panel_ids": ids, "requested": keys}
+
+    # -- Quantify by selection: variant refs under the browser's policy (api/features.ts withVariantPolicy)
+
+    VARIANT_STATE_TYPE_IDS = ("var.sv", "var.snp", "var.diff", "graph.bubble")
+
+    def _with_variant_policy(self, refs: list, policy, conflict_options=None, snp_params=None) -> list:
+        """Variant refs' hub hits with the policy (and the SV row's conflict rules, the SNP read filters) in their
+        stateSpec, as the browser's states requests carry them; other refs, and every ref without a policy, as they
+        are."""
+        if not isinstance(policy, dict):
+            return refs
+        out = []
+        for r in refs:
+            hit = r.get("hub_hit") or r.get("hubHit")
+            variant = r.get("kind") in self.VARIANT_REF_KINDS or (isinstance(hit, dict) and hit.get("typeId") in self.VARIANT_STATE_TYPE_IDS)
+            if variant and isinstance(hit, dict) and isinstance(hit.get("stateSpec"), dict):
+                spec = {**hit["stateSpec"], "policy": dict(policy)}
+                if conflict_options:
+                    spec["conflict_options"] = conflict_options
+                if isinstance(snp_params, dict) and snp_params:
+                    spec["snp_params"] = dict(snp_params)
+                r = {**{k: v for k, v in r.items() if k != "hubHit"}, "hub_hit": {**hit, "stateSpec": spec}}
+            out.append(r)
+        return out
+
+    # ---------- end of the variants (3.2.1) section ----------
 
     def __repr__(self):
         headless = getattr(self, '_headless_proc', None) is not None

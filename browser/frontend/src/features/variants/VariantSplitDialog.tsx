@@ -7,19 +7,23 @@
 import { useMemo, useState } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { getDatasetDisplayLabel } from '../../utils/datasetLabels';
-import { openSplitPanels, splitSourcePanels } from '../../utils/splitPanels';
+import { openSplitPanels, splitSourcePanels, type SplitGrouping } from '../../utils/splitPanels';
 import {
   SPLIT_DEFAULT_TOP, SPLIT_HARD_LIMIT, SPLIT_SOFT_LIMIT, expectedPanels, splitVerdict, variantSplitGrouping, variantSplitRows,
 } from './variantSplit';
 import type { AlleleGrouping, Snp } from './api';
 import { X } from '../../components/ui/Icons';
 
-export function VariantSplitDialog({ grouping, datasetId, title, snps, softLimit = SPLIT_SOFT_LIMIT, onSoftLimit, onClose, onOpened, note }: {
+export function VariantSplitDialog({ grouping, split: given, ticked, datasetId, title, snps, softLimit = SPLIT_SOFT_LIMIT, onSoftLimit, onClose, onOpened, note }: {
+  /** 3.2.1 Genotype: a pooled split over several datasets (genotypeModel.ts pooledSplitGrouping), in place of `grouping`. */
+  split?: SplitGrouping;
+  /** Group keys to open ticked (Genotype's ticked rows), in place of the top 4. */
+  ticked?: readonly string[];
   /** The scan's calls (each SNP's reference allele, kept on the panels' rule). */
   snps?: readonly Snp[];
   /** Said under the description (a combined-SV split: panels stay on the reference). */
   note?: string;
-  grouping: AlleleGrouping;
+  grouping?: AlleleGrouping;
   datasetId: string;
   title: string;
   softLimit?: number;
@@ -28,9 +32,11 @@ export function VariantSplitDialog({ grouping, datasetId, title, snps, softLimit
   onOpened?: (panels: number) => void;
 }) {
   const datasets = useBrowserStore(s => s.datasets);
-  const split = useMemo(() => variantSplitGrouping(grouping, datasetId, title, snps), [grouping, datasetId, title, snps]);
-  const [top, setTop] = useState(SPLIT_DEFAULT_TOP);
-  const [rows, setRows] = useState(() => variantSplitRows(split, SPLIT_DEFAULT_TOP));
+  const split = useMemo(() => given ?? variantSplitGrouping(grouping!, datasetId, title, snps), [given, grouping, datasetId, title, snps]);
+  const initialTop = ticked?.length ? Math.max(1, split.groups.filter(g => g.kind === 'group').length) : SPLIT_DEFAULT_TOP;
+  const [top, setTop] = useState(initialTop);
+  const [rows, setRows] = useState(() => variantSplitRows(split, initialTop)
+    .map(r => (ticked?.length ? { ...r, checked: r.groupKeys.some(k => ticked.includes(k)) } : r)));
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
   const sources = useMemo(() => splitSourcePanels(split), [split]);
@@ -66,7 +72,7 @@ export function VariantSplitDialog({ grouping, datasetId, title, snps, softLimit
         </div>
         <div className="space-y-3 px-4 py-3 text-[12px] text-gray-700 dark:text-gray-200">
           <p className="text-[11px] text-ink-secondary">
-            One read panel per allele group of {datasetName}, at this locus and moving with the main view. The groups keep
+            One read panel per allele group of {given && sources.length > 1 ? `each of ${sources.length} datasets` : datasetName}, at this locus and moving with the main view. The groups keep
             their read names (they are this view’s reads). “Group in this panel” colours one panel’s reads instead.
           </p>
           {note && <p className="text-[11px] text-gray-500 dark:text-gray-400" data-testid="variant-split-note">{note}</p>}

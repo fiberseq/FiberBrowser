@@ -1,5 +1,63 @@
 # Changelog
 
+## 3.2.1 — 2026-12-23
+
+- **FiberHMM 3.3.5 bundled.** Desktop builds bundle FiberHMM 3.3.5 (fixing `fiberhmm-extract` deletion-spanning BED12 block inflation). Pip installs continue to accept `fiberhmm[consensus]>=3.2.2,<4`.
+- **One Variants panel.** Variants, the Insertion lens and the graph's
+  floating inspector and Quantify card are one docked panel with four tabs:
+  **Find**, **Inspect**, **Genotype** and **Compare**. The Insertion lens and
+  Graph view tiles are gone; ⌘K, the read and SV-row menus, the graph's menus
+  and scripts open Variants at the right tab. See
+  [Variants](docs/workflows/variants.md).
+- **Find** pools every dataset in view (aligned, lifted, FiberHMM variant and
+  SV layers, own-reference panels, per reference) into one table: one row per
+  variant, seen as SV, SNP, lift difference or graph bubble, a column per
+  dataset with its carrier share or MAF and *n*, Δ and q against the first
+  dataset, kind chips, **Filters ▸**, **Evidence ▸**, **Saved (n)** and a
+  selection footer. A cell that was not computed says why.
+- **Inspect** shows one variant: its card (kind, size, zygosity, carriers per
+  dataset), **Reads** (the insertion lens), **Graph** (the paths through the
+  bubble and their carriers), **Reads + Graph**, **Sequence** (Identify,
+  including a graph allele) and **Evidence** (the Difference inspector and the
+  SNP linkage, docked). A SNP's Inspect gives its allele counts by strand and
+  its DAF status.
+- **Genotype** groups the reads by genotype at any selected variants (SNPs,
+  SVs, lift differences, graph bubbles, mixed) with one engine. Every Group
+  and Split button (SV row, feature chip, graph Carriers, Split by carrier, the
+  lens) runs it. Combinations is now Genotype groups.
+- **Compare** docks the graph Quantify card and extends it to native SVs and
+  lift differences (an insertion's interior on its carriers' own bases, the
+  junction and the flanks), with hand-offs to Hub › Quantify, Differential and
+  Associate.
+- **One evidence policy** (putative in; conflicting, ambiguous, duplicates and
+  QC-fail out) for Find, the lens, Genotype, Compare and the hub's per-read
+  states of selected variants. Hub counts can change from 3.2.0's for the same
+  variant: native SVs follow the SV split, and a lifted variant gives one state
+  per record key. Python and sessions without a policy keep 3.2.0's numbers.
+- **Sessions** from 3.0, 3.1.x and 3.2.0 open with one Variants panel at the
+  focused panel's tab; tabs holding merged state show a dot. 3.2.0 still opens
+  3.2.1 sessions (a lens panel is saved beside Variants).
+- **`?variants_classic=1`** gives the 3.2.0 layout for this release only,
+  independent of `?hub_workspace=0`.
+- **Python**: `scan_snps`, `insertion_lens`, `identify_insertion`,
+  `variant_linkage`, `open_alt_allele`, `select_variants`, `set_variants_tab`,
+  `get_variants_state`, `find_variants`, `inspect_variant`, `genotype_groups`,
+  `group_by_genotype`, `split_by_genotype` and `quantify_variant`;
+  `carrier_status` takes any variant ref; `lens_figure` is refused (the lens
+  is drawn by the browser).
+- **Small insertions by base.** Small insertions with different inserted bases
+  are different variants (`+T` and `+G` at one position), compared by base in
+  Find, the selection and Genotype. A small insertion's SNP id carries its
+  bases (`9000:ins:ref/+1:T`); 3.2.0 ids still load. Graph insertions carry
+  their bases from the package, and a lift difference without its own takes
+  them through the package's binding of its haplotype, so one insertion seen
+  on MAT, PAT and the graph is one row. An insertion whose bases are still
+  unknown stays separate per dataset and haplotype (`unknown_insertion` =
+  `separate`); labels show the bases or the haplotype.
+- **Fixed (3.2.0): a BAM read stopped part-way** (by a cancel or the read
+  budget) could leave that BAM's reader lock held, so later reads of the BAM
+  hung (for example, Genotype stuck on "Grouping the reads…").
+
 ## 3.2.0 — 2026-12-23
 
 - **Built-in MCP server (`fiberbrowser mcp`) & Connect AI UI.** Connect

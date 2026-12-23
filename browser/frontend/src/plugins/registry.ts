@@ -40,6 +40,9 @@ interface RetiredPanel {
   /** While retired, its ⌘K panel item goes too (the panel is removed, not moved); unset: the item stays and opens the
    *  replacement. */
   dropPaletteItem?: boolean;
+  /** The panel type its replacement lives in, while retired: closing the retired type (a script's close_panel) closes
+   *  that one, as opening it opened it (the insertion lens → Variants). Unset: closing it closes nothing. */
+  closes?: string;
 }
 const retiredPanels = new Map<string, RetiredPanel>();
 export function registerRetiredPanel(contentType: string, open: () => unknown, opts: Omit<RetiredPanel, 'open'> = {}): void {
@@ -50,8 +53,23 @@ export const retiredPanelOpener = (contentType: string): (() => unknown) | undef
   const r = retiredPanels.get(contentType);
   return r && (!r.when || r.when()) ? r.open : undefined;
 };
-/** A retired panel type whose launcher tile is gone (retired now, and no shortcut kept). */
+/** The panel type a close of a retired panel type closes (undefined: not retired now, or it names none). */
+export const retiredPanelCloses = (contentType: string): string | undefined => {
+  const r = retiredPanels.get(contentType);
+  return r && (!r.when || r.when()) ? r.closes : undefined;
+};
+/**
+ * Panel types that keep opening as themselves but have no tile (rail, strip, eye menu) while `when` holds: the
+ * standalone graph view in 3.2.1 (⌘K, links, scripts and Variants › Inspect open it). Their ⌘K item stays.
+ */
+const tilelessPanels = new Map<string, () => boolean>();
+export function registerTilelessPanel(contentType: string, when: () => boolean = () => true): void {
+  tilelessPanels.set(contentType, when);
+}
+
+/** A retired panel type whose launcher tile is gone (retired now, and no shortcut kept), or a tileless one. */
 export const retiredPanelTileHidden = (contentType: string): boolean => {
+  if (tilelessPanels.get(contentType)?.()) return true;
   const r = retiredPanels.get(contentType);
   return Boolean(r && (!r.when || r.when()) && !(r.keepTile?.()));
 };
@@ -73,6 +91,28 @@ const panelMigrations: PanelMigration[] = [];
  */
 export function registerPanelMigration(migrate: PanelMigration): void {
   panelMigrations.push(migrate);
+}
+
+type SavedState = Record<string, unknown>;
+/** A whole saved state's older formats (panels that merge into one, say): the state as this build has it. */
+type StateMigration = (state: SavedState) => SavedState;
+const stateMigrations: StateMigration[] = [];
+
+/**
+ * A migration that needs the whole saved state (several panels at once, the full view, other session fields), as
+ * 3.2.1's Insertion lens → Variants merge: undo snapshots and crash recovery run it (stores/historySlice.ts) before the
+ * panel migrations. (Session import calls the feature's own function, api/session.ts.)
+ */
+export function registerStateMigration(migrate: StateMigration): void {
+  if (!stateMigrations.includes(migrate)) stateMigrations.push(migrate);
+}
+
+/** A saved state with the registered whole-state migrations applied (none: the same object). */
+export function migrateSavedState<T>(state: T): T {
+  if (!state || typeof state !== 'object') return state;
+  let out = state as unknown as SavedState;
+  for (const m of stateMigrations) out = m(out);
+  return out as unknown as T;
 }
 
 /**

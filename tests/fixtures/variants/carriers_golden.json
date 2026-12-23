@@ -1,0 +1,366 @@
+{
+ "_comment": [
+  "Carrier counts recorded on the UNCHANGED FiberBrowser 3.2.0 code paths (commit b4bb4c0fe, the 3.2.0 final head) before the V0 carrier facade existed, by a recording script that imports the 3.2.0 tree's services and uses the data builders in tests/variant_golden_builders.py.",
+  "native_synthetic: POST /api/variants/svs over the synthetic SV BAM's view, then POST /api/sv/split for each cluster under three evidence policies (default = the request defaults: putative on, conflicting/ambiguous off).",
+  "lift_synthetic: services.lift.differences.difference_reads (the /api/lift/difference_reads logic) on the synthetic live-lift fixture, with uncalled reads shown (the fixture's reads carry no footprint calls).",
+  "hg002: the e2e environment's HG002 demo slice (FIBERBROWSER_TEST_GRAPH_HELPER, _GRAPH_HPRC_PACKAGE, _LIFT_BAM, _LIFT_MAP, _LIFT_NATIVE; no FASTA). The heterozygous insertion is found by rule (the first heterozygous graph insertion of >= 300 bp in the demo window); graph = services.graph_panel.carriers.carriers_payload at default options; native = svs_payload and sv_split_payload over the insertion boundary +- 2 kb; lift = difference_reads of each lifted insertion item within 50 bp. Offsets are relative to the graph feature's boundary (its hi). Counts only: no read names, coordinates or file names."
+ ],
+ "commit": "b4bb4c0fe9c2400922b7dfcb5ca0f3abca4b40f4",
+ "hg002": {
+  "bp": 310,
+  "graph": {
+   "counts": {
+    "carrier": 86,
+    "non-carrier": 75,
+    "not covering": 9
+   },
+   "observations": [
+    {
+     "binding": "pat_chr3",
+     "counts": {
+      "carrier": 0,
+      "non-carrier": 39,
+      "not covering": 0
+     },
+     "dataset": "lifted",
+     "path_status": "non-carrier"
+    },
+    {
+     "binding": "mat_chr3",
+     "counts": {
+      "carrier": 43,
+      "non-carrier": 0,
+      "not covering": 2
+     },
+     "dataset": "lifted",
+     "path_status": "carrier"
+    },
+    {
+     "binding": "grch38_chr3",
+     "counts": {
+      "carrier": 43,
+      "non-carrier": 36,
+      "not covering": 7
+     },
+     "dataset": "native",
+     "path_status": "native"
+    }
+   ]
+  },
+  "lift": [
+   {
+    "alt_bp": 310,
+    "capped": false,
+    "hap_label": "MAT",
+    "kind": "insertion",
+    "ref_bp": 0,
+    "summary": {
+     "MAT": {
+      "hg002": 41,
+      "partial": 2
+     },
+     "PAT": {
+      "no_insertion": 37
+     }
+    },
+    "t_offset": 0
+   }
+  ],
+  "lo_is_hi_minus_1": true,
+  "native": {
+   "clusters": [
+    {
+     "ambiguous": 0,
+     "confirmed": 40,
+     "conflicting": 0,
+     "informative": 77,
+     "len": 310,
+     "putative": 3,
+     "ref_offset": -3,
+     "support": 40,
+     "t": "I"
+    }
+   ],
+   "splits": [
+    {
+     "counts": [
+      43,
+      37,
+      12
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 40,
+      "conflicting": 0,
+      "putative": 3
+     },
+     "len": 310,
+     "policy": "default",
+     "ref_offset": -3
+    },
+    {
+     "counts": [
+      40,
+      37,
+      15
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 40,
+      "conflicting": 0,
+      "putative": 3
+     },
+     "len": 310,
+     "policy": "confirmed_only",
+     "ref_offset": -3
+    },
+    {
+     "counts": [
+      43,
+      37,
+      12
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 40,
+      "conflicting": 0,
+      "putative": 3
+     },
+     "len": 310,
+     "policy": "all_tiers",
+     "ref_offset": -3
+    }
+   ],
+   "window": [
+    -2000,
+    2000
+   ]
+  },
+  "rule": "first heterozygous graph insertion of >= 300 bp in the demo window"
+ },
+ "lift_synthetic": {
+  "deletion": {
+   "capped": false,
+   "request": {
+    "chrom": "chrT",
+    "end": 4010,
+    "item_id": "MAT:chrS_MATERNAL:3000-3000:deletion",
+    "pos": 4000
+   },
+   "rows": [
+    [
+     "MAT",
+     "deleted",
+     false,
+     true
+    ],
+    [
+     "MAT",
+     "deleted",
+     false,
+     true
+    ],
+    [
+     "MAT",
+     "deleted",
+     false,
+     true
+    ]
+   ],
+   "summary": {
+    "MAT": {
+     "deleted": 3
+    }
+   }
+  },
+  "insertion": {
+   "capped": false,
+   "request": {
+    "chrom": "chrT",
+    "end": 6010,
+    "lift_hap": "MAT",
+    "pos": 6010
+   },
+   "rows": [
+    [
+     "MAT",
+     "hg002",
+     true,
+     false
+    ],
+    [
+     "MAT",
+     "hg002",
+     true,
+     false
+    ],
+    [
+     "MAT",
+     "hg002",
+     true,
+     false
+    ],
+    [
+     "MAT",
+     "partial",
+     false,
+     false
+    ]
+   ],
+   "summary": {
+    "MAT": {
+     "hg002": 3,
+     "partial": 1
+    }
+   }
+  }
+ },
+ "native_synthetic": {
+  "clusters": [
+   {
+    "ambiguous": 0,
+    "confirmed": 13,
+    "conflicting": 0,
+    "end": 11503,
+    "informative": 21,
+    "len": 1503,
+    "putative": 0,
+    "ref": 10000,
+    "support": 13,
+    "t": "D"
+   },
+   {
+    "ambiguous": 0,
+    "confirmed": 9,
+    "conflicting": 0,
+    "end": 14000,
+    "informative": 19,
+    "len": 400,
+    "putative": 0,
+    "ref": 14000,
+    "support": 9,
+    "t": "I"
+   }
+  ],
+  "region": {
+   "chrom": "chrSV",
+   "dataset_id": "sv",
+   "end": 16000,
+   "start": 8000
+  },
+  "splits": {
+   "D:10000:1503": {
+    "all_tiers": {
+     "carriers_by": {
+      "cigar": 10,
+      "clip": 0,
+      "sa": 3
+     },
+     "counts": [
+      13,
+      8,
+      3
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 13,
+      "conflicting": 0,
+      "putative": 0
+     }
+    },
+    "confirmed_only": {
+     "carriers_by": {
+      "cigar": 10,
+      "clip": 0,
+      "sa": 3
+     },
+     "counts": [
+      13,
+      8,
+      3
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 13,
+      "conflicting": 0,
+      "putative": 0
+     }
+    },
+    "default": {
+     "carriers_by": {
+      "cigar": 10,
+      "clip": 0,
+      "sa": 3
+     },
+     "counts": [
+      13,
+      8,
+      3
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 13,
+      "conflicting": 0,
+      "putative": 0
+     }
+    }
+   },
+   "I:14000:400": {
+    "all_tiers": {
+     "carriers_by": {
+      "cigar": 9,
+      "clip": 0,
+      "sa": 0
+     },
+     "counts": [
+      9,
+      10,
+      5
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 9,
+      "conflicting": 0,
+      "putative": 0
+     }
+    },
+    "confirmed_only": {
+     "carriers_by": {
+      "cigar": 9,
+      "clip": 0,
+      "sa": 0
+     },
+     "counts": [
+      9,
+      10,
+      5
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 9,
+      "conflicting": 0,
+      "putative": 0
+     }
+    },
+    "default": {
+     "carriers_by": {
+      "cigar": 9,
+      "clip": 0,
+      "sa": 0
+     },
+     "counts": [
+      9,
+      10,
+      5
+     ],
+     "evidence_counts": {
+      "ambiguous": 0,
+      "confirmed": 9,
+      "conflicting": 0,
+      "putative": 0
+     }
+    }
+   }
+  }
+ }
+}

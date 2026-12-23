@@ -200,7 +200,11 @@ export const READ_SAFE_NUC_POSTS = ['/api/nuc/regularity', '/api/nuc/geometries'
 /** Read-only analysis POSTs posted through fetchApiResponse/fetchApiText (3.1.5 merge-up): they compute from the reads
  * and change nothing a read response holds, so the loaded reads stay (before the merge-up they used a raw fetch). */
 export const READ_SAFE_ANALYSIS_POSTS = ['/api/graph/carriers', '/api/graph/quantify', '/api/graph/features',
-  '/api/variants/quantify'];
+  '/api/variants/snps', '/api/variants/alleles', '/api/variants/svs', '/api/variants/sv_linkage',
+  '/api/variants/find', '/api/variants/carriers', '/api/variants/genotype', '/api/variants/quantify',
+  '/api/sv/split', '/api/differences/inspect', '/api/differences/lens', '/api/differences/alternate-blocks',
+  '/api/differences/observations', '/api/differences/sequence', '/api/differences/compare',
+  '/api/lift/analysis/summary'];
 
 export function fetchApiResponse(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   // API routes are session-scoped on the backend. Force credentials here so a

@@ -237,3 +237,30 @@ def test_the_guard_resolves_routes_of_included_routers():
     scope = {"type": "http", "method": "GET", "path": "/api/x/ds1/reads", "root_path": "", "query_string": b"", "headers": []}
     assert _route_match(app, scope) == ("/api/x/{dataset_id}/reads", {"dataset_id": "ds1"})
     assert _route_match(app, dict(scope, path="/api/nothing"))[0] is None
+
+
+def test_variants_facades_take_lifted_datasets_and_check_their_own_capability(lift_env):
+    """3.2.1: /api/variants/carriers and /api/variants/find are open to lifted datasets past the guard (Variants ›
+    Inspect counts a lifted dataset's carriers); the carriers' native source still refuses a lifted dataset."""
+    client, state, manifest, bam = lift_env
+    did = _add(client, manifest, bam)['dataset']['id']
+    native = client.post('/api/variants/carriers', json=dict(source='native', dataset_id=did, chrom=TARGET, start=1000, end=9000,
+                                                             t='I', ref=4000, len=100))
+    assert native.status_code == 409, native.text
+    assert native.json().get('code') == 'lifted_unsupported' and 'live_lift_unsupported' not in native.json()
+    lifted = client.post('/api/variants/carriers', json=dict(source='lifted', dataset_id=did, chrom=TARGET, pos=4000))
+    assert 'live_lift_unsupported' not in lifted.json(), lifted.text
+    found = client.post('/api/variants/find', json=dict(chrom=TARGET, start=1000, end=9000, datasets=[did], max_counts=0))
+    assert found.status_code == 200, found.text
+    cells = {d['dataset_id']: d for d in found.json()['datasets']}
+    assert did in cells
+
+
+def test_graph_quant_routes_take_a_lifted_datasets_displayed_cohort(lift_env):
+    """The graph card's cohort map (read_ids / hidden_reads keyed by dataset, Codex audit 63 G4 #4) names the lifted
+    dataset: the lift guard must not refuse it (graph_quant is supported for live lift; the route checks it)."""
+    client, state, manifest, bam = lift_env
+    did = _add(client, manifest, bam)["dataset"]["id"]
+    for route in ("/api/graph/quantify", "/api/graph/carriers"):
+        r = client.post(route, json={"registration_id": "none", "feature": "ins:t:1-2", "read_ids": {did: []}, "hidden_reads": {did: ["x"]}})
+        assert not (r.status_code == 409 and "live_lift_unsupported" in r.text), (route, r.status_code, r.text[:200])

@@ -9,6 +9,7 @@ import { importPeakEntriesToBrowser } from '../utils/peakImport';
 import { buildSessionManifest } from '../utils/sessionManifest';
 import {
   findOpenAnalysisPanel,
+  retiredPanelCloses,
   isAnalysisPanel,
   normalizeAnalysisPanelContentTypes,
 } from '../plugins/registry';
@@ -308,7 +309,11 @@ export function applySettingsUpdate(update: SettingsUpdate): void {
       if (verb === 'open') {
         useBrowserStore.getState().openAnalysisPanel(panelType as any);
       } else {
-        const panel = findOpenAnalysisPanel(useBrowserStore.getState().panels, panelType);
+        // A retired panel type (the insertion lens in 3.2.1) closes the panel its opener opened (Variants), so
+        // close_panel undoes open_panel; the classic layout's lens panel is found as itself first.
+        const panels = useBrowserStore.getState().panels;
+        const replacement = retiredPanelCloses(panelType);
+        const panel = findOpenAnalysisPanel(panels, panelType) ?? (replacement ? findOpenAnalysisPanel(panels, replacement) : undefined);
         if (panel) useBrowserStore.getState().closeAnalysisPanel(panel.id);
       }
     }

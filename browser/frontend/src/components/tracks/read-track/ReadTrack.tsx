@@ -734,9 +734,18 @@ export function ReadTrack({
     minSvLen: svMinLen,
     svSummaryEnabled: svDisplayEnabled && isBAM,
   });
+  // Included cohort for Keep-only / split / filter / branch / cluster-focus subsets on this panel.
+  const effectiveIncludeIds = useMemo(() => {
+    const sets = [myFilteredReadIds, branchReadIds, rootClusterFocusReadIds, jupyterFilterSet, linkedFilteredIds]
+      .filter((s): s is Set<string> => s != null);
+    if (!sets.length) return null;
+    if (sets.length === 1) return sets[0];
+    const [first, ...rest] = sets;
+    return new Set([...first].filter(id => rest.every(s => s.has(id))));
+  }, [myFilteredReadIds, branchReadIds, rootClusterFocusReadIds, jupyterFilterSet, linkedFilteredIds]);
   // FiberHMM var / sv bigBed layers (features/fiberhmmLayers): fetched only while turned on for this dataset, merged
   // onto the reads; the SV display then works as for a BAM.
-  const fiberhmmLayers = useFiberhmmReadLayers(currentDataset, chrom, start, end, svMinLen, effectiveExcludeIds, spanningOnly);
+  const fiberhmmLayers = useFiberhmmReadLayers(currentDataset, chrom, start, end, svMinLen, effectiveExcludeIds, spanningOnly, effectiveIncludeIds);
   const displayReads = useMergedReads(payloadDisplayReads, fiberhmmLayers, start, end);
   const svSummary = overlaySvSummary(fiberhmmLayers, payloadSvSummary);
   const svCapable = isBAM || fiberhmmLayers.svActive;

@@ -50,3 +50,15 @@ describe('useFindDeltaQ follows the class run’s memberships', () => {
     expect(seen).toBeCloseTo(-0.8, 12);
   });
 });
+
+describe('Codex audit 63 G6 #16: a Δ taken against another dataset says so in the cell', () => {
+  it('shows "vs <dataset>" under the value', async () => {
+    const { DeltaQCell } = await import('./findDeltaQCell');
+    const div = document.createElement('div');
+    const r = createRoot(div);
+    const value = { delta: 0.2, deltaLo: 0.1, deltaHi: 0.3, q: 0.01, fracA: 0.1, fracB: 0.3, nA: 30, nB: 30, testable: true, reason: null, against: 'A' };
+    act(() => r.render(<DeltaQCell as="span" value={value} againstLabel="Sample A" />));
+    expect(div.querySelector('[data-testid="find-delta-q-against"]')?.textContent).toBe('vs Sample A');
+    act(() => r.unmount());
+  });
+});

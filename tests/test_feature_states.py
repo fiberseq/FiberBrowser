@@ -107,7 +107,7 @@ def test_the_route_passes_the_population(monkeypatch):
     import asyncio
     from routers import features as route
     seen = {}
-    monkeypatch.setattr('services.feature_states.feature_states', lambda state, f, population='current', view=None: seen.update(p=population, v=view) or {})
+    monkeypatch.setattr('services.feature_states.feature_states', lambda state, f, policy=None, population='current', view=None: seen.update(p=population, v=view) or {})
     asyncio.run(route.feature_states({'features': [], 'population': 'run'}, state=None))
     assert seen['p'] == 'run'
     asyncio.run(route.feature_states({'features': []}, state=None))

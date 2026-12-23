@@ -5,8 +5,9 @@
  *   (split-locus-library.spec.ts);
  * - two SVs selected at once split the reads by their combined genotype.
  */
-import { test, expect, enablePreviews, panelButton } from './fixtures/server';
+import { test, expect, enablePreviews } from './fixtures/server';
 import type { Locator, Page } from '@playwright/test';
+import { openVariantsAt, variantsClassicOn } from './fixtures/panelActions';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -68,7 +69,7 @@ test.describe('an SV split into panels: the Carriers with the insert expanded', 
     },
   });
 
-  test('Variants › SVs after Split into panels: still lists the split insertion and its carriers', async ({ page, server }) => {
+  test('Variants › SVs after Split into panels: the selected split panel\'s reads (Carriers: the insertion, its carriers; Reference: not it)', async ({ page, server }) => {
     test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('pageerror', e => errors.push(e.message));
@@ -78,34 +79,46 @@ test.describe('an SV split into panels: the Carriers with the insert expanded', 
     await expect.poll(() => page.locator('[data-read-track-loading="true"]').count(), { timeout: 30_000 }).toBe(0);
     await dismissCoach(page);
 
-    await panelButton(page, 'variants').first().click();
-    await page.locator('[data-analysis-tab="svs"]').first().click();
+    await openVariantsAt(page, { tab: 'find', kind: 'svs' });
     const insertion = page.locator('[data-testid="variants-sv"][data-sv^="I:"]').first();
     await expect(insertion).toBeVisible({ timeout: 30_000 });
     const sv = await insertion.getAttribute('data-sv');
     const carriers = await insertion.getByTestId('variants-sv-carriers').textContent();
-    await insertion.getByRole('button', { name: 'Split into panels…' }).click();
+    if (await variantsClassicOn(page)) await insertion.getByRole('button', { name: 'Split into panels…' }).click();
+    else {
+      // 3.2.1 Find: the row menu's Split into panels… (the SV row's shortcut).
+      await insertion.getByTestId('variants-find-row-menu').click();
+      await page.getByTestId('variants-find-menu').getByRole('menuitem', { name: 'Split into panels…' }).click();
+    }
     const open_ = page.getByTestId('split-panels-open');
     await expect(open_).toBeEnabled({ timeout: 30_000 });
     await open_.click();
     // The Carriers open with the insert expanded (previews are on by default), beside the Reference reads.
     await expect.poll(() => store(page, s => s.panels.some((p: any) => p.readSubset && p.altAllele)), { timeout: 90_000 }).toBe(true);
 
-    // The SVs tab lists the reads the split was made from: the insertion, with the same carriers, not "No SVs in view".
+    // Find reads exactly the selected split panel's reads, at the locus they were split from (its note says so; no
+    // whole-source exception: Codex audit 63 batch 4). The expanded Carriers' reads carry the insertion, with the same
+    // confirmed carriers; the Reference panel's do not.
     const svs = page.getByTestId('variants-svs');
-    await expect(svs.getByTestId('variants-svs-split-source')).toBeVisible({ timeout: 30_000 });
-    await expect(svs.locator(`[data-testid="variants-sv"][data-sv="${sv}"]`)).toBeVisible({ timeout: 30_000 });
-    await expect(svs.locator(`[data-testid="variants-sv"][data-sv="${sv}"]`).getByTestId('variants-sv-carriers')).toHaveText(carriers!);
-    await expect(svs).not.toContainText('No SVs in view');
-    // Whichever split panel is selected: the Reference panel, then the expanded Carriers.
-    for (const which of ['ref', 'alt']) {
-      await page.evaluate(w => {
-        const st = (window as any).__FIBERBROWSER_STORE__;
-        const p = st.getState().panels.find((x: any) => x.readSubset && (w === 'alt' ? x.altAllele : !x.altAllele));
-        st.setState({ selectedDatasets: new Set([p.id]) });
-      }, which);
-      await expect(svs.locator(`[data-testid="variants-sv"][data-sv="${sv}"]`)).toBeVisible({ timeout: 30_000 });
-      await expect(svs).not.toContainText('No SVs in view');
+    const row = svs.locator(`[data-testid="variants-sv"][data-sv="${sv}"]`);
+    const confirmed = (t: string | null) => Number((t ?? '').replace(/,/g, '').match(/^(\d+) confirmed/)?.[1] ?? NaN);
+    const select = (which: 'ref' | 'alt') => page.evaluate(w => {
+      const st = (window as any).__FIBERBROWSER_STORE__;
+      const p = st.getState().panels.find((x: any) => x.readSubset && (w === 'alt' ? x.altAllele : !x.altAllele));
+      st.setState({ selectedDatasets: new Set([p.id]) });
+    }, which);
+    const classic = await variantsClassicOn(page);
+    for (const which of ['alt', 'ref', 'alt'] as const) {
+      await select(which);
+      await expect(svs.getByTestId('variants-svs-split-source')).toBeVisible({ timeout: 30_000 });
+      if (which === 'alt' || classic) {
+        // (classic: the 3.2.0 SVs tab, every read of the split's source)
+        await expect(row).toBeVisible({ timeout: 30_000 });
+        await expect.poll(async () => confirmed(await row.getByTestId('variants-sv-carriers').textContent()), { timeout: 30_000 })
+          .toBe(confirmed(carriers));
+      } else {
+        await expect(row).toHaveCount(0, { timeout: 30_000 });
+      }
     }
     expect(errors).toEqual([]);
   });
@@ -290,22 +303,33 @@ test.describe('two SVs at once', () => {
     await expect.poll(() => page.locator('[data-read-track-loading="true"]').count(), { timeout: 30_000 }).toBe(0);
     await dismissCoach(page);
 
-    // Variants › SVs: the list doesn't move when the first SV is ticked (audit Top 7 / bug 5), and the row's name ticks it.
-    await panelButton(page, 'variants').first().click();
-    await page.locator('[data-analysis-tab="svs"]').first().click();
+    // Variants › SVs (3.2.1: Find › SVs): the list doesn't move when the first SV is ticked (audit Top 7 / bug 5), and
+    // the row's name ticks it. The combined split's bar is on the SVs tab (classic) or Genotype (3.2.1).
+    await openVariantsAt(page, { tab: 'find', kind: 'svs' });
+    const classic = await variantsClassicOn(page);
+    const comboShows = async (n: number) => {
+      if (!classic) await openVariantsAt(page, { tab: 'genotype' });
+      // (3.2.1 Genotype: the selected variants are its input chips.)
+      await expect(page.locator(classic ? `[data-testid="variants-sv-combo"][data-selected="${n}"]` : `[data-testid="variants-genotype-chips"][data-svs="${n}"]`)).toBeVisible();
+      if (!classic) await openVariantsAt(page, { tab: 'find', kind: 'svs' });
+    };
     const svRows = page.getByTestId('variants-sv');
     await expect.poll(() => svRows.count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
-    await expect(page.locator('[data-testid="variants-sv-combo"][data-selected="0"]')).toBeVisible();
+    await comboShows(0);
+    await expect.poll(() => svRows.count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
     // Measured inside the Variants panel: the toolbar above may wrap a row when the selection bar appears in its
     // Cluster group (3.2: Min footprints takes room in the Filter group), which moves the whole page, not the list.
     const panel = page.locator('[data-panel-content-type="variants"]').first();
     const inPanel = async () => (await svRows.nth(1).boundingBox())!.y - (await panel.boundingBox())!.y;
     const before = await inPanel();
-    await svRows.nth(0).getByTestId('variants-sv-name').click();
-    await expect(page.locator('[data-testid="variants-sv-combo"][data-selected="1"]')).toBeVisible();
+    // (Classic: the row's name ticks it; 3.2.1 Find: the tick box, a click on the name is Inspect.)
+    const tick = classic ? 'variants-sv-name' : 'variants-sv-select';
+    await svRows.nth(0).getByTestId(tick).click();
     expect(Math.abs((await inPanel()) - before)).toBeLessThan(1);
-    await svRows.nth(0).getByTestId('variants-sv-name').click();
-    await expect(page.locator('[data-testid="variants-sv-combo"][data-selected="0"]')).toBeVisible();
+    await comboShows(1);
+    await expect.poll(() => svRows.count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+    await svRows.nth(0).getByTestId(tick).click();
+    await comboShows(0);
     await expect.poll(() => store(page, s => s.selectedFeatures.length)).toBe(0);
     await page.evaluate(() => {
       const s = (window as any).__FIBERBROWSER_STORE__.getState();

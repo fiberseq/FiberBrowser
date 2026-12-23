@@ -58,9 +58,9 @@ reads into the groups and split panels.
 ![Reads grouped by their allele at one site, with allele marks and SV events on the rows](../images/fiberhmm-layers/allele-groups.png)
 
 Selecting several sites groups the reads by their alleles at all of them
-(**Combinations**). **Group by HP** uses the var file's `hp` column.
+(Variants › **Genotype**; 3.2.0: Combinations). **Group by HP** uses the var file's `hp` column.
 
-Combining SNPs with SVs in one grouping, and the SVs tab's **SNP alleles**
+Combining SNPs with SVs in one grouping, and an SV's **SNP alleles** (Find's row menu, Inspect › Evidence)
 (SV–SNP linkage), still need the BAM. With the var and sv layers, group by
 the SNPs or by the SVs.
 
@@ -84,7 +84,7 @@ are off by default.
   shows as an arrow at the clip, labelled with where it goes. Deletions
   supported by a clip plus a matching piece count as carriers.
 
-![The SVs tab and SV band from the sv layer](../images/fiberhmm-layers/svs.png)
+![SVs from the sv layer (the 3.2.0 SVs tab, now Variants › Find › SVs) and the SV band](../images/fiberhmm-layers/svs.png)
 
 ## Another assembly
 

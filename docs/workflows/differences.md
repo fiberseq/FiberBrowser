@@ -140,8 +140,10 @@ over the reads, and scrolls; **Hide the table** in the row's menu closes it.
 
 ## The inspector
 
-The inspector opens beside the reads (⌘-click, or **Inspect…**). For a
-difference on a lifted panel it shows:
+The inspector opens in the Variants panel, docked beside the reads at
+**Inspect › Evidence** (⌘-click, or **Inspect…**; since 3.2.1 it no longer
+floats over the reads). The **Saved** differences dialog opens from Variants ›
+Find › **Saved (n)**. For a difference on a lifted panel it shows:
 
 - **The difference:** its haplotype, kind and size, its place on both
   assemblies, and the bases on each.
@@ -220,18 +222,21 @@ and at the top of the inspector, with each haplotype's link (for example
 
 The insertion lens draws the carriers of one insertion in the insertion's own
 coordinates (left flank, insert, right flank), with group profiles and the
-insert's consensus. Open it with:
+insert's consensus. Since 3.2.1 it is **Variants › Inspect › Reads** (it has
+no panel or rail tile of its own; see [Variants](variants.md#inspect)). Open
+it with:
 
+- a click on an insertion's row in **Variants › Find**;
 - **Open detailed workspace** in the inspector, after loading molecule calls;
 - **Open this insertion in the lens** in the right-click menu of an insertion
   on a native BAM's row;
-- **Open insertion lens** in the read menu.
+- **Open insertion lens** in the read menu, or ⌘K **Insertion lens**.
 
-Its tabs are **Lens**, **Identify** and **Insertions in view**. Reads that are
-not confirmed carriers are hatched; **Include putative**, **Include
-conflicting** and **Include ambiguous** choose which ones are drawn.
+Identify is **Inspect › Sequence**, and the insertions in view are Find's
+**Insertions** chip. Reads that are not confirmed carriers are hatched; Find's
+**Evidence ▸** (putative, conflicting, ambiguous) chooses which ones are drawn.
 
-![The insertion lens](../images/pangenome/differences-lens.png)
+![Variants › Inspect › Reads: the insertion lens under the variant card](../images/variants/inspect-reads.png)
 
 ## Settings
 

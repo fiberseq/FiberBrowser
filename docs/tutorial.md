@@ -264,11 +264,12 @@ in 3.0; the expanded insert (step 50) is a Preview feature, on by default
    row above the reads flags the insertion.
    ([44](guide.md#44-a-structural-variant-demo))
 2. Click the **Variants** tile in the rail (a sequence bar with a substituted
-   base and an inserted block). It works on the reads in view of the selected
-   dataset, with three tabs: **SNPs**, **Combinations** and **SVs**. Its calls
-   come from the reads' own bases and alignments.
+   base and an inserted block). It pools the datasets in view, with four tabs:
+   **Find**, **Inspect**, **Genotype** and **Compare** (3.2.1; see
+   [Variants](workflows/variants.md)). Its calls come from the reads' own bases
+   and alignments.
    ([45](guide.md#45-the-variants-panel))
-3. In **SNPs**, click **Find SNPs in view** (**Auto** scans again as you move).
+3. In **Find › SNPs**, click **Scan SNPs** (**Auto** scans again as you move).
    Each row is a SNP or small indel with its allele counts, depth and
    minor-allele fraction; they are also ticks in the SNP channel above the
    reads. Here the SNPs pile up near the breakpoint: they come from aligning
@@ -277,29 +278,30 @@ in 3.0; the expanded insert (step 50) is a Preview feature, on by default
 
    ![The SNP table](images/guide/46_snps_in_view.png)
 
-4. Open **Combinations**, choose **HP tags** (the haplotypes phased upstream),
+4. Open **Genotype**, choose **HP tag** (the haplotypes phased upstream),
    then **Split into panels…** and **Open**. Each haplotype gets a read panel
    of its own: every read that holds the whole insertion is on **HP 1**, with
    the **+7.5 kb** insertion mark at the breakpoint, and none is on **HP 2**.
    **Split ×** in a split panel's header closes the split and brings the
-   original panel back. On another locus, click a SNP row and use **Split
-   into panels…** the same way. ([47](guide.md#47-reads-split-by-haplotype))
+   original panel back. On another locus, tick a SNP row in Find and use
+   Genotype's **Split into panels…** the same way. ([47](guide.md#47-reads-split-by-haplotype))
 
    ![One panel per haplotype](images/guide/47_reads_split_by_haplotype.png)
 
-5. Open **SVs**. It lists the deletions and insertions of 50 bp or more in
+5. Open **Find › SVs**. It lists the deletions and insertions of 50 bp or more in
    view, with their carriers: here **INS 7.5 kb @ chr1:23,277,273**, with its
    confirmed carriers out of the informative reads, then its putative,
    conflicting and ambiguous reads (see
    [Structural variants](workflows/structural-variants.md#evidence-levels)).
-   Each row can group or split the reads by the SV (carriers, reference, not
-   informative), open it in the **Insertion lens**, inspect it, or show which
-   SNP alleles travel with it. Tick two to four SVs to
-   split by their combined genotype. ([48](guide.md#48-structural-variants))
+   Click a row to inspect it (an insertion opens **Inspect › Reads**, the
+   insertion lens); its **⋯** menu groups or splits the reads by the SV
+   (carriers, reference, not informative), compares carriers with
+   non-carriers, or shows which SNP alleles travel with it. Tick two to four
+   SVs and open **Genotype** to split by their combined genotype. ([48](guide.md#48-structural-variants))
 6. Hover the insertion's flag in the **Differences** row (the SV row in 3.0)
    for its carriers. Click it to highlight them and expand the insertion in
-   place, ⌘-click to inspect it, and right-click it for the same actions as
-   the SVs tab. ([49](guide.md#49-insertions-on-the-reads))
+   place, ⌘-click to inspect it (Variants › Inspect › Evidence), and
+   right-click it for the same actions as Find's row menu. ([49](guide.md#49-insertions-on-the-reads))
 
    ![The Differences row's menu on the insertion](images/guide/x17_sv_row_menu.png)
 

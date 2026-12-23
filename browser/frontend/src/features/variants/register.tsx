@@ -1,10 +1,10 @@
-import { registerSnpHubProvider } from './snpHubProvider';
+import { registerSnpHubProvider, registerSnpUnavailableReason } from './snpHubProvider';
 /**
  * The Variants panel (SNPs, SNP combinations and SVs, the reads split by allele), its SNP channel
  * over the reads, and SVs as selectable features (multi-SV and mixed SNP+SV splits).
  */
 import { lazy, useState } from 'react';
-import { registerAnalysisPanel } from '../../plugins/registry';
+import { registerAnalysisPanel, registerStateMigration } from '../../plugins/registry';
 import { declareContribution } from '../../plugins/packRegistry';
 import { registerBrowserHost } from '../../plugins/browserHosts';
 import { registerSplitHooks } from '../../utils/panelExtensions';
@@ -14,12 +14,25 @@ import { registerTrackRenderer } from '../../components/tracks/trackRenderers';
 import { registerSvRowSelection } from '../../components/tracks/svRowSelection';
 import { CHIP_BTN } from '../../components/controls/FeatureSelectionChip';
 import { registerFeatureKind, type FeatureRef } from '../../stores/featureStore';
-import { registerSvHubProvider } from './hubProvider';
+import { registerSvHubProvider, registerSvUnavailableReason } from './hubProvider';
 import { useBrowserStore } from '../../stores/browserStore';
 import { Variants } from '../icons';
 import { FEATURE_PANEL_FIELDS } from '../types';
 import { SNP_CHANNEL_HEADER, SNP_CHANNEL_HEIGHT, SNP_CHANNEL_SPLIT_HEIGHT, SnpChannelTrack, useSnpChannelShown } from './SnpChannelTrack';
 import { SvComboHost } from './SvComboHost';
+import { GenotypeSplitHost } from './GenotypeSplitHost';
+import { setVariantStatesConflictOptions, setVariantStatesPolicy, setVariantStatesSnpParams } from '../../api/variantStatesPolicy';
+import { effectivePolicy } from './genotypeModel';
+import { startSnpSelectionSync } from './snpSelectionSync';
+import { normalizeVariantsState, variantsPanelState } from './variantsState';
+import { onVariantsClassic, variantsClassic } from './variantsClassicFlag';
+import { mergeLivePanels, migrateVariantsIfOn, VARIANTS_LAYOUT_KEY } from './variantsMigration';
+import { registerPanelMemoryMove } from '../panelMemory';
+import { registerStoreExtension } from '../../stores/storeExtensions';
+import { registerHitLinkOpener } from '../hub/findTabs';
+import { openVariantsHitLink, routeToVariantsCompare, routeToVariantsInspect } from './variantsOpeners';
+import { setInspectRouter } from '../differences/inspectRoute';
+import { setGraphQuantRouter } from '../graphPanel/carriers/quantRoute';
 import {
   REQUIRE_ALL_SVS_HELP, svComboPanel, svOfFeature, groupBySelectedSvs, splitBySelectedSvs, svFeatureIs, svSelectionTitle, toggleSvFeature, type SvLike,
 } from './svFeatures';
@@ -76,8 +89,22 @@ export function clearSvSelectionOfSplit(panels: { readSubset?: { rule?: { splitS
 }
 
 export function registerVariants(): void {
+  // 3.2.1 (V5): every reader of per-read states takes variant refs under the shared evidence policy (the classic
+  // layout keeps 3.2.0's rules), and the SNP channel's ticks and the one selection's SNP refs stay in step.
+  setVariantStatesPolicy(() => (variantsClassic() ? null
+    : { ...effectivePolicy(normalizeVariantsState(variantsPanelState()).policy) }));
+  setVariantStatesConflictOptions(() => (variantsClassic() ? null : useBrowserStore.getState().svConflictOptions ?? null));
+  // The SNP filters native SNP states read alleles with (min base / mapping quality), as Genotype and the scan read them.
+  setVariantStatesSnpParams(() => {
+    if (variantsClassic()) return null;
+    const p = normalizeVariantsState(variantsPanelState()).params;
+    return { min_bq: p.min_bq, min_mapq: p.min_mapq };
+  });
+  startSnpSelectionSync();
   registerSvHubProvider();
+  registerSvUnavailableReason();
   registerSnpHubProvider();
+  registerSnpUnavailableReason();
   registerAnalysisPanel({
     contentType: 'variants',
     label: 'Variants',
@@ -88,20 +115,51 @@ export function registerVariants(): void {
     headerColor: '#db2777',
     component: LazyVariants,
     icon: Variants,
-    description: 'SNPs in view and their local read-supported allele patterns, SVs; split the reads by allele into panels or groups',
+    description: 'What varies here (SNPs, SVs, insertions), one variant up close (the insertion lens, its sequence), the reads split by genotype into panels or groups',
     group: 'variants',
     stripOrder: 1,
     settingsTargets: ['Read Display'],
     sessionKeys: ['panels[].variants'],
-    apiEndpoints: ['/api/variants/snps', '/api/variants/alleles', '/api/variants/svs', '/api/variants/sv_linkage'],
+    apiEndpoints: ['/api/variants/snps', '/api/variants/alleles', '/api/variants/svs', '/api/variants/sv_linkage',
+      '/api/variants/carriers', '/api/variants/find', '/api/variants/genotype', '/api/variants/quantify'],
   });
   for (const field of FEATURE_PANEL_FIELDS) declareContribution('panelFields', field);
-  // Closing Variants keeps its tab, scan and selection for its next open (VAR-7); its Clear forgets them.
-  rememberPanelFields('variants', ['variants'], p => Boolean(p.variants && Object.keys(p.variants).length), (kept, state) => {
-    const v = kept.variants as { datasetId?: string; scan?: { dataset_id?: string } } | undefined;
-    // No dataset named yet (the panel's first BAM): the first dataset open then.
-    return datasetIdentity(v?.datasetId || v?.scan?.dataset_id || state.datasets.find(d => d.data_type === 'bam')?.id, state);
+  // A hub hit's link (var.sv): Variants › Inspect with the hit as the focus (classic: the panel, as in 3.2.0).
+  registerHitLinkOpener('variants', {
+    open: openVariantsHitLink,
+    label: payload => (!variantsClassic() && ((payload as { focus?: unknown } | null)?.focus || (payload as { snp?: unknown } | null)?.snp) ? 'Inspect in Variants' : null),
   });
+  // 3.2.1 (V4): an inspected difference, SV or graph selection opens Variants docked at Inspect › Evidence / Graph
+  // (the classic layout keeps the floating inspectors: the router does nothing there).
+  setInspectRouter(routeToVariantsInspect);
+  // 3.2.1 (V6): "Quantify this insertion…", the graph inspector's Quantify and the notebook's open graph Quantify open
+  // Variants docked at Compare on that insertion (the classic layout keeps the floating card: the router does nothing).
+  setGraphQuantRouter(routeToVariantsCompare);
+  // Closing Variants keeps its tab, scan and selection for its next open (VAR-7), and (3.2.1) the insertion its
+  // Inspect › Reads shows with its Identify result; its Clear forgets them.
+  rememberPanelFields('variants', ['variants', 'insertionLens', 'insertionIdentify'],
+    p => Boolean((p.variants && Object.keys(p.variants).length) || (p.insertionLens && !(p.insertionLens as { seek?: boolean }).seek)),
+    (kept, state) => {
+      const v = kept.variants as { datasetId?: string; scan?: { dataset_id?: string } } | undefined;
+      const lens = kept.insertionLens as { datasetId?: string } | undefined;
+      // No dataset named yet (the panel's first BAM): the first dataset open then.
+      return datasetIdentity(v?.datasetId || v?.scan?.dataset_id || lens?.datasetId || state.datasets.find(d => d.data_type === 'bam')?.id, state);
+    });
+  // What the Insertion lens panel kept on this page (its last insertion, its Identify result) moves to Variants once,
+  // outside the classic layout (design §5.1.6).
+  registerPanelMemoryMove('insertion-lens', 'variants', () => !variantsClassic());
+  // Every saved state says its Variants layout (session, undo snapshot, crash recovery): a 3.2.1 one is never taken for
+  // an older one by the session migration (variantsMigration.ts), which maps older floating graph and difference
+  // state into the panel only once.
+  registerStoreExtension({
+    id: 'variantsLayout', keys: [VARIANTS_LAYOUT_KEY], create: () => ({}), refreshFree: true,
+    serialize: () => ({ [VARIANTS_LAYOUT_KEY]: variantsClassic() ? 'classic' : 'tabs' }),
+    restoreSnapshot: () => ({}),
+  });
+  // Undo snapshots and crash recovery (a session's import calls it itself): the lens panels merge into Variants.
+  registerStateMigration(migrateVariantsIfOn);
+  // The classic layout turned off: its open lens panel merges into Variants, as a restored session's would.
+  onVariantsClassic(on => { if (!on) mergeLivePanels(); });
 
   // The SNP channel of the Variants panel: above the SV and coverage rows and the reads.
   registerTrackKind({
@@ -129,7 +187,9 @@ export function registerVariants(): void {
         sidebarWidth={sidebarWidth} {...(vpo ? { overrideChrom: vpo.chrom, overrideStart: vpo.start, overrideEnd: vpo.end } : {})} />;
     },
   });
-  extendTrackMenu('sv', () => [openPanelItem('variants', 'Variants (SNPs, SVs)')]);
+  // (3.2.1: one item for the one panel; the classic layout keeps 3.2.0's two, this and "Insertion lens panel".)
+  extendTrackMenu('sv', () => [variantsClassic() ? openPanelItem('variants', 'Variants (SNPs, SVs)')
+    : openPanelItem('variants', 'Variants panel', 'Open the Variants panel: Find what varies here, Inspect one variant (the insertion lens), Genotype, Compare')]);
 
   // SVs as selectable features: shift-click on the SV row, the Variants panel's SVs tab; two to four of them split the
   // reads by their combined genotype.
@@ -158,6 +218,8 @@ export function registerVariants(): void {
   });
   // The combined-SV genotype split's panel-count dialog (opened from the feature chip or the SV row).
   registerBrowserHost('sv-combo', SvComboHost, { interactiveOnly: true });
+  // 3.2.1 (V5): the one genotype action's Split into panels… dialog, wherever the action ran.
+  registerBrowserHost('genotype-split', GenotypeSplitHost, { interactiveOnly: true });
   // Closing a split by the selected SVs takes their feature chip with it (audit SV-9): the chip named the split.
   registerSplitHooks({ closing: panels => { clearSvSelectionOfSplit(panels); return null; } });
 }

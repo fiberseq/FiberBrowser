@@ -17,8 +17,9 @@ function Probe() { useSnpScan({ datasetId: 'd', params: DEFAULT_SNP_PARAMS, auto
 beforeEach(() => {
   vi.useFakeTimers();
   useBrowserStore.setState({ chrom: 'chr1', start: 1000, end: 2000, panels: [panel], minFpQuality: 0,
-    datasets: [{ id: 'd', data_type: 'bigbed', label: 'D', path: 'd.bb', color: '#000' }] } as never);
-  // Every scan answers under one server key, as a bigBed layer scan's key that omits the quality setting.
+    datasets: [{ id: 'd', data_type: 'bam', label: 'D', path: 'd.bam', color: '#000' }] } as never);
+  // Every scan answers under one server key, as a bigBed layer scan's key that omitted the quality setting (a BAM here: 3.2.1
+  // asks no SNP scan of a bigBed without a variant layer, snpCapable).
   vi.mocked(scanSnps).mockImplementation(async target => ({ scan_key: 'layer-key', dataset_id: 'd', chrom: target.chrom,
     start: target.start, end: target.end, snps: [], n_reads: 1 }) as never);
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);

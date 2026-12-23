@@ -110,8 +110,27 @@ def _anchor(action: dict[str, Any], warnings: list[str]) -> Optional[str]:
     return anchor
 
 
+# Names a plan may use for the Variants panel and the retired Insertion lens panel (FiberBrowser 3.2.1). The lens's
+# names become its panel type, `insertion-lens`, which the browser opens as Variants › Inspect › Reads (its classic
+# layout, ?variants_classic=1, as the lens panel); the Variants panel's become `variants`. Graph view keeps its kind.
+PANEL_TYPE_ALIASES: dict[str, str] = {
+    "lens": "insertion-lens", "insertion": "insertion-lens", "insertion-lens": "insertion-lens",
+    "insertion lens": "insertion-lens", "identify": "insertion-lens",
+    "variants": "variants", "snps": "variants", "svs": "variants", "genotype": "variants",
+    "graph": "graph-view", "graph-view": "graph-view", "graph view": "graph-view",
+}
+
+
+def canonical_panel_type(panel: Optional[str]) -> Optional[str]:
+    """A plan's panel name as the browser's panel type (aliases above; anything else unchanged)."""
+    if not panel:
+        return panel
+    key = panel.strip().lower().replace("_", "-")
+    return PANEL_TYPE_ALIASES.get(key, PANEL_TYPE_ALIASES.get(key.replace("-", " "), panel))
+
+
 def _panel(action: dict[str, Any]) -> Optional[str]:
-    return str(action.get("panel_type") or action.get("panelType") or "").strip() or None
+    return canonical_panel_type(str(action.get("panel_type") or action.get("panelType") or "").strip() or None)
 
 
 # Sentinel: the action isn't a tutorial action; the caller handles it.
@@ -274,6 +293,8 @@ Actions (the only ones allowed):
                 the user's turn: spotlight the control, wait until the milestone happens (or they Skip; "timeout_s", default 120),
                 then continue. Use it when the next steps need the result (a panel is empty until they act).
   open_panel    {"type":"open_panel","panel_type":"cluster-detail","tab":"overview"}
+                Variants (panel_type "variants") has tabs find, inspect, genotype, compare; the Insertion lens is
+                Variants › Inspect (panel_type "variants", tab "inspect"); Graph view is panel_type "graph-view".
   close_panel   {"type":"close_panel","panel_type":"cluster-detail"}
   open_sidebar  {"type":"open_sidebar","section":"genome","subsection":"genome.reference"}   sections: file, genome, view, analysis
   navigate_gene {"type":"navigate_gene","gene":"eve","padding_bp":5000}
