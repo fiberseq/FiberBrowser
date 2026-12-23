@@ -46,6 +46,14 @@ def update_progress(job, stage, message, **work):
         unit=work.get('unit'), detail=work.get('detail'),
         stage_started_at=previous['stage_started_at'] if same else now,
         semantics='completed items in the current stage; not a time estimate')
+    handle = job.get('_activity_handle')
+    if handle is not None:
+        handle.update(
+            phase=str(stage) if stage else None,
+            done=completed if isinstance(completed, int) else None,
+            total=total if isinstance(total, int) else None,
+            unit=str(work.get('unit')) if work.get('unit') else None,
+        )
 
 
 def finish_progress(job, semantics='results installed successfully'):

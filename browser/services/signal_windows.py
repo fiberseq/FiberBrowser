@@ -89,6 +89,37 @@ class SignalWindow:
             _sources[self.identity] = self.source
             self.source = None  # metadata has its own byte budget and LRU entry
 
+    @classmethod
+    def combine(cls, parts):
+        """Merge disjoint name-hash partitions of one complete fetch into a single publishable window."""
+        parts = [p for p in (parts or ()) if p is not None]
+        if not parts or any(not p.enabled for p in parts):
+            return None
+        first = parts[0]
+        if first.identity is None or first.identity != _identity(first.path):
+            return None
+        key = (first.identity, first.chrom, first.start, first.end, first.regions)
+        if any((p.identity, p.chrom, p.start, p.end, p.regions) != key for p in parts[1:]):
+            return None
+        total = sum(len(p.starts) for p in parts)
+        if total > first.max_records:
+            return None
+        merged = cls.__new__(cls)
+        merged.path, merged.chrom = first.path, first.chrom
+        merged.start, merged.end = first.start, first.end
+        merged.regions = first.regions
+        merged.identity = first.identity
+        merged.max_records = first.max_records
+        merged.enabled = True
+        merged.source = next((p.source for p in parts if p.source is not None), None)
+        fields = ("starts", "ends", "status", "structure", "duplicates", "qcfail", "chimeras", "uncalled", "fp_calls")
+        for name in fields:
+            arr = np.concatenate([getattr(p, name) for p in parts])
+            arr.flags.writeable = False
+            setattr(merged, name, arr)
+        merged.retained_bytes = sum(getattr(merged, name).nbytes for name in fields) + 1024
+        return merged
+
     def counts(self, start, end, *, include_duplicates=False, include_qcfail=False, spanning=False, previous=(),
                min_footprints=0, extents_cap=0):
         selected = (self.starts < end) & (self.ends > start)

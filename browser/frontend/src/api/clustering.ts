@@ -57,7 +57,7 @@ export async function clusterAllReads(
   extraChroms?: string[],
   sampleSeed?: string,
   clusterFeatureRules?: ClusterFeatureRule[],
-  viewports?: Array<{dataset_id:string;result_key:string;chrom:string;start:number;end:number;read_ids?:string[];lift_hap?:string;strand?:'CT'|'GA';peak_regions?:Array<{start:number;end:number;mode?:string}>}>,
+  viewports?: Array<{dataset_id:string;result_key:string;chrom:string;start:number;end:number;read_ids?:string[];filter_groups?:string[][];exact_read_ids?:boolean;lift_hap?:string;strand?:'CT'|'GA';peak_regions?:Array<{start:number;end:number;mode?:string}>}>,
   /**
    * method 'graph': community resolution (higher gives more, smaller clusters).
    * panelGenome: the run's reference when it is a panel's own (another
@@ -67,11 +67,20 @@ export async function clusterAllReads(
     /** The fit's label space (the datasets' fit id on the server, so renders share orders as the browser does). */
     labelSpace?: string;
     /** Number the fit after this reference (utils/referenceFitMatch.ts); the answer's matched_label_space says so. */
-    reference?: import('../utils/referenceFitMatch').ClusterReferencePayload | null },
+    reference?: import('../utils/referenceFitMatch').ClusterReferencePayload | null;
+    /** False: compute and stage fit on the server until caller validates and commits via commitStagedClusterFit. */
+    publish?: boolean;
+    /** Groups multi-round staged fits into one run-bounded server staging slot. */
+    stagedRunId?: string },
 ): Promise<{
   /** The reference's label space when the fit took its numbers (options.reference). */
   matched_label_space?: string;
   label_map?: Record<number, number>;
+  /** Opaque staged-fit handle returned when options.publish === false. */
+  staged_fit_id?: string;
+  /** True when the server rejected publication because dataset/fit state changed while queued/running. */
+  stale?: boolean;
+  published?: boolean;
   results: Record<string, ClusterResponse>;
   joint_cohort?: { policy: string; shared_molecules: number; removed_rows: number; rows: number };
   cluster_patterns?: Record<number, number[]>;
@@ -107,6 +116,8 @@ export async function clusterAllReads(
   if (options?.preparationSampleCount) body.preparation_sample_count = options.preparationSampleCount;
   if (options?.labelSpace) body.label_space = options.labelSpace;
   if (options?.reference) body.reference = options.reference;
+  if (options?.publish === false) body.publish = false;
+  if (options?.stagedRunId) body.staged_run_id = options.stagedRunId;
   if (method === 'graph' && options?.resolution != null) body.resolution = options.resolution;
   if (readIds) {
     body.read_ids = readIds;
@@ -133,6 +144,268 @@ export async function clusterAllReads(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+}
+
+/** Non-mutating lookup of whether staged handles were already committed on the server and remain current. */
+export interface StagedCommitReceipt {
+  ok: boolean;
+  committed: boolean;
+  stillCurrent: boolean;
+  superseded: boolean;
+  partiallyCurrent: boolean;
+  rolledBack: boolean;
+  revoked: boolean;
+  finalized: boolean;
+  found: boolean;
+  neverCommitted: boolean;
+  unknown: boolean;
+}
+
+export interface StagedRollbackResult {
+  ok: boolean;
+  resolved: boolean;
+  rolledBack: boolean;
+  revoked: boolean;
+  finalized: boolean;
+  unknown: boolean;
+  rolledBackDatasets: string[];
+  skippedDatasets: string[];
+}
+
+export async function checkCommittedStagedFits(
+  chrom: string,
+  start: number,
+  end: number,
+  stagedFitIds: string[],
+): Promise<StagedCommitReceipt> {
+  if (stagedFitIds.length === 0) {
+    return {
+      ok: true, committed: false, stillCurrent: false, superseded: false,
+      partiallyCurrent: false, rolledBack: false, revoked: false, finalized: false,
+      found: false, neverCommitted: true, unknown: false,
+    };
+  }
+  const params = new URLSearchParams({
+    chrom,
+    start: start.toString(),
+    end: end.toString(),
+    spanning: 'false',
+  });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetchJson<{
+        committed?: boolean;
+        still_current?: boolean;
+        superseded?: boolean;
+        partially_current?: boolean;
+        rolled_back?: boolean;
+        revoked?: boolean;
+        finalized?: boolean;
+        found?: boolean;
+        never_committed?: boolean;
+        unknown?: boolean;
+      }>(
+        `${API_BASE}/cluster_all/staged?${params}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ check_staged_commit_receipts: stagedFitIds }),
+          activity: { quiet: true, background: true },
+        },
+      );
+      return {
+        ok: true,
+        committed: res?.committed === true,
+        stillCurrent: res?.still_current === true,
+        superseded: res?.superseded === true,
+        partiallyCurrent: res?.partially_current === true,
+        rolledBack: res?.rolled_back === true,
+        revoked: res?.revoked === true,
+        finalized: res?.finalized === true,
+        found: res?.found === true,
+        neverCommitted: res?.never_committed === true,
+        unknown: res?.unknown === true,
+      };
+    } catch {
+      if (attempt === 1) {
+        return {
+          ok: false, committed: false, stillCurrent: false, superseded: false,
+          partiallyCurrent: false, rolledBack: false, revoked: false, finalized: false,
+          found: false, neverCommitted: false, unknown: true,
+        };
+      }
+    }
+  }
+  return {
+    ok: false, committed: false, stillCurrent: false, superseded: false,
+    partiallyCurrent: false, rolledBack: false, revoked: false, finalized: false,
+    found: false, neverCommitted: false, unknown: true,
+  };
+}
+
+/** Conditionally roll back a committed staged cluster_all fit per still-owned dataset (never clobbering
+ * newer fits or replaced datasets), retrying transport failures and reconciling receipts (Round 24 H2/M4, Round 25 M4, Round 27 H2/M2). */
+export async function rollbackCommittedStagedFits(
+  chrom: string,
+  start: number,
+  end: number,
+  stagedFitIds: string[],
+): Promise<StagedRollbackResult> {
+  if (stagedFitIds.length === 0) {
+    return {
+      ok: true, resolved: true, rolledBack: false, revoked: false, finalized: false,
+      unknown: false, rolledBackDatasets: [], skippedDatasets: [],
+    };
+  }
+  const params = new URLSearchParams({
+    chrom,
+    start: start.toString(),
+    end: end.toString(),
+    spanning: 'false',
+  });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const res = await fetchJson<{
+        rolled_back?: boolean;
+        already_rolled_back?: boolean;
+        revoked?: boolean;
+        finalized?: boolean;
+        clean?: boolean;
+        unknown?: boolean;
+        rolled_back_datasets?: string[];
+        skipped_datasets?: string[];
+      }>(
+        `${API_BASE}/cluster_all/staged?${params}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rollback_staged_fits: stagedFitIds }),
+          activity: { quiet: true, background: true },
+        },
+      );
+      const isUnknown = res?.unknown === true;
+      const isFinalized = res?.finalized === true;
+      const isRevoked = res?.revoked === true;
+      const resolved = !isUnknown && !isFinalized && (
+        res?.clean === true || res?.rolled_back === true || res?.already_rolled_back === true || isRevoked
+      );
+      return {
+        ok: true,
+        resolved,
+        rolledBack: res?.rolled_back === true,
+        revoked: isRevoked,
+        finalized: isFinalized,
+        unknown: isUnknown,
+        rolledBackDatasets: Array.isArray(res?.rolled_back_datasets) ? res.rolled_back_datasets : [],
+        skippedDatasets: Array.isArray(res?.skipped_datasets) ? res.skipped_datasets : [],
+      };
+    } catch {
+      // Retry idempotent conditional rollback using identical staged IDs.
+    }
+  }
+  const receipt = await checkCommittedStagedFits(chrom, start, end, stagedFitIds);
+  // Require confirmed server-side revocation or rollback (found && (rolledBack || revoked)) — never
+  // treat a non-mutating neverCommitted lookup or unrolled-back superseded receipt as resolved, because
+  // an in-flight delayed commit could still consume unrevoked handles (Round 26 H1, Round 27 H2).
+  if (receipt.ok && !receipt.unknown && !receipt.finalized && receipt.found && (receipt.rolledBack || receipt.revoked)) {
+    return {
+      ok: true,
+      resolved: true,
+      rolledBack: receipt.rolledBack,
+      revoked: receipt.revoked,
+      finalized: false,
+      unknown: false,
+      rolledBackDatasets: [],
+      skippedDatasets: [],
+    };
+  }
+  return {
+    ok: false,
+    resolved: false,
+    rolledBack: false,
+    revoked: false,
+    finalized: receipt.finalized,
+    unknown: receipt.unknown,
+    rolledBackDatasets: [],
+    skippedDatasets: [],
+  };
+}
+
+/** Fire-and-forget finalization of an accepted committed staged fit so the server releases its rollback
+ * snapshot and obsolete predecessor links immediately (Round 26 M7). */
+export async function finalizeCommittedStagedFits(
+  chrom: string,
+  start: number,
+  end: number,
+  stagedFitIds: string[],
+): Promise<boolean> {
+  if (stagedFitIds.length === 0) return false;
+  const params = new URLSearchParams({
+    chrom,
+    start: start.toString(),
+    end: end.toString(),
+    spanning: 'false',
+  });
+  try {
+    const res = await fetchJson<{ finalized?: boolean }>(
+      `${API_BASE}/cluster_all/staged?${params}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ finalize_staged_fits: stagedFitIds }),
+        activity: { quiet: true, background: true },
+      },
+    );
+    return res?.finalized === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Atomically commit one or more staged publish=false cluster_all fits on the server after frontend validation passes.
+ * Retries once with the identical staged handles on an ambiguous transport error so lost acknowledgements reconcile
+ * cleanly against the server's idempotent commit receipts without double-applying. */
+export async function commitStagedClusterFits(
+  chrom: string,
+  start: number,
+  end: number,
+  stagedFitIds: string[],
+  options?: { signal?: AbortSignal; labelMap?: Record<number, number> },
+): Promise<boolean> {
+  if (stagedFitIds.length === 0) return false;
+  const params = new URLSearchParams({
+    chrom,
+    start: start.toString(),
+    end: end.toString(),
+    spanning: 'false',
+  });
+  const url = `${API_BASE}/cluster_all/staged?${params}`;
+  const hasLabelMap = Boolean(options?.labelMap && Object.keys(options.labelMap).length > 0);
+  const body = JSON.stringify({
+    commit_staged_fits: stagedFitIds,
+    ...(hasLabelMap ? { commit_label_map: options!.labelMap } : {}),
+  });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('aborted', 'AbortError');
+    }
+    try {
+      const res = await fetchJson<{ committed?: boolean }>(url, {
+        ...(options?.signal ? { signal: options.signal } : {}),
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        activity: { quiet: true, background: true },
+      });
+      return res?.committed === true;
+    } catch (err) {
+      if (options?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw err;
+      }
+      if (attempt === 1) throw err;
+    }
+  }
+  return false;
 }
 
 /** One dataset panel of a comparison view; its result comes back under result_key. */
@@ -509,7 +782,7 @@ export async function assignToClusters(
     readIds?: Record<string, string[]>;
     signal?: AbortSignal;
     viewports?: Array<{ dataset_id: string; result_key: string; chrom: string; start: number; end: number; read_ids?: string[];
-      exclude_read_ids?: string[]; lift_hap?: string; strand?: 'CT' | 'GA' }>;
+      filter_groups?: string[][]; exclude_read_ids?: string[]; fitted_read_ids?: string[]; lift_hap?: string; strand?: 'CT' | 'GA' }>;
     /** The model's fit: the server merges the new labels only into a dataset that fit numbered (Codex round 3 #5). */
     labelSpace?: string | null;
     // Non-combinatorial dynamic reassignment: supply centroids + feature-column
@@ -525,8 +798,18 @@ export async function assignToClusters(
     maxDistance?: number;
     // false: change no cluster state (the refill warm-up after a fit); the server stops it when it is aborted.
     publish?: boolean;
+    // true when the display explicitly shows every read (All mode or direct CIGAR/SV) so dynamic reassignment matches it.
+    fullWorkingSet?: boolean;
+    // Per-dataset full-working-set overrides (e.g. "Load all" enabled on a subset of datasets).
+    fullWorkingSetDatasets?: string[];
+    // Pinned read IDs active in the display so dynamic reassignment keeps them in scope.
+    pinIds?: string[];
   }
-): Promise<{ results: Record<string, ClusterResponse & { working_count?: number }> }> {
+): Promise<{
+  results: Record<string, ClusterResponse & { working_count?: number; publish_token?: string }>;
+  stale?: boolean;
+  published?: boolean;
+}> {
   const params = new URLSearchParams({
     chrom,
     start: start.toString(),
@@ -552,6 +835,9 @@ export async function assignToClusters(
       ...(options?.overlapMode ? { overlap_mode: options.overlapMode } : {}),
       ...(options?.maxDistance != null ? { max_distance: options.maxDistance } : {}),
       ...(options?.publish === false ? { publish: false } : {}),
+      ...(options?.fullWorkingSet ? { full_working_set: true } : {}),
+      ...(options?.fullWorkingSetDatasets?.length ? { full_working_set_datasets: options.fullWorkingSetDatasets } : {}),
+      ...(options?.pinIds?.length ? { pin_ids: options.pinIds } : {}),
       ...(useCentroids ? {
         cluster_centroids: options!.centroids,
         cluster_peak_widths: options!.peakWidths ?? [],
@@ -562,6 +848,105 @@ export async function assignToClusters(
     // The refill warm-up (publish: false) runs in the background: not listed in the loading feedback.
     ...(options?.publish === false ? { activity: { quiet: true, background: true } } : {}),
   });
+}
+
+let pendingDynamicPublish: Promise<DynamicPublishResult> | null = null;
+
+/** Return the in-flight accepted dynamic-pan publish promise (or null when idle)
+ * so a focused refill starts synchronously when idle and waits for the authoritative
+ * publication outcome when a publish is genuinely in flight. */
+export function waitForPendingDynamicPublish(): Promise<DynamicPublishResult> | null {
+  return pendingDynamicPublish;
+}
+
+export interface DynamicPublishResult {
+  ok: boolean;
+  publishedDatasets: string[];
+  localOnlyDatasets: string[];
+  rejectedDatasets: string[];
+  aborted?: boolean;
+}
+
+/** Publish accepted dynamic-pan assignments after frontend focus/refill checks pass. */
+export function publishAcceptedDynamicAssignments(
+  chrom: string,
+  start: number,
+  end: number,
+  assignmentsByDataset: Record<string, Record<string, number>>,
+  labelSpace?: string | null,
+  publishTokens?: Record<string, string>,
+  options?: { signal?: AbortSignal },
+): Promise<DynamicPublishResult> {
+  const datasetIds = Object.keys(assignmentsByDataset).filter(
+    id => Object.keys(assignmentsByDataset[id] ?? {}).length > 0 && Boolean(publishTokens?.[id]),
+  );
+  if (datasetIds.length === 0) {
+    return Promise.resolve({ ok: true, publishedDatasets: [], localOnlyDatasets: [], rejectedDatasets: [] });
+  }
+  const params = new URLSearchParams({
+    chrom,
+    start: start.toString(),
+    end: end.toString(),
+    spanning: 'false',
+  });
+  const filteredAssignments = Object.fromEntries(datasetIds.map(id => [id, assignmentsByDataset[id]]));
+  const filteredTokens = Object.fromEntries(datasetIds.map(id => [id, publishTokens![id]]));
+  const body = JSON.stringify({
+    peak_regions: [],
+    cluster_patterns: {},
+    dataset_ids: datasetIds,
+    ...(labelSpace ? { label_space: labelSpace } : {}),
+    publish: true,
+    publish_assignments: filteredAssignments,
+    publish_tokens: filteredTokens,
+  });
+  const sendOnce = () =>
+    fetchJson<{ published?: boolean; published_datasets?: string[]; local_only_datasets?: string[] }>(`${API_BASE}/assign_to_clusters?${params}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      ...(options?.signal ? { signal: options.signal } : {}),
+      activity: { quiet: true, background: true },
+    });
+  const prior = pendingDynamicPublish ?? Promise.resolve();
+  const resultPromise: Promise<DynamicPublishResult> = prior.then(async () => {
+    let res: { published?: boolean; published_datasets?: string[]; local_only_datasets?: string[] } | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (options?.signal?.aborted) {
+        return { ok: false, publishedDatasets: [], localOnlyDatasets: [], rejectedDatasets: datasetIds, aborted: true };
+      }
+      try {
+        res = await sendOnce();
+        break;
+      } catch (err) {
+        if (options?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return { ok: false, publishedDatasets: [], localOnlyDatasets: [], rejectedDatasets: datasetIds, aborted: true };
+        }
+        // Retry once on transport error with the same publish_tokens.
+        if (attempt === 1) {
+          return { ok: false, publishedDatasets: [], localOnlyDatasets: [], rejectedDatasets: datasetIds };
+        }
+      }
+    }
+    const publishedSet = new Set(Array.isArray(res?.published_datasets) ? res!.published_datasets : []);
+    const localOnlySet = new Set(Array.isArray(res?.local_only_datasets) ? res!.local_only_datasets : []);
+    const publishedDatasets = datasetIds.filter(id => publishedSet.has(id));
+    const localOnlyDatasets = datasetIds.filter(id => !publishedSet.has(id) && localOnlySet.has(id));
+    const rejectedDatasets = datasetIds.filter(id => !publishedSet.has(id) && !localOnlySet.has(id));
+    return {
+      ok: res?.published === true && rejectedDatasets.length === 0,
+      publishedDatasets,
+      localOnlyDatasets,
+      rejectedDatasets,
+    };
+  });
+  const settled: Promise<DynamicPublishResult> = resultPromise.catch(
+    () => ({ ok: false, publishedDatasets: [], localOnlyDatasets: [], rejectedDatasets: datasetIds }),
+  ).finally(() => {
+    if (pendingDynamicPublish === settled) pendingDynamicPublish = null;
+  });
+  pendingDynamicPublish = settled;
+  return resultPromise;
 }
 
 export interface ClusterVPlotData {

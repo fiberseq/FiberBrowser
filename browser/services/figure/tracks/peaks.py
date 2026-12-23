@@ -122,6 +122,7 @@ def _scan_rule(ctx, rule: dict, region: Optional[tuple] = None) -> list[dict]:
             signal_source=str(rule.get("source") or "accessibility"),
             return_signal=False,
             sample_seed=fe.get("analysisSampleSeed"),
+            exact_read_ids=bool(by_dataset),
         )
         try:
             res = run_scan_peaks_endpoint(

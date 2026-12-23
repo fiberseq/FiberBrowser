@@ -1,5 +1,5 @@
 import { capturePeakSelection, peakTransaction, projectPeakSelection } from '../features/hub/peakMigration';
-import { DEFAULT_CLUSTER_REFILL_MAX_DISTANCE, clampRefillDistance, fitAssignments, refillHoldsAssignments, type ClusterRefillInfo } from '../features/clusterRefill/clusterRefill';
+import { DEFAULT_CLUSTER_REFILL_MAX_DISTANCE, activeDynamicAdded, bindDynamicAddedOwner, clampRefillDistance, fitAssignments, fittedOnlyAssignments, refillHoldsAssignments, type ClusterRefillInfo } from '../features/clusterRefill/clusterRefill';
 import { clusterSelectionKeys, type ClusterMatchedRun, type GraphRunObservation } from '../utils/clusterMatchedRun';
 import { matchedModeIndices, keepMatched } from '../utils/matchedRegions';
 import { loadPinnedMotifs, normalizePinnedMotifs, type PinnedMotifs } from '../utils/pinnedMotifs';
@@ -19,7 +19,7 @@ import { useTrackFeedStore } from './trackFeedStore';
 import { useGraphReadsStore } from '../features/graphPanel/graphReadsStore';
 import { isMoleculeRecordKey, recordKey } from '../utils/recordKeys';
 import { inGenomeLinkGroup } from '../utils/panelNavigation';
-import type { AnalysisFilterRule, AnalysisFilterRuleSet, AnalysisSortRule, AnalysisSortRuleSet, ClusterFeatureRule, ClusterFeatureRuleSet, ClusterTreeNode, FirePeak, Gene, PeakMode, SelectedFootprint, FootprintGroup, TranscriptionStateFilters, ReadStateInfo, SortMode, FilterMode, ModificationType, SavedCluster, PanelConfig, ClusterWindowPeaks, ClusterMetricCohort } from '../types';
+import type { AnalysisFilterRule, AnalysisFilterRuleSet, AnalysisSortRule, AnalysisSortRuleSet, ClusterFeatureRule, ClusterFeatureRuleSet, ClusterPreparationSample, ClusterTreeNode, FirePeak, Gene, PeakMode, SelectedFootprint, FootprintGroup, TranscriptionStateFilters, ReadStateInfo, SortMode, FilterMode, ModificationType, SavedCluster, PanelConfig, ClusterWindowPeaks, ClusterMetricCohort } from '../types';
 import { CLUSTER_RULE_MODE_PREFIX } from '../types';
 import type { ReadProjectionIndex } from '../utils/projectionExport';
 import { fetchApiResponse } from '../api/sharedFetch';
@@ -392,16 +392,22 @@ function buildClusterTreeNodeFromState(
     sourceClusterIds?: number[];
     sourceLabel?: string;
     readScope?: Record<string, string[]>;
+    viewport?: { chrom: string; start: number; end: number };
   },
 ): ClusterTreeNode {
+  const cleanAssignments = fitAssignments(
+    state.clusterAssignments,
+    (state as BrowserState).clusterRefillInfo,
+    state.clusterDynamicAdded,
+  );
   return {
     id: options.id,
     parentId: options.parentId,
     name: options.name,
     createdAt: Date.now(),
-    chrom: state.chrom,
-    start: state.start,
-    end: state.end,
+    chrom: options.viewport?.chrom ?? state.chrom,
+    start: options.viewport?.start ?? state.start,
+    end: options.viewport?.end ?? state.end,
     sourceClusterIds: [...(options.sourceClusterIds ?? [])],
     ...(options.sourceLabel ? { sourceLabel: options.sourceLabel } : {}),
     ...(options.readScope ? {
@@ -431,8 +437,8 @@ function buildClusterTreeNodeFromState(
     modelFitKeys: state.clusterModelFitKeys ?? null,
     metricCohort: { ...state.clusterMetricCohort },
     dynamicClustering: state.dynamicClustering,
-    assignments: cloneAssignments(state.clusterAssignments),
-    order: normalizeClusterOrderRecord(state.clusterAssignments, state.clusterOrder),
+    assignments: cloneAssignments(cleanAssignments),
+    order: normalizeClusterOrderRecord(cleanAssignments, state.clusterOrder),
     labelSpaces: { ...(state.clusterLabelSpace ?? {}) },
     focus: serializeClusterFocus(state.clusterFocus),
   };
@@ -558,6 +564,8 @@ export interface ClusterSlice {
   /** Refill passes running now, per state key (set when a pass starts; removed when it lands, fails or is aborted):
    * for progress feedback. ``scanned`` / ``total``: reads, when known (not reported yet: empty). */
   clusterRefillRunning: Record<string, { scanned?: number; total?: number }>;
+  /** Transient dynamic-pan projections per stateKey (not part of the immutable fit; stripped on refill & save). */
+  clusterDynamicAdded: Record<string, Record<string, number>>;
   /** Cluster views: the metaprofile channels, the map's colour and its input features (utils/clusterViewChannels). */
   clusterViewSettings: ClusterViewSettings;
   setClusterViewSettings: (patch: Partial<ClusterViewSettings>) => void;
@@ -569,6 +577,7 @@ export interface ClusterSlice {
   footprintRefilterId: string | null;
   setFootprintRefilterId: (id: string | null) => void;
   activeReadIds: Record<string, string[]>;  // datasetId -> currently displayed/active read IDs
+  activeReadKeys: Record<string, Record<string, string[]>>;  // stateKey -> (primary id -> full readIdKeys)
   autozoomDistance: number;  // Distance to search for autozoom (default 1000bp)
   clusterFocus: Record<string, Set<number> | null>;  // datasetId -> focused cluster IDs (null = show all)
   clusterTreeNodes: Record<string, ClusterTreeNode>;  // persistent branch snapshots
@@ -646,8 +655,9 @@ export interface ClusterSlice {
     assignments: Record<string, number>,
     /** `svSplit`: the SV allele split's own write (keeps its definition and group labels).
      * `labelSpace`: the fit these labels come from (one id for every panel one fit labels; stores/sharedClusterOrder.ts).
+     * `transientDynamic`: true for viewport-only pan projections tracked in `clusterDynamicAdded`, false for durable merges (e.g. graph runs).
      * Without it a write keeps the panel's space; a panel labelled for the first time gets one of its own. */
-    options?: { mirror?: boolean; merge?: boolean; svSplit?: boolean; labelSpace?: string },
+    options?: { mirror?: boolean; merge?: boolean; transientDynamic?: boolean; svSplit?: boolean; labelSpace?: string; preservePreparation?: boolean },
   ) => void;
   setClusterOrder: (datasetId: string, order: number[], options?: { mirror?: boolean }) => void;
   /**
@@ -700,7 +710,7 @@ export interface ClusterSlice {
   clearReadSortOrder: () => void;
   setFilteredReadIds: (datasetId: string, ids: Set<string> | null, source?: ReadFilterSource | null) => void;
   setFootprintFilterKey: (key: string | null) => void;
-  setActiveReadIds: (datasetId: string, ids: string[]) => void;
+  setActiveReadIds: (datasetId: string, ids: string[], aliasKeys?: Record<string, string[]>) => void;
   setAutozoomDistance: (distance: number) => void;
   /** `record: false`: part of a larger action that records its own undo step (Split by SV), not a step of its own. */
   setClusterFocus: (datasetId: string, clusters: Set<number> | null, options?: { record?: boolean }) => void;
@@ -708,7 +718,7 @@ export interface ClusterSlice {
   focusClustersIn: (stateKeys: string[], clusters: Set<number> | null, label?: string) => void;
   clearClusterFocus: () => void;
   clearAllFilters: () => void;
-  captureActiveClusterTreeNode: (options?: { name?: string }) => string | null;
+  captureActiveClusterTreeNode: (options?: { name?: string; viewport?: { chrom: string; start: number; end: number } }) => string | null;
   createClusterTreeChildFromActive: (parentId: string, options?: { name?: string; sourceClusterIds?: number[]; sourceLabel?: string; readScope?: Record<string, string[]> }) => string | null;
   // Atomically branch the active node into a subcluster child and project it
   // into live state. Non-subset reads of the parent's scope fold into the
@@ -725,7 +735,7 @@ export interface ClusterSlice {
   applyClusterTreeNode: (id: string, options?: { keepSameSvSplits?: boolean }) => void;
   renameClusterTreeNode: (id: string, name: string) => void;
   deleteClusterTreeNode: (id: string) => void;
-  syncActiveClusterTreeNode: () => void;
+  syncActiveClusterTreeNode: (options?: { viewport?: { chrom: string; start: number; end: number } }) => void;
 
   // Cluster peak mode action
   setClusterPeakMode: (mode: PeakMode) => void;
@@ -905,8 +915,16 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       }
     }
     const activeNode = state.activeClusterTreeNodeId ? state.clusterTreeNodes[state.activeClusterTreeNodeId] : null;
+    const nextDynamicAdded: Record<string, Record<string, number>> = { ...(state.clusterDynamicAdded ?? {}) };
+    for (const key of Object.keys(nextDynamicAdded)) {
+      if (!(key in assignments) || assignments[key] !== state.clusterAssignments[key]) {
+        delete nextDynamicAdded[key];
+      }
+    }
+    const cleanTreeAssignments = fitAssignments(assignments, state.clusterRefillInfo, nextDynamicAdded);
     return {
       clusterAssignments: assignments,
+      clusterDynamicAdded: nextDynamicAdded,
       clusterOrder: order,
       clusterMergeLog: log,
       clusterFocus,
@@ -918,7 +936,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
           ...state.clusterTreeNodes,
           [activeNode.id]: {
             ...activeNode,
-            assignments: cloneAssignments(assignments),
+            assignments: cloneAssignments(cleanTreeAssignments),
             order: cloneOrder(order),
             focus: serializeClusterFocus(clusterFocus),
             dynamicClustering: false,
@@ -984,6 +1002,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   clusterRefillMaxDistance: DEFAULT_CLUSTER_REFILL_MAX_DISTANCE,
   clusterRefillInfo: {},
   clusterRefillRunning: {},
+  clusterDynamicAdded: {},
   dynamicOverlapMode: 'aggressive',  // Default: a read is Unassigned only if it overlaps NO clustering peak; partial overlaps still get reassigned
   clusterViewSettings: DEFAULT_CLUSTER_VIEW_SETTINGS,
   readSortOrder: {},
@@ -992,6 +1011,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   footprintFilterKey: null,
   footprintRefilterId: null,
   activeReadIds: {},  // Track currently active/displayed reads per dataset
+  activeReadKeys: {},
   autozoomDistance: 1000,  // Default 1kb search distance
   clusterFocus: {},  // No cluster focus by default (show all)
   clusterTreeNodes: {},
@@ -1062,6 +1082,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     selectedPeaks: new Set(),
     peakModes: {},  // Clear peak modes when clearing selection
     clusterAssignments: {},
+    clusterDynamicAdded: {},
     clusterOrder: {},
     clusterLabelSpace: {},
     selectedClusters: {},
@@ -1252,13 +1273,52 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     const activeSnapshotAssignments = state.activeClusterTreeNodeId
       ? state.clusterTreeNodes[state.activeClusterTreeNodeId]?.assignments[datasetId]
       : undefined;
-    const nextAssignments = options?.merge
-      ? {
-          ...(activeSnapshotAssignments ?? {}),
-          ...(state.clusterAssignments[datasetId] ?? {}),
-          ...assignments,
+    const prevAssignments = state.clusterAssignments[datasetId] ?? {};
+    const prevDyn = state.clusterDynamicAdded?.[datasetId];
+    let nextAssignments: Record<string, number>;
+    let nextDynamicAdded: Record<string, Record<string, number>> = state.clusterDynamicAdded ?? {};
+    if (options?.merge) {
+      // Genuine immutable fitted base: active tree snapshot if present, else live assignments minus
+      // prior dynamic-pan additions. Dynamic reassignment projects non-fitted reads without ever
+      // mutating existing fitted labels (Round 18 H1 & H4).
+      const fittedBase: Record<string, number> = activeSnapshotAssignments
+        ? Object.assign(Object.create(null), activeSnapshotAssignments)
+        : fittedOnlyAssignments(prevAssignments, prevDyn);
+      const merged: Record<string, number> = Object.create(null);
+      for (const [rid, lbl] of Object.entries(prevAssignments)) merged[rid] = lbl;
+      for (const [rid, lbl] of Object.entries(assignments)) merged[rid] = lbl;
+      for (const [rid, lbl] of Object.entries(fittedBase)) {
+        // Fitted cluster labels are immutable under dynamic pan reassignment; the graph
+        // "not a carrier" sentinel (-2) may be upgraded once a real model label is assigned.
+        if (lbl !== -2 || !Object.prototype.hasOwnProperty.call(assignments, rid) || assignments[rid] === -2) {
+          merged[rid] = lbl;
         }
-      : assignments;
+      }
+      nextAssignments = merged;
+      const isTransientDynamic = options.transientDynamic ?? (options.mirror === false);
+      if (isTransientDynamic) {
+        const dyn: Record<string, number> = Object.create(null);
+        if (prevDyn) {
+          for (const [rid, lbl] of Object.entries(prevDyn)) {
+            if (!Object.prototype.hasOwnProperty.call(fittedBase, rid)) dyn[rid] = lbl;
+          }
+        }
+        for (const [rid, lbl] of Object.entries(assignments)) {
+          if (!Object.prototype.hasOwnProperty.call(fittedBase, rid)) dyn[rid] = lbl;
+        }
+        bindDynamicAddedOwner(dyn, nextAssignments);
+        nextDynamicAdded = { ...nextDynamicAdded, [datasetId]: dyn };
+      } else if (Object.prototype.hasOwnProperty.call(nextDynamicAdded, datasetId)) {
+        nextDynamicAdded = { ...nextDynamicAdded };
+        delete nextDynamicAdded[datasetId];
+      }
+    } else {
+      nextAssignments = assignments;
+      if (Object.prototype.hasOwnProperty.call(nextDynamicAdded, datasetId)) {
+        nextDynamicAdded = { ...nextDynamicAdded };
+        delete nextDynamicAdded[datasetId];
+      }
+    }
     // Auto-initialize cluster order if not set
     const clusterIds = [...new Set(Object.values(nextAssignments))].sort((a, b) => a - b);
     // One order for every panel (stores/sharedClusterOrder.ts): a panel joining the clusters takes the shared order
@@ -1295,24 +1355,45 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       delete clusterGroupLabels[datasetId];
       return { svSplits, clusterGroupLabels, svCarrierEvidence };
     })() : {};
+    // Replacing a panel's grouping (SV allele split, full refit, manual clustering)
+    // invalidates any stale displayed_only_v1 frozen-ID metadata for that panel;
+    // dynamic merges (merge: true) and focused refill (preservePreparation: true) keep it.
+    const dropDisplayedPrep = !options?.merge
+      && !options?.preservePreparation
+      && state.clusterPreparationSamples?.[datasetId]?.method === 'displayed_only_v1';
+    const prepReset = dropDisplayedPrep ? (() => {
+      const clusterPreparationSamples = { ...state.clusterPreparationSamples };
+      delete clusterPreparationSamples[datasetId];
+      return { clusterPreparationSamples };
+    })() : {};
     // Tree nodes are immutable snapshots. Navigation/dynamic passes must not
     // mirror their (partial, viewport-specific) results back into the active
     // node, or returning up the tree would restore corrupted state.
     const mirror = options?.mirror !== false;
     const activeNode = mirror && state.activeClusterTreeNodeId ? state.clusterTreeNodes[state.activeClusterTreeNodeId] : null;
+    const nextNodePrepSamples = dropDisplayedPrep && activeNode?.preparationSamples
+      ? (() => {
+          const copy = { ...activeNode.preparationSamples };
+          delete copy[datasetId];
+          return copy;
+        })()
+      : activeNode?.preparationSamples;
     return {
       clusterAssignments,
+      clusterDynamicAdded: nextDynamicAdded,
       clusterOrder,
       clusterLabelSpace,
       ...svReset,
+      ...prepReset,
       ...(activeNode ? {
         clusterTreeNodes: {
           ...state.clusterTreeNodes,
           [activeNode.id]: {
             ...(options?.merge ? activeNode : withDrawnRowHaps(withGraphLabelsReplaced(activeNode, datasetId), datasetId, nextAssignments, state.clusterTreeNodes, state.panels)),
-            assignments: cloneAssignments(clusterAssignments),
+            assignments: cloneAssignments(fitAssignments(clusterAssignments, state.clusterRefillInfo, nextDynamicAdded)),
             order: cloneOrder(clusterOrder),
             labelSpaces: { ...(clusterLabelSpace ?? {}) },
+            ...(nextNodePrepSamples !== undefined ? { preparationSamples: nextNodePrepSamples } : {}),
           },
         },
       } : {}),
@@ -1365,6 +1446,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     }
     set({
       clusterAssignments: {},
+      clusterDynamicAdded: {},
       clusterPreparationSamples: {},
       clusterOrder: {},
       clusterLabelSpace: {},
@@ -1491,6 +1573,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
 
     // Each merge applies to every targeted panel of the fit holding its clusters (picked there or not: one number,
     // one meaning in all of them; Codex round 3 #7), each merged cluster set in the slot of its first member.
+    const nextDynamicAdded: Record<string, Record<string, number>> = { ...(before.clusterDynamicAdded ?? {}) };
     for (const key of targetKeys) {
       const assignments = before.clusterAssignments[key];
       if (!assignments) continue;
@@ -1517,6 +1600,15 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
 
       clusterAssignments[key] = nextAssignments;
       clusterOrder[key] = nextOrder;
+      const prevActiveDyn = activeDynamicAdded(assignments, before.clusterDynamicAdded?.[key]);
+      if (prevActiveDyn && Object.keys(prevActiveDyn).length > 0) {
+        const rebasedDyn: Record<string, number> = Object.create(null);
+        for (const [rid, lbl] of Object.entries(prevActiveDyn)) rebasedDyn[rid] = to(lbl);
+        bindDynamicAddedOwner(rebasedDyn, nextAssignments);
+        nextDynamicAdded[key] = rebasedDyn;
+      } else {
+        delete nextDynamicAdded[key];
+      }
       if (clusterFocus[key] && merging.some(cluster => clusterFocus[key]?.has(cluster))) {
         clusterFocus[key] = null;
       }
@@ -1530,8 +1622,10 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     if ((state._historyStack?.length ?? 0) === 0) {
       state.pushSnapshot?.('Before cluster merge', { kind: 'clustering' });
     }
+    const cleanTreeAssignments = fitAssignments(clusterAssignments, state.clusterRefillInfo, nextDynamicAdded);
     set({
       clusterAssignments,
+      clusterDynamicAdded: nextDynamicAdded,
       clusterOrder,
       clusterFocus,
       selectedClusters: {},
@@ -1546,7 +1640,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
           ...state.clusterTreeNodes,
           [state.activeClusterTreeNodeId]: {
             ...state.clusterTreeNodes[state.activeClusterTreeNodeId],
-            assignments: cloneAssignments(clusterAssignments),
+            assignments: cloneAssignments(cleanTreeAssignments),
             order: cloneOrder(clusterOrder),
             focus: serializeClusterFocus(clusterFocus),
             dynamicClustering: false,
@@ -1556,9 +1650,10 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
         },
       } : {}),
     });
-    // Recorded for Unmerge (stores/clusterMergeLog.ts).
+    // Recorded for Unmerge (stores/clusterMergeLog.ts) using immutable fitted assignments only (Round 21 M1).
+    const cleanBeforeAssignments = fitAssignments(before.clusterAssignments, before.clusterRefillInfo, before.clusterDynamicAdded);
     get().recordClusterMerge(
-      { assignments: before.clusterAssignments, order: before.clusterOrder },
+      { assignments: cleanBeforeAssignments, order: before.clusterOrder },
       changedKeys,
       { label: `Merge ${[...mergedIds].sort((a, b) => a - b).map(c => (c === UNASSIGNED_CLUSTER_ID ? 'Unassigned' : `C${c}`)).join(', ')}`, kind: 'manual' },
     );
@@ -1609,7 +1704,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     const s = get();
     for (const [key, info] of Object.entries(s.clusterRefillInfo)) {
       if (info.base && info.written && info.written === s.clusterAssignments[key]) {
-        get().setClusterAssignments(key, info.base, { mirror: false, ...(info.labelSpace ? { labelSpace: info.labelSpace } : {}) });
+        get().setClusterAssignments(key, info.base, { mirror: false, preservePreparation: true, ...(info.labelSpace ? { labelSpace: info.labelSpace } : {}) });
       }
     }
     set({ clusterRefill: false, clusterRefillInfo: {} });
@@ -1655,10 +1750,11 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   }),
   recordClusterMerge: (before, stateKeys, info) => {
     const state = get();
+    const cleanAfter = fitAssignments(state.clusterAssignments, state.clusterRefillInfo, state.clusterDynamicAdded);
     const log = recordMergeStep(
       state.clusterMergeLog,
       before,
-      { assignments: state.clusterAssignments, order: state.clusterOrder },
+      { assignments: cleanAfter, order: state.clusterOrder },
       stateKeys,
       info,
     );
@@ -1668,7 +1764,8 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     const state = get();
     const log = state.clusterMergeLog;
     if (!log) return false;
-    const next = toggleMerge(log, { assignments: state.clusterAssignments, order: state.clusterOrder });
+    const cleanAssignments = fitAssignments(state.clusterAssignments, state.clusterRefillInfo, state.clusterDynamicAdded);
+    const next = toggleMerge(log, { assignments: cleanAssignments, order: state.clusterOrder });
     if (!next) return false;
     seedHistoryBaseline(state, 'Before unmerging clusters', 'clustering');
     applyMergeSwitch(next.assignments, next.order, next.log);
@@ -1679,7 +1776,8 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     const state = get();
     const log = state.clusterMergeLog;
     if (!log) return false;
-    const next = splitBackCluster(log, { assignments: state.clusterAssignments, order: state.clusterOrder }, stepId, cluster);
+    const cleanAssignments = fitAssignments(state.clusterAssignments, state.clusterRefillInfo, state.clusterDynamicAdded);
+    const next = splitBackCluster(log, { assignments: cleanAssignments, order: state.clusterOrder }, stepId, cluster);
     if (!next) return false;
     seedHistoryBaseline(state, 'Before splitting a cluster back', 'clustering');
     applyMergeSwitch(next.assignments, next.order, next.log);
@@ -1721,9 +1819,15 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   // An explicit filter choice (or clear) cancels a pending saved-entry refilter.
   setFootprintFilterKey: (key) => set({ footprintFilterKey: key, footprintRefilterId: null }),
   setFootprintRefilterId: (id) => set({ footprintRefilterId: id }),
-  setActiveReadIds: (datasetId, ids) => set(state => ({
-    activeReadIds: { ...state.activeReadIds, [datasetId]: ids }
-  })),
+  setActiveReadIds: (datasetId, ids, aliasKeys) => set(state => {
+    const nextKeys = { ...state.activeReadKeys };
+    if (aliasKeys && Object.keys(aliasKeys).length > 0) nextKeys[datasetId] = aliasKeys;
+    else delete nextKeys[datasetId];
+    return {
+      activeReadIds: { ...state.activeReadIds, [datasetId]: ids },
+      activeReadKeys: nextKeys,
+    };
+  }),
   setAutozoomDistance: (distance) => set({ autozoomDistance: distance }),
   
   setClusterFocus: (datasetId, clusters, options) => {
@@ -1791,7 +1895,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     pushFilterSnapshot('Clear cluster focus', 'cluster-focus:all');
   },
 
-  syncActiveClusterTreeNode: () => set(state => {
+  syncActiveClusterTreeNode: (options) => set(state => {
     const id = state.activeClusterTreeNodeId;
     if (!id || !state.clusterTreeNodes[id] || !hasAnyClusterAssignments(state.clusterAssignments)) return {};
     const current = state.clusterTreeNodes[id];
@@ -1806,6 +1910,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
             sourceClusterIds: current.sourceClusterIds,
             sourceLabel: current.sourceLabel,
             readScope: current.readScope,
+            viewport: options?.viewport,
           }),
           ...keptGraphProvenance(current, state.clusterAssignments),
         },
@@ -1827,6 +1932,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
         sourceClusterIds: existing?.sourceClusterIds ?? [],
         sourceLabel: existing?.sourceLabel,
         readScope: existing?.readScope,
+        viewport: options?.viewport,
       }),
       ...keptGraphProvenance(existing, state.clusterAssignments),
     };
@@ -1936,6 +2042,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       activeClusterTreeNodeId: id,
       selectedClusters: {},
       clusterAssignments: cloneAssignments(childAssignments),
+      clusterDynamicAdded: {},
       clusterOrder: normalizeClusterOrderRecord(childAssignments, {}),
       clusterLabelSpace: labelSpaces,
       clusterFocus: deserializeClusterFocus(childFocus),
@@ -1979,6 +2086,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       activeClusterTreeNodeId: id,
       selectedClusters: {},
       clusterAssignments: cloneAssignments(childAssignments),
+      clusterDynamicAdded: {},
       clusterOrder: order,
       clusterFocus: keptFocus,
     }));
@@ -2005,6 +2113,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       // (A refinement's C<parent>.<j> names come back with it.)
       clusterGroupLabels: node.groupLabels ? { ...kept.clusterGroupLabels, ...node.groupLabels } : kept.clusterGroupLabels,
       clusterAssignments: cloneAssignments(node.assignments),
+      clusterDynamicAdded: {},
       clusterOrder: normalizeClusterOrderRecord(node.assignments, node.order),
       // (A branch saved before 3.1.4 has none: its panels share the default space.)
       clusterLabelSpace: { ...(node.labelSpaces ?? {}) },
@@ -2492,11 +2601,12 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
     // Remap stateKey-keyed data to datasetId-keyed for portability (the panel
     // showing the main view wins), and keep each panel's own result too.
     const panels = (state as BrowserState).panels || [];
-    // The fit's own labels (a live refill pass's are a display projection, run again on restore: 3.1.4 merge Codex #10).
-    const fitOf = fitAssignments(state.clusterAssignments, (state as BrowserState).clusterRefillInfo);
+    // The fit's own labels (live refill and dynamic pan projections are transient; saved state keeps the fit's).
+    const fitOf = fitAssignments(state.clusterAssignments, (state as BrowserState).clusterRefillInfo, state.clusterDynamicAdded);
     const assignments: Record<string, Record<string, number>> = {};
     const order: Record<string, number[]> = {};
     const labelSpaces: Record<string, string> = {};
+    const preparationSamples: Record<string, ClusterPreparationSample> = {};
     const panelResults: NonNullable<SavedCluster['panelResults']> = [];
     const atMainView = (p: PanelConfig) => {
       const v = p.viewportOverride;
@@ -2510,6 +2620,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       seenKeys.add(sk);
       const own = fitOf[sk];
       if (!own || Object.keys(own).length === 0) continue;
+      const ownPrep = state.clusterPreparationSamples?.[sk];
       panelResults.push({
         stateKey: sk,
         datasetId: p.datasetId,
@@ -2518,11 +2629,13 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
         assignments: own,
         ...(state.clusterOrder[sk] ? { order: state.clusterOrder[sk] } : {}),
         ...(state.clusterLabelSpace?.[sk] ? { labelSpace: state.clusterLabelSpace[sk] } : {}),
+        ...(ownPrep ? { preparationSample: { ...ownPrep } } : {}),
       });
       if (!assignments[p.datasetId] && atMainView(p)) {
         assignments[p.datasetId] = own;
         if (state.clusterOrder[sk]) order[p.datasetId] = state.clusterOrder[sk];
         if (state.clusterLabelSpace?.[sk]) labelSpaces[p.datasetId] = state.clusterLabelSpace[sk];
+        if (ownPrep) preparationSamples[p.datasetId] = { ...ownPrep };
       }
     }
     // Fallback: include any entries not matched by panels (a panel's own
@@ -2532,6 +2645,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
         assignments[key] = val;
         if (state.clusterOrder[key]) order[key] = state.clusterOrder[key];
         if (state.clusterLabelSpace?.[key]) labelSpaces[key] = state.clusterLabelSpace[key];
+        if (state.clusterPreparationSamples?.[key]) preparationSamples[key] = { ...state.clusterPreparationSamples[key] };
       }
     }
 
@@ -2560,6 +2674,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       assignments,
       order,
       ...(Object.keys(labelSpaces).length ? { labelSpaces } : {}),
+      ...(Object.keys(preparationSamples).length ? { preparationSamples } : {}),
       patterns: { ...state.clusterPatterns },
       ...(Object.keys(state.clusterPatterns).length && Object.keys(state.clusterMetricCohort ?? {}).length
         ? { metricCohort: { ...state.clusterMetricCohort } } : {}),
@@ -2567,7 +2682,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
       // Each panel's own matched peaks (a run over panels at several loci), for its charts.
       ...(state.clusterWindowPeaks ? { windowPeaks: state.clusterWindowPeaks } : {}),
       // The merges behind it (Unmerge, Split back), when they are this clustering's.
-      ...(state.clusterMergeLog && mergeLogStatus(state.clusterMergeLog, state.clusterAssignments)
+      ...(state.clusterMergeLog && mergeLogStatus(state.clusterMergeLog, fitOf)
         ? { mergeLog: state.clusterMergeLog } : {}),
     };
 
@@ -2617,7 +2732,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
 
     if (sameViewport) {
       // Apply directly — remap datasetId → stateKey(s)
-      const { assignments: newAssignments, order: newOrder, labelSpace: newLabelSpaces } = savedClusterStateForPanels(saved, now as BrowserState);
+      const { assignments: newAssignments, order: newOrder, labelSpace: newLabelSpaces, preparationSamples: restoredPrepSamples, appliedKeys } = savedClusterStateForPanels(saved, now as BrowserState);
 
       // Restore custom peaks into the custom rule
       const customRuleId = now.getCustomRuleId();
@@ -2631,7 +2746,7 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
 
       const restoredPeaks = { ...now.peaksByRule, [customRuleId]: restoredCustomPeaks };
       set({
-        ...restoredClusteringState(saved, now, newAssignments),
+        ...restoredClusteringState(saved, now, newAssignments, restoredPrepSamples, appliedKeys),
         clusterAssignments: newAssignments,
         clusterOrder: newOrder,
         // Each panel back in the fit it was saved with (older saves: one, so one shared cluster order).
@@ -2729,9 +2844,11 @@ export function withoutSvSplits(
  */
 export function restoredClusteringState(
   saved: Pick<SavedCluster, 'chrom' | 'start' | 'end' | 'mergeLog' | 'metricCohort'>,
-  state: Pick<BrowserState, 'clusterAssignments' | 'clusterFocus' | 'selectedClusters' | 'clusterMergeLog' | 'clusterOrder' | 'svSplits' | 'clusterGroupLabels' | 'svCarrierEvidence'>,
+  state: Pick<BrowserState, 'clusterAssignments' | 'clusterFocus' | 'selectedClusters' | 'clusterMergeLog' | 'clusterOrder' | 'svSplits' | 'clusterGroupLabels' | 'svCarrierEvidence'> & { clusterPreparationSamples?: Record<string, ClusterPreparationSample>; clusterDynamicAdded?: Record<string, Record<string, number>> },
   newAssignments: Record<string, Record<string, number>>,
-): Pick<BrowserState, 'clusterFocus' | 'selectedClusters' | 'activeClusterTreeNodeId' | 'clusterCentroids' | 'clusterPeakWidths' | 'clusterModelLabelSpace' | 'clusterModelSignature' | 'clusterModelFitKeys' | 'clusterMetricCohort' | 'restoredClusterViewport' | 'clusterMergeLog' | 'svSplits' | 'clusterGroupLabels' | 'svCarrierEvidence'> {
+  restoredPrepSamples?: Record<string, ClusterPreparationSample>,
+  appliedKeys?: Iterable<string>,
+): Pick<BrowserState, 'clusterFocus' | 'selectedClusters' | 'activeClusterTreeNodeId' | 'clusterCentroids' | 'clusterPeakWidths' | 'clusterModelLabelSpace' | 'clusterModelSignature' | 'clusterModelFitKeys' | 'clusterMetricCohort' | 'restoredClusterViewport' | 'clusterMergeLog' | 'svSplits' | 'clusterGroupLabels' | 'svCarrierEvidence' | 'clusterPreparationSamples' | 'clusterDynamicAdded'> {
   const clusterFocus = { ...state.clusterFocus };
   const selectedClusters = { ...state.selectedClusters };
   const replaced: string[] = [];
@@ -2741,10 +2858,27 @@ export function restoredClusteringState(
     delete selectedClusters[key];
     replaced.push(key);
   }
+  const clusterPreparationSamples: Record<string, ClusterPreparationSample> = { ...(state.clusterPreparationSamples ?? {}) };
+  const prepTouchKeys = new Set<string>([...replaced, ...(appliedKeys ?? [])]);
+  for (const key of prepTouchKeys) {
+    if (restoredPrepSamples && key in restoredPrepSamples) {
+      clusterPreparationSamples[key] = { ...restoredPrepSamples[key], result_key: key };
+    } else {
+      delete clusterPreparationSamples[key];
+    }
+  }
+  const clusterDynamicAdded: Record<string, Record<string, number>> = { ...(state.clusterDynamicAdded ?? {}) };
+  for (const key of Object.keys(clusterDynamicAdded)) {
+    if (!(key in newAssignments) || newAssignments[key] !== state.clusterAssignments[key]) {
+      delete clusterDynamicAdded[key];
+    }
+  }
   return {
     ...withoutSvSplits(state, replaced),
     clusterFocus,
     selectedClusters,
+    clusterPreparationSamples,
+    clusterDynamicAdded,
     activeClusterTreeNodeId: null,
     clusterCentroids: {},
     clusterPeakWidths: [],
@@ -2769,26 +2903,28 @@ export function restoredClusteringState(
  */
 export function restoredMergeLog(
   saved: Pick<SavedCluster, 'mergeLog'>,
-  state: Pick<BrowserState, 'clusterAssignments' | 'clusterMergeLog'> & Partial<Pick<BrowserState, 'clusterOrder'>>,
+  state: Pick<BrowserState, 'clusterAssignments' | 'clusterMergeLog'> & Partial<Pick<BrowserState, 'clusterOrder' | 'clusterRefillInfo' | 'clusterDynamicAdded'>>,
   newAssignments: Record<string, Record<string, number>>,
 ): ClusterMergeLog | null {
-  const fromSave = restoreMergeLog(normalizeMergeLog(saved.mergeLog), newAssignments);
+  const cleanNew = fitAssignments(newAssignments, state.clusterRefillInfo, state.clusterDynamicAdded);
+  const cleanCurrent = fitAssignments(state.clusterAssignments, state.clusterRefillInfo, state.clusterDynamicAdded);
+  const fromSave = restoreMergeLog(normalizeMergeLog(saved.mergeLog), cleanNew);
   if (fromSave) return fromSave;
   const live = state.clusterMergeLog;
   const orders = state.clusterOrder ?? {};
-  const status = live ? mergeLogStatus(live, newAssignments) : null;
+  const status = live ? mergeLogStatus(live, cleanNew) : null;
   if (live && status) {
     if (status === live.showing) return live;
     // The other side of it restored (the clustering from before its merges, or the
     // merged one): say so, with the order of the side no longer on show.
     const otherOrder: Record<string, number[]> = {};
-    if (mergeLogStatus(live, state.clusterAssignments) === live.showing) {
+    if (mergeLogStatus(live, cleanCurrent) === live.showing) {
       for (const key of live.stateKeys) if (orders[key]) otherOrder[key] = [...orders[key]];
     }
     return { ...live, showing: status, otherOrder };
   }
   const untouched = new Set(Object.keys(newAssignments).filter(key => newAssignments[key] === state.clusterAssignments[key]));
-  return restoreMergeLog(state.clusterMergeLog, newAssignments, untouched);
+  return restoreMergeLog(state.clusterMergeLog, cleanNew, untouched);
 }
 
 /**
@@ -2801,10 +2937,18 @@ export function restoredMergeLog(
 export function savedClusterStateForPanels(
   saved: SavedCluster,
   state: Pick<BrowserState, 'panels' | 'clusterAssignments' | 'clusterOrder'> & { clusterLabelSpace?: Record<string, string> },
-): { assignments: Record<string, Record<string, number>>; order: Record<string, number[]>; labelSpace: Record<string, string> } {
+): {
+  assignments: Record<string, Record<string, number>>;
+  order: Record<string, number[]>;
+  labelSpace: Record<string, string>;
+  preparationSamples: Record<string, ClusterPreparationSample>;
+  appliedKeys: string[];
+} {
   const assignments = { ...state.clusterAssignments };
   const order = { ...state.clusterOrder };
   const labelSpace = { ...(state.clusterLabelSpace ?? {}) };
+  const preparationSamples: Record<string, ClusterPreparationSample> = {};
+  const appliedKeys: string[] = [];
   // A save from before 3.1.4 records no fits: its panels come back as one (one shared cluster order).
   const restoredSpace = newLabelSpace('saved');
   const spaceOf = (recorded: string | undefined) => recorded ?? restoredSpace;
@@ -2825,6 +2969,8 @@ export function savedClusterStateForPanels(
       labelSpace[sk] = spaceOf(mine.labelSpace);
       if (mine.order) order[sk] = mine.order;
       else delete order[sk];
+      if (mine.preparationSample) preparationSamples[sk] = { ...mine.preparationSample, result_key: sk };
+      appliedKeys.push(sk);
       covered.add(p.datasetId!);
       continue;
     }
@@ -2834,6 +2980,10 @@ export function savedClusterStateForPanels(
     assignments[sk] = shared;
     labelSpace[sk] = spaceOf(saved.labelSpaces?.[p.datasetId!]);
     if (saved.order[p.datasetId!]) order[sk] = saved.order[p.datasetId!];
+    if (saved.preparationSamples?.[p.datasetId!]) {
+      preparationSamples[sk] = { ...saved.preparationSamples[p.datasetId!], result_key: sk };
+    }
+    appliedKeys.push(sk);
     covered.add(p.datasetId!);
   }
   for (const [dsId, assigns] of Object.entries(saved.assignments)) {
@@ -2842,8 +2992,10 @@ export function savedClusterStateForPanels(
     assignments[dsId] = assigns;
     labelSpace[dsId] = spaceOf(saved.labelSpaces?.[dsId]);
     if (saved.order[dsId]) order[dsId] = saved.order[dsId];
+    if (saved.preparationSamples?.[dsId]) preparationSamples[dsId] = { ...saved.preparationSamples[dsId], result_key: dsId };
+    appliedKeys.push(dsId);
   }
-  return { assignments, order, labelSpace };
+  return { assignments, order, labelSpace, preparationSamples, appliedKeys };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { scanPeaks } from '../api/peaks';
 import type { BrowserState } from '../stores/browserStore';
 import type { FirePeak, PeakRule } from '../types';
-import { clusterWindows, matchedClusterWindows } from './clusterTargets';
+import { clusterWindows, matchedClusterWindows, windowReadIds, windowScope } from './clusterTargets';
 import { fetchJson } from '../api/sharedFetch';
 import { framePeak, sharedPositionBlocks } from './equivalentPositions';
 import { sameChrom } from './chromAliases';
@@ -93,12 +93,14 @@ export async function scanUnsharedRegions(s: BrowserState, rule: PeakRule, sourc
     .filter(w => !s.selectedDatasets.size || s.selectedDatasets.has(w.panel.id) || pooled.panelIds.has(w.panel.id));
   const peaks: FirePeak[] = [];
   for (const w of windows) {
-    if (w.read_ids?.length === 0) continue;
+    const sc = windowScope(w);
+    const readIds = sc.filterGroups?.length ? windowReadIds(w) : sc.readIds;
+    if (readIds?.length === 0) continue;
     const gaps = pooled.remainder({ index: 0, chrom: w.chrom, start: w.start, end: w.end, genome: w.panel.genome, memberPanelId: w.panel.id });
     for (const gap of gaps) {
-      const result = await scanPeaks(w.chrom, gap.start, gap.end, rule.minPeakWidth, rule.minReads, w.read_ids, undefined,
+      const result = await scanPeaks(w.chrom, gap.start, gap.end, rule.minPeakWidth, rule.minReads, sc.readIds, undefined,
         { smoothWidth: rule.smoothWidth, thresholdStrong: rule.thresholds[0], thresholdMedium: rule.thresholds[1], thresholdWeak: rule.thresholds[2], thresholdRare: rule.thresholds[3] },
-        w.dataset_id, undefined, source, false, s.analysisSampleSeed, [w.dataset_id], { signal }, w.panel.genome, w.strand);
+        w.dataset_id, undefined, source, false, s.analysisSampleSeed, [w.dataset_id], { signal }, w.panel.genome, w.strand, sc.exactReadIds, sc.filterGroups, w.lift_hap);
       peaks.push(...result.peaks.map(p => ({ ...p, chrom: w.chrom, genome: w.panel.genome, memberPanelId: w.panel.id })));
     }
   }

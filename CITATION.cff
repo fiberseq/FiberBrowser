@@ -4,8 +4,8 @@ message: >-
   (preferred-citation), and give the FiberBrowser version you used.
 type: software
 title: "FiberBrowser: a genome browser for single-molecule chromatin data (Fiber-seq and DAF-seq)"
-version: 3.1.7
-date-released: "2026-12-18"
+version: 3.1.8
+date-released: "2026-12-21"
 authors:
   - name: "FiberBrowser Authors"
 license: MIT

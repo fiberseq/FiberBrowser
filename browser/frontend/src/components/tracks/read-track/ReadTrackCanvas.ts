@@ -616,7 +616,9 @@ export function drawReadTrack(params: DrawReadsParams): void {
       // Scoped rows: a display row id, or 'name:<id>' for a row the caller could only name (a folded record).
       ? readHighlightIds?.has(read.analysis_id ?? read.id) || readHighlightIds?.has(`name:${read.id}`)
       : readHighlightIds?.has(read.analysis_id ?? read.id) || readHighlightIds?.has(read.id) || readHighlightIds?.has(read.id.replace(/_\d+$/, ''));
-    const svUncertain = uncertainSvIds?.has(read.id) || uncertainSvIds?.has(read.id.replace(/_\d+$/, ''));
+    const svUncertain = params.readHighlightMode === 'rows'
+      ? Boolean(uncertainSvIds?.has(read.analysis_id ?? read.id) || uncertainSvIds?.has(`name:${read.id}`))
+      : Boolean(uncertainSvIds?.has(read.analysis_id ?? read.id) || uncertainSvIds?.has(read.id) || uncertainSvIds?.has(read.id.replace(/_\d+$/, '')));
     const y = headerHeight + histogramHeight + i * (rowHeight + rowGap) - (needsScroll ? clampedScrollOffset : 0);
 
     if (!badgeTarget && read.live_lift) {

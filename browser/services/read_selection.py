@@ -1,7 +1,7 @@
 """Shared read selection helpers for display and analysis request scopes."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 
@@ -71,6 +71,176 @@ def cohort_read_id(read):
 def read_matches_id_filter(read_id, filter_ids: set[str]) -> bool:
     """Match either exact read IDs or base IDs with numeric segment suffixes."""
     return any(key in filter_ids or base_read_id(key) in filter_ids for key in read_id_keys(read_id))
+
+
+_QUAL_OR_LIFT_PREFIXES = ("alignment-record:", "lift-cohort:v1 ", "lift-record:v1 ")
+
+
+def ordinary_filter_aliases(filter_ids: Iterable[str]) -> set[str]:
+    """Single-level stripped base aliases for ordinary (non-qualified) filter IDs."""
+    return {
+        base_read_id(str(fid)) for fid in filter_ids
+        if not str(fid).startswith(_QUAL_OR_LIFT_PREFIXES)
+    }
+
+
+def read_matches_ordinary_filter(read_id, filter_ids: set[str], raw_aliases: set[str] | None = None) -> bool:
+    """Single-level symmetric numeric-suffix alias match for ordinary (non-exact) read filters:
+    matches exact identity, base_read_id(row_key) in filter_ids (r -> r_1), or row_key in raw_aliases
+    (r_1 -> r, r_1_2 -> r_1) without chaining suffixes or cross-matching siblings (Round 29 M5 / Round 34 H5)."""
+    aliases = ordinary_filter_aliases(filter_ids) if raw_aliases is None else raw_aliases
+    for key in read_id_keys(read_id):
+        if key in filter_ids:
+            return True
+        if not key.startswith(_QUAL_OR_LIFT_PREFIXES) and (key in aliases or base_read_id(key) in filter_ids):
+            return True
+    return False
+
+
+def compile_filter_groups(groups: Iterable[Iterable[str]]) -> tuple[tuple[frozenset[str], frozenset[str]], ...]:
+    """Precompile conjunctive filter groups once per request into (group_set, ordinary_aliases) pairs
+    so per-read matching is O(groups) without quadratic alias reconstruction (Round 34 H5 & M9),
+    expanding graph-primary identities to their record keys for cross-view matching (Round 37 H10)."""
+    compiled = []
+    for g in groups:
+        if g is None:
+            continue
+        g_set = frozenset(with_graph_record_keys(str(x) for x in g if x))
+        compiled.append((g_set, frozenset(ordinary_filter_aliases(g_set))))
+    return tuple(compiled)
+
+
+def read_matches_compiled_groups(
+    read_id,
+    compiled_groups: Sequence[tuple[frozenset[str], frozenset[str]]],
+) -> bool:
+    """Match a read against every precompiled conjunctive filter group using single-level
+    non-sibling ordinary matching (Round 34 H5 & M9)."""
+    if not compiled_groups:
+        return True
+    keys = read_id_keys(read_id)
+    for g_set, g_aliases in compiled_groups:
+        if not g_set:
+            return False
+        matched = False
+        for key in keys:
+            if key in g_set or (
+                not key.startswith(_QUAL_OR_LIFT_PREFIXES)
+                and (key in g_aliases or base_read_id(key) in g_set)
+            ):
+                matched = True
+                break
+        if not matched:
+            return False
+    return True
+
+
+def filter_reads_by_ordinary_id_set(reads: Sequence[Mapping[str, Any]], filter_ids: set[str]) -> list[dict]:
+    aliases = ordinary_filter_aliases(filter_ids)
+    return [
+        dict(read)
+        for read in reads
+        if read_matches_ordinary_filter(read, filter_ids, aliases)
+    ]
+
+
+_MAX_SCOPE_NESTING_DEPTH = 8
+
+
+def validate_scope_dict(raw: Any, *, depth: int = 0) -> dict[str, Any]:
+    """Validate a structured read-scope predicate (``read_ids``, ``exact_read_ids``,
+    ``filter_groups``, ``exclude_read_ids``, recursive ``union_scopes``) so malformed
+    or unsupported scope shapes are rejected explicitly rather than silently widened."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("scope must be an object")
+    if depth > _MAX_SCOPE_NESTING_DEPTH:
+        raise ValueError("scope nesting exceeds maximum depth")
+    allowed_keys = {"read_ids", "exact_read_ids", "filter_groups", "exclude_read_ids", "union_scopes"}
+    unknown = set(raw.keys()) - allowed_keys
+    if unknown:
+        raise ValueError(f"unsupported scope keys: {sorted(unknown)}")
+    read_ids = raw.get("read_ids")
+    if read_ids is not None:
+        if not isinstance(read_ids, list) or not all(isinstance(x, str) for x in read_ids):
+            raise ValueError("read_ids must list ids")
+        read_ids = list(read_ids)
+    exact_raw = raw.get("exact_read_ids", False)
+    if not isinstance(exact_raw, bool):
+        raise ValueError("exact_read_ids must be a boolean")
+    filter_groups = raw.get("filter_groups")
+    if filter_groups is not None:
+        if not isinstance(filter_groups, list) or not all(
+            isinstance(g, list) and all(isinstance(x, str) for x in g) for g in filter_groups
+        ):
+            raise ValueError("filter_groups must list id lists")
+        filter_groups = [list(g) for g in filter_groups]
+    exclude_read_ids = raw.get("exclude_read_ids")
+    if exclude_read_ids is not None:
+        if not isinstance(exclude_read_ids, list) or not all(isinstance(x, str) for x in exclude_read_ids):
+            raise ValueError("exclude_read_ids must list ids")
+        exclude_read_ids = list(exclude_read_ids)
+    union_scopes = raw.get("union_scopes")
+    if union_scopes is not None:
+        if not isinstance(union_scopes, list) or not union_scopes:
+            raise ValueError("union_scopes must be a non-empty list of scope objects")
+        union_scopes = [validate_scope_dict(sub, depth=depth + 1) for sub in union_scopes]
+    return {
+        "read_ids": read_ids,
+        "exact_read_ids": exact_raw,
+        "filter_groups": filter_groups,
+        "exclude_read_ids": exclude_read_ids,
+        "union_scopes": union_scopes,
+    }
+
+
+def compile_scope_predicate(scope: Mapping[str, Any]) -> dict[str, Any]:
+    """Compile a validated read-scope predicate once per request for O(1)/O(groups)
+    row matching across clustering, graph analysis, non-carrier helpers, and annotations.
+    Preserves ALL top-level restrictions conjunctively even when ``union_scopes`` is also
+    present so sibling positive predicates are never silently discarded (Round 36 H3)."""
+    exclude_raw = scope.get("exclude_read_ids")
+    exclude_set = set(with_graph_record_keys(exclude_raw)) if exclude_raw else None
+    union_raw = scope.get("union_scopes")
+    union_branches = tuple(compile_scope_predicate(sub) for sub in union_raw) if union_raw else None
+    fg_raw = scope.get("filter_groups")
+    compiled_groups = compile_filter_groups(fg_raw) if fg_raw is not None else None
+    rids_raw = scope.get("read_ids")
+    exact = bool(scope.get("exact_read_ids", False))
+    read_set = None
+    read_aliases = None
+    if rids_raw is not None:
+        read_set = frozenset(with_graph_record_keys(rids_raw))
+        if not exact:
+            read_aliases = frozenset(ordinary_filter_aliases(read_set))
+    return {
+        "exclude": exclude_set,
+        "union_branches": union_branches,
+        "groups": compiled_groups,
+        "exact": exact,
+        "read_ids": read_set,
+        "read_aliases": read_aliases,
+    }
+
+
+def read_matches_compiled_scope(read, compiled: Mapping[str, Any]) -> bool:
+    """Evaluate a precompiled scope predicate against a read dict or read ID."""
+    exclude = compiled.get("exclude")
+    if exclude and read_matches_id_filter(read, exclude):
+        return False
+    branches = compiled.get("union_branches")
+    if branches is not None and not any(read_matches_compiled_scope(read, b) for b in branches):
+        return False
+    groups = compiled.get("groups")
+    if groups is not None and not read_matches_compiled_groups(read, groups):
+        return False
+    read_ids = compiled.get("read_ids")
+    if read_ids is not None:
+        if not read_ids:
+            return False
+        if compiled.get("exact"):
+            return bool(read_id_keys(read) & read_ids)
+        return read_matches_ordinary_filter(read, read_ids, compiled.get("read_aliases"))
+    return True
 
 
 def filter_reads_by_id_set(reads: Sequence[Mapping[str, Any]], filter_ids: set[str]) -> list[dict]:

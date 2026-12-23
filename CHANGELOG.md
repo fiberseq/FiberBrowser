@@ -1,5 +1,52 @@
 # Changelog
 
+## 3.1.8 — 2026-12-22
+
+- **Faster displayed-reads clustering, preserved cluster focus on pan, and cleaner SV display.**
+  Root clustering now fits the displayed reads by default, panning with dynamic
+  clustering reuses sampled broad-window caches without unnecessary full BAM
+  re-decodes, and toggling between All reads and Full-length spanning reads
+  reuses the loaded working set. Focused clusters ("Hide others") stay hidden
+  while panning as long as cluster peaks remain in view, and structural variants
+  now apply a configurable 1% minimum allele-frequency floor alongside minimum
+  read support so ultra-rare singleton calls do not clutter high-depth loci.
+
+- **Faster startup and reliable auto-jump to reads.** Initial startup status
+  probing now bounds dense BAM and BigBed coverage scans, isolates probe reads
+  on private file handles so they do not wait behind active read loads, and
+  coalesces concurrent status requests. Startup hydration also defers
+  background tab-heartbeat dataset adoption until the opening position settles
+  (without overriding explicit URL coordinates or user navigation), so opening
+  deep datasets jumps straight to covered reads instead of stalling on an empty
+  default locus.
+- **Faster deep-locus SV summaries, clustering, and full-set loads.**
+  Structural-variant summaries now index junction segments and avoid redundant
+  per-read work on plain reference reads while keeping exact result parity.
+  Post-first-paint full-set background loads run on a dedicated low-priority
+  worker pool without blocking interactive peak scanning or clustering, and
+  interactive full-working-set loads on deep BAMs can decode across worker
+  processes. Two-panel clustering also keeps the fast display preview active
+  when a sibling panel is legitimately empty at the current locus, and a stale
+  `fiberhmm_source_dir` in `browser_settings.json` that lacks `fiberhmm.scan`
+  now falls back cleanly to the installed or bundled FiberHMM with a warning.
+- **Faster panning and zooming without redundant full reloads.** Small pans
+  and revisits now reuse already-loaded client and server broad-window caches
+  instead of triggering full BAM decodes on viewport changes. Packed broad
+  read caches index display segments, SV cohorts, and partitioned signal-count
+  windows across parallel worker loads, so panning across deep loci settles
+  in seconds while preserving exact read, signal-count, and SV parity.
+- **Live progress for slow server steps.** A lock-free server activity registry
+  and non-blocking `GET /api/activity` endpoint (with `BrowserClient.activity()`
+  in Python) now surface long-running server work directly in the UI: a startup
+  overlay during initial dataset and index opening, per-panel loading cards and
+  determinate progress bars with live phases and read counts, amber lock-wait
+  indicators when work is waiting on another job, automatic stall reassurance
+  after 10 seconds, and clear Retry cards instead of empty-view messages on
+  network or fetch failures.
+- **FiberHMM 3.3.3 bundled.** The desktop builds now bundle FiberHMM 3.3.3
+  (faster DddA calling and more consistent DddA m5C/CpG mask handling during
+  nucleosome recall).
+
 ## 3.1.7 — 2026-12-18
 
 - **Same-seed headless renders are byte-identical on Linux.** The headless

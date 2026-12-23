@@ -712,6 +712,126 @@ def terminal_gap_rejects(sorted_footprints, ref_start: int, ref_end: int,
     return leading_gap > terminal_gap_threshold or trailing_gap > terminal_gap_threshold
 
 
+def _pre_admission_terminal_gap_rejects(
+    record,
+    gap_rule: int,
+    legacy_frame,
+    ma_aq_tags_molecular: bool,
+    family_contracts,
+    min_fp_quality: int = 0,
+) -> bool:
+    """Lightweight pre-admission terminal-gap rejection check matching build_compact_reads_from_bam
+    so capped Low-memory loads reject max_terminal_gap failures before consuming cap slots (Round 30 M12)."""
+    if gap_rule <= 0 or record.cigartuples is None:
+        return False
+    from services.bam_tags import legacy_starts_in_seq_frame, read_legacy_tags_are_molecular
+    ref_start = record.reference_start
+    ref_end = record.reference_end
+    if ref_start is None or ref_end is None or ref_end <= ref_start:
+        return False
+    ma_tags = _read_ma_tags(record, ma_aq_tags_molecular)
+    from_ma = False
+    ns_tag = nl_tag = nq_tag = None
+    _ma_arrays = (
+        ma_call_arrays(
+            ma_tags[0], ma_tags[1], tags_are_molecular=ma_tags[3],
+            read_length=record.query_length or 0, is_reverse=record.is_reverse,
+            family_contracts=family_contracts,
+        )
+        if ma_tags is not None else None
+    ) or {}
+    if "nuc" in _ma_arrays:
+        ns_tag, nl_tag, nq_tag, _lq, _rq = _ma_arrays["nuc"]
+        from_ma = True
+    if not from_ma:
+        ns_tag, nl_tag = interval_tag_pair(record, "ns", "nl")
+        if ns_tag is not None:
+            try:
+                nq_tag = record.get_tag("nq")
+            except KeyError:
+                nq_tag = None
+    if ns_tag is None:
+        if "msp" in _ma_arrays:
+            fire_starts, fire_lengths, _fq = _ma_arrays["msp"]
+            ns_tag, nl_tag = msp_complement(fire_starts, fire_lengths, record.query_length or 0)
+            from_ma = True
+        else:
+            msp_s, msp_l = interval_tag_pair(record, "as", "al")
+            if msp_s is not None and msp_l is not None:
+                ns_tag, nl_tag = msp_complement(msp_s, msp_l, record.query_length or 0)
+    if ns_tag is None or nl_tag is None or (from_ma and len(ns_tag) == 0):
+        return False
+    fp_starts = parse_int_tag_values(ns_tag)
+    fp_lengths = parse_int_tag_values(nl_tag)
+    if fp_starts is None or fp_lengths is None or len(fp_starts) != len(fp_lengths):
+        return False
+    fp_qualities = parse_optional_int_tag_values(nq_tag)
+    read_length = record.query_length or 0
+    if not from_ma and record.is_reverse and read_length > 0 and read_legacy_tags_are_molecular(record, legacy_frame):
+        fp_starts = legacy_starts_in_seq_frame(fp_starts, fp_lengths, record, True)
+    coord_mapper = CigarCoordMapper(record.cigartuples, ref_start)
+    footprints = map_tagged_footprints(
+        fp_starts, fp_lengths, fp_qualities, coord_mapper.query_to_ref,
+        min_fp_quality=min_fp_quality,
+    )
+    if not footprints:
+        return False
+    call_extent = None
+    if ma_tags is not None:
+        try:
+            call_extent = ma_footprint_call_extent(
+                ma_tags, coord_mapper, ref_start, ref_end,
+                read_length=read_length, is_reverse=record.is_reverse,
+                family_contracts=family_contracts,
+            )
+        except Exception:
+            call_extent = None
+    return terminal_gap_rejects(
+        sorted(footprints, key=lambda item: item[0]), ref_start, ref_end,
+        gap_rule, call_extent,
+    )
+
+
+def _pre_admission_record_strand(
+    record,
+    region_start: int,
+    region_end: int,
+    ml_threshold: int = 125,
+    cached_strands: Optional[dict] = None,
+) -> Optional[str]:
+    """Lightweight pre-admission DAF strand classification matching build_compact_reads_from_bam +
+    read_strand.cached_read_strand (honoring explicit st:Z tags first, then previously established
+    session strand calls in cached_strands, then in-window deamination marks) so capped Low-memory
+    strand-filtered loads skip wrong-strand records without dropping cached calls on tight zooms
+    (Round 31 M1 / Round 32 M1 & M2)."""
+    from services.bam_tags import parse_daf_mismatches, parse_iupac_ry_positions, parse_mm_ml_tags_by_type
+    from services.read_strand import ST_UNKNOWN, STRANDS, _SWAP, record_strand_fields
+    sf = record_strand_fields(record)
+    explicit = sf.get("strand")
+    if explicit in STRANDS:
+        return explicit
+    if explicit == ST_UNKNOWN:
+        return None
+    if cached_strands is not None:
+        known = cached_strands.get(record.query_name)
+        if known in STRANDS:
+            return known
+    mm_by_type = parse_mm_ml_tags_by_type(record, region_start, region_end, ml_threshold)
+    deam_events = mm_by_type.get("deam") or []
+    if not deam_events:
+        deam_events = parse_iupac_ry_positions(record, region_start, region_end)
+    if not deam_events and not mm_by_type.get("m6a") and not mm_by_type.get("m5c"):
+        deam_events = parse_daf_mismatches(record, region_start, region_end)
+    if not deam_events:
+        return None
+    ct = sum(1 for ev in deam_events if isinstance(ev, (list, tuple)) and len(ev) > 1 and ev[1] == 1)
+    ga = sum(1 for ev in deam_events if isinstance(ev, (list, tuple)) and len(ev) > 1 and ev[1] == 0)
+    if ct == ga:
+        return None
+    strand = "CT" if ct > ga else "GA"
+    return _SWAP[strand] if sf.get("lift_flipped") else strand
+
+
 def build_intervals_from_footprints(
     footprints: list[tuple[int, int, int, Optional[int], int]],
     ref_start: int,
@@ -2020,11 +2140,15 @@ def _build_compact_reads_from_bam_region(
     if not is_url(bam_path):
         if not os.path.exists(bam_path):
             log_bam_diagnostic(f"BAM file not found: {bam_path}")
+            if partition is not None:
+                raise FileNotFoundError(f"BAM file not found in decode worker: {bam_path}")
             return reads.finish() if isinstance(reads, PackedReadBuilder) else reads
 
         from services.bam_handles import local_bam_index_exists
         if not local_bam_index_exists(bam_path):
             log_bam_diagnostic(f"BAM index not found for: {bam_path}")
+            if partition is not None:
+                raise FileNotFoundError(f"BAM index not found in decode worker: {bam_path}")
             return reads.finish() if isinstance(reads, PackedReadBuilder) else reads
 
     reads_without_tags = 0
@@ -2046,6 +2170,8 @@ def _build_compact_reads_from_bam_region(
                 from services.remote_sources.opening import redact
                 raise RemoteReadError(f"Could not open {redact(bam_path)}: the network or the server may be down "
                                       "(the server log has the reason). Check it, then reload the region.")
+            if partition is not None:
+                raise OSError(f"Failed to open BAM file in decode worker: {bam_path}")
             return reads.finish() if isinstance(reads, PackedReadBuilder) else reads
 
         # Legacy ns/nl/as/al tags carry no frame signal; infer molecular vs SEQ
@@ -2086,7 +2212,14 @@ def _build_compact_reads_from_bam_region(
         from services.background_work import checkpoint
         from services.read_sampling import active_sampler
         sampler = active_sampler()
-        if sampler is not None and sampler.level <= 0 and sampler.only_ids is None:
+        if (
+            sampler is not None
+            and sampler.level <= 0
+            and sampler.only_ids is None
+            and sampler.conjunctive_groups is None
+            and sampler.max_records is None
+            and sampler.tier_cap is None
+        ):
             sampler = None
         records_seen = 0
         from services.signal_windows import SignalWindow
@@ -2095,15 +2228,33 @@ def _build_compact_reads_from_bam_region(
         named_only = bool(named_decode.get()) and sampler is not None and sampler.only_ids is not None
         # A lifted source load (supplementaries, budget stops) never feeds the
         # shared per-window signal counts; nor does a named-read load (it sees the named records only).
-        from services.signal_windows import window_published
+        from services.signal_windows import signal_window_sink, window_published
         # A region whose complete fetch was published already (this file version) is not rebuilt: its arrays hold
         # every record of the fetch, whatever the filters (a second analysis of the same view, a cluster fit after
         # the display load), and counting each record's footprint calls is most of a scan's cost.
-        signal_window = (SignalWindow(bam_path, actual_chrom, region_start, region_end,
-            regions=fetch_regions, source={"header": signal_provenance, "references": tuple(references)})
-            if (partition is None or partition == (0, 1)) and not (include_lift_meta or include_supplementary)
-            and not named_only and not window_published(bam_path, actual_chrom, region_start, region_end,
-                                                         fetch_regions) else None)
+        # Partitioned worker decodes (parallel_bam_reads) record disjoint name-hash subsets into signal_window_sink
+        # and merge them in the parent process; standalone partition calls without a sink, named-record seeks, and
+        # max_records-capped scans never publish partial windows. Complete first-paint scans visit every record and
+        # may publish their window so attach_signal_counts does not rescan the BAM.
+        capped_sampler = sampler is not None and (
+            sampler.max_records is not None or getattr(sampler, "tier_cap", None) is not None
+        )
+        part_index, part_total = (partition if partition is not None and partition[1] > 1 else (0, 1))
+        can_record_signal = (
+            (part_total == 1 or signal_window_sink.get() is not None)
+            and not (include_lift_meta or include_supplementary)
+            and not named_only
+            and not capped_sampler
+            and not window_published(bam_path, actual_chrom, region_start, region_end, fetch_regions)
+        )
+        signal_window = (
+            SignalWindow(
+                bam_path, actual_chrom, region_start, region_end,
+                regions=fetch_regions, source={"header": signal_provenance, "references": tuple(references)},
+            )
+            if can_record_signal else None
+        )
+        from services.read_sampling import name_hash as _part_name_hash
         from services.read_edge_cache import iter_edge_records
         # An unrepaired graph lift (ft pg-lift) turned supplementaries into
         # extra primaries: hide those that carry evidence of it
@@ -2111,15 +2262,52 @@ def _build_compact_reads_from_bam_region(
         from services.graph_lift import lift_hidden_predicate
         lift_hidden = lift_hidden_predicate(bam.header)
         from services.sv_molecules import molecule_alignments
+        spanning_bounds = getattr(sampler, "spanning_bounds", None) if sampler is not None else None
+        required_strand = getattr(sampler, "required_strand", None) if sampler is not None else None
+        cached_strands = getattr(sampler, "cached_strands", None) if sampler is not None else None
         def eligible_segment(record):
-            if named_only and not sampler.keep(record.query_name):
+            if named_only and not sampler.matches_name(record.query_name):
                 return None   # not named: passed over before its tags are read
             if record.is_unmapped or record.is_secondary or (lift_hidden is not None and lift_hidden(record)):
                 return None
+            # Reject wrong-strand primaries (including SA-tagged primaries: Round 32 M1) and
+            # clearly non-spanning, below-min_footprints, or terminal-gap-rejected primaries
+            # BEFORE sampler admission on capped Low-memory decodes so ineligible reads never
+            # consume cap slots (Round 28 M6 / Round 29 M7 / Round 30 M12 / Round 31 M1 / Round 32 M1-M2).
+            if capped_sampler and not record.is_supplementary:
+                in_part = (partition is None or _part_name_hash(record.query_name or "") % part_total == part_index)
+                if required_strand and sampler.matches_name(record.query_name or ""):
+                    if _pre_admission_record_strand(
+                        record, region_start, region_end, ml_threshold, cached_strands=cached_strands,
+                    ) != required_strand:
+                        if in_part:
+                            sampler.skip(record.reference_start, record.reference_end)
+                        return None
+                if not record.has_tag("SA"):
+                    if spanning_bounds is not None:
+                        if record.reference_start > spanning_bounds[0] or record.reference_end < spanning_bounds[1]:
+                            if in_part:
+                                sampler.skip(record.reference_start, record.reference_end)
+                            return None
+                    if min_footprints > 0:
+                        _called_pre, _fp_pre = footprint_call_summary(record, legacy_frame)
+                        if _fp_pre < min_footprints:
+                            if in_part:
+                                sampler.skip(record.reference_start, record.reference_end)
+                            return None
+                    if gap_rule > 0 and sampler.matches_name(record.query_name or ""):
+                        if _pre_admission_terminal_gap_rejects(
+                            record, gap_rule, legacy_frame, ma_aq_tags_molecular,
+                            family_contracts, min_fp_quality,
+                        ):
+                            if in_part:
+                                sampler.skip(record.reference_start, record.reference_end)
+                            return None
             evidence = record_signal(record, signal_provenance)
             # One uncalled-read rule (bam_tags.read_has_footprint_calls), decided on the primary: a molecule
             # whose primary the caller skipped is hidden whole (its supplementaries with it).
-            if signal_window is not None and not record.is_supplementary:
+            in_signal_partition = (part_total == 1 or _part_name_hash(record.query_name or "") % part_total == part_index)
+            if signal_window is not None and in_signal_partition and not record.is_supplementary:
                 # The hidden-read counts by reason (uncalled; fewer calls than Min footprints).
                 called, fp_calls = footprint_call_summary(record, legacy_frame)
                 signal_window.append(record, evidence, called=called, footprint_calls=fp_calls)
@@ -2137,7 +2325,7 @@ def _build_compact_reads_from_bam_region(
                 if name_hash(name) % partition[1] != partition[0]:
                     return False
             if sampler is not None:
-                if not sampler.keep(name):
+                if not sampler.admit(name):
                     return False
                 if sampler.max_records is not None and selected_molecules >= sampler.max_records:
                     return False
@@ -2160,7 +2348,7 @@ def _build_compact_reads_from_bam_region(
             # names in eligible_segment before anything is counted), and notes them on its first scan.
             from services.record_offsets import region_records
             records = region_records(bam, bam_path, actual_chrom, region_start, region_end, named=True,
-                                     keep=sampler.keep, in_process=partition is None)
+                                     keep=sampler.matches_name, in_process=partition is None)
         else:
             records = iter_edge_records(bam, actual_chrom, region_start, region_end, fetch_regions)
         open_iterators.append(records)
@@ -2170,10 +2358,30 @@ def _build_compact_reads_from_bam_region(
                        on_skipped=skipped_molecule, with_source_order=True))
         open_iterators.append(records)
         supplementary_lookup = None
+        from services.server_activity import current_activity as _current_activity
+        _act = _current_activity()
+        _est_total = len(sampler.only_ids) if (sampler is not None and getattr(sampler, "only_ids", None)) else None
+        _est_checked = _est_total is not None
         for read, molecule_records, source_order in records:
             records_seen += 1
             if not records_seen & 255:
                 checkpoint()  # a background job whose client went away stops here
+                if _act is not None:
+                    if not _est_checked:
+                        _est_checked = True
+                        if sampler is None and not is_url(str(bam_path)):
+                            try:
+                                from services.read_sampling import estimate_reads
+                                _e = estimate_reads(str(bam_path), actual_chrom, region_start, region_end)
+                                if _e and _e > 0:
+                                    _est_total = int(_e)
+                            except Exception:
+                                pass
+                    _act.set_progress(
+                        records_seen,
+                        _est_total if (_est_total and records_seen <= _est_total) else None,
+                        unit="reads",
+                    )
             if load_budget is not None and sampler is None and not load_budget.examine():
                 break
             if profile_bam:
@@ -2214,7 +2422,7 @@ def _build_compact_reads_from_bam_region(
                            and (called or getattr(read, "is_qcfail", False)) and (not record_scoped or not read.is_supplementary))
                 extents = (sample_bounds(read.reference_start, read.reference_end) if sample_bounds is not None
                            else ((read.reference_start, read.reference_end),))
-                if record_scoped and not sampler.keep(read.query_name):
+                if record_scoped and not (sampler.admit(read.query_name) if counted else sampler.matches_name(read.query_name)):
                     if counted:
                         for extent in extents:
                             sampler.skip(*extent)
@@ -3045,7 +3253,7 @@ def _build_compact_reads_from_bam_region(
         if isinstance(exc, (FramePolicyError, MoleculeBudgetError)):
             raise
         from services.packed_reads import bounded_analysis
-        if stream is not None or fetch_regions is not None or bounded_analysis.get():
+        if stream is not None or fetch_regions is not None or bounded_analysis.get() or partition is not None:
             raise
         from services.remote_sources.base import RemoteReadError
         if isinstance(exc, RemoteReadError):
@@ -3066,6 +3274,9 @@ def _build_compact_reads_from_bam_region(
                 f"({redact(str(exc)) or type(exc).__name__}): the network or the server may be down. "
                 "Check it, then reload the region."
             ) from None
+        # Propagate local BAM I/O, spooling, and decoding failures rather than returning an empty/partial
+        # read list that would enter the broad cache or clear existing cluster fits (Round 40 H6).
+        raise
     finally:
         for iterator in reversed(open_iterators):
             close = getattr(iterator, "close", None)
@@ -3460,12 +3671,27 @@ def _attach_sv_events(read_data, read, region_start, sv_min_len, include_sv_seq=
         events = extract_sv_events(read, sv_extraction_floor(sv_min_len), include_seq=include_sv_seq, mapper=mapper,
                                     reference=reference, raw_indels=raw_indels)
         if multi:
+            import hashlib
             from services.sv_molecules import consolidate_evidence
-            parts = [dict(id=record.query_name, reference_start=int(record.reference_start),
-                          reference_end=int(record.reference_end), **alignment_evidence(record),
-                          sv=extract_sv_events(record, sv_extraction_floor(sv_min_len), include_seq=include_sv_seq,
-                                               reference=reference) or [])
-                     for record in molecule_records]
+            parts = []
+            occ_by_sha: dict[str, int] = {}
+            for record in molecule_records:
+                serialize = getattr(record, "to_string", None)
+                rec_sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest() if callable(serialize) else None
+                rec_occ = 0
+                if rec_sha is not None:
+                    rec_occ = occ_by_sha.get(rec_sha, 0)
+                    occ_by_sha[rec_sha] = rec_occ + 1
+                rec_events = extract_sv_events(record, sv_extraction_floor(sv_min_len), include_seq=include_sv_seq,
+                                               reference=reference) or []
+                if rec_sha is not None and rec_events:
+                    rec_events = [{**ev, "_source_sha": rec_sha, "_source_occ": rec_occ} for ev in rec_events]
+                parts.append(dict(
+                    id=record.query_name, reference_start=int(record.reference_start),
+                    reference_end=int(record.reference_end), **alignment_evidence(record),
+                    sv=rec_events,
+                    **({"_source_sha": rec_sha, "_source_occ": rec_occ} if rec_sha is not None else {}),
+                ))
             combined = consolidate_evidence(parts)
             for key in ('sv_alignments', 'sv_segments', 'aligned_blocks', 'alignment_spans'):
                 read_data[key] = combined[key]

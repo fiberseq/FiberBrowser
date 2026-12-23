@@ -288,6 +288,16 @@ def submit(state, request: dict) -> dict:
     jobs, lock = _session(state)
 
     def worker():
+        from services.server_activity import track_activity
+        ds_ids = [s.browser_id for s in plan.get('sources') or () if getattr(s, 'browser_id', None)]
+        with track_activity("nuc_job", "Analysing nucleosomes…", state=state, datasets=ds_ids, phase="queued") as _act:
+            job['_activity_handle'] = _act
+            try:
+                _worker_body()
+            finally:
+                job.pop('_activity_handle', None)
+
+    def _worker_body():
         from .compute_pool import ComputePool, compute_workers
         cancel = job['_cancel']
         computing = False

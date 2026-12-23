@@ -661,7 +661,9 @@ describe('cluster tree branches', () => {
     store.getState().setClusterOrder('ds1', [1, -1], { mirror: false });
 
     const node = store.getState().clusterTreeNodes[nodeId!];
-    expect(store.getState().clusterAssignments.ds1).toEqual({ r1: 1, r2: 0, r3: 1, r4: -1 });
+    // Fitted read r1 keeps its immutable fitted label (0); newly visible read r4 gets projected (-1).
+    expect(store.getState().clusterAssignments.ds1).toEqual({ r1: 0, r2: 0, r3: 1, r4: -1 });
+    expect(store.getState().clusterDynamicAdded.ds1).toEqual({ r4: -1 });
     expect(node.assignments.ds1).toEqual({ r1: 0, r2: 0, r3: 1 });
     expect(node.order.ds1).toEqual([0, 1]);
 
@@ -694,8 +696,10 @@ describe('cluster tree branches', () => {
     const live = store.getState().clusterAssignments.ds1;
     expect(Object.keys(live)).toHaveLength(2_501);
     expect(live['movie/0/ccs']).toBe(0);
-    expect(live['movie/7/ccs']).toBe(1);
+    // Fitted read movie/7/ccs keeps its immutable fitted label (7 % 4 = 3); new-read gets projected (2).
+    expect(live['movie/7/ccs']).toBe(3);
     expect(live['new-read']).toBe(2);
+    expect(store.getState().clusterDynamicAdded.ds1).toEqual({ 'new-read': 2 });
     expect(Object.keys(store.getState().clusterTreeNodes[nodeId!].assignments.ds1)).toHaveLength(2_500);
   });
 

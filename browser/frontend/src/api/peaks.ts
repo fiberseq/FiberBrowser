@@ -64,6 +64,12 @@ export async function scanPeaks(
   /** A panel on another assembly: its reference's key (its chromosome names and sizes). */
   panelGenome?: string | null,
   readStrand?: 'CT' | 'GA',
+  /** True when readIds / readIdsByDataset are exact displayed read identities (Round 22 H1). */
+  exactReadIds?: boolean,
+  /** Conjunctive filter groups preserved alongside exact/ordinary scope (Round 36 H7). */
+  filterGroups?: string[][],
+  /** Live-lift haplotype selector for haplotype-scoped panels (Round 39 M4). */
+  liftHap?: string | null,
 ): Promise<ScanPeaksResponse> {
   const params = new URLSearchParams({ chrom, start: start.toString(), end: end.toString() });
   if (datasetId) params.set('dataset_id', datasetId);
@@ -78,6 +84,9 @@ export async function scanPeaks(
       ...(peakSettings?.executionEngine ? { execution_engine: peakSettings.executionEngine } : {}),
       ...(peakSettings?.tierRule ? { tier_rule: peakSettings.tierRule } : {}),
       ...(readStrand ? { strand: readStrand } : {}),
+      ...(exactReadIds ? { exact_read_ids: true } : {}),
+      ...(filterGroups?.length ? { filter_groups: filterGroups } : {}),
+      ...(liftHap ? { lift_hap: liftHap } : {}),
       min_width: minWidth,
       min_reads: minReads,
       read_ids: readIds ?? null,

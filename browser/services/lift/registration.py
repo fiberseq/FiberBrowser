@@ -134,14 +134,30 @@ def update_settings(state, dataset_id: str, settings: Optional[dict] = None,
         # must leave both the dataset and its warm caches under the old key.
         return {"success": False, "error": "Live lift: " + " ".join(validation.errors), "validation": validation.as_dict()}
     new.validation = validation.as_dict()
-    dataset.live_lift = new
-    dataset.cluster_assignments = {}
-    dataset.cluster_element_info = None
-    dataset.cluster_peak_regions = None
-    dataset.cluster_feature_settings = None
-    dataset.sorted_indices = None
-    from services.dataset_registration import invalidate_dataset_caches
-    invalidate_dataset_caches(state, dataset_id)
+    from services.genome_loading import state_lock
+    changed = False
+    with state_lock(state):
+        cur_cfg = getattr(dataset, "live_lift", None)
+        if (
+            cur_cfg is None
+            or cur_cfg.key() != new.key()
+            or list(cur_cfg.haplotypes) != list(new.haplotypes)
+            or cur_cfg.settings.as_dict() != new.settings.as_dict()
+        ):
+            changed = True
+            dataset.live_lift = new
+            dataset.cluster_assignments = {}
+            dataset.cluster_fit_id = None
+            dataset.cluster_fit_revision = int(getattr(dataset, "cluster_fit_revision", 0) or 0) + 1
+            dataset.cluster_element_info = None
+            dataset.cluster_peak_regions = None
+            dataset.cluster_feature_settings = None
+            dataset.cluster_preparation_sampling = None
+            dataset.cluster_refill_added = None
+            dataset.sorted_indices = None
+    if changed:
+        from services.dataset_registration import invalidate_dataset_caches
+        invalidate_dataset_caches(state, dataset_id)
     return {"success": True, "dataset": dataset.to_dict()}
 
 

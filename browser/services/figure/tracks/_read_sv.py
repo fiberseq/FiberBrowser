@@ -32,17 +32,36 @@ def settings(fe: dict) -> tuple[bool, int, bool]:
 
 
 def visible_summary(payload: dict, fe: dict) -> Optional[dict]:
-    """Match the browser's size/support gates; None hides the band."""
+    """Match the browser's size/support/allele-fraction gates; None hides the band."""
     on, min_len, _collapsed = settings(fe)
     summary = (payload or {}).get('sv_summary')
     if not on or not isinstance(summary, dict):
         return None
     support = _num(fe.get('svMinSupport'), 3)
     min_support = int(max(1, min(1_000_000, support + 0.5))) if np.isfinite(support) else 3
-    clusters = [c for c in summary.get('clusters') or []
-                if int(c.get('len', 0)) >= min_len
-                and c.get('support', 0) + (c.get('putative') or 0) >= min_support]
-    clips = [c for c in summary.get('clips') or [] if c.get('n', 0) >= min_support]
+    vaf = _num(fe.get('svMinVaf'), 0.01)
+    min_vaf = float(max(0.0, min(1.0, vaf))) if np.isfinite(vaf) else 0.01
+    n_reads = int(summary.get('n_reads') or 0)
+    clusters = []
+    for c in summary.get('clusters') or []:
+        putative = int(c.get('putative') or 0)
+        carriers = int(c.get('support', 0)) + putative
+        if int(c.get('len', 0)) < min_len or carriers < min_support:
+            continue
+        if min_vaf > 0.0:
+            informative = int(c.get('informative') or 0)
+            denom = (informative + putative) if informative > 0 else n_reads
+            if denom > 0 and (carriers / denom) < min_vaf:
+                continue
+        clusters.append(c)
+    clips = []
+    for c in summary.get('clips') or []:
+        n = int(c.get('n', 0))
+        if n < min_support:
+            continue
+        if min_vaf > 0.0 and n_reads > 0 and (n / n_reads) < min_vaf:
+            continue
+        clips.append(c)
     if not clusters and not clips:
         return None
     return {**summary, 'clusters': clusters, 'clips': clips}

@@ -5,8 +5,8 @@ const API_BASE = '/api';
 
 export type { Dataset } from '../types';
 
-export async function getDatasets(): Promise<{ datasets: Dataset[] }> {
-  return fetchJson(`${API_BASE}/datasets`);
+export async function getDatasets(options?: { signal?: AbortSignal }): Promise<{ datasets: Dataset[] }> {
+  return fetchJson(`${API_BASE}/datasets`, options?.signal ? { signal: options.signal } : undefined);
 }
 
 export async function addDataset(pathOrPaths: string | string[], label?: string, options: { liftSourceOf?: string } = {}): Promise<{ success: boolean; dataset?: Dataset; error?: string }> {

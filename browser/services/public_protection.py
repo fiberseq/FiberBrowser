@@ -64,7 +64,7 @@ log = logging.getLogger("fiberbrowser.public")
 # figures, footprint classes, whole-chromosome summaries, exports).
 HEAVY_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/scan_peaks"), ("POST", "/api/detect_peaks"),
-    ("POST", "/api/cluster"), ("POST", "/api/cluster_all"), ("POST", "/api/cluster_expand"),
+    ("POST", "/api/cluster"), ("POST", "/api/cluster_all"), ("POST", "/api/cluster_all/staged"), ("POST", "/api/cluster_expand"),
     ("POST", "/api/cluster_matched_views"), ("POST", "/api/cluster_projection"), ("POST", "/api/cluster_molecules"),
     ("POST", "/api/cluster/vplot"), ("POST", "/api/assign_to_clusters"),
     ("POST", "/api/dissolve_cluster"), ("POST", "/api/auto_cull_clusters"),
@@ -106,6 +106,7 @@ READ_ROUTES: frozenset[str] = frozenset({
 })
 
 HEALTH_PATH = "/api/health"
+ACTIVITY_PATH = "/api/activity"
 GENERIC_ERROR = "Something went wrong on the server. Please try again later."
 REQUEST_ID_HEADER = "X-Request-ID"
 
@@ -712,7 +713,7 @@ class PublicProtection:
                                                  "Cache-Control": "no-store"})
                     return await self._run(scope, receive, send, request_id, self.light_pool,
                                            after_work(lambda: self.read_work.release(key)))
-                pool = self.light_pool if path.startswith("/api/") else None
+                pool = None if path == ACTIVITY_PATH else (self.light_pool if path.startswith("/api/") else None)
                 return await self._run(scope, receive, send, request_id, pool, after_work())
             try:
                 await self._acquire_heavy(key, limits)

@@ -266,6 +266,7 @@ async def dafc_matrix_data(
     y_end: Optional[int] = Query(None),
     normalization: str = Query('none', description="Normalization: none, balanced, oe, oe_global"),
     dafc_state=Depends(get_dafc_state),
+    state=Depends(get_state),
 ):
     """Return the numeric matrix underlying the contact-map viewport.
 
@@ -273,6 +274,7 @@ async def dafc_matrix_data(
     Display-only scaling, clipping, and colormapping are intentionally not applied.
     """
     from fastapi import HTTPException
+    from services.server_activity import track_activity
 
     if dafc_state.clr is None:
         raise HTTPException(status_code=400, detail="No cool file loaded")
@@ -280,71 +282,76 @@ async def dafc_matrix_data(
     if cooler_module is None:
         raise HTTPException(status_code=500, detail="cooler not installed")
 
-    dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
-    actual_chrom = _resolve_cooler_chrom(dafc_state, chrom)
-    if actual_chrom is None:
-        raise HTTPException(status_code=404, detail=f"Chromosome not found: {chrom}")
+    def _compute():
+        with track_activity("analysis", "Loading contact matrix…", state=state, phase="fetching matrix") as act:
+            nonlocal dafc_state, end
+            dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
+            actual_chrom = _resolve_cooler_chrom(dafc_state, chrom)
+            if actual_chrom is None:
+                raise HTTPException(status_code=404, detail=f"Chromosome not found: {chrom}")
 
-    chrom_size = int(dafc_state.clr.chromsizes[actual_chrom])
-    if end is None:
-        end = chrom_size
-    has_split_regions = all(value is not None for value in (x_start, x_end, y_start, y_end))
-    if has_split_regions:
-        export_x_start, export_x_end = int(x_start), int(x_end)
-        export_y_start, export_y_end = int(y_start), int(y_end)
-    else:
-        export_x_start = export_y_start = start
-        export_x_end = export_y_end = end
+            chrom_size = int(dafc_state.clr.chromsizes[actual_chrom])
+            if end is None:
+                end = chrom_size
+            has_split_regions = all(value is not None for value in (x_start, x_end, y_start, y_end))
+            if has_split_regions:
+                export_x_start, export_x_end = int(x_start), int(x_end)
+                export_y_start, export_y_end = int(y_start), int(y_end)
+            else:
+                export_x_start = export_y_start = start
+                export_x_end = export_y_end = end
 
-    use_balance = normalization == 'balanced'
-    balance_applied = use_balance
-    if use_balance and not cooler_has_balance_weights(dafc_state.clr, log_dafc_diagnostic):
-        use_balance = False
-        balance_applied = False
+            use_balance = normalization == 'balanced'
+            balance_applied = use_balance
+            if use_balance and not cooler_has_balance_weights(dafc_state.clr, log_dafc_diagnostic):
+                use_balance = False
+                balance_applied = False
 
-    try:
-        region_x = f"{actual_chrom}:{export_x_start}-{export_x_end}"
-        region_y = f"{actual_chrom}:{export_y_start}-{export_y_end}"
-        matrix = await asyncio.to_thread(
-            fetch_cooler_matrix,
-            dafc_state.clr,
-            region_y,
-            region_x,
-            balance=use_balance,
-        )
-    except MatrixTooLarge as exc:
-        raise HTTPException(status_code=413, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch matrix: {exc}")
+            try:
+                region_x = f"{actual_chrom}:{export_x_start}-{export_x_end}"
+                region_y = f"{actual_chrom}:{export_y_start}-{export_y_end}"
+                matrix = fetch_cooler_matrix(
+                    dafc_state.clr,
+                    region_y,
+                    region_x,
+                    balance=use_balance,
+                )
+            except MatrixTooLarge as exc:
+                raise HTTPException(status_code=413, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Failed to fetch matrix: {exc}") from exc
 
-    effective_normalization = normalization
-    if normalization in ('oe', 'oe_global') and matrix.size > 0:
-        # Rows are Y, columns X: an off-diagonal block needs its true genomic distances.
-        origins = dict(row_origin=export_y_start // res, col_origin=export_x_start // res)
-        expected_per_dist = None
-        if normalization == 'oe_global':
-            expected_per_dist = compute_chrom_expected(actual_chrom, res, dafc_state=dafc_state)
-            if expected_per_dist is None:
-                effective_normalization = 'oe'
-        if effective_normalization == 'oe':
-            expected_per_dist = local_expected_per_distance(matrix, max_dist=None, **origins)
-        if expected_per_dist is not None:
-            matrix = apply_distance_expected(matrix, expected_per_dist, invalid_fill="matrix", **origins)
+            effective_normalization = normalization
+            if normalization in ('oe', 'oe_global') and matrix.size > 0:
+                act.update(phase="normalizing matrix")
+                # Rows are Y, columns X: an off-diagonal block needs its true genomic distances.
+                origins = dict(row_origin=export_y_start // res, col_origin=export_x_start // res)
+                expected_per_dist = None
+                if normalization == 'oe_global':
+                    expected_per_dist = compute_chrom_expected(actual_chrom, res, dafc_state=dafc_state)
+                    if expected_per_dist is None:
+                        effective_normalization = 'oe'
+                if effective_normalization == 'oe':
+                    expected_per_dist = local_expected_per_distance(matrix, max_dist=None, **origins)
+                if expected_per_dist is not None:
+                    matrix = apply_distance_expected(matrix, expected_per_dist, invalid_fill="matrix", **origins)
 
-    matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
-    return {
-        "matrix": matrix.tolist(),
-        "chrom": actual_chrom,
-        "x_start": export_x_start,
-        "x_end": export_x_end,
-        "y_start": export_y_start,
-        "y_end": export_y_end,
-        "resolution": res,
-        "n_rows": int(matrix.shape[0]),
-        "n_columns": int(matrix.shape[1]),
-        "normalization": effective_normalization,
-        "balance_applied": balance_applied,
-    }
+            matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
+            return {
+                "matrix": matrix.tolist(),
+                "chrom": actual_chrom,
+                "x_start": export_x_start,
+                "x_end": export_x_end,
+                "y_start": export_y_start,
+                "y_end": export_y_end,
+                "resolution": res,
+                "n_rows": int(matrix.shape[0]),
+                "n_columns": int(matrix.shape[1]),
+                "normalization": effective_normalization,
+                "balance_applied": balance_applied,
+            }
+
+    return await asyncio.to_thread(_compute)
 
 
 @router.get("/api/dafc/matrix/image")
@@ -363,6 +370,7 @@ async def dafc_matrix_image(
     vmin: Optional[float] = Query(None, description="Min value clamp (after scaling)"),
     vmax: Optional[float] = Query(None, description="Max value clamp (after scaling)"),
     dafc_state=Depends(get_dafc_state),
+    state=Depends(get_state),
 ):
     """Get contact matrix as PNG image.
 
@@ -370,6 +378,7 @@ async def dafc_matrix_image(
     submatrix (X region vs Y region). Otherwise fetches the diagonal (start-end vs start-end).
     """
     from fastapi import HTTPException
+    from services.server_activity import track_activity
 
     if dafc_state.clr is None:
         raise HTTPException(status_code=400, detail="No cool file loaded")
@@ -377,89 +386,82 @@ async def dafc_matrix_image(
     if cooler_module is None:
         raise HTTPException(status_code=500, detail="cooler not installed")
 
-    # Switch resolution if needed
-    # res is the resolution the matrix is actually binned at (the loaded one
-    # when the file lacks the requested one): O/E distances use it.
-    dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
+    def _build_matrix_png() -> bytes:
+        with track_activity("analysis", "Loading contact matrix…", state=state, phase="fetching matrix") as act:
+            nonlocal dafc_state, end, normalization
+            # Switch resolution if needed
+            # res is the resolution the matrix is actually binned at (the loaded one
+            # when the file lacks the requested one): O/E distances use it.
+            dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
 
-    # Resolve chromosome name (handles chr1 vs 1 etc.)
-    actual_chrom = _resolve_cooler_chrom(dafc_state, chrom)
-    if actual_chrom is None:
-        raise HTTPException(status_code=404, detail=f"Chromosome not found: {chrom}")
+            # Resolve chromosome name (handles chr1 vs 1 etc.)
+            actual_chrom = _resolve_cooler_chrom(dafc_state, chrom)
+            if actual_chrom is None:
+                raise HTTPException(status_code=404, detail=f"Chromosome not found: {chrom}")
 
-    chrom_size = int(dafc_state.clr.chromsizes[actual_chrom])
-    if end is None:
-        end = chrom_size
+            chrom_size = int(dafc_state.clr.chromsizes[actual_chrom])
+            if end is None:
+                end = chrom_size
 
-    # Determine whether to use balanced matrix
-    use_balance = normalization == 'balanced'
-    if use_balance and not cooler_has_balance_weights(dafc_state.clr, log_dafc_diagnostic):
-        use_balance = False
-        log_dafc_diagnostic(f"[MICROC] No balance weights available in cooler, falling back to raw")
+            # Determine whether to use balanced matrix
+            use_balance = normalization == 'balanced'
+            if use_balance and not cooler_has_balance_weights(dafc_state.clr, log_dafc_diagnostic):
+                use_balance = False
+                log_dafc_diagnostic(f"[MICROC] No balance weights available in cooler, falling back to raw")
 
-    # Fetch matrix — off-diagonal if X/Y params provided, else diagonal
-    try:
-        if x_start is not None and x_end is not None and y_start is not None and y_end is not None:
-            region_x = f"{actual_chrom}:{x_start}-{x_end}"
-            region_y = f"{actual_chrom}:{y_start}-{y_end}"
-            # fetch(row_region, col_region): rows=Y (vertical), cols=X (horizontal)
-            matrix = await asyncio.to_thread(
-                fetch_cooler_matrix,
-                dafc_state.clr,
-                region_y,
-                region_x,
-                balance=use_balance,
+            # Fetch matrix — off-diagonal if X/Y params provided, else diagonal
+            try:
+                if x_start is not None and x_end is not None and y_start is not None and y_end is not None:
+                    region_x = f"{actual_chrom}:{x_start}-{x_end}"
+                    region_y = f"{actual_chrom}:{y_start}-{y_end}"
+                    # fetch(row_region, col_region): rows=Y (vertical), cols=X (horizontal)
+                    matrix = fetch_cooler_matrix(dafc_state.clr, region_y, region_x, balance=use_balance)
+                else:
+                    region = f"{actual_chrom}:{start}-{end}"
+                    matrix = fetch_cooler_matrix(dafc_state.clr, region, balance=use_balance)
+            except MatrixTooLarge as e:
+                raise HTTPException(status_code=413, detail=str(e)) from e
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Failed to fetch matrix: {e}") from e
+
+            # Apply O/E normalization if requested
+            # NaN values preserved through O/E so blacklisted bins don't contaminate expected
+            if normalization in ('oe', 'oe_global') and matrix.size > 0:
+                act.update(phase="normalizing matrix")
+                # Rows are Y, columns X: an off-diagonal block needs its true genomic distances.
+                split = all(v is not None for v in (x_start, x_end, y_start, y_end))
+                origins = dict(row_origin=int(y_start) // res, col_origin=int(x_start) // res) if split else {}
+                expected_per_dist = None
+                if normalization == 'oe_global':
+                    expected_per_dist = compute_chrom_expected(actual_chrom, res, dafc_state=dafc_state)
+                    if expected_per_dist is None:
+                        normalization = 'oe'  # fall back to local
+
+                if normalization == 'oe':
+                    max_dist = None if split else max(matrix.shape)
+                    expected_per_dist = local_expected_per_distance(matrix, max_dist=max_dist, **origins)
+
+                if expected_per_dist is not None:
+                    matrix = apply_distance_expected(matrix, expected_per_dist, invalid_fill="matrix", **origins)
+
+            # Replace NaN after O/E computation
+            matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
+
+            act.update(phase="rendering matrix")
+            img = render_contact_matrix_image(
+                matrix,
+                scaling=scaling,
+                colormap=colormap,
+                vmin=vmin,
+                vmax=vmax,
             )
-        else:
-            region = f"{actual_chrom}:{start}-{end}"
-            matrix = await asyncio.to_thread(
-                fetch_cooler_matrix,
-                dafc_state.clr,
-                region,
-                balance=use_balance,
-            )
-    except MatrixTooLarge as e:
-        raise HTTPException(status_code=413, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch matrix: {e}")
 
-    # Apply O/E normalization if requested
-    # NaN values preserved through O/E so blacklisted bins don't contaminate expected
-    if normalization in ('oe', 'oe_global') and matrix.size > 0:
-        # Rows are Y, columns X: an off-diagonal block needs its true genomic distances.
-        split = all(v is not None for v in (x_start, x_end, y_start, y_end))
-        origins = dict(row_origin=int(y_start) // res, col_origin=int(x_start) // res) if split else {}
-        expected_per_dist = None
-        if normalization == 'oe_global':
-            expected_per_dist = compute_chrom_expected(actual_chrom, res, dafc_state=dafc_state)
-            if expected_per_dist is None:
-                normalization = 'oe'  # fall back to local
+            buf = io.BytesIO()
+            img.save(buf, format='PNG')
+            return buf.getvalue()
 
-        if normalization == 'oe':
-            max_dist = None if split else max(matrix.shape)
-            expected_per_dist = local_expected_per_distance(matrix, max_dist=max_dist, **origins)
-
-        if expected_per_dist is not None:
-            matrix = apply_distance_expected(matrix, expected_per_dist, invalid_fill="matrix", **origins)
-
-    # Replace NaN after O/E computation
-    matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
-
-    # Render to image
-    img = await asyncio.to_thread(
-        render_contact_matrix_image,
-        matrix,
-        scaling=scaling,
-        colormap=colormap,
-        vmin=vmin,
-        vmax=vmax,
-    )
-
-    buf = io.BytesIO()
-    img.save(buf, format='PNG')
-    buf.seek(0)
-
-    return Response(content=buf.read(), media_type="image/png")
+    png_bytes = await asyncio.to_thread(_build_matrix_png)
+    return Response(content=png_bytes, media_type="image/png")
 
 @router.get("/api/dafc/select")
 async def dafc_select(

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../../stores/browserStore';
 import { mergeLogStatus } from '../../../stores/clusterMergeLog';
+import { fitAssignments } from '../../../features/clusterRefill/clusterRefill';
 import { Merge, Split } from '../../ui/Icons';
 
 /**
@@ -11,12 +12,17 @@ import { Merge, Split } from '../../ui/Icons';
  * an undo step. Hidden when the clustering on show is neither (a new run).
  */
 export function MergeToggleChip({ className = '' }: { className?: string }) {
-  const { log, assignments, toggle } = useBrowserStore(useShallow(s => ({
+  const { log, assignments, refillInfo, dynamicAdded, toggle } = useBrowserStore(useShallow(s => ({
     log: s.clusterMergeLog,
     assignments: s.clusterAssignments,
+    refillInfo: s.clusterRefillInfo,
+    dynamicAdded: s.clusterDynamicAdded,
     toggle: s.toggleClusterMerge,
   })));
-  const status = useMemo(() => mergeLogStatus(log, assignments), [log, assignments]);
+  const status = useMemo(
+    () => mergeLogStatus(log, fitAssignments(assignments, refillInfo, dynamicAdded)),
+    [log, assignments, refillInfo, dynamicAdded],
+  );
   if (!log || !status) return null;
   const merged = status === 'merged';
   const steps = log.steps.map(step => `${step.label}${step.removed.length ? ` (${step.removed.map(c => `C${c}`).join(', ')})` : ''}`).join('; ');

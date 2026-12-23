@@ -101,15 +101,23 @@ def extend_direct_cohort(reads, old_start, old_end, start, end, load_edges):
     except EdgeFetchUnsupported:
         return None
     identities = {alignment_identity(read) for read in projected}
+    kept_qnames = {read.get('id') for read in projected if read.get('id') is not None}
     for index, read in enumerate(incoming):
         if index % 256 == 0:
             checkpoint()
         identity = alignment_identity(read)
         lo, hi = read.get('reference_start'), read.get('reference_end')
+        qid = read.get('id')
+        # A molecule whose alignments span both the retained core and an incoming edge
+        # (primary + supplementary split across the boundary) must fall back to a full fetch
+        # so molecule_bundles consolidates it identically to a cold load.
+        # Duplicate primary occurrences within `incoming` were already grouped together by
+        # `molecule_bundles` and remain valid.
         if (identity is None or identity in identities or not isinstance(lo, int) or not isinstance(hi, int)
                 or read.get('alignment_spans') or read.get('cigar') or read.get('circular_ids')
                 or '_fiberbrowser_terminal_gaps' not in read
-                or not any(lo < b and hi > a for a, b in ranges)):
+                or not any(lo < b and hi > a for a, b in ranges)
+                or (qid is not None and qid in kept_qnames)):
             return None
         identities.add(identity)
         projected.append(read)

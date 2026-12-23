@@ -1037,6 +1037,19 @@ class BrowserClient:
     def get_status(self) -> dict:
         """Get browser status info."""
         return self._get("/api/status")
+
+    def activity(self, *, include_background: bool = False) -> list[dict]:
+        """Return currently running server-side operations from ``GET /api/activity``.
+
+        Each entry is a dict with ``id``, ``kind``, ``label``, ``dataset``,
+        ``datasets``, ``panel``, ``panels``, ``started``, ``started_ms``,
+        ``elapsed_ms``, ``phase``, ``done``, ``total``, ``unit``,
+        ``waiting_on_lock``, and ``background``. This call never waits on
+        state or BAM locks.
+        """
+        params = {"include_background": "true"} if include_background else None
+        payload = self._get("/api/activity", params=params)
+        return list(payload.get("activities") or [])
     
     def get_clusters(self, dataset_id: str = None, fit_only: bool = False) -> Dict[str, Any]:
         """

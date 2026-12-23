@@ -140,7 +140,9 @@ export async function clusterByAnnotations(
   sampleSeed?: string,
   options?: Pick<RequestInit, 'signal'> & {
     /** The reads each dataset's panels show and those hidden in all of them (utils/panelDisplayScope.ts). */
-    readIds?: Record<string, string[]>; excludeReadIds?: Record<string, string[]>;
+    readIds?: Record<string, string[]>;
+    excludeReadIds?: Record<string, string[]>;
+    readScopes?: Record<string, import('../utils/panelDisplayScope').PanelScope>;
   },
 ): Promise<{
   assignments: Record<string, number>; assignments_by_dataset?: Record<string, Record<string, number>>;
@@ -162,6 +164,7 @@ export async function clusterByAnnotations(
       sample_seed: sampleSeed ?? null,
       ...(options?.readIds && Object.keys(options.readIds).length ? { read_ids: options.readIds } : {}),
       ...(options?.excludeReadIds && Object.keys(options.excludeReadIds).length ? { exclude_read_ids: options.excludeReadIds } : {}),
+      ...(options?.readScopes && Object.keys(options.readScopes).length ? { read_scopes: options.readScopes } : {}),
     }),
   });
 }

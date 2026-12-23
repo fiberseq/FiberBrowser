@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import json
+import re
 import urllib.parse
 from itertools import chain
 from typing import Optional
@@ -76,6 +77,179 @@ def cluster_for(assignments: dict, read_id: str) -> Optional[int]:
     return assignments.get(strip_segment_suffix(read_id))
 
 
+def read_cluster_for(assignments: dict, read: dict) -> Optional[int]:
+    """Row-aware clusterAssignmentForRead: prefers analysis_id (qualified multi-library/lifted),
+    then folded member analysis_ids, then lifted record_key(analysis_id), with bare QNAME fallback
+    strictly restricted to non-lifted rows (matching frontend readFilter.ts; Round 36 M10)."""
+    aid = read.get('analysis_id')
+    if aid is not None:
+        aid_s = str(aid)
+        if aid_s in assignments:
+            return assignments[aid_s]
+    rid = str(read.get('id', ''))
+    is_lifted_row = bool(read.get('live_lift'))
+    if not is_lifted_row and rid in assignments:
+        return assignments[rid]
+    if aid is not None:
+        folded = (read.get('live_lift') or {}).get('folded') if isinstance(read.get('live_lift'), dict) else None
+        if isinstance(folded, dict):
+            for fid in folded.get('analysis_ids') or ():
+                if fid is not None and str(fid) in assignments:
+                    return assignments[str(fid)]
+        from services.lift.cohort import record_key
+        rk = record_key(str(aid))
+        if rk and rk in assignments:
+            return assignments[rk]
+        if not is_lifted_row and rid in assignments:
+            return assignments[rid]
+        return None
+    if rid in assignments:
+        return assignments[rid]
+    return assignments.get(strip_segment_suffix(rid))
+
+
+def _c999_read(assignments: dict, read: dict) -> int:
+    c = read_cluster_for(assignments, read)
+    return 999 if c is None else c
+
+
+def _has_lossy_normalized_ids(ids: Optional[set]) -> bool:
+    """True when any ID in ``ids`` would be lossily collapsed by segment-suffix stripping
+    or placement-specific lifted identity normalization. Native qualified ``alignment-record:...``
+    IDs travel losslessly via ``large_request_filter_ids`` (exact list) so they are NOT lossy (Round 22 M6)."""
+    if not ids:
+        return False
+    for rid in ids:
+        s = str(rid)
+        if s.startswith('lift-cohort:v1 ') or s.startswith('lift-record:v1 '):
+            return True
+        if not s.startswith('alignment-record:') and (',' in s or re.search(r'_\d+$', s)):
+            return True
+    return False
+
+
+def _has_numeric_suffix_ids(ids: Optional[set]) -> bool:
+    if not ids:
+        return False
+    return any(
+        not str(rid).startswith(('alignment-record:', 'lift-cohort:v1 ', 'lift-record:v1 '))
+        and bool(re.search(r'_\d+$', str(rid)))
+        for rid in ids
+    )
+
+
+def _read_policy_key_from_fe(fe: dict, state=None) -> str:
+    """Mirror frontend readPolicyKeyOf(s) (utils/readPolicyKey.ts)."""
+    mf = fe.get('minFootprints', 5)
+    min_fp = round(mf) if isinstance(mf, (int, float)) and math.isfinite(mf) else 5
+    min_fpq = max(0, round(_num(fe.get('minFpQuality'), 0)))
+    spanning = 1 if fe.get('spanningOnly') else 0
+    dups = 1 if fe.get('showDuplicateReads') else 0
+    qcfail = 1 if fe.get('showQcFailReads') else 0
+    ds_list = fe.get('datasets') or []
+    has_explicit_sig = any(isinstance(d, dict) and 'signal_tags' in d for d in ds_list)
+    if has_explicit_sig:
+        has_sig_tags = any(isinstance(d, dict) and d.get('signal_tags') is True for d in ds_list)
+    elif state is not None:
+        from services.signal_evidence import state_carries_signal
+        has_sig_tags = bool(state_carries_signal(state))
+    else:
+        has_sig_tags = False
+    sf = fe.get('signalFilters')
+    if isinstance(sf, dict) and has_sig_tags:
+        sig_str = ''.join(
+            '1' if sf.get(k) else '0'
+            for k in ('hideBackground', 'excludeUnscored', 'requireDetectable', 'requireStructure')
+        )
+    else:
+        sig_str = '0000'
+    cmap = fe.get('activeColormap') or {}
+    q_rules = []
+    for f in (cmap.get('qualityFilters') or []):
+        if isinstance(f, dict) and f.get('enabled') is not False and _num(f.get('minValue'), 0) > 0 and f.get('qualityName'):
+            q_rules.append(f"{f.get('layer') or '*'}:{f.get('qualityName')}:{_num(f.get('minValue'), 0):g}")
+    hide_tg = fe.get('hideTerminalGaps', True)
+    tg_thresh = max(0, round(_num(fe.get('terminalGapThreshold'), 500))) if hide_tg else 0
+    parts = [str(min_fp), str(min_fpq), str(spanning), str(dups), str(qcfail), sig_str, ';'.join(q_rules)]
+    if tg_thresh != 500:
+        parts.append(f"gap{tg_thresh}")
+    return '|'.join(parts)
+
+
+def _fit_cohort_key_matches_fe(saved_key: str, fe: dict, dataset_id: str, state=None) -> bool:
+    """Compare a saved displayed_only_v1 fit_cohort_key against current figure state.
+    Requires exact 11-element schema, finite numbers, string-only pins, boolean-only CIGAR flags,
+    and no integer truncation; malformed keys always return False."""
+    try:
+        parsed = json.loads(saved_key)
+        if not isinstance(parsed, list) or len(parsed) != 11:
+            return False
+        p_mode, p_load_all, p_pins, p_cigar, p_sv_min, p_fill_gaps, p_fill_size, p_ds, p_cap, p_bg_cap, p_policy = parsed
+        if (
+            not isinstance(p_mode, str)
+            or not isinstance(p_load_all, bool)
+            or not isinstance(p_pins, list) or not all(isinstance(x, str) for x in p_pins)
+            or not isinstance(p_cigar, dict) or not all(isinstance(k, str) and isinstance(v, bool) for k, v in p_cigar.items())
+            or not isinstance(p_sv_min, (int, float)) or isinstance(p_sv_min, bool) or not math.isfinite(p_sv_min)
+            or not isinstance(p_fill_gaps, bool)
+            or not isinstance(p_fill_size, (int, float)) or isinstance(p_fill_size, bool) or not math.isfinite(p_fill_size)
+            or (p_ds is not None and (not isinstance(p_ds, (int, float)) or isinstance(p_ds, bool) or not math.isfinite(p_ds)))
+            or not isinstance(p_cap, (int, float)) or isinstance(p_cap, bool) or not math.isfinite(p_cap)
+            or (p_bg_cap is not None and (not isinstance(p_bg_cap, (int, float)) or isinstance(p_bg_cap, bool) or not math.isfinite(p_bg_cap)))
+            or not isinstance(p_policy, str)
+        ):
+            return False
+        mode = fe.get('readDisplayMode') or 'sample'
+        if p_mode != mode:
+            return False
+        if p_load_all != bool((fe.get('loadAllReads') or {}).get(dataset_id)):
+            return False
+        if p_pins != [str(x) for x in (fe.get('pinnedReadIds') or [])]:
+            return False
+        cur_cigar = fe.get('enabledCigarTypes') if isinstance(fe.get('enabledCigarTypes'), dict) else {}
+        saved_cigar_norm = {k: v for k, v in p_cigar.items() if v}
+        cur_cigar_norm = {str(k): bool(v) for k, v in cur_cigar.items() if v}
+        if saved_cigar_norm != cur_cigar_norm:
+            return False
+        if p_sv_min != _num(fe.get('svMinLen'), 50):
+            return False
+        if p_fill_gaps != bool(fe.get('fillSmallGaps')) or p_fill_size != _num(fe.get('fillGapSize'), 0):
+            return False
+        cur_ds = None if mode == 'all' else fe.get('downsampleCount')
+        if p_ds != cur_ds:
+            return False
+        cur_cap = _num(fe.get('allReadsDisplayCap'), 0) or DEFAULT_ALL_READS_DISPLAY_CAP
+        if p_cap != cur_cap:
+            return False
+        cur_bg_cap = fe.get('backgroundReadCap')
+        if p_bg_cap != cur_bg_cap:
+            return False
+        if p_policy != _read_policy_key_from_fe(fe, state=state):
+            return False
+        return True
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def _keep_pinned_reads(sample: list, pool: list, pinned_ids: tuple[str, ...]) -> list:
+    """Mirror frontend keepPinnedReads (useReadTrackData.ts): restore missing pinned reads in pool order."""
+    if not pinned_ids or len(sample) == len(pool):
+        return sample
+    from services.read_selection import read_id_keys
+    pins = set(pinned_ids)
+    kept = {str(r.get('analysis_id') or r['id']) for r in sample}
+    missing = [
+        r for r in pool
+        if str(r.get('analysis_id') or r['id']) not in kept
+        and any(k in pins or strip_segment_suffix(k) in pins for k in read_id_keys(r))
+    ]
+    if not missing:
+        return sample
+    for r in missing:
+        kept.add(str(r.get('analysis_id') or r['id']))
+    return [r for r in pool if str(r.get('analysis_id') or r['id']) in kept]
+
+
 def row_gap(row_height: float, mode: str = 'auto', min_height: float = 3, width: float = 1) -> float:
     """computeReadRowGap (layout.ts)."""
     if mode == 'off':
@@ -116,7 +290,7 @@ def sample_reads_for_fit(reads: list, limit: int, seed: str) -> list:
         return []
     if len(reads) <= limit:
         return reads
-    keyed = sorted(((_fnv(f"{seed}:{r['id']}"), i) for i, r in enumerate(reads)))[:limit]
+    keyed = sorted(((_fnv(f"{seed}:{r.get('analysis_id') or r['id']}"), i) for i, r in enumerate(reads)))[:limit]
     return [reads[i] for i in sorted(i for _, i in keyed)]
 
 
@@ -155,12 +329,44 @@ def request_filter_param(*sets: Optional[set]) -> str:
     if len(smallest) > MAX_QUERY_FILTER_IDS:
         return ''
     ids = sorted(i for i in smallest if all(i in s for s in rest))
-    if not ids or len(ids) > MAX_QUERY_FILTER_IDS:
+    if not ids or len(ids) > MAX_QUERY_FILTER_IDS or any(',' in i for i in ids):
         return ''
     param = ','.join(ids)
     if len(urllib.parse.urlencode({'filter_ids': param})) > MAX_QUERY_FILTER_BYTES:
         return ''
     return param
+
+
+def _exact_request_filter_param(ids: Optional[set]) -> str:
+    """Encode an exact read-ID set for ``filter_ids`` without stripping numeric suffixes."""
+    if not ids:
+        return ''
+    exact = sorted(str(v) for v in ids if v)
+    if not exact or len(exact) > MAX_QUERY_FILTER_IDS or any(',' in i for i in exact):
+        return ''
+    param = ','.join(exact)
+    if len(urllib.parse.urlencode({'filter_ids': param})) > MAX_QUERY_FILTER_BYTES:
+        return ''
+    return param
+
+
+def _exact_large_filter_ids(ids: Optional[set]) -> tuple:
+    """Exact read-ID tuple for ``filter_set`` when too large or comma-bearing for ``filter_ids``."""
+    if not ids or _exact_request_filter_param(ids):
+        return ()
+    exact = sorted(str(v) for v in ids if v)
+    if not exact or len(exact) > 500_000:
+        return ()
+    return tuple(exact)
+
+
+def _encode_single_scope_filter(scope: Optional[set]):
+    """Encode one safe restriction for the server, preserving exact numeric-suffix QNAMEs."""
+    if not scope:
+        return ''
+    if _has_numeric_suffix_ids(scope):
+        return _exact_request_filter_param(scope) or _exact_large_filter_ids(scope) or ''
+    return request_filter_param(scope) or large_request_filter_ids(scope) or ''
 
 
 def large_request_filter_ids(*sets: Optional[set]) -> tuple:
@@ -367,18 +573,89 @@ def _within(ids: Optional[set], keep: set) -> set:
     return {i for i in ids if i in expanded or strip_segment_suffix(i) in expanded}
 
 
+def _panel_filter_sets(fe: dict, key: str, view=None) -> list[set]:
+    """Separate membership restrictions for a panel (filteredReadIds, splitPanelReads, jupyterReadFilter).
+    Keeping them separate lets fetched rows be matched against each restriction using their complete
+    identity keys (QNAME + opaque qualified analysis_id), matching browser panelDisplayScope."""
+    sets: list[set] = []
+    base = _filter_set(_per_key(fe, 'filteredReadIds', key))
+    if base is not None:
+        sets.append(base)
+    split = _per_key(fe, 'splitPanelReads', key)
+    if split is not None and not _split_shows_all_here(fe, key, view):
+        sets.append({str(v) for v in split})
+    notebook = _per_key(fe, 'jupyterReadFilter', _panel_dataset_id(fe, key))
+    if notebook is not None:
+        sets.append({str(i) for i in notebook})
+    return sets
+
+
+def _is_pure_qualified_set(s) -> bool:
+    return bool(s) and all(str(i).startswith('alignment-record:') for i in s)
+
+
+def _expand_filter_group(s: set, *, exact: bool = False) -> frozenset[str]:
+    """Preserve original restriction IDs in each conjunctive group (no base-prefix pre-expansion)
+    so single-level non-sibling ordinary matching evaluates consistently across display, clustering,
+    and refill (Round 34 H5)."""
+    return frozenset(str(x) for x in s if x)
+
+
 def _panel_state(fe: dict, key: str, view=None) -> dict:
     """A panel's saved display state (ReadTrack.tsx; utils/panelDisplayScope.ts is the browser's twin): its read
     filter within its split's reads and a notebook's read filter (by dataset id), the active branch where the branch was
     computed for this panel (and is not a refinement), its focus, its hidden reads (Codex round 3 #16)."""
-    assignments = {str(k): int(v) for k, v in (_per_key(fe, 'clusterAssignments', key) or {}).items()
-                   if v is not None}
+    fitted_assignments = {str(k): int(v) for k, v in (_per_key(fe, 'clusterAssignments', key) or {}).items()
+                          if v is not None}
+    dyn_added = {str(k): int(v) for k, v in (_per_key(fe, 'clusterDynamicAdded', key) or {}).items()
+                 if v is not None}
+    # Live unfocused figures color dynamically projected reads alongside fitted reads, while
+    # ``fitted_assignments`` stays immutable for focused refill protection (Round 18 H4).
+    assignments = {**dyn_added, **fitted_assignments} if dyn_added else fitted_assignments
     focus_raw = _per_key(fe, 'clusterFocus', key)
     focus = {int(c) for c in focus_raw} if focus_raw else None
-    filt = panel_read_filter(fe, key, view)
-    notebook = _per_key(fe, 'jupyterReadFilter', _panel_dataset_id(fe, key))
-    if notebook:
-        filt = _within(filt, {str(i) for i in notebook})
+    raw_filter_sets = _panel_filter_sets(fe, key, view)
+    # Round 25 M2: intersect restrictions expressed exclusively in the qualified alignment-record
+    # namespace immediately so both display and headless refill receive the exact intersection.
+    pure_qual_filters = [s for s in raw_filter_sets if _is_pure_qualified_set(s)]
+    other_filters = [s for s in raw_filter_sets if not _is_pure_qualified_set(s)]
+    if len(pure_qual_filters) > 1:
+        inter_qual = set.intersection(*pure_qual_filters)
+        filter_sets = [inter_qual, *other_filters]
+    else:
+        filter_sets = list(raw_filter_sets)
+    has_opaque_combo = len(filter_sets) > 1 and any(
+        any(str(i).startswith('alignment-record:') or str(i).startswith('lift-cohort:v1 ') or str(i).startswith('lift-record:v1 ') for i in s)
+        for s in filter_sets
+    )
+    has_multi_suffix_combo = (
+        len(filter_sets) > 1
+        and all(bool(s) for s in filter_sets)
+        and any(
+            any(
+                not str(i).startswith(('alignment-record:', 'lift-cohort:v1 ', 'lift-record:v1 '))
+                and strip_segment_suffix(str(i)) != str(i)
+                for i in s
+            )
+            for s in filter_sets
+        )
+    )
+    if not filter_sets:
+        filt = None
+    elif len(filter_sets) == 1:
+        filt = set(filter_sets[0])
+    elif has_opaque_combo or has_multi_suffix_combo:
+        # Genuinely mixed qualified + QNAME restrictions OR multiple ordinary numeric-suffix
+        # restrictions (e.g. panel `r` AND notebook `r_1_2` matching `r_1`) cannot be
+        # pre-intersected by literal string equality; leave `filt = None` so conjunctive
+        # filter_groups evaluate every restriction against complete row identity keys before
+        # sampling/refill caps (Round 18 M1 / Round 25 M2 / Round 33 M4).
+        filt = None
+    else:
+        filt = panel_read_filter(fe, key, view)
+        notebook = _per_key(fe, 'jupyterReadFilter', _panel_dataset_id(fe, key))
+        if notebook is not None:
+            filt = _within(filt, {str(i) for i in notebook})
     # Reads hidden with "Exclude selected" (stores/readActionsStore.ts; ReadTrack effectiveExcludeIds).
     excluded = {str(i) for i in (_per_key(fe, 'excludedReadIds', key) or []) if i}
     nodes = fe.get('clusterTreeNodes') or {}
@@ -396,10 +673,15 @@ def _panel_state(fe: dict, key: str, view=None) -> dict:
 
     return {
         'assignments': assignments,
+        'fitted_assignments': fitted_assignments,
         'order': _shared_cluster_order(fe, key),
         'sort': [str(r) for r in (_per_key(fe, 'readSortOrder', key) or [])],
         'focus': focus,
         'filter': filt,
+        'filter_sets': filter_sets,
+        'has_opaque_combo': has_opaque_combo,
+        'has_multi_suffix_combo': has_multi_suffix_combo,
+        'has_notebook_filter': _per_key(fe, 'jupyterReadFilter', _panel_dataset_id(fe, key)) is not None,
         'excluded': excluded,
         'has_cluster': bool(assignments),
         'branch_active': branch_active,
@@ -412,7 +694,8 @@ def _panel_state(fe: dict, key: str, view=None) -> dict:
 def refill_model(fe: dict, panel, chrom, start, end, st: dict):
     """The stored fit a panel's drawn state is refilled with (cluster_refill_state), as (model label space, patterns,
     centroids, peaks), or None when the refill doesn't apply to it (as refillRequestKey)."""
-    if fe.get('clusterRefill', True) is False or not st['focus'] or not st['assignments'] or st['branch_active']:
+    live_refilled = bool((fe.get('clusterRefillInfo') or {}).get(panel.state_key))
+    if fe.get('clusterRefill', True) is False or not st['focus'] or (not st['assignments'] and not live_refilled) or st['branch_active']:
         return None
     if panel.strand or panel.region or str(chrom).startswith('meta:'):
         return None
@@ -471,6 +754,41 @@ def cluster_refill_state(ctx: TrackContext, st: dict) -> dict:
         max_distance = min(1.0, max(0.0, float(fe.get('clusterRefillMaxDistance', 0.5))))
     except (TypeError, ValueError):
         max_distance = 0.5
+    # Empty filter intersection: no reads in scope to refill (Round 25 M2 / Round 33 M4).
+    # Short-circuit only on genuinely empty restrictions or proven-empty literal intersections,
+    # never on multi-suffix alias combinations (e.g. panel `r` AND notebook `r_1_2` matching `r_1`).
+    if any(not s for s in (st.get('filter_sets') or ())):
+        return st
+    if (
+        st['filter'] is not None
+        and not st['filter']
+        and not st.get('has_opaque_combo')
+        and not st.get('has_multi_suffix_combo')
+    ):
+        return st
+    # Preserve conjunctive multi-filter semantics (Round 31 M6) and ordinary numeric-suffix
+    # alias semantics (Round 31 M5) identically to frontend clusterTargets / useClusterRefill:
+    # expand each ordinary restriction into its own conjunctive filter_group (read_matches_id_filter
+    # applies once per group without double-stripping).
+    raw_filter_sets = [s for s in (st.get('filter_sets') or ()) if s]
+    has_ordinary_suffix = lambda s: any(
+        not str(i).startswith(('alignment-record:', 'lift-cohort:v1 ', 'lift-record:v1 '))
+        and strip_segment_suffix(str(i)) != str(i)
+        for i in s
+    )
+    use_refill_groups = bool(
+        st.get('has_opaque_combo')
+        or (len(raw_filter_sets) > 1 and any(has_ordinary_suffix(s) for s in raw_filter_sets))
+        or (st['filter'] is not None and has_ordinary_suffix(st['filter']))
+    )
+    if use_refill_groups:
+        source_sets = raw_filter_sets if raw_filter_sets else ([st['filter']] if st['filter'] is not None else [])
+        mixed_refill_groups = [sorted(_expand_filter_group(s, exact=False)) for s in source_sets if s] or None
+        ordinary_refill_ids = None
+    else:
+        mixed_refill_groups = None
+        ordinary_refill_ids = sorted(st['filter']) if st['filter'] is not None else None
+    pin_ids = [str(x) for x in (fe.get('pinnedReadIds') or []) if x]
     body = dict(
         dataset_ids=[panel.dataset_id],
         peak_regions=[{'start': int(p['start']), 'end': int(p['end']), 'mode': p.get('mode') or 'accessibility'}
@@ -483,12 +801,17 @@ def cluster_refill_state(ctx: TrackContext, st: dict) -> dict:
         cluster_feature_rules=list(fe.get('clusterFeatureRules') or []),
         cluster_metric_cohort=fe.get('clusterMetricCohort') or None,
         max_distance=max_distance,
+        pin_ids=pin_ids or None,
         # One window: the panel's view and displayed reads apart from focus (its read filter, split, notebook
         # filter; less its hidden reads), as the browser's pass (utils/panelDisplayScope).
+        # Pass conjunctive filter_groups directly in the viewport request so mixed restrictions survive
+        # working-set caps (Round 27 M4) and expand ordinary segment aliases (Round 27 M6).
         viewports=[{'dataset_id': panel.dataset_id, 'result_key': panel.state_key, 'chrom': ctx.chrom,
                     'start': int(ctx.start), 'end': int(ctx.end),
-                    'read_ids': sorted(st['filter']) if st['filter'] is not None else None,
-                    'exclude_read_ids': sorted(st['excluded']) or None}],
+                    'read_ids': ordinary_refill_ids,
+                    'filter_groups': mixed_refill_groups,
+                    'exclude_read_ids': sorted(st['excluded']) or None,
+                    'fitted_read_ids': sorted(st.get('fitted_assignments') or {}) or None}],
         label_space=model_space if model_space and model_space != 'default' else None,
     )
     if not patterns:
@@ -505,7 +828,8 @@ def cluster_refill_state(ctx: TrackContext, st: dict) -> dict:
     returned = ctx.data.get(key, load)
     if not returned:
         return st
-    fitted = st['assignments']
+    # Protect only genuine fitted labels (never transient dynamic pan additions; Round 18 H4).
+    fitted = st.get('fitted_assignments') if st.get('fitted_assignments') is not None else st['assignments']
     # The working set's labels, a fitted read keeping its own (mergeRefill).
     final = {str(r): fitted.get(str(r), int(c)) for r, c in returned.items()}
     focus = st['focus']
@@ -760,7 +1084,8 @@ def _hydrate(read: dict) -> dict:
 
 
 def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, server_meta: bool,
-           profile_cap: int) -> dict:
+           profile_cap: int, full_working_set_override: bool = False, use_compact_all_sampling: bool = False,
+           exact_filter_ids: bool = False, filter_groups=None) -> dict:
     """The exact /api/reads/compact request useReadTrackData.ts sends for this panel.
 
     DataCache.compact_reads can't express every parameter the browser sends
@@ -786,6 +1111,8 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
         # -1: "All reads, including uncalled" (uncalled reads are hidden at every threshold).
         min_footprints=int(_num(fe.get('minFootprints', 5), 5)),
         filter_ids=(list(filter_param) if isinstance(filter_param, tuple) else filter_param) or None,
+        filter_groups=(list(filter_groups) if filter_groups else None),
+        exact_filter_ids=bool(exact_filter_ids),
         hide_terminal_gaps=bool(fe.get('hideTerminalGaps', True)),
         terminal_gap_threshold=int(_num(fe.get('terminalGapThreshold'), 500)),
         infer_legacy_layers=bool(fe.get('legacyLayerInference', True)),
@@ -799,15 +1126,104 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
         # SV display (fb-n9-sv): each read's events and the panel's SV summary.
         min_sv_len=sv.settings(fe)[1],
         include_sv_summary=sv.settings(fe)[0] and ds.get('data_type') == 'bam',
+        sv_conflict_options=(
+            json.dumps(fe.get('svConflictOptions'), sort_keys=True)
+            if isinstance(fe.get('svConflictOptions'), dict)
+            else (str(fe.get('svConflictOptions')) if fe.get('svConflictOptions') else None)
+        ),
+        include_cigar=bool(ds.get('data_type') == 'bam' and any((fe.get('enabledCigarTypes') or {}).values())),
+        full_working_set=bool(
+            full_working_set_override
+            or fe.get('readDisplayMode') == 'all'
+            or (fe.get('loadAllReads') or {}).get(ctx.panel.dataset_id)
+        ),
+        pin_ids=(
+            (
+                json.dumps([str(x) for x in (fe.get('pinnedReadIds') or []) if x])
+                if any((',' in str(x) or str(x).strip().startswith('[')) for x in (fe.get('pinnedReadIds') or []) if x)
+                else ','.join(str(x) for x in (fe.get('pinnedReadIds') or []) if x)
+            ) or None
+        ),
     )
     if ctx.panel.strand:
         params['include_methylation'] = True  # a read's strand comes from its deamination marks
-    key = ('reads-compact',) + tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in params.items()))
+    if use_compact_all_sampling:
+        params['request_mode'] = 'compact_all'
+    key = ('reads-compact',) + tuple(sorted(
+        (k, tuple(tuple(sorted(g)) for g in v) if k == 'filter_groups' and isinstance(v, list)
+         else (tuple(v) if isinstance(v, list) else v))
+        for k, v in params.items()
+    ))
     def load():
         # The figure's own terminal-gap rule (Hide terminal gaps + Max gap), whatever request runs it.
         from services.signal_evidence import max_terminal_gap_for_request
-        with max_terminal_gap_for_request(params['terminal_gap_threshold'] if params['hide_terminal_gaps'] else 0):
-            return compact_reads_payload_for_request(ctx.state, **params)
+        call_params = {k: v for k, v in params.items() if k != 'request_mode'}
+        if use_compact_all_sampling:
+            from services.analysis_query import AnalysisReadQuery
+            from services.read_endpoint import compact_all_dataset_result, normalize_min_footprints_choice
+            from services.read_pins import parse_pin_ids, pinned_reads
+            norm = normalize_min_footprints_choice(call_params)
+            q = AnalysisReadQuery.from_request(
+                ctx.state,
+                capability='display',
+                chrom=norm['chrom'],
+                start=norm['start'],
+                end=norm['end'],
+                spanning=norm['spanning'],
+                dataset_ids=[norm['dataset_id']],
+                sample_seed=norm['sample_seed'],
+                min_footprints=norm['min_footprints'],
+                hide_uncalled=norm.get('hide_uncalled'),
+                include_methylation=norm['include_methylation'],
+                include_layers=norm['include_layers'],
+                requested_layers=(norm['layer_names'].split(',') if norm.get('layer_names') else None),
+                include_layer_qualities=norm['include_layer_qualities'],
+                infer_legacy_layers=norm['infer_legacy_layers'],
+                legacy_nuc_min_size=norm['legacy_nuc_min_size'],
+            )
+            with max_terminal_gap_for_request(norm['terminal_gap_threshold'] if norm['hide_terminal_gaps'] else 0), \
+                    pinned_reads(parse_pin_ids(norm.get('pin_ids'))):
+                res_pair = compact_all_dataset_result(
+                    state=ctx.state,
+                    dataset_id=norm['dataset_id'],
+                    query=q,
+                    chrom=q.chrom,
+                    start=norm['start'],
+                    end=norm['end'],
+                    region_width=norm['end'] - norm['start'],
+                    spanning=norm['spanning'],
+                    max_reads=norm['max_reads'],
+                    downsample=None,
+                    coverage_sample=not norm['spanning'],
+                    include_methylation=norm['include_methylation'],
+                    ml_threshold=norm['ml_threshold'],
+                    min_fp_quality=norm['min_fp_quality'],
+                    hide_terminal_gaps=norm['hide_terminal_gaps'],
+                    terminal_gap_threshold=norm['terminal_gap_threshold'],
+                    include_layers=norm['include_layers'],
+                    requested_layers=q.requested_layers,
+                    include_layer_qualities=norm['include_layer_qualities'],
+                    include_metaprofile=False,
+                    profile_max_reads=norm['profile_max_reads'],
+                    min_footprints=norm['min_footprints'],
+                    fill_gap_size=norm['fill_gap_size'],
+                    infer_legacy_layers=norm['infer_legacy_layers'],
+                    legacy_nuc_min_size=norm['legacy_nuc_min_size'],
+                    sample_seed=q.sample_seed,
+                    include_duplicates=norm['include_duplicates'],
+                    include_qcfail=norm['include_qcfail'],
+                    min_sv_len=norm['min_sv_len'],
+                    include_sv_summary=norm['include_sv_summary'],
+                    sv_conflict_options=norm.get('sv_conflict_options'),
+                    hide_uncalled=norm.get('hide_uncalled'),
+                    full_working_set=norm['full_working_set'],
+                )
+                if not res_pair:
+                    return {'reads': []}
+                _ds_id, result = res_pair
+                return result or {'reads': []}
+        with max_terminal_gap_for_request(call_params['terminal_gap_threshold'] if call_params['hide_terminal_gaps'] else 0):
+            return compact_reads_payload_for_request(ctx.state, **call_params)
     return ctx.data.get(key, load)
 
 
@@ -824,15 +1240,22 @@ def _compute_display(ctx: TrackContext) -> dict:
     region = ctx.end - ctx.start
     max_region = _num(fe.get('maxRegionForReads'), 100_000)
     n_datasets = len(getattr(ctx.state, 'datasets', {}) or {}) or len(spec.panels)
-    # canUseServerMetaprofile (ReadTrack.tsx)
-    use_server_meta = (plan['server_meta_ok'] and not st['has_cluster'] and n_datasets <= 1
-                       and (st['filter'] is None or 0 < len(st['filter']) <= 5000) and not st['excluded'])
+    # canUseServerMetaprofile (ReadTrack.tsx): disabled for notebook filters, opaque combos,
+    # and multi-restriction scopes that cannot be represented as one server filter (Round 24 H3).
+    use_server_meta = (
+        plan['server_meta_ok'] and not st['has_cluster'] and n_datasets <= 1
+        and not st.get('has_notebook_filter')
+        and not st.get('has_opaque_combo')
+        and len(st.get('filter_sets') or ()) <= 1
+        and (st['filter'] is None or 0 < len(st['filter']) <= 5000)
+        and not st['excluded']
+    )
     base = {'state': st, 'plan': plan, 'reads': [], 'pool': [], 'payload': {}, 'zoomed_out': region > max_region,
             'use_server_meta': use_server_meta}
     if base['zoomed_out']:
         return base
 
-    display_max = max(1, min(50_000, int(_num(fe.get('allReadsDisplayCap'), 0) or DEFAULT_ALL_READS_DISPLAY_CAP)))
+    display_max = max(1, min(200_000, int(_num(fe.get('allReadsDisplayCap'), 0) or DEFAULT_ALL_READS_DISPLAY_CAP)))
     bg_cap = fe.get('backgroundReadCap')
     profile_cap = 0 if bg_cap is None else max(1, min(1_000_000, int(_num(bg_cap, 1000))))
     mode = fe.get('readDisplayMode') or 'sample'
@@ -856,21 +1279,289 @@ def _compute_display(ctx: TrackContext) -> dict:
     fetch_cap = max(1, math.floor(desired))
 
     clustered = set(st['assignments']) or None
-    filter_param = request_filter_param(
-        st['branch_ids'] if st['branch_active'] else None,
-        st['filter'],
-        st['root_focus_ids'],
-        clustered,
+    # Mirror useReadTrackData.ts unfilteredDynamic + savedFitActive so dynamically reassigned
+    # unfocused panels fetch the exact same display cohort as the browser canvas (respecting
+    # clusterWindows panel selection, modelReassignmentKeys label space, and full fit_cohort_key).
+    all_panels = [p for p in (fe.get('panels') or []) if isinstance(p, dict)]
+    raw_panel = next((p for p in all_panels if p.get('id') == panel.id), {})
+    selected_panel_ids = {str(x) for x in (fe.get('selectedDatasets') or []) if x}
+    # clusterWindows checks !selectedDatasets.size || selectedDatasets.has(panel.id) directly (no linkGroup expansion).
+    panel_is_selected_target = (not selected_panel_ids) or (str(panel.id) in selected_panel_ids)
+    prep_sample = (fe.get('clusterPreparationSamples') or {}).get(panel.state_key)
+    saved_fit_cohort_key = prep_sample.get('fit_cohort_key') if isinstance(prep_sample, dict) else None
+    at_displayed_only_fit = False
+    if (
+        isinstance(prep_sample, dict)
+        and prep_sample.get('method') == 'displayed_only_v1'
+        and prep_sample.get('chrom') == ctx.chrom
+        and prep_sample.get('start') == ctx.start
+        and prep_sample.get('end') == ctx.end
+    ):
+        cur_seed = fe.get('analysisSampleSeed') or DEFAULT_SEED
+        prep_seed = prep_sample.get('sample_seed')
+        seed_matches = (prep_seed is None or str(prep_seed) == str(cur_seed))
+        if not seed_matches:
+            at_displayed_only_fit = False
+        elif saved_fit_cohort_key:
+            at_displayed_only_fit = _fit_cohort_key_matches_fe(saved_fit_cohort_key, fe, panel.dataset_id, state=ctx.state)
+        else:
+            at_displayed_only_fit = True
+    has_other_scope_filter = bool(
+        st['branch_active']
+        or st['filter'] is not None
+        or st.get('has_opaque_combo')
+        or st['root_focus_ids']
     )
-    if st['branch_active'] and not st['branch_ids']:
-        filter_param = request_filter_param(set(), st['filter'], st['root_focus_ids'], clustered)
-    # Cluster refill (features/clusterRefill, default on): hidden clusters whose visible members are too many for
-    # filter_ids go as a read set (useReadTrackData largeFilterIds), so the display samples all of them.
-    if (not filter_param and fe.get('clusterRefill', True) is not False and st['focus'] and not st['branch_active']
-            and st['root_focus_ids']):
-        filter_param = large_request_filter_ids(st['filter'], st['root_focus_ids'], clustered) or ''
-    cohort = st['root_focus_ids'] or clustered
-    full_pool = bool(cohort) and not filter_param
+    spaces = fe.get('clusterLabelSpace') or {}
+    model_space = fe.get('clusterModelLabelSpace')
+    if not model_space:
+        # Mirror dominantLabelSpace(s, Object.values(getStateKeyMap(...)).flat()):
+        # group deduplicated state keys by dataset in target-dataset order (matching getStateKeyMap).
+        ds_panels = [p for p in all_panels if p.get('contentType') == 'dataset' and p.get('datasetId')]
+        if selected_panel_ids:
+            sel_groups = {p.get('linkGroup') for p in ds_panels if str(p.get('id')) in selected_panel_ids and p.get('linkGroup')}
+            target_panels = [
+                p for p in ds_panels
+                if str(p.get('id')) in selected_panel_ids or (p.get('linkGroup') and p.get('linkGroup') in sel_groups)
+            ]
+        else:
+            target_panels = ds_panels
+        by_dataset: dict[str, list[str]] = {}
+        for p in target_panels:
+            did = str(p.get('datasetId'))
+            sk = str(p.get('stateKey') or did)
+            bucket = by_dataset.setdefault(did, [])
+            if sk not in bucket:
+                bucket.append(sk)
+        if not selected_panel_ids:
+            for d in (fe.get('datasets') or []):
+                did = str(d.get('id')) if isinstance(d, dict) and d.get('id') else ''
+                if did and did not in by_dataset:
+                    by_dataset[did] = [did]
+        ordered_target_keys = [k for sks in by_dataset.values() for k in sks]
+        if not ordered_target_keys:
+            ordered_target_keys = list((fe.get('clusterAssignments') or {}).keys())
+        tally: dict = {}
+        all_assigns = fe.get('clusterAssignments') or {}
+        for k in ordered_target_keys:
+            if all_assigns.get(k):
+                sp = spaces.get(k) or 'default'
+                tally[sp] = tally.get(sp, 0) + 1
+        model_space = max(tally, key=tally.get) if tally else None
+    # modelReassignmentKeys uses label-space compatibility (unclustered or matching model_space);
+    # clusterModelFitKeys belongs to focused refill only (refill_model above).
+    panel_in_model = (
+        not st['has_cluster']
+        or (spaces.get(panel.state_key) or 'default') == (model_space or 'default')
+    )
+    main_chrom = fe.get('chrom')
+    main_start = fe.get('start')
+    main_end = fe.get('end')
+    shows_main_view = (
+        main_chrom is None
+        or (ctx.chrom == main_chrom and ctx.start == main_start and ctx.end == main_end)
+    )
+    panel_dynamically_reassigned = bool(
+        fe.get('dynamicClustering')
+        and panel_is_selected_target
+        and shows_main_view
+        and not st['branch_active']
+        and (bool(fe.get('clusterPatterns')) or bool(fe.get('clusterCentroids')))
+        and bool(fe.get('clusterPeakRegions'))
+        and panel_in_model
+    )
+    saved_fit_active = bool(at_displayed_only_fit and st['has_cluster'] and not st['focus'] and not st['branch_active'])
+    unfiltered_dynamic = bool(
+        not has_other_scope_filter
+        and not saved_fit_active
+        and panel_dynamically_reassigned
+        and clustered
+    )
+    fitted_ids_raw = prep_sample.get('fitted_read_ids') if (saved_fit_active and isinstance(prep_sample, dict)) else None
+    saved_fit_clustered = ({str(x) for x in fitted_ids_raw} or None) if isinstance(fitted_ids_raw, list) and fitted_ids_raw else clustered
+    request_clustered = None if unfiltered_dynamic else (saved_fit_clustered if saved_fit_active else clustered)
+    # Only placement-specific live-lift IDs are lossy; native numeric-suffix/comma IDs travel losslessly
+    # via exact_filter_ids=True (Round 25 M1).
+    saved_fit_lossy = bool(saved_fit_active and saved_fit_clustered and any(
+        str(i).startswith(('lift-cohort:v1 ', 'lift-record:v1 ')) for i in saved_fit_clustered
+    ))
+    def _set_has_opaque(s) -> bool:
+        return bool(s) and any(
+            str(i).startswith(('alignment-record:', 'lift-cohort:v1 ', 'lift-record:v1 '))
+            for i in s
+        )
+    def _set_is_pure_qualified(s) -> bool:
+        return _is_pure_qualified_set(s)
+    # Use a single cluster-derived set (branch_ids / root_focus_ids are already subsets of
+    # request_clustered in the same identity namespace) so focused qualified clusters without
+    # conflicting filters do not falsely trigger mixed-opaque fallback (Round 21 M3).
+    cluster_scope_set = (
+        st['branch_ids'] if st['branch_active']
+        else (st['root_focus_ids'] if st['root_focus_ids'] is not None else request_clustered)
+    )
+    active_scope_sets = [s for s in (st.get('filter_sets') or []) if s is not None]
+    if cluster_scope_set is not None:
+        active_scope_sets.append(cluster_scope_set)
+    # Round 24 M2: intersect all restrictions expressed exclusively in the qualified alignment-record
+    # namespace before sampling; for genuinely mixed namespaces, pass all representable groups so the
+    # server evaluates membership against complete row identities before applying max_working_reads.
+    qualified_only_sets = [s for s in active_scope_sets if _set_is_pure_qualified(s)]
+    other_scope_sets = [s for s in active_scope_sets if not _set_is_pure_qualified(s)]
+    empty_qualified_intersection = any(len(s) == 0 for s in (st.get('filter_sets') or []))
+    if not empty_qualified_intersection and len(qualified_only_sets) > 1:
+        intersected_qualified = set.intersection(*qualified_only_sets)
+        if not intersected_qualified:
+            empty_qualified_intersection = True
+            effective_scope_sets = []
+        else:
+            effective_scope_sets = [intersected_qualified, *other_scope_sets]
+    elif empty_qualified_intersection:
+        effective_scope_sets = []
+    else:
+        effective_scope_sets = list(active_scope_sets)
+    has_mixed_opaque_scope = (
+        not empty_qualified_intersection
+        and len(effective_scope_sets) > 1
+        and any(_set_has_opaque(s) for s in effective_scope_sets)
+    )
+    numeric_suffix_needs_full = (
+        _has_numeric_suffix_ids(st['root_focus_ids'])
+        or (st['branch_active'] and _has_numeric_suffix_ids(st['branch_ids']))
+    )
+    def _is_representable_scope(s) -> bool:
+        return bool(s) and len(s) <= 500_000 and not any(
+            str(i).startswith(('lift-cohort:v1 ', 'lift-record:v1 ')) for i in s
+        )
+    # Explicit native fitted (saved_fit_active), focused, or branched cluster cohort:
+    # apply ordinary non-cluster filter alias semantics to the explicit cluster membership first,
+    # then request the surviving exact cluster identities with exact_filter_ids=True so adding a
+    # redundant filter never re-enables base-alias displacement (Round 25 M1 / Round 26 M2).
+    explicit_native_cluster_scope = bool(
+        not empty_qualified_intersection
+        and not saved_fit_lossy
+        and not has_mixed_opaque_scope
+        and cluster_scope_set is not None
+        and _is_representable_scope(cluster_scope_set)
+        and (saved_fit_active or bool(st['focus']) or bool(st['branch_active']))
+        and all(_is_representable_scope(s) for s in (st.get('filter_sets') or []))
+    )
+    surviving_cluster_ids = None
+    empty_cluster_filter_intersection = False
+    if explicit_native_cluster_scope:
+        non_cluster_filters = [s for s in (st.get('filter_sets') or []) if s is not None]
+        if not non_cluster_filters:
+            surviving_cluster_ids = cluster_scope_set
+        else:
+            from services.read_selection import compile_filter_groups, read_matches_compiled_groups
+            compiled_nc = compile_filter_groups(non_cluster_filters)
+            surviving_cluster_ids = {
+                cid for cid in cluster_scope_set
+                if read_matches_compiled_groups(cid, compiled_nc)
+            }
+            if not surviving_cluster_ids:
+                empty_cluster_filter_intersection = True
+    has_multi_ordinary_suffix_scope = bool(
+        not empty_qualified_intersection
+        and not explicit_native_cluster_scope
+        and len(effective_scope_sets) > 1
+        and any(
+            any(
+                not str(i).startswith(('alignment-record:', 'lift-cohort:v1 ', 'lift-record:v1 '))
+                and strip_segment_suffix(str(i)) != str(i)
+                for i in s
+            )
+            for s in effective_scope_sets
+        )
+    )
+    has_single_ordinary_suffix_scope = bool(
+        not empty_qualified_intersection
+        and not explicit_native_cluster_scope
+        and not has_mixed_opaque_scope
+        and len(effective_scope_sets) == 1
+        and _is_representable_scope(effective_scope_sets[0])
+        and any(
+            not str(i).startswith(('alignment-record:', 'lift-cohort:v1 ', 'lift-record:v1 '))
+            and strip_segment_suffix(str(i)) != str(i)
+            for i in effective_scope_sets[0]
+        )
+    )
+    filter_groups = None
+    use_exact_filter_ids = False
+    if empty_qualified_intersection or empty_cluster_filter_intersection:
+        from services.read_sets import NO_READS
+        filter_param = (NO_READS,)
+    elif saved_fit_lossy:
+        filter_param = ''
+    elif has_mixed_opaque_scope or has_multi_ordinary_suffix_scope:
+        # Genuinely mixed namespaces (qualified alignment-record + QNAME) OR multiple ordinary
+        # numeric-suffix restrictions (e.g. panel r_1 + notebook r_1_2; Round 32 M6):
+        # expand ordinary QNAME filter groups with segment-suffix aliases while keeping
+        # qualified identities and explicit cluster cohorts exact.
+        rep_groups = [
+            _expand_filter_group(s, exact=(s is cluster_scope_set))
+            for s in effective_scope_sets
+            if _is_representable_scope(s)
+        ]
+        if len(rep_groups) > 1:
+            filter_groups = rep_groups
+            filter_param = ''
+        else:
+            safe_superset = min((s for s in effective_scope_sets if _is_representable_scope(s)), key=len, default=None)
+            filter_param = _encode_single_scope_filter(safe_superset)
+    elif len(qualified_only_sets) > 1 and len(effective_scope_sets) == 1:
+        # All active restrictions were in the qualified alignment-record namespace and intersected cleanly.
+        single_q = effective_scope_sets[0]
+        filter_param = _encode_single_scope_filter(single_q) if _is_representable_scope(single_q) else ''
+        use_exact_filter_ids = bool(filter_param)
+    elif explicit_native_cluster_scope and surviving_cluster_ids:
+        filter_param = _exact_request_filter_param(surviving_cluster_ids) or _exact_large_filter_ids(surviving_cluster_ids) or ''
+        use_exact_filter_ids = bool(filter_param)
+    elif has_single_ordinary_suffix_scope:
+        # Preserve original ordinary identifiers (e.g. r_1_2) with exact_filter_ids=False so the
+        # server performs single-level alias matching (r_1_2 -> r_1) without double-stripping to r (Round 33 M3).
+        single_ord = effective_scope_sets[0]
+        filter_param = _exact_request_filter_param(single_ord) or _exact_large_filter_ids(single_ord) or ''
+        use_exact_filter_ids = False
+    elif numeric_suffix_needs_full:
+        # Exact focused/branched numeric-suffix cohort combined with another filter (Round 23 M3 / Round 24 M1):
+        candidates = [s for s in effective_scope_sets if _is_representable_scope(s)]
+        safe_superset = min(candidates, key=len) if candidates else None
+        filter_param = _encode_single_scope_filter(safe_superset)
+        use_exact_filter_ids = bool(filter_param and safe_superset is cluster_scope_set)
+    else:
+        filter_param = request_filter_param(
+            st['branch_ids'] if st['branch_active'] else None,
+            st['filter'],
+            st['root_focus_ids'],
+            request_clustered,
+        )
+        if not filter_param and st['branch_active'] and not st['branch_ids']:
+            filter_param = request_filter_param(set(), st['filter'], st['root_focus_ids'], request_clustered)
+        # Cluster refill, standalone/split filters, branches, and saved fits too large (or comma-bearing)
+        # for filter_ids go as an exact registered read list (Round 21 M3 & M6).
+        if not filter_param and (
+            st['filter'] is not None
+            or (st['branch_active'] and st['branch_ids'])
+            or (st['focus'] and not st['branch_active'] and st['root_focus_ids'])
+            or (saved_fit_active and not has_other_scope_filter and request_clustered)
+            or (request_clustered and not unfiltered_dynamic)
+        ):
+            filter_param = large_request_filter_ids(
+                st['branch_ids'] if st['branch_active'] else None,
+                st['filter'],
+                st['root_focus_ids'],
+                request_clustered,
+            ) or ''
+    cohort = st['root_focus_ids'] or request_clustered
+    has_unrepresented_filter = not filter_param and not filter_groups and (
+        st['filter'] is not None
+        or bool(st.get('filter_sets'))
+        or bool(st['branch_active'])
+        or bool(cohort)
+    )
+    full_pool = has_unrepresented_filter or saved_fit_lossy or has_mixed_opaque_scope or numeric_suffix_needs_full
+    if full_pool or filter_groups or empty_qualified_intersection:
+        use_server_meta = False
     if full_pool:
         max_reads = 0
     elif use_server_meta:
@@ -878,50 +1569,99 @@ def _compute_display(ctx: TrackContext) -> dict:
     else:
         max_reads = 0 if profile_cap == 0 else max(profile_cap, fetch_cap)
 
-    payload = _fetch(ctx, plan, max_reads, filter_param, use_server_meta, profile_cap) or {}
+    # Multi-dataset batch-eligible requests (both ordinary unclustered panels and unfiltered
+    # dynamic panels) use compact_all in the browser (lowest_k stable sampling when spanning=True).
+    batch_eligible_ds = [
+        d for d in (fe.get('datasets') or [])
+        if isinstance(d, dict) and d.get('id') and (d.get('data_type') != 'bam_livelift' or d.get('id') == panel.dataset_id)
+    ]
+    sv_min_len = _num(fe.get('svMinLen'), 50)
+    perf_tier = fe.get('browserPerformanceTier') or (getattr(ctx.state, 'performance', None) or {}).get('effective')
+    prefer_individual = (perf_tier == 'high') and (fetch_cap >= 2000)
+    use_compact_all_sampling = bool(
+        not filter_param
+        and not filter_groups
+        and not request_clustered
+        and not has_mixed_opaque_scope
+        and not has_unrepresented_filter
+        and not use_server_meta
+        and not panel.strand
+        and not raw_panel.get('liftHap')
+        and not fe.get('fullViewPanelId')
+        and not prefer_individual
+        and shows_main_view
+        and sv_min_len >= 50
+        and len(batch_eligible_ds) > 1
+        and not any((fe.get('enabledCigarTypes') or {}).values())
+    )
+    fetch_extra = {}
+    if use_exact_filter_ids:
+        fetch_extra['exact_filter_ids'] = True
+    if filter_groups:
+        fetch_extra['filter_groups'] = filter_groups
+    payload = _fetch(ctx, plan, max_reads, filter_param, use_server_meta, profile_cap,
+                     full_working_set_override=(saved_fit_lossy or has_mixed_opaque_scope or has_unrepresented_filter or numeric_suffix_needs_full),
+                     use_compact_all_sampling=use_compact_all_sampling,
+                     **fetch_extra) or {}
     reads = [_hydrate(r) for r in payload.get('reads') or []]
 
     if not fe.get('showDuplicateReads'):
         reads = [r for r in reads if not r.get('duplicate')]
     if not fe.get('showQcFailReads'):
         reads = [r for r in reads if not r.get('qcfail')]
+    from services.read_selection import filter_reads_by_ordinary_id_set, read_matches_id_filter
     if st['excluded']:
-        reads = [r for r in reads if r['id'] not in st['excluded'] and strip_segment_suffix(r['id']) not in st['excluded']]
-    if st['filter'] is not None:
+        reads = [r for r in reads if not read_matches_id_filter(r, st['excluded'])]
+    if st.get('filter_sets'):
+        # Evaluate every restriction (panel filter, split, notebook filter) independently using
+        # single-level non-sibling ordinary matching (matching backend & frontend; Round 34 H5).
+        for fset in st['filter_sets']:
+            reads = filter_reads_by_ordinary_id_set(reads, fset)
+    elif st['filter'] is not None:
         # An applied filter matching no reads shows none (useReadTrackData.ts).
-        expanded = st['filter'] | {strip_segment_suffix(i) for i in st['filter']}
-        reads = [r for r in reads if r['id'] in expanded or strip_segment_suffix(r['id']) in expanded]
+        reads = filter_reads_by_ordinary_id_set(reads, st['filter'])
     if st['branch_active']:
         ids = st['branch_ids']
         if not ids:
             reads = []
         else:
             expanded = ids | {strip_segment_suffix(i) for i in ids}
-            reads = [r for r in reads if r['id'] in expanded or strip_segment_suffix(r['id']) in expanded]
+            reads = [r for r in reads if read_matches_id_filter(r, expanded)]
+    if saved_fit_active and saved_fit_clustered:
+        reads = [
+            r for r in reads
+            if (r.get('analysis_id') and str(r['analysis_id']) in saved_fit_clustered)
+            or str(r['id']) in saved_fit_clustered
+        ]
+    elif has_mixed_opaque_scope and request_clustered and not st['focus'] and not st['branch_active']:
+        expanded_clustered = request_clustered | {strip_segment_suffix(i) for i in request_clustered}
+        reads = [r for r in reads if read_matches_id_filter(r, expanded_clustered)]
     assignments = st['assignments']
     if st['focus']:
-        reads = [r for r in reads if cluster_for(assignments, r['id']) in st['focus']]
+        reads = [r for r in reads if read_cluster_for(assignments, r) in st['focus']]
 
     order, sort = st['order'], st['sort']
     if sort and st['has_cluster'] and order:
         cpos = {c: i for i, c in enumerate(order)}
         rpos = {r: i for i, r in enumerate(sort)}
-        reads = sorted(reads, key=lambda r: (cpos.get(_c999(assignments, r['id']), 999), rpos.get(r['id'], 999999)))
+        reads = sorted(reads, key=lambda r: (cpos.get(_c999_read(assignments, r), 999), rpos.get(r.get('analysis_id') or r['id'], rpos.get(r['id'], 999999))))
     elif sort:
         rpos = {r: i for i, r in enumerate(sort)}
-        reads = sorted(reads, key=lambda r: rpos.get(r['id'], 999999))
+        reads = sorted(reads, key=lambda r: rpos.get(r.get('analysis_id') or r['id'], rpos.get(r['id'], 999999)))
     elif st['has_cluster'] and order:
         cpos = {c: i for i, c in enumerate(order)}
-        reads = sorted(reads, key=lambda r: cpos.get(_c999(assignments, r['id']), 999))
+        reads = sorted(reads, key=lambda r: cpos.get(_c999_read(assignments, r), 999))
     elif st['has_cluster']:
-        reads = sorted(reads, key=lambda r: _c999(assignments, r['id']))
+        reads = sorted(reads, key=lambda r: _c999_read(assignments, r))
 
     seed = fe.get('analysisSampleSeed') or DEFAULT_SEED
+    pinned_ids = tuple(str(x) for x in (fe.get('pinnedReadIds') or []) if x)
     if sample_display:
         shown = sample_reads_for_fit(reads, max(1, math.floor(fit_limit)), seed)
     else:
         # An explicit max_reads also caps "all reads" mode.
         shown = reads[:min(display_max, math.floor(fit_limit)) if math.isfinite(fit_limit) else display_max]
+    shown = _keep_pinned_reads(shown, reads, pinned_ids)
     # profileReads: the metaprofile's pool is the sorted reads, not the drawn sample.
     pool = reads if profile_cap == 0 else sample_reads_for_fit(reads, profile_cap, seed)
     return {**base, 'reads': shown, 'pool': pool, 'use_server_meta': use_server_meta,
@@ -930,7 +1670,7 @@ def _compute_display(ctx: TrackContext) -> dict:
 
 def display_read_ids(ctx: TrackContext) -> list:
     """The reads this panel draws (the browser's activeReadIds), e.g. for peak scans."""
-    return [r['id'] for r in _display(ctx).get('reads') or []]
+    return [r.get('analysis_id') or r['id'] for r in _display(ctx).get('reads') or []]
 
 
 def profile_view(ctx: TrackContext) -> dict:
@@ -1019,7 +1759,11 @@ def _load_peaks(ctx: TrackContext) -> list:
         if shown:
             ids = ids_by_ds.setdefault(panel.dataset_id, [])
             have = set(ids)
-            ids.extend(r['id'] for r in shown if r['id'] not in have)
+            for r in shown:
+                rid = r.get('analysis_id') or r['id']
+                if rid not in have:
+                    have.add(rid)
+                    ids.append(rid)
     if not ids_by_ds:
         return []
     datasets = list(dict.fromkeys(p.dataset_id for p in spec.panels))
@@ -1034,6 +1778,7 @@ def _load_peaks(ctx: TrackContext) -> list:
             threshold_strong=th[0], threshold_medium=th[1], threshold_weak=th[2], threshold_rare=th[3],
             read_ids_by_dataset=ids_by_ds, dataset_ids=list(ids_by_ds), signal_source=rule.get('source'),
             return_signal=False, sample_seed=fe.get('analysisSampleSeed') or DEFAULT_SEED,
+            exact_read_ids=True,
         )
         try:
             res = run_scan_peaks_endpoint(state=ctx.state, req=req, chrom=ctx.chrom, start=ctx.start, end=ctx.end,
@@ -1294,7 +2039,7 @@ def _paint_reads(p: _Painter, reads: list, st: dict, peaks: list, genes: list, d
     if st['has_cluster'] and p.sidebar > 0:
         rows, cols, alphas = [], [], []
         for i, read in enumerate(reads):
-            c = cluster_for(st['assignments'], read['id'])
+            c = read_cluster_for(st['assignments'], read)
             if c is None:
                 continue
             focused = bool(st['focus']) and c in st['focus']
@@ -1874,7 +2619,7 @@ def _vector_decorations(surface, p: _Painter, reads: list, st: dict, top: float,
     if st['has_cluster']:
         bounds: dict[int, list] = {}
         for i, read in enumerate(reads):
-            c = cluster_for(st['assignments'], read['id'])
+            c = read_cluster_for(st['assignments'], read)
             if c is None:
                 continue
             y = i * stride

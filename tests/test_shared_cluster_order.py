@@ -49,7 +49,12 @@ def test_linked_similarity_places_clusters_the_first_dataset_lacks(monkeypatch):
     monkeypatch.setattr(fe, "sort_similarity_for_dataset",
                         lambda state, ds, *a, **k: {"cluster_order": list(orders[ds]), "read_sort_order": []})
     monkeypatch.setattr(fe, "_cluster_assignments_for_sort", lambda state, req, ds: {})
-    query = SimpleNamespace(dataset_ids=["ds1", "ds2"], sample_seed="s", chrom="chr1", read_ids_for_dataset=lambda ds: None)
+    query = SimpleNamespace(
+        dataset_ids=["ds1", "ds2"], sample_seed="s", chrom="chr1",
+        read_ids_for_dataset=lambda ds: None,
+        _explicit_read_ids_for_dataset=lambda ds: None,
+        notebook_read_ids_for_dataset=lambda ds: None,
+    )
     req = SortReadsRequest(dataset_ids=["ds1", "ds2"], sort_by="similarity", linked=True)
     out = fe._sort_similarity_for_request(None, req, query, start=0, end=100, spanning=False)["results"]
     assert out["ds1"]["cluster_order"] == out["ds2"]["cluster_order"] == [2, 0, 1]

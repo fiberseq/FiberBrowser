@@ -151,27 +151,35 @@ def load_gtf(gtf_path):
     if not gtf_path or not os.path.exists(gtf_path):
         return None
     from services.lab.paths import confine
+    from services.server_activity import track_phase_or_activity
     confine(gtf_path)  # a lab server's data roots
 
     if str(gtf_path).lower().endswith(('.bed', '.bed.gz', '.bed12', '.bed12.gz')):
-        return load_annotation_bed(gtf_path)
+        with track_phase_or_activity("gtf_load", "Loading gene annotations…", phase="parsing BED"):
+            return load_annotation_bed(gtf_path)
 
-    # Cache fast-path: reuse a cached parse if it's newer than the source (our own cache, then an older version's
-    # companion next to the file).
-    cache_path = annotation_cache_path(gtf_path)
-    for candidate in (cache_path, gtf_path + ".fbcache.json"):
-        try:
-            if (
-                os.path.exists(candidate)
-                and os.path.getmtime(candidate) >= os.path.getmtime(gtf_path)
-            ):
-                cached = _read_annotation_cache(candidate)
-                if cached is not None:
-                    print(f"Loaded annotation from cache {candidate} ({len(cached['transcripts'])} transcripts)")
-                    return cached
-        except Exception as e:
-            print(f"  GTF cache miss ({e}); reparsing {gtf_path}")
+    with track_phase_or_activity("gtf_load", "Loading gene annotations…", phase="reading GTF cache") as act:
+        # Cache fast-path: reuse a cached parse if it's newer than the source (our own cache, then an older version's
+        # companion next to the file).
+        cache_path = annotation_cache_path(gtf_path)
+        for candidate in (cache_path, gtf_path + ".fbcache.json"):
+            try:
+                if (
+                    os.path.exists(candidate)
+                    and os.path.getmtime(candidate) >= os.path.getmtime(gtf_path)
+                ):
+                    cached = _read_annotation_cache(candidate)
+                    if cached is not None:
+                        print(f"Loaded annotation from cache {candidate} ({len(cached['transcripts'])} transcripts)")
+                        return cached
+            except Exception as e:
+                print(f"  GTF cache miss ({e}); reparsing {gtf_path}")
 
+        act.update(phase="parsing GTF")
+        return _load_gtf_parse(gtf_path, cache_path)
+
+
+def _load_gtf_parse(gtf_path, cache_path):
     print(f"Loading annotation from {gtf_path}...")
     transcripts, exons = [], []
 

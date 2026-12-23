@@ -54,8 +54,11 @@ def transient_bam_handle(filepath: str, *, threads: int):
     """
     from services.file_handles import HandleCache
     from services.background_work import checkpoint
-    while not _transient_pools.acquire(timeout=.05):
-        checkpoint()
+    if not _transient_pools.acquire(blocking=False):
+        from services.server_activity import waiting_on_lock
+        with waiting_on_lock("Waiting for another job…"):
+            while not _transient_pools.acquire(timeout=.05):
+                checkpoint()
     cache = HandleCache(max_entries=1)
     try:
         checkpoint()
@@ -129,19 +132,30 @@ def _get_bam_handle(filepath, *, threads, cache):
         return url, stamp, min(threads, _bam_threads)
 
     def open_reader():
+        from contextlib import nullcontext
         from services.htslib_quiet import quiet_htslib
-        with quiet_htslib():
-            handle = op.open_alignment_file(filepath, "rb", threads=min(threads, _bam_threads))
-        # htslib can open the BAM but fail to open its index under FD pressure.
-        # Never cache that half-open reader as a successful indexed open.
-        if "://" not in filepath and local_bam_index_exists(filepath) and hasattr(handle, 'has_index'):
-            try:
-                if not handle.has_index():
-                    raise OSError('Could not open BAM index')
-            except Exception:
-                handle.close()
-                raise
-        return handle
+        from services.server_activity import current_activity, is_isolated_runtime, track_phase_or_activity
+        display_name = os.path.basename(filepath) if "://" not in str(filepath) else "remote BAM"
+        # Inside an owned activity, attach as phase; standalone opens register only on single-user servers
+        # so raw filenames never register unscoped on multi-user/lab/public servers.
+        act_ctx = (
+            track_phase_or_activity("bam_open", f"Opening {display_name}…", phase="reading index")
+            if (current_activity() is not None or not is_isolated_runtime())
+            else nullcontext()
+        )
+        with act_ctx:
+            with quiet_htslib():
+                handle = op.open_alignment_file(filepath, "rb", threads=min(threads, _bam_threads))
+            # htslib can open the BAM but fail to open its index under FD pressure.
+            # Never cache that half-open reader as a successful indexed open.
+            if "://" not in filepath and local_bam_index_exists(filepath) and hasattr(handle, 'has_index'):
+                try:
+                    if not handle.has_index():
+                        raise OSError('Could not open BAM index')
+                except Exception:
+                    handle.close()
+                    raise
+            return handle
 
     try:
         return cache.get('bam', filepath, open_reader, version,

@@ -601,15 +601,18 @@ def _import_session(state, req, *, dafc_state=None) -> dict:
 
     clustering = session.get("clustering", {})
     if clustering:
-        for dataset_id, cluster_data in clustering.items():
-            if dataset_id in state.datasets:
-                state.datasets[dataset_id].cluster_assignments = cluster_data.get("assignments", {})
-                state.datasets[dataset_id].cluster_peak_regions = cluster_data.get("peak_regions")
-                state.datasets[dataset_id].cluster_feature_settings = cluster_data.get("feature_settings")
-                state.datasets[dataset_id].cluster_preparation_sampling = cluster_data.get("preparation_sampling")
-                # (A session from before 3.1.4 has none: its datasets are one fit, as they were drawn.)
-                state.datasets[dataset_id].cluster_fit_id = cluster_data.get("fit_id")
-                results["clustering_restored"] = True
+        from services.genome_loading import state_lock
+        with state_lock(state):
+            for dataset_id, cluster_data in clustering.items():
+                if dataset_id in state.datasets:
+                    state.datasets[dataset_id].cluster_assignments = cluster_data.get("assignments", {})
+                    state.datasets[dataset_id].cluster_peak_regions = cluster_data.get("peak_regions")
+                    state.datasets[dataset_id].cluster_feature_settings = cluster_data.get("feature_settings")
+                    state.datasets[dataset_id].cluster_preparation_sampling = cluster_data.get("preparation_sampling")
+                    # (A session from before 3.1.4 has none: its datasets are one fit, as they were drawn.)
+                    state.datasets[dataset_id].cluster_fit_id = cluster_data.get("fit_id")
+                    state.datasets[dataset_id].cluster_fit_revision = int(getattr(state.datasets[dataset_id], "cluster_fit_revision", 0) or 0) + 1
+                    results["clustering_restored"] = True
 
     annotations = session.get("annotations", {})
     if hasattr(state, "annotation_state"):

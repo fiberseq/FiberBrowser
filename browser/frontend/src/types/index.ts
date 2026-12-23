@@ -108,6 +108,12 @@ export interface ClusterPreparationSample {
   prepared_reads: number;
   used: number;
   fingerprint: string;
+  /** Cohort-setting digest when a displayed_only_v1 fit was created, so intentional
+   * display-cohort expansions (All mode, Load all, direct load, gap fill) unlock it. */
+  fit_cohort_key?: string;
+  /** Exact read/analysis IDs that belonged to the initial displayed_only_v1 fit
+   * (excludes any later dynamic pan additions). */
+  fitted_read_ids?: string[];
 }
 
 export interface ClusterResponse {

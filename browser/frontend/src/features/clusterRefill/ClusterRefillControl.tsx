@@ -48,7 +48,7 @@ export function ClusterRefillControl() {
   // A pass running for 250 ms or more (its progress when the pass reports it): the same feedback as on the panel.
   // (Never in a figure capture, as all loading feedback.)
   const exporting = useBrowserStore(s => s.exportInProgress);
-  const refill = useVisibleActivitiesWithId('m:refill:')[0] ?? null;
+  const refill = useVisibleActivitiesWithId('m:refill:', 'refill')[0] ?? null;
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-gray-300" data-testid="cluster-refill-row">
       <label className="inline-flex items-center gap-1"

@@ -4,7 +4,10 @@ import { orderIndex, qnameOfId } from '../../../utils/recordKeys';
 import { enrichNativeRows } from '../../../features/differences/api';
 import { effectiveSignalFilters, keepsSignal } from '../../../utils/signalFilters';
 import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
-import { useBrowserStore } from '../../../stores/browserStore';
+import { getStateKeyMap, getTargetDatasetIds, useBrowserStore } from '../../../stores/browserStore';
+import { dominantLabelSpace, modelReassignmentKeys } from '../../../stores/sharedClusterOrder';
+import { clusterWindows } from '../../../utils/clusterTargets';
+import { dynamicFitCohortKey } from '../../../utils/dynamicClusterCohort';
 import { liveLiftViewKey } from '../../../features/liveLift/persistence';
 import {
   cancelReadPrefetch,
@@ -20,6 +23,7 @@ import {
 } from '../../../api/readOperations';
 import { releaseReadRegions } from '../../../api/loadedReadRegion';
 import { READ_TRACK_ACTIVITY } from '../../../api/trackedFetch';
+import { formatRequestError } from '../../../utils/networkError';
 import { getCoverage, type CoverageLiftOptions, type LiveLiftCoverage } from '../../../api/coverage';
 import { getOverlayMarks } from '../../../api/overlays';
 import { registerReadSet } from '../../../api/readSets';
@@ -60,6 +64,8 @@ const SET_KEY_SEPARATOR = '\u0001';
 const DEFAULT_ALL_READS_DISPLAY_CAP = 2_000;
 const MAX_QUERY_FILTER_IDS = 5_000;
 const MAX_QUERY_FILTER_BYTES = 32_000;
+// Must stay <= services/read_sets.py MAX_IDS (500,000) so filter_set registration never 400s.
+export const MAX_REGISTERED_FILTER_IDS = 500_000;
 
 function sortedSetValues(values?: Set<string | number> | null): string[] {
   if (!values || values.size === 0) return [];
@@ -80,7 +86,7 @@ export function requestFilterParamFromSets(...sets: Array<Set<string> | null | u
   if (smallest.size > MAX_QUERY_FILTER_IDS) return '';
 
   const ids = Array.from(smallest).filter(id => rest.every(set => set.has(id)));
-  if (ids.length === 0 || ids.length > MAX_QUERY_FILTER_IDS) return '';
+  if (ids.length === 0 || ids.length > MAX_QUERY_FILTER_IDS || ids.some(id => id.includes(','))) return '';
   const param = ids.sort().join(',');
   // URLSearchParams escapes commas, slashes, and other QNAME characters. Cap
   // the encoded query, not just the ID count, to avoid HTTP 414/431 failures.
@@ -97,8 +103,10 @@ export function largeRequestFilterIds(...sets: Array<Set<string> | null | undefi
   const activeSets = sets.map(normalizeRequestReadIds).filter((set): set is Set<string> => !!set && set.size > 0);
   if (activeSets.length === 0) return null;
   const [smallest, ...rest] = [...activeSets].sort((a, b) => a.size - b.size);
+  if (smallest.size > MAX_REGISTERED_FILTER_IDS) return null;
   const ids = Array.from(smallest).filter(id => rest.every(set => set.has(id)));
-  return ids.length ? ids.sort() : null;
+  if (!ids.length || ids.length > MAX_REGISTERED_FILTER_IDS) return null;
+  return ids.sort();
 }
 
 /** A short key for a list of ids (FNV-1a over the names, with the count). */
@@ -126,11 +134,89 @@ export function normalizeRequestReadIds(
   }));
 }
 
+/** Whether a read-ID set carries identities that ``normalizeRequestReadIds`` or
+ * ``stripSegmentSuffix`` collapses lossily (placement-specific live-lift IDs or
+ * numeric-suffix QNAMEs like ``read_1``). Native qualified ``alignment-record:...``
+ * IDs travel losslessly through registered ``filter_set`` arrays (Round 22 M6). */
+export function hasLossyNormalizedIds(values?: Set<string> | null): boolean {
+  if (!values || values.size === 0) return false;
+  for (const value of values) {
+    const text = String(value);
+    if (text.startsWith('lift-cohort:v1 ') || text.startsWith('lift-record:v1 ')) return true;
+    if (!text.startsWith('alignment-record:') && (text.includes(',') || /_\d+$/.test(text))) return true;
+  }
+  return false;
+}
+
+/** Exact filter_ids parameter preserving numeric-suffix QNAMEs (no _\d+$ stripping; Round 23 M3). */
+function exactRequestFilterParam(values?: Set<string> | null): string {
+  if (!values || values.size === 0 || values.size > MAX_QUERY_FILTER_IDS) return '';
+  const ids = Array.from(values, value => String(value)).sort();
+  if (ids.length === 0 || ids.some(id => id.includes(','))) return '';
+  const param = ids.join(',');
+  if (new URLSearchParams({ filter_ids: param }).toString().length > MAX_QUERY_FILTER_BYTES) return '';
+  return param;
+}
+
+/** Exact filter_set ID list preserving numeric-suffix QNAMEs when too large or comma-bearing for filter_ids. */
+function exactLargeFilterIds(values?: Set<string> | null): string[] | null {
+  if (!values || values.size === 0 || values.size > MAX_REGISTERED_FILTER_IDS) return null;
+  if (exactRequestFilterParam(values) !== '') return null;
+  return Array.from(values, value => String(value)).sort();
+}
+
+/** Whether a read-ID set carries numeric-suffix QNAMEs (e.g. ``r_99``) that strip to a shared base on the server. */
+function hasNumericSuffixQnames(values?: Set<string> | null): boolean {
+  if (!values || values.size === 0) return false;
+  for (const value of values) {
+    const text = String(value);
+    if (!text.startsWith('alignment-record:') && !text.startsWith('lift-cohort:v1 ') && !text.startsWith('lift-record:v1 ') && /_\d+$/.test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a read-ID set carries placement-specific live-lift identities that
+ * ``normalizeRequestReadIds`` collapses to bare QNAMEs. */
+export function hasExactLiftedIds(values?: Set<string> | null): boolean {
+  if (!values || values.size === 0) return false;
+  for (const value of values) {
+    const text = String(value);
+    if (text.startsWith('lift-cohort:v1 ') || text.startsWith('lift-record:v1 ')) return true;
+  }
+  return false;
+}
+
 export function clusterCohortNeedsFullPool(
   cohortIds: Set<string> | null | undefined,
   requestFilterParam: string,
 ): boolean {
   return !!cohortIds && cohortIds.size > 0 && !requestFilterParam;
+}
+
+/** Whether a clustered panel still needs an uncapped pool:
+ * - Focused/branched cohorts that could not use filter_ids/filter_set (e.g.
+ *   lifted placement identities) keep the full-pool fallback.
+ * - Unfocused panels with dynamicClustering ON stay capped once the cohort
+ *   exceeds cappedFetchLimit (so panning streams max_reads rows instead of 50k+).
+ * - Stable (non-dynamic) unfocused panels route large cohorts via filter_set
+ *   when plain QNAMEs, and keep the full-pool fallback only if normalization
+ *   would lose lifted placement identity or when filter_set was not used. */
+export function resolveClusterPoolScope(
+  focusedIds: Set<string> | null | undefined,
+  branchScopeActive: boolean,
+  clusteredIds: Set<string> | null | undefined,
+  cappedFetchLimit: number,
+  dynamicClustering = false,
+): Set<string> | null {
+  if (focusedIds) return focusedIds;
+  if (branchScopeActive) return null;
+  if (!clusteredIds || clusteredIds.size === 0) return null;
+  if (dynamicClustering) {
+    return cappedFetchLimit > 0 && clusteredIds.size <= cappedFetchLimit ? clusteredIds : null;
+  }
+  return clusteredIds;
 }
 
 export function canBatchReadDatasets(
@@ -215,15 +301,29 @@ function sampleReadsForFit(reads: CompactRead[], limit: number, seed: string): C
  * in the order of `pool` (the sorted reads), so the pinned read sits among its
  * neighbours.
  */
-export function keepPinnedReads(sample: CompactRead[], pool: CompactRead[], pinnedKey: string): CompactRead[] {
-  if (!pinnedKey || sample.length === pool.length) return sample;
-  const pins = new Set(pinnedKey.split(','));
+export function keepPinnedReads(sample: CompactRead[], pool: CompactRead[], pinned: readonly string[] | string): CompactRead[] {
+  const list = Array.isArray(pinned)
+    ? pinned.filter(Boolean)
+    : (typeof pinned === 'string' && pinned ? pinned.split(',').filter(Boolean) : []);
+  if (list.length === 0 || sample.length === pool.length) return sample;
+  const pins = new Set(list);
   const kept = new Set(sample.map(r => r.analysis_id ?? r.id));
   const missing = pool.filter(r => !kept.has(r.analysis_id ?? r.id)
     && readIdKeys(r).some(id => pins.has(id) || pins.has(stripSegmentSuffix(id))));
   if (!missing.length) return sample;
   for (const r of missing) kept.add(r.analysis_id ?? r.id);
   return pool.filter(r => kept.has(r.analysis_id ?? r.id));
+}
+
+const EMPTY_PINS: readonly string[] = [];
+
+function encodePinIdsParam(pins: readonly string[] | undefined): string {
+  const clean = (pins ?? []).filter(Boolean);
+  if (clean.length === 0) return '';
+  if (clean.some(id => id.includes(',') || id.trim().startsWith('['))) {
+    return JSON.stringify(clean);
+  }
+  return clean.join(',');
 }
 
 export function makeDataViewportKey(
@@ -315,6 +415,8 @@ interface UseReadTrackDataParams {
   pinnedReadIds?: string[];
   /** Smallest SV (bp) in each read's `sv` events and the SV summary (fb-n9-sv). */
   minSvLen?: number;
+  /** Separate split-panel membership when combined with an opaque-ID panel filter (Round 21 M4). */
+  splitFilteredReadIds?: Set<string> | null;
   /** Ask for the SV summary across the reads in view (the SV display is on). */
   svSummaryEnabled?: boolean;
 }
@@ -358,7 +460,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     legacyLayerInference, legacyNucMinSize,
     hasPushedReads, jupyterPushedReads, overrideFilteredIds,
     linkedSessionId, linkedRegion, linkedSortBy, panelLabel,
-    hasClusterFocus, myClusterFocus, hasFilter, myFilteredReadIds,
+    hasClusterFocus, myClusterFocus, hasFilter, myFilteredReadIds, splitFilteredReadIds,
     myClusterAssignments, myClusterOrder, myReadSortOrder, hasCluster,
     myJupyterOrder, hasJupyterFilter, jupyterFilterSet,
     linkedFilteredIds, excludeIds, branchReadIds, branchReadScopeActive,
@@ -368,7 +470,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   // Min footprints hides reads without footprint calls at every threshold but its last
   // choice, "All reads, including uncalled" (MIN_FOOTPRINTS_ALL_READS).
   const hideUncalledReads = minFootprintsHidesUncalled(minFootprints);
-  const pinnedKey = (pinnedReadIds ?? []).join(',');
+  const pinnedList = pinnedReadIds ?? EMPTY_PINS;
+  const pinnedKey = encodePinIdsParam(pinnedList);
 
   // Watch refreshGeneration so triggerRefresh() (crash recovery, undo/redo) re-fetches reads
   const conflictOptions = useBrowserStore(s => s.svConflictOptions);
@@ -444,6 +547,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   const [warning, setWarning] = useState<string | null>(null);
   /** The latest read request failed: the reads held are another view's. */
   const [fetchFailed, setFetchFailed] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fullSetFailed, setFullSetFailed] = useState(false);
   const [dataViewportKey, setDataViewportKey] = useState('');
   const [serverMetaprofile, setServerMetaprofile] = useState<ReadsResponse['metaprofile'] | null>(null);
   /** SV clusters across the reads in view (server-side, before display sampling). */
@@ -493,41 +598,391 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     () => normalizeRequestReadIds(rootClusterFocusReadIds),
     [rootClusterFocusReadIdsKey, rootClusterFocusReadIds],
   );
-  const clusteredReadIdsKey = sortedSetKey(clusteredReadIds);
+  const panelKey = stateKey ?? datasetId;
+  // Panel-level dynamic reassignment eligibility (mirrors Browser.tsx lines 693-706
+  // exactly so excluded panels keep their stable clustered cohort).
+  const panelDynamicallyReassigned = useBrowserStore(s => {
+    if (!s.dynamicClustering || !showsMainView || linkedSessionId || branchReadScopeActive) return false;
+    const hasModel = Object.keys(s.clusterPatterns ?? {}).length > 0 || Object.keys(s.clusterCentroids ?? {}).length > 0;
+    if (!hasModel || !(s.clusterPeakRegions?.length)) return false;
+    const targetIds = getTargetDatasetIds(s.selectedDatasets, s.panels, s.datasets);
+    const targetKeyMap = getStateKeyMap(s.selectedDatasets, s.panels, s.datasets);
+    const modelSpace = s.clusterModelLabelSpace ?? dominantLabelSpace(s, Object.values(targetKeyMap).flat());
+    const keyMap = modelReassignmentKeys(targetKeyMap, s, modelSpace);
+    const eligibleDsIds = targetIds.filter(id => keyMap[id]?.length);
+    if (!eligibleDsIds.includes(datasetId)) return false;
+    const allowedKeys = new Set(Object.values(keyMap).flat());
+    if (!allowedKeys.has(panelKey)) return false;
+    return clusterWindows(s, eligibleDsIds).some(w => w.result_key === panelKey);
+  });
+  // At a displayed_only_v1 fit's own saved viewport (before navigating away or expanding
+  // this dataset's display-cohort settings), keep requesting the exact saved fitted-ID
+  // cohort so transitioning out of server metaprofile mode never replaces the fitted reads
+  // with a different sample or includes later pan additions.
+  const displayedOnlyPrep = useBrowserStore(s => s.clusterPreparationSamples?.[panelKey]);
+  const currentDatasetFitCohortKey = useBrowserStore(s => dynamicFitCohortKey(s, datasetId, pinnedReadIds ?? []));
+  const atDisplayedOnlyFitViewport = Boolean(
+    displayedOnlyPrep
+    && displayedOnlyPrep.method === 'displayed_only_v1'
+    && displayedOnlyPrep.chrom === chrom
+    && displayedOnlyPrep.start === start
+    && displayedOnlyPrep.end === end
+    && (!displayedOnlyPrep.fit_cohort_key || displayedOnlyPrep.fit_cohort_key === currentDatasetFitCohortKey)
+    && (!displayedOnlyPrep.sample_seed || displayedOnlyPrep.sample_seed === (sampleSeed || '')),
+  );
+  const savedFitActive = atDisplayedOnlyFitViewport && hasCluster && !hasClusterFocus && !branchReadScopeActive;
+  const savedFitReadIds = useMemo(() => {
+    if (!savedFitActive) return null;
+    if (displayedOnlyPrep?.fitted_read_ids && displayedOnlyPrep.fitted_read_ids.length > 0) {
+      return new Set(displayedOnlyPrep.fitted_read_ids);
+    }
+    return clusteredReadIds && clusteredReadIds.size > 0 ? clusteredReadIds : null;
+  }, [savedFitActive, displayedOnlyPrep?.fitted_read_ids, clusteredReadIds]);
+  const effectiveClusteredIds = savedFitActive ? savedFitReadIds : clusteredReadIds;
+  // Only placement-specific live-lift IDs are lossy; native numeric-suffix/comma IDs
+  // travel losslessly with exact_filter_ids=true (Round 25 M1).
+  const savedFitLossyIds = savedFitActive && hasExactLiftedIds(savedFitReadIds);
+  const displayMax = Math.max(1, Math.min(200_000, allReadsDisplayCap || DEFAULT_ALL_READS_DISPLAY_CAP));
+  const profileCap = backgroundReadCap == null
+    ? 0
+    : Math.max(1, Math.min(1_000_000, backgroundReadCap));
+  const desiredDisplayCount = exportMatchedReadFetchCount != null
+    ? Math.min(exportMatchedReadFetchCount, displayMax)
+    : readDisplayMode === 'all'
+      ? displayMax
+      : Math.min(
+        downsampleCount && downsampleCount > 0 ? downsampleCount : Number.POSITIVE_INFINITY,
+        displayCapacity(height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth),
+        displayMax,
+      );
+  const displayFetchCap = Math.max(1, Math.floor(desiredDisplayCount));
+  const cappedFetchLimit = useServerMetaprofile
+    ? displayFetchCap
+    : profileCap === 0
+      ? 0
+      : Math.max(profileCap, displayFetchCap);
+  const hasOtherScopeFilter = Boolean(
+    overrideFilteredIds != null
+    || splitFilteredReadIds != null
+    || branchReadScopeActive
+    || hasFilter
+    || hasJupyterFilter
+    || (rootClusterFocusReadIds && rootClusterFocusReadIds.size > 0),
+  );
+  // When a panel is dynamically reassigned and has no focus/branch/read filter,
+  // never restrict the read fetch to the previous viewport's clusteredReadIds
+  // (whether 500 or 50,000 IDs): panning wants the new viewport's sampled reads
+  // straight from compact_all while dynamic reassignment colors them in place.
+  // Exception: at a displayed_only_v1 fit's unchanged saved viewport, preserve
+  // the exact fitted display cohort until navigation or an intentional cohort change.
+  const unfilteredDynamic = !hasOtherScopeFilter
+    && !savedFitActive
+    && panelDynamicallyReassigned
+    && Boolean(effectiveClusteredIds && effectiveClusteredIds.size > 0);
+  const largeUnfilteredDynamic = unfilteredDynamic && Boolean(effectiveClusteredIds && effectiveClusteredIds.size > MAX_QUERY_FILTER_IDS);
+  const largeUnfilteredWithinCap = Boolean(
+    largeUnfilteredDynamic && effectiveClusteredIds && cappedFetchLimit > 0 && effectiveClusteredIds.size <= cappedFetchLimit,
+  );
+  const clusteredReadIdsKey = unfilteredDynamic
+    ? (largeUnfilteredDynamic ? `large-unfiltered:${largeUnfilteredWithinCap ? 'within' : 'over'}` : 'dynamic-unfiltered')
+    : sortedSetKey(effectiveClusteredIds);
   const clusteredRequestIds = useMemo(
-    () => normalizeRequestReadIds(clusteredReadIds),
-    [clusteredReadIdsKey, clusteredReadIds],
+    () => (unfilteredDynamic || savedFitLossyIds ? null : normalizeRequestReadIds(effectiveClusteredIds)),
+    [unfilteredDynamic, savedFitLossyIds, clusteredReadIdsKey, effectiveClusteredIds],
   );
   const branchReadIdsKey = sortedSetKey(branchReadIds);
+  // Mixed qualified (alignment-record / live-lift) + QNAME scope restrictions cannot be safely
+  // pre-intersected by string equality before the server fetch (Round 20 M3 / Round 21 M3-M5).
+  // Use a single cluster-derived set (branch_ids / rootClusterFocusReadIds are already subsets of
+  // effectiveClusteredIds in the same identity namespace) so focused qualified clusters without a
+  // conflicting filter keep using exact filter_set instead of falling back to an unrestricted fetch.
+  const hasOpaqueQualifiedId = (values?: Set<string> | null): boolean => {
+    if (!values || values.size === 0) return false;
+    for (const value of values) {
+      const text = String(value);
+      if (text.startsWith('alignment-record:') || text.startsWith('lift-cohort:v1 ') || text.startsWith('lift-record:v1 ')) return true;
+    }
+    return false;
+  };
+  const isPureQualifiedSet = (values?: Set<string> | null): boolean => {
+    if (!values || values.size === 0) return false;
+    for (const value of values) {
+      if (!String(value).startsWith('alignment-record:')) return false;
+    }
+    return true;
+  };
+  const clusterScopeSet = branchReadScopeActive
+    ? (branchReadIds ?? new Set<string>())
+    : (hasClusterFocus && rootClusterFocusReadIds)
+      ? rootClusterFocusReadIds
+      : (!unfilteredDynamic && effectiveClusteredIds && effectiveClusteredIds.size > 0)
+        ? effectiveClusteredIds
+        : null;
+  const splitFilteredIdsKey = sortedSetKey(splitFilteredReadIds);
+  const activeScopeSets = [
+    overrideFilteredIds,
+    splitFilteredReadIds,
+    hasFilter ? (myFilteredReadIds ?? null) : null,
+    hasJupyterFilter ? (jupyterFilterSet ?? null) : null,
+    clusterScopeSet,
+  ].filter((s): s is Set<string> => s != null);
+  // Round 24 M2: intersect restrictions expressed exclusively in the qualified alignment-record
+  // namespace before sampling; for genuinely mixed namespaces, pass all representable groups so
+  // the server evaluates membership against complete row identities before applying max_working_reads.
+  const qualifiedOnlySets = activeScopeSets.filter(isPureQualifiedSet);
+  const otherScopeSets = activeScopeSets.filter(s => !isPureQualifiedSet(s));
+  const { effectiveScopeSets, emptyQualifiedIntersection, intersectedPureQualified } = useMemo(() => {
+    if (qualifiedOnlySets.length > 1) {
+      const ordered = [...qualifiedOnlySets].sort((a, b) => a.size - b.size);
+      const [smallest, ...rest] = ordered;
+      const inter = new Set<string>();
+      for (const id of smallest) {
+        if (rest.every(s => s.has(id))) inter.add(id);
+      }
+      if (inter.size === 0) {
+        return { effectiveScopeSets: [] as Set<string>[], emptyQualifiedIntersection: true, intersectedPureQualified: null as Set<string> | null };
+      }
+      return {
+        effectiveScopeSets: [inter, ...otherScopeSets],
+        emptyQualifiedIntersection: false,
+        intersectedPureQualified: otherScopeSets.length === 0 ? inter : null,
+      };
+    }
+    return { effectiveScopeSets: activeScopeSets, emptyQualifiedIntersection: false, intersectedPureQualified: null as Set<string> | null };
+  }, [clusterScopeSet, overrideFilteredIdsKey, overrideFilteredIds, splitFilteredIdsKey, splitFilteredReadIds, hasFilter, myFilteredReadIds, hasJupyterFilter, jupyterFilterSet]);
+
+  const hasMixedOpaqueScope = !emptyQualifiedIntersection
+    && effectiveScopeSets.length > 1
+    && effectiveScopeSets.some(s => hasOpaqueQualifiedId(s));
+  // Multiple ordinary restrictions where at least one carries numeric-suffix aliases (e.g. panel r_1
+  // and notebook r_1_2): normalizing and intersecting in base space empties the query, losing display
+  // reads under Low-memory caps; route through separate conjunctive filter_groups instead (Round 32 M6).
+  const hasMultiOrdinarySuffixScope = !emptyQualifiedIntersection
+    && effectiveScopeSets.length > 1
+    && effectiveScopeSets.some(s => hasNumericSuffixQnames(s));
+  // Numeric-suffix focus/branch IDs (e.g. read_0014, or {r_1, z} alongside r) strip to a shared base
+  // in normalizeRequestReadIds, allowing Low-memory working-set caps to fill with sibling aliases.
+  // Preserve exact focused/branched identities with exact_filter_ids=true (Round 23 M3 / Round 24 M1).
+  const numericSuffixFocusNeedsFullPool = hasNumericSuffixQnames(rootClusterFocusReadIds)
+    || (Boolean(branchReadScopeActive) && hasNumericSuffixQnames(branchReadIds));
+  const nonClusterFilterSets = [
+    overrideFilteredIds,
+    splitFilteredReadIds,
+    hasFilter ? (myFilteredReadIds ?? null) : null,
+    hasJupyterFilter ? (jupyterFilterSet ?? null) : null,
+  ].filter((s): s is Set<string> => s != null);
+  // Explicit native fitted (savedFitActive), focused, or branched cluster cohort:
+  // apply ordinary non-cluster filter alias semantics to the explicit cluster membership first,
+  // then request surviving exact cluster identities with exact_filter_ids=true so redundant filters
+  // never re-enable base-alias displacement (Round 25 M1 / Round 26 M2).
+  const explicitNativeClusterScope = Boolean(
+    !emptyQualifiedIntersection
+    && !savedFitLossyIds
+    && !hasMixedOpaqueScope
+    && clusterScopeSet != null
+    && clusterScopeSet.size > 0
+    && clusterScopeSet.size <= MAX_REGISTERED_FILTER_IDS
+    && !hasExactLiftedIds(clusterScopeSet)
+    && (savedFitActive || hasClusterFocus || Boolean(branchReadScopeActive))
+    && nonClusterFilterSets.every(s => s.size <= MAX_REGISTERED_FILTER_IDS && !hasExactLiftedIds(s)),
+  );
+  const { survivingClusterIds, emptyClusterFilterIntersection } = useMemo(() => {
+    if (!explicitNativeClusterScope || !clusterScopeSet) {
+      return { survivingClusterIds: null as Set<string> | null, emptyClusterFilterIntersection: false };
+    }
+    if (nonClusterFilterSets.length === 0) {
+      return { survivingClusterIds: clusterScopeSet, emptyClusterFilterIntersection: false };
+    }
+    if (nonClusterFilterSets.some(s => s.size === 0)) {
+      return { survivingClusterIds: null as Set<string> | null, emptyClusterFilterIntersection: true };
+    }
+    // Single-level non-sibling ordinary matching (Round 34 H5).
+    const compiledFilters = nonClusterFilterSets.map(s => {
+      const exactSet = new Set<string>();
+      const aliasSet = new Set<string>();
+      for (const raw of s) {
+        const text = String(raw);
+        if (!text) continue;
+        exactSet.add(text);
+        if (!text.startsWith('alignment-record:') && !text.startsWith('lift-cohort:v1 ') && !text.startsWith('lift-record:v1 ')) {
+          aliasSet.add(text.replace(/_\d+$/, ''));
+        }
+      }
+      return { exactSet, aliasSet };
+    });
+    const surviving = new Set<string>();
+    for (const cid of clusterScopeSet) {
+      const text = String(cid);
+      const isQual = text.startsWith('alignment-record:') || text.startsWith('lift-cohort:v1 ') || text.startsWith('lift-record:v1 ');
+      const base = isQual ? text : text.replace(/_\d+$/, '');
+      if (compiledFilters.every(({ exactSet, aliasSet }) => exactSet.has(text) || (!isQual && (aliasSet.has(text) || exactSet.has(base))))) {
+        surviving.add(text);
+      }
+    }
+    return surviving.size > 0
+      ? { survivingClusterIds: surviving, emptyClusterFilterIntersection: false }
+      : { survivingClusterIds: null as Set<string> | null, emptyClusterFilterIntersection: true };
+  }, [explicitNativeClusterScope, clusterScopeSet, overrideFilteredIdsKey, overrideFilteredIds, splitFilteredIdsKey, splitFilteredReadIds, hasFilter, myFilteredReadIds, hasJupyterFilter, jupyterFilterSet]);
+  const mixedFilterGroups = useMemo(() => {
+    if (
+      unfilteredDynamic
+      || savedFitLossyIds
+      || emptyQualifiedIntersection
+      || explicitNativeClusterScope
+      || !(hasMixedOpaqueScope || hasMultiOrdinarySuffixScope)
+    ) return null;
+    // Preserve original unexpanded identifiers in every conjunctive group so backend single-level
+    // non-sibling matching never cross-matches siblings (Round 34 H5).
+    const rep = effectiveScopeSets
+      .filter(s => s.size > 0 && s.size <= MAX_REGISTERED_FILTER_IDS && !hasExactLiftedIds(s))
+      .map(s => {
+        const ids = Array.from(s, v => String(v)).filter(Boolean).sort();
+        return { ids, key: idsKey(ids) };
+      });
+    return rep.length > 1 ? rep : null;
+  }, [unfilteredDynamic, savedFitLossyIds, emptyQualifiedIntersection, explicitNativeClusterScope, hasMixedOpaqueScope, hasMultiOrdinarySuffixScope, effectiveScopeSets]);
+  // Single ordinary restriction carrying numeric-suffix QNAMEs (e.g. panel filter `r_1_2`):
+  // preserve the original identifiers with exact_filter_ids=false so the server performs
+  // single-level alias matching (`r_1_2` -> `r_1`) instead of client+server double-stripping to `r` (Round 33 M3).
+  const singleOrdinarySuffixSet = !emptyQualifiedIntersection
+    && !emptyClusterFilterIntersection
+    && !explicitNativeClusterScope
+    && !hasMixedOpaqueScope
+    && !intersectedPureQualified
+    && effectiveScopeSets.length === 1
+    && effectiveScopeSets[0].size > 0
+    && effectiveScopeSets[0].size <= MAX_REGISTERED_FILTER_IDS
+    && !hasExactLiftedIds(effectiveScopeSets[0])
+    && hasNumericSuffixQnames(effectiveScopeSets[0])
+    ? effectiveScopeSets[0]
+    : null;
+  const singleScopeSafeSuperset = useMemo(() => {
+    if (emptyQualifiedIntersection || emptyClusterFilterIntersection || mixedFilterGroups || explicitNativeClusterScope) return null;
+    if (intersectedPureQualified) return intersectedPureQualified;
+    if (!(hasMixedOpaqueScope || numericSuffixFocusNeedsFullPool)) return null;
+    const candidates = effectiveScopeSets.filter(
+      s => s.size > 0 && s.size <= MAX_REGISTERED_FILTER_IDS && !hasExactLiftedIds(s),
+    );
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.size - b.size);
+    return candidates[0];
+  }, [emptyQualifiedIntersection, emptyClusterFilterIntersection, mixedFilterGroups, explicitNativeClusterScope, intersectedPureQualified, hasMixedOpaqueScope, numericSuffixFocusNeedsFullPool, effectiveScopeSets]);
+
+  const jupyterFilterKey = sortedSetKey(jupyterFilterSet);
+  const NO_READS_SENTINEL = '\u0000no-reads';
   // Raw read IDs: requestFilterParamFromSets strips the segment suffix itself,
   // exactly once (stripping twice turns a_1_2 into a, which the server misses).
-  const requestFilterIdsParam = useMemo(() => (
-    requestFilterParamFromSets(
+  const requestFilterIdsParam = useMemo(() => {
+    if (emptyQualifiedIntersection || emptyClusterFilterIntersection) return NO_READS_SENTINEL;
+    if (unfilteredDynamic || savedFitLossyIds || mixedFilterGroups) return '';
+    if (intersectedPureQualified) {
+      return exactRequestFilterParam(intersectedPureQualified);
+    }
+    if (explicitNativeClusterScope && survivingClusterIds) {
+      return exactRequestFilterParam(survivingClusterIds);
+    }
+    if (singleOrdinarySuffixSet) {
+      return exactRequestFilterParam(singleOrdinarySuffixSet);
+    }
+    if (hasMixedOpaqueScope || numericSuffixFocusNeedsFullPool) {
+      if (!singleScopeSafeSuperset) return '';
+      return hasNumericSuffixQnames(singleScopeSafeSuperset)
+        ? exactRequestFilterParam(singleScopeSafeSuperset)
+        : requestFilterParamFromSets(singleScopeSafeSuperset);
+    }
+    return requestFilterParamFromSets(
       overrideFilteredIds,
+      splitFilteredReadIds,
       branchReadScopeActive ? branchReadIds ?? new Set<string>() : null,
       hasFilter ? myFilteredReadIds ?? null : null,
+      hasJupyterFilter ? jupyterFilterSet ?? null : null,
       rootClusterFocusReadIds,
-      clusteredReadIds,
-    )
-  ), [overrideFilteredIdsKey, overrideFilteredIds, branchReadIdsKey, branchReadScopeActive, branchReadIds, hasFilter, myFilteredReadIds, rootClusterFocusReadIdsKey, rootClusterFocusReadIds, clusteredReadIdsKey, clusteredReadIds]);
-  // A filter too large for filter_ids (a split panel's thousands of reads): a registered read set, filter_set.
-  // Only a read filter goes this way (cluster cohorts keep their full-pool path).
-  // The same sets as filter_ids (cluster focus and cohort too), so the server samples exactly the reads shown.
-  // Hidden clusters with cluster refill on (features/clusterRefill): the visible clusters' members from the whole
-  // working set may be more than filter_ids holds; they go as a read set too, so the server samples the display from
-  // all of them (the full-pool fallback is a deep view's display sample).
+      effectiveClusteredIds,
+    );
+  }, [emptyQualifiedIntersection, emptyClusterFilterIntersection, unfilteredDynamic, savedFitLossyIds, mixedFilterGroups, intersectedPureQualified, explicitNativeClusterScope, survivingClusterIds, singleOrdinarySuffixSet, hasMixedOpaqueScope, numericSuffixFocusNeedsFullPool, singleScopeSafeSuperset, overrideFilteredIdsKey, overrideFilteredIds, splitFilteredIdsKey, splitFilteredReadIds, branchReadIdsKey, branchReadScopeActive, branchReadIds, hasFilter, myFilteredReadIds, hasJupyterFilter, jupyterFilterKey, jupyterFilterSet, rootClusterFocusReadIdsKey, rootClusterFocusReadIds, clusteredReadIdsKey, effectiveClusteredIds]);
+  // A filter too large for filter_ids (a split panel's thousands of reads, or
+  // large focused/branched/stable-clustered cohorts): a registered read set,
+  // filter_set, so the server filters to the visible subset and returns only
+  // max_reads display rows instead of streaming the entire uncapped cohort.
+  // Skip filter_set and capping whenever a cluster/focus/branch cohort carries
+  // placement-specific live-lift IDs whose normalization to bare QNAMEs could
+  // let sibling placements consume max_reads before exact client filtering.
   const clusterRefill = useBrowserStore(s => s.clusterRefill);
-  const refillCohort = clusterRefill && hasClusterFocus && !branchReadScopeActive && !!rootClusterFocusReadIds?.size;
-  const largeFilterIds = useMemo(() => (requestFilterIdsParam || !(hasFilter || refillCohort) ? null : largeRequestFilterIds(
-    overrideFilteredIds,
-    branchReadScopeActive ? branchReadIds ?? new Set<string>() : null,
-    hasFilter ? myFilteredReadIds ?? null : null,
-    rootClusterFocusReadIds,
-    clusteredReadIds,
-  )), [requestFilterIdsParam, hasFilter, refillCohort, overrideFilteredIdsKey, overrideFilteredIds, branchReadIdsKey, branchReadScopeActive, branchReadIds, myFilteredReadIds,
-    rootClusterFocusReadIdsKey, rootClusterFocusReadIds, clusteredReadIdsKey, clusteredReadIds]);
+  const liftFocusLosesIdentity = hasExactLiftedIds(rootClusterFocusReadIds);
+  const liftBranchLosesIdentity = Boolean(branchReadScopeActive) && hasExactLiftedIds(branchReadIds);
+  const liftClusterLosesIdentity = (!unfilteredDynamic && hasExactLiftedIds(effectiveClusteredIds)) || savedFitLossyIds;
+  const liftFilterLosesIdentity = (hasFilter && hasExactLiftedIds(myFilteredReadIds))
+    || hasExactLiftedIds(splitFilteredReadIds)
+    || hasExactLiftedIds(overrideFilteredIds)
+    || (hasJupyterFilter && hasExactLiftedIds(jupyterFilterSet));
+  const liftedCohortNeedsFullPool = liftFocusLosesIdentity
+    || liftBranchLosesIdentity
+    || liftClusterLosesIdentity
+    || liftFilterLosesIdentity
+    || hasMixedOpaqueScope
+    || numericSuffixFocusNeedsFullPool;
+  const focusedClusterCohort = (hasClusterFocus && !branchReadScopeActive && !!rootClusterFocusReadIds?.size && !liftFocusLosesIdentity)
+    || (Boolean(branchReadScopeActive) && !!branchReadIds?.size && !liftBranchLosesIdentity)
+    || (clusterRefill && hasClusterFocus && !branchReadScopeActive && !!rootClusterFocusReadIds?.size && !liftFocusLosesIdentity);
+  const stableUnfocusedClusterCohort = !hasOtherScopeFilter
+    && (!panelDynamicallyReassigned || savedFitActive)
+    && Boolean(effectiveClusteredIds && effectiveClusteredIds.size > 0)
+    && !liftClusterLosesIdentity;
+  const largeFilterIds = useMemo(() => {
+    if (requestFilterIdsParam || mixedFilterGroups) return null;
+    if (intersectedPureQualified) {
+      return exactLargeFilterIds(intersectedPureQualified);
+    }
+    if (explicitNativeClusterScope && survivingClusterIds) {
+      return exactLargeFilterIds(survivingClusterIds);
+    }
+    if (singleOrdinarySuffixSet) {
+      return exactLargeFilterIds(singleOrdinarySuffixSet);
+    }
+    if (hasMixedOpaqueScope || numericSuffixFocusNeedsFullPool) {
+      if (!singleScopeSafeSuperset) return null;
+      return hasNumericSuffixQnames(singleScopeSafeSuperset)
+        ? exactLargeFilterIds(singleScopeSafeSuperset)
+        : largeRequestFilterIds(singleScopeSafeSuperset);
+    }
+    if (!(hasFilter || hasJupyterFilter || splitFilteredReadIds != null || focusedClusterCohort || stableUnfocusedClusterCohort)) return null;
+    return largeRequestFilterIds(
+      overrideFilteredIds,
+      splitFilteredReadIds,
+      branchReadScopeActive ? branchReadIds ?? new Set<string>() : null,
+      hasFilter ? myFilteredReadIds ?? null : null,
+      hasJupyterFilter ? jupyterFilterSet ?? null : null,
+      rootClusterFocusReadIds,
+      effectiveClusteredIds,
+    );
+  }, [requestFilterIdsParam, mixedFilterGroups, intersectedPureQualified, explicitNativeClusterScope, survivingClusterIds, singleOrdinarySuffixSet, hasMixedOpaqueScope, numericSuffixFocusNeedsFullPool, singleScopeSafeSuperset, hasFilter, hasJupyterFilter, jupyterFilterKey, jupyterFilterSet, splitFilteredReadIds, splitFilteredIdsKey, focusedClusterCohort, stableUnfocusedClusterCohort, overrideFilteredIdsKey, overrideFilteredIds, branchReadIdsKey, branchReadScopeActive, branchReadIds, myFilteredReadIds,
+    rootClusterFocusReadIdsKey, rootClusterFocusReadIds, clusteredReadIdsKey, effectiveClusteredIds]);
+  const useExactFilterIds = Boolean(
+    !mixedFilterGroups
+    && !emptyClusterFilterIntersection
+    && (requestFilterIdsParam || largeFilterIds)
+    && (
+      Boolean(intersectedPureQualified)
+      || (explicitNativeClusterScope && Boolean(survivingClusterIds))
+      || (numericSuffixFocusNeedsFullPool && singleScopeSafeSuperset === clusterScopeSet)
+    ),
+  );
+  const mixedFilterGroupsKey = useMemo(
+    () => (mixedFilterGroups ? mixedFilterGroups.map(g => g.key).join('|') : ''),
+    [mixedFilterGroups],
+  );
   const largeFilterKey = useMemo(() => (largeFilterIds ? idsKey(largeFilterIds) : ''), [largeFilterIds]);
-  const requestFilterKey = requestFilterIdsParam || (largeFilterKey ? `set:${largeFilterKey}` : '');
+  const requestFilterKey = requestFilterIdsParam
+    || (mixedFilterGroupsKey ? `groups:${mixedFilterGroupsKey}` : '')
+    || (largeFilterKey ? `set:${largeFilterKey}` : '');
+  // If a standalone read filter exceeds MAX_REGISTERED_FILTER_IDS (500k) so neither
+  // filter_ids nor filter_set could be sent, fetch the uncapped pool so client-side
+  // filtering does not lose matching reads to a premature server cap.
+  const oversizedFilterNeedsFullPool = !requestFilterKey && Boolean(
+    (hasFilter && myFilteredReadIds && myFilteredReadIds.size > MAX_REGISTERED_FILTER_IDS)
+    || (hasJupyterFilter && jupyterFilterSet && jupyterFilterSet.size > MAX_REGISTERED_FILTER_IDS)
+    || (overrideFilteredIds && overrideFilteredIds.size > MAX_REGISTERED_FILTER_IDS),
+  );
 
   useEffect(() => () => cancelReadPrefetch(datasetId), [datasetId, refreshGeneration]);
 
@@ -553,6 +1008,10 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         setSvSummary(null);
         setFirstPaint(null);
         setFulfilledReadFetchCount(0);
+        setFetchFailed(false);
+        setFetchError(null);
+        setFullSetFailed(false);
+        setWarning(null);
         // A fetch this one superseded (aborted) never clears its loading flag.
         setLoading(false);
         return;
@@ -575,6 +1034,10 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         setSvSummary(null);
         setFirstPaint(null);
         setFulfilledReadFetchCount(0);
+        setFetchFailed(false);
+        setFetchError(null);
+        setFullSetFailed(false);
+        setWarning(null);
         currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = thisPolicy;
         setDataSequence(thisSequence);
         lastCompletedRequestRef.current = null;
@@ -597,6 +1060,10 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         setSvSummary(null);
         setFirstPaint(null);
         setFulfilledReadFetchCount(Number.MAX_SAFE_INTEGER);
+        setFetchFailed(false);
+        setFetchError(null);
+        setFullSetFailed(false);
+        setWarning(null);
         // Pushed rows were not answered under a known read policy (Codex r5 H5).
         currentDataSequenceRef.current = thisSequence; dataPolicyRef.current = undefined;
         setDataSequence(thisSequence);
@@ -607,38 +1074,26 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
 
       setLoading(true);
       setFetchFailed(false);
+      setFetchError(null);
+      setFullSetFailed(false);
       if (DEBUG) console.log(`[FETCH ${datasetId}] Starting fetch: seq=${thisSequence}, loading=true`);
 
-      const displayMax = Math.max(1, Math.min(200_000, allReadsDisplayCap || DEFAULT_ALL_READS_DISPLAY_CAP));
-      const profileCap = backgroundReadCap == null
-        ? 0
-        : Math.max(1, Math.min(1_000_000, backgroundReadCap));
-      const desiredDisplayCount = exportMatchedReadFetchCount != null
-        ? Math.min(exportMatchedReadFetchCount, displayMax)
-        : readDisplayMode === 'all'
-          ? displayMax
-          : Math.min(
-            downsampleCount && downsampleCount > 0 ? downsampleCount : Number.POSITIVE_INFINITY,
-            displayCapacity(height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth),
-            displayMax,
-          );
-      const displayFetchCap = Math.max(1, Math.floor(desiredDisplayCount));
-      // A clustered cohort larger than the safe query-string ID cap cannot be
-      // represented with filter_ids. Fetch the full current-dataset pool and
-      // retain the ordinary focus/branch filters below. Do not hard-filter all
-      // cluster assignments here: dynamic clustering intentionally preserves
-      // old assignments briefly while a new viewport is being recomputed.
-      const fetchFullClusterPool = clusterCohortNeedsFullPool(
-        rootClusterFocusRequestIds ?? clusteredRequestIds,
+      // A focused or branched cluster cohort larger than the safe query-string
+      // ID cap falls back to an uncapped pool only if filter_set was not used
+      // (e.g. placement-specific lifted IDs). Unfocused dynamic-clustering
+      // panels stay capped once the cohort exceeds cappedFetchLimit so panning
+      // does not serialize 50k+ rows only for finalize() to slice them down.
+      const fetchFullClusterPool = liftedCohortNeedsFullPool || oversizedFilterNeedsFullPool || clusterCohortNeedsFullPool(
+        resolveClusterPoolScope(
+          rootClusterFocusRequestIds ?? (branchReadScopeActive ? branchReadIds : null),
+          Boolean(branchReadScopeActive),
+          clusteredRequestIds,
+          cappedFetchLimit,
+          panelDynamicallyReassigned,
+        ),
         requestFilterKey,
       );
-      const maxReads = fetchFullClusterPool
-        ? 0
-        : useServerMetaprofile
-          ? displayFetchCap
-          : profileCap === 0
-            ? 0
-            : Math.max(profileCap, displayFetchCap);
+      const maxReads = fetchFullClusterPool ? 0 : cappedFetchLimit;
       const serverProfileMaxReads = backgroundReadCap == null ? 0 : profileCap;
       const fulfilledRequestCount = maxReads <= 0 ? Number.MAX_SAFE_INTEGER : maxReads;
 
@@ -840,11 +1295,12 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           const source = useBrowserStore.getState().datasets.find(d => d.id === datasetId);
           fetchParams.set('source_identity', JSON.stringify(source ? readRowsIdentity(source, carriesRegularityLayer(requestedLayers)
             || (needsLayers && requestedLayers.length === 0)) : datasetId));
-          if (loadAllReads) fetchParams.set('full_working_set', 'true');
+          const wantsFullWorkingSet = loadAllReads || readDisplayMode === 'all';
+          if (wantsFullWorkingSet) fetchParams.set('full_working_set', 'true');
           if (requestedLayersKey) {
             fetchParams.set('layer_names', requestedLayersKey.split(SET_KEY_SEPARATOR).join(','));
           }
-          if (useServerMetaprofile) {
+          if (useServerMetaprofile && !mixedFilterGroups && !hasMixedOpaqueScope && !emptyQualifiedIntersection) {
             fetchParams.set('include_metaprofile', 'true');
             fetchParams.set('profile_max_reads', serverProfileMaxReads.toString());
             if (serverMetaprofileLayersKey) {
@@ -875,14 +1331,30 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           // which is wrong once a cluster tree exists. Instead the frontend
           // resolves the visible read IDs from the active node and sends them as
           // filter_ids (see branchReadIds in ReadTrack).
+          const registerFilterSetParam = async (fresh = false): Promise<string | null> => {
+            if (mixedFilterGroups && mixedFilterGroups.length > 0) {
+              const registered = await Promise.all(
+                mixedFilterGroups.map(g => registerReadSet(g.ids, g.key, fresh)),
+              );
+              return registered.join(',');
+            }
+            if (largeFilterIds) {
+              return registerReadSet(largeFilterIds, largeFilterKey, fresh);
+            }
+            return null;
+          };
           if (requestFilterIdsParam) {
             fetchParams.set('filter_ids', requestFilterIdsParam);
-          } else if (largeFilterIds) {
-            fetchParams.set('filter_set', await registerReadSet(largeFilterIds, largeFilterKey));
+          } else if (mixedFilterGroups || largeFilterIds) {
+            const setParam = await registerFilterSetParam(false);
             if (cancelled()) return;
+            if (setParam) fetchParams.set('filter_set', setParam);
+          }
+          if (useExactFilterIds) {
+            fetchParams.set('exact_filter_ids', 'true');
           }
           // A large named load (a cluster refill's visible clusters) draws its reads first; the SV band follows.
-          if (svSummaryEnabled && (requestFilterIdsParam || largeFilterIds)) fetchParams.set('defer_sv_summary', 'true');
+          if (svSummaryEnabled && (requestFilterIdsParam || largeFilterIds || mixedFilterGroups)) fetchParams.set('defer_sv_summary', 'true');
           // A read gone to by name stays in the server's display sample.
           if (pinnedKey) {
             fetchParams.set('pin_ids', pinnedKey);
@@ -893,6 +1365,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           }
           if (liftHap) fetchParams.set('lift_hap', liftHap);
           if (insertionIds) fetchParams.set('insertion_ids', insertionIds);
+          if (stateKey) fetchParams.set('panel_key', stateKey);
 
           // A one-strand panel filters on the server per request, which the
           // combined multi-dataset request doesn't do.
@@ -914,7 +1387,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             && getBrowserPerformanceProfile().tier !== 'low'
             && canBatchReadDatasets(batchDatasetIds.split(',').filter(Boolean).length, needsCigar, '', null,
               getBrowserPerformanceProfile().tier === 'high' && displayFetchCap >= 2000);
-          if (wholeExceptCohort) fetchParams.set('full_working_set', 'true');
+          if (wholeExceptCohort || oversizedFilterNeedsFullPool || liftedCohortNeedsFullPool) fetchParams.set('full_working_set', 'true');
           let batchParams: URLSearchParams | null = null;
           // In full view only the maximised panel loads: a new view's combined request would decode every dataset's
           // reads for panels that are hidden (they load theirs, once, when shown again). Read when the view changes,
@@ -923,6 +1396,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           if (canBatchDatasets && !soloInFullView) {
             batchParams = new URLSearchParams(fetchParams);
             batchParams.delete('dataset_id');
+            batchParams.delete('panel_key');
             batchParams.set('dataset_ids', batchDatasetIds);
             // Every panel asks for the same group; its identity must match too.
             batchParams.set('source_identity', batchSourceIdentity);
@@ -971,7 +1445,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             // cached): its rows stay until the new ones arrive. A first paint is for a new locus only.
             const sameView = shownViewKeyRef.current === requestViewportKey;
             const firstPaintParams = resumeFullSet ? fullSetParams(batchParams) : new URLSearchParams(batchParams);
-            if (!resumeFullSet && !sameView && !loadAllReads && exportMatchedReadFetchCount == null && !useBrowserStore.getState().exportInProgress) {
+            if (!resumeFullSet && !sameView && !wantsFullWorkingSet && exportMatchedReadFetchCount == null && !useBrowserStore.getState().exportInProgress) {
               firstPaintParams.set('first_paint', 'true');
             }
             let batch = await getCompactReadsAll<CompactAllReadsResponse>(firstPaintParams, { signal: controller.signal, activity: READ_TRACK_ACTIVITY });
@@ -1016,8 +1490,10 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
               });
             } catch (error) {
               // A read set the server no longer holds (a restart, many panels): register it again, once.
-              if (!largeFilterIds || cancelled()) throw error;
-              fetchParams.set('filter_set', await registerReadSet(largeFilterIds, largeFilterKey, true));
+              if (!(largeFilterIds || mixedFilterGroups) || cancelled()) throw error;
+              const reRegistered = await registerFilterSetParam(true);
+              if (cancelled() || !reRegistered) throw error;
+              fetchParams.set('filter_set', reRegistered);
               data = await getCompactReads<ReadsResponse>(fetchParams, { signal: controller.signal, activity: READ_TRACK_ACTIVITY });
             }
             requestMs = nowMs() - requestStarted;
@@ -1032,12 +1508,14 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         if (!cancelled()) {
           await applyReadsData(data, false);
           if (data.sv_summary_deferred && requestKind === 'single' && singleParams && !cancelled()) {
-            const ids = largeFilterIds, idsKey = largeFilterKey;
+            const ids = largeFilterIds, idsKeyVal = largeFilterKey, groups = mixedFilterGroups;
             setDeferredSv({
               params: new URLSearchParams(singleParams),
               key: data.sv_summary_key ?? null,
               // A read set the server dropped since (a restart): registered again, once, as the load does.
-              reregister: ids ? async () => registerReadSet(ids, idsKey, true) : null,
+              reregister: (groups && groups.length > 0)
+                ? async () => (await Promise.all(groups.map(g => registerReadSet(g.ids, g.key, true)))).join(',')
+                : (ids ? async () => registerReadSet(ids, idsKeyVal, true) : null),
             });
           }
         } else {
@@ -1047,15 +1525,19 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         console.error('Failed to fetch reads:', err);
         if (!cancelled() && firstPaintShown) {
-          // The full set failed after a first paint: the drawn reads stay (they are the view's), said so.
+          // The full set failed after a first paint: the drawn reads stay (they are the view's),
+          // and a nonblocking Retry control lets the user reload the full set.
           setFirstPaint(null);
+          setFullSetFailed(true);
           setWarning('Could not load every read in this view: the reads drawn are shown; counts and the SV band are missing. Reload the region to try again.');
         } else if (!cancelled()) {
           // The track keeps no reads from the previous view (see ReadTrack): say why it's empty.
           shownViewKeyRef.current = null;
           setReads([]);
           lastCompletedRequestRef.current = null;   // nothing of the completed request is shown now (Codex r5 H5)
-          setWarning('Could not load reads for this region.');
+          const readableError = formatRequestError(err, 'Could not load reads for this region.');
+          setWarning(readableError);
+          setFetchError(readableError);
           setFetchFailed(true);
         }
       } finally {
@@ -1067,7 +1549,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
 
     fetchReads();
     return () => { controller.abort(); };
-  }, [chrom, start, end, datasetId, needsMethylation, needsLayers, requestedLayersKey, needsLayerQualities, batchNeedsMethylation, batchRequestedLayersKey, batchNeedsLayerQualities, useServerMetaprofile, serverMetaprofileLayersKey, needsCigar, needsMismatches, fillSmallGaps, fillGapSize, hideTerminalGaps, terminalGapThreshold, legacyLayerInference, legacyNucMinSize, showDuplicateReads, showQcFailReads, hideUncalledReads, isBAM, minFpQuality, minFootprints, spanningOnly, readDisplayMode, downsampleCount, allReadsDisplayCap, backgroundReadCap, height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, exportMatchedReadFetchCount, hasPushedReads, jupyterPushedReads, requestFilterIdsParam, requestFilterKey, rootClusterFocusReadIdsKey, clusteredReadIdsKey, linkedSessionId, linkedRegion, linkedSortBy, panelLabel, refreshGeneration, maxRegionForReads, sampleSeed, batchDatasetIds, batchSourceIdentity, batchNeedsSvSummary, readStrand, liftHap, showsMainView, readEndFootprints, pinnedKey, minSvLen, svSummaryEnabled, conflictOptionsKey, loadAllReads, insertionIds, associationRevision, revealTick]);
+  }, [stateKey, chrom, start, end, datasetId, needsMethylation, needsLayers, requestedLayersKey, needsLayerQualities, batchNeedsMethylation, batchRequestedLayersKey, batchNeedsLayerQualities, useServerMetaprofile, serverMetaprofileLayersKey, needsCigar, needsMismatches, fillSmallGaps, fillGapSize, hideTerminalGaps, terminalGapThreshold, legacyLayerInference, legacyNucMinSize, showDuplicateReads, showQcFailReads, hideUncalledReads, isBAM, minFpQuality, minFootprints, spanningOnly, readDisplayMode, downsampleCount, allReadsDisplayCap, backgroundReadCap, height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, exportMatchedReadFetchCount, hasPushedReads, jupyterPushedReads, requestFilterIdsParam, requestFilterKey, useExactFilterIds, hasMixedOpaqueScope, emptyQualifiedIntersection, rootClusterFocusReadIdsKey, clusteredReadIdsKey, panelDynamicallyReassigned, liftedCohortNeedsFullPool, oversizedFilterNeedsFullPool, linkedSessionId, linkedRegion, linkedSortBy, panelLabel, refreshGeneration, maxRegionForReads, sampleSeed, batchDatasetIds, batchSourceIdentity, batchNeedsSvSummary, readStrand, liftHap, showsMainView, readEndFootprints, pinnedKey, minSvLen, svSummaryEnabled, conflictOptionsKey, loadAllReads, insertionIds, associationRevision, revealTick]);
 
   // The deferred SV summary (above): its own request, abandoned only when a newer response replaces it.
   useEffect(() => {
@@ -1193,7 +1675,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           ? sampleReadsForFit(sortedReads, Math.max(1, Math.floor(fitLimit)), sampleSeed)
           : sortedReads.slice(0, displayMax),
         sortedReads,
-        pinnedKey,
+        pinnedList,
       ),
       displaySampleCount: sortedReads.length,
     });
@@ -1221,7 +1703,11 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
       }
 
       if (hasJupyterFilter && jupyterFilterSet) {
-        filteredReads = filterReadsByReadIdSet(filteredReads, jupyterFilterSet);
+        filteredReads = jupyterFilterSet.size === 0 ? [] : filterReadsByReadIdSet(filteredReads, jupyterFilterSet);
+      }
+
+      if (splitFilteredReadIds) {
+        filteredReads = splitFilteredReadIds.size === 0 ? [] : filterReadsByReadIdSet(filteredReads, splitFilteredReadIds);
       }
 
       if (hasFilter && myFilteredReadIds) {
@@ -1241,6 +1727,17 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
 
       filteredReads = filterReadsByBranchScope(filteredReads, !!branchReadScopeActive, branchReadIds);
 
+      if (savedFitActive && savedFitReadIds && savedFitReadIds.size > 0) {
+        filteredReads = filteredReads.filter(r => {
+          const aid = r.analysis_id;
+          return (aid != null && savedFitReadIds.has(aid)) || savedFitReadIds.has(r.id);
+        });
+      } else if (hasMixedOpaqueScope && !unfilteredDynamic && !hasClusterFocus && !branchReadScopeActive && effectiveClusteredIds && effectiveClusteredIds.size > 0) {
+        // Mirror reads.py: when a stable unfocused clustering + mixed opaque filter fetched
+        // an unrestricted/superset pool, reapply clustered membership before display sampling (Round 21 M5).
+        filteredReads = filterReadsByReadIdSet(filteredReads, effectiveClusteredIds);
+      }
+
       if (hasClusterFocus && myClusterFocus) {
         filteredReads = filteredReads.filter(r => {
           const cluster = clusterAssignmentForRead(myClusterAssignments, r);
@@ -1257,9 +1754,10 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
       console.error('Error deriving display reads:', err);
       return finish({ displayReads: [], profileReads: [], displaySampleCount: 0 }, 'error');
     }
-  }, [reads, signalFilters, showDuplicateReads, showQcFailReads, datasetId, hasJupyterFilter, jupyterFilterSet, hasFilter, myFilteredReadIds,
+  }, [reads, signalFilters, showDuplicateReads, showQcFailReads, datasetId, hasJupyterFilter, jupyterFilterSet, hasFilter, myFilteredReadIds, splitFilteredReadIds,
       myJupyterOrder, myReadSortOrder, hasCluster, myClusterOrder, myClusterAssignments, hasClusterFocus, myClusterFocus,
       linkedSessionId, linkedRegion, linkedFilteredIds, excludeIds, branchReadIds, branchReadScopeActive, panelLabel,
+      savedFitActive, savedFitReadIds, hasMixedOpaqueScope, unfilteredDynamic, effectiveClusteredIds,
       readDisplayMode, downsampleCount, allReadsDisplayCap, backgroundReadCap, height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, exportMatchedReadCount, sampleSeed, pinnedKey]);
 
   // Fetch overlay marks when region or overlays change. They belong to this
@@ -1319,6 +1817,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     readScoped: Boolean(requestFilterKey),
     loading,
     fetchFailed,
+    fetchError,
+    fullSetFailed,
     hasMethylationData,
     warning,
     displayReads,

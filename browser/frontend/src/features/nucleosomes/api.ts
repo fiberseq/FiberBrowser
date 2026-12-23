@@ -40,7 +40,11 @@ export const cancelNucJob = (jobId: string) => fetchJson<NucJob>(`/api/nuc/jobs/
 const descriptor = (o: NucObservation) => ({
   obsId: o.obsId, label: o.label, datasetId: o.datasetId, kind: o.kind, chrom: o.chrom, start: o.start, end: o.end,
   ...(o.liftHap ? { liftHap: o.liftHap } : {}), ...(o.strand ? { strand: o.strand } : {}),
-  ...(o.readIds ? { readIds: o.readIds } : {}), ...(o.graph ? { graph: o.graph } : {}),
+  // When structured readScope is present, omit redundant flat readIds on the wire so the
+  // server evaluates the exact structured scope (e.g. single ordinary filter_groups matching r -> r_1,
+  // or per-cluster exact read_ids + parent filter_groups; Round 40 M5 / Round 41 H12).
+  ...(o.readScope ? { readScope: o.readScope } : (o.readIds ? { readIds: o.readIds } : {})),
+  ...(o.graph ? { graph: o.graph } : {}),
 });
 
 /**

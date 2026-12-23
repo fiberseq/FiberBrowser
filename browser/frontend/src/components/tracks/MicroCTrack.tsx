@@ -17,6 +17,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { usePanelDisplayStore as useBrowserStore } from '../../hooks/usePanelDisplayStore';
 import { sameChrom } from '../../utils/chromAliases';
 import { useDafcStore } from '../../stores/dafcStore';
+import { useActivityFlag } from '../../hooks/useActivityMirrors';
 import { getMicrocMatrixStripUrl, getMicrocArcs, getVirtual4C, precomputeExpected, getAPA, getDafcMatrixData } from '../../api/dafc';
 import type { APAResponse } from '../../types/dafc';
 import type { ContactArc } from '../../types/dafc';
@@ -175,6 +176,10 @@ export function MicroCTrack({
   const [matrixFetchId, setMatrixFetchId] = useState(0);  // Increments on each fetch to force img remount
   const [apaData, setApaData] = useState<APAResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  useActivityFlag(`microc-matrix:${panelId ?? 'main'}`, loading && microcTrackMode === 'matrix', {
+    label: 'Loading contact matrix…',
+    path: '/api/microc/matrix/strip',
+  });
   const [exportingData, setExportingData] = useState(false);
 
   // Matrix drag-to-zoom state

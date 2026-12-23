@@ -1,5 +1,5 @@
 import { useReadActionsStore } from '../../../stores/readActionsStore';
-import { datasetDisplayScopes, perPanelAssignments } from '../../../utils/panelDisplayScope';
+import { datasetDisplayScopes, panelDisplayScope, perPanelAssignments, scopeDigestOf } from '../../../utils/panelDisplayScope';
 import { newLabelSpace } from '../../../stores/sharedClusterOrder';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useBrowserStore } from '../../../stores/browserStore';
@@ -118,18 +118,23 @@ export function ClusterTab() {
     setLoading(true);
     setError(null);
     setResult(null);
-    // The branch and each panel's clustering when the request starts: a result
-    // arriving after either changed belongs to a clustering no longer shown.
+    // The branch, each panel's clustering, and every panel's read display scope when the
+    // request starts: a result arriving after any of these changed belongs to another cohort (Round 36 M7).
     const before = useBrowserStore.getState();
     const branchAtStart = before.activeClusterTreeNodeId;
+    const hiddenAtStart = useReadActionsStore.getState().excludedReadIds;
+    const jupyterAtStart = JSON.stringify(before.jupyterReadFilter ?? {});
     const assignmentsAtStart: Record<string, unknown> = {};
-    for (const keys of Object.values(mainScope.stateKeysByDataset)) {
-      for (const key of keys) assignmentsAtStart[key] = before.clusterAssignments[key];
+    const scopeDigestsAtStart: Record<string, string> = {};
+    for (const [dsId, keys] of Object.entries(mainScope.stateKeysByDataset)) {
+      for (const key of keys) {
+        assignmentsAtStart[key] = before.clusterAssignments[key];
+        scopeDigestsAtStart[key] = scopeDigestOf(panelDisplayScope(before, hiddenAtStart, key, { datasetId: dsId }));
+      }
     }
     try {
       // Only the reads the panels show (Codex round 3 #9): the fit is the dataset's over the union of its panels'
       // shown reads; each panel then takes the labels of its own shown reads.
-      const hiddenAtStart = useReadActionsStore.getState().excludedReadIds;
       const shown = datasetDisplayScopes(before, hiddenAtStart, mainScope.stateKeysByDataset);
       const res = await clusterByAnnotations(
         peakRegions, [...selectedTypes], method, k, datasetIds, chrom, start, end, analysisSampleSeed,
@@ -139,6 +144,15 @@ export function ClusterTab() {
       const now = useBrowserStore.getState();
       if (now.activeClusterTreeNodeId !== branchAtStart) {
         setError('The cluster branch changed while clustering ran; run it again.');
+        return;
+      }
+      const hiddenNow = useReadActionsStore.getState().excludedReadIds;
+      const scopeChanged = JSON.stringify(now.jupyterReadFilter ?? {}) !== jupyterAtStart
+        || Object.entries(mainScope.stateKeysByDataset).some(([dsId, keys]) =>
+          keys.some(key => scopeDigestOf(panelDisplayScope(now, hiddenNow, key, { datasetId: dsId })) !== scopeDigestsAtStart[key]),
+        );
+      if (scopeChanged) {
+        setError('The read filters or scope changed while annotation clustering ran; run it again.');
         return;
       }
       // A panel reclustered meanwhile keeps its newer clusters, and with them

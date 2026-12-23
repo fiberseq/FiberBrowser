@@ -41,7 +41,7 @@ import { ChevronRight, FootprintClasses, Sparkles } from '../../ui/Icons';
 import { OpenBamHint } from '../shared/OpenBamHint';
 import { PreviewBadge } from '../../ui/PreviewBadge';
 import { FOOTPRINT_CLASSES_PREVIEW } from './preview';
-import { activateConsensus, importConsensus, cancelConsensus, consensusExportUrl, filterConsensus, getConsensusCatalog,
+import { activateConsensus, importConsensus, cancelConsensus, consensusExportUrl, downloadConsensusExport, filterConsensus, getConsensusCatalog,
   getConsensusJob, getConsensusJobs, getConsensusSchema, startConsensus,
   type ConsensusCatalog, type ConsensusJob, type ConsensusSchema, type DisplayFilters,
   type ParameterControl, type Parameters } from '../../../api/consensusWorkflow';
@@ -689,7 +689,7 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
         Minimum chain ESS {s.population_rescue!.minimum_source_ess.toFixed(1)}; maximum split R̂ {s.population_rescue!.maximum_source_rhat.toFixed(2)}.
         {s.population_rescue!.provisional_source_models>0?' Treat the affected confidence scores as exploratory; completion is not convergence.':' Model probabilities remain uncalibrated, even when the numerical checks pass.'}</p>)}
       <ConsensusCrossSummary summary={job.cross_summary} nativeMode={nativeMode} harmonization={harmonization} staged={staged} edges={catalog?.edges} jobId={job.job_id}/>
-      {job.status==='complete'&&<a className="underline text-cyan-700" href={consensusExportUrl(job.job_id)}>Download frozen result + provenance</a>}
+      {job.status==='complete'&&<a className="underline text-cyan-700" href={consensusExportUrl(job.job_id)} onClick={e => { e.preventDefault(); void downloadConsensusExport(job.job_id).catch(err => setError(errorMessage(err))); }}>Download frozen result + provenance</a>}
     </div>}
     {job?.status==='complete'&&filters&&<fieldset aria-busy={filtersPending} className="border-t pt-2 space-y-2 dark:border-gray-700"><legend className="font-semibold">Display filters · no refit</legend>
       {filtersPending && <p data-testid="consensus-filters-pending" aria-live="polite" className="text-[11px] text-cyan-700 dark:text-cyan-300">Applying display filters… Existing reads remain visible until the refresh completes.</p>}

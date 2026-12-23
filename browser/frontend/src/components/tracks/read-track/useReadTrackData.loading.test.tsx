@@ -3,10 +3,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getCompactReads = vi.fn();
+const registerReadSet = vi.fn();
 vi.mock('../../../api/readOperations', async importOriginal => ({
   ...(await importOriginal<typeof import('../../../api/readOperations')>()),
   getCompactReads: (...args: unknown[]) => getCompactReads(...args),
   getCompactReadsAll: (...args: unknown[]) => getCompactReads(...args),
+}));
+vi.mock('../../../api/readSets', () => ({
+  registerReadSet: (...args: unknown[]) => registerReadSet(...args),
 }));
 
 import { useReadTrackData } from './useReadTrackData';
@@ -53,6 +57,8 @@ describe('useReadTrackData loading flag', () => {
     root = createRoot(container);
     loading = null;
     getCompactReads.mockReset();
+    registerReadSet.mockReset();
+    registerReadSet.mockImplementation(async (_ids: string[], key: string) => `set_${key.replace(/[^a-zA-Z0-9]/g, '_')}`);
   });
 
   afterEach(() => {
@@ -430,5 +436,348 @@ describe('useReadTrackData loading flag', () => {
     const second = String((getCompactReads.mock.calls.at(-1) as unknown[])[0]);
     expect(second).toContain('read_end_footprints=show');
     await act(async () => { useBrowserStore.getState().setAppliedHideShortEndFootprints(true); });
+  });
+
+  it('requests full_working_set and skips first_paint when readDisplayMode is all', async () => {
+    const { useBrowserStore } = await import('../../../stores/browserStore');
+    const before = useBrowserStore.getState();
+    const pending: Array<{ q: URLSearchParams }> = [];
+    getCompactReads.mockImplementation((q: URLSearchParams) => {
+      pending.push({ q: new URLSearchParams(q) });
+      return new Promise(() => {});
+    });
+    try {
+      await act(async () => {
+        useBrowserStore.setState({
+          datasets: [{ id: 'ds', data_type: 'bam' }, { id: 'other', data_type: 'bam' }] as any,
+          chrom: 'chr1', start: 1000, end: 2000,
+        } as any);
+        root.render(<Probe p={params({ readDisplayMode: 'all' })} />);
+      });
+      expect(pending).toHaveLength(1);
+      expect(pending[0].q.get('dataset_ids')).toBe('ds,other');
+      expect(pending[0].q.get('full_working_set')).toBe('true');
+      expect(pending[0].q.has('first_paint')).toBe(false);
+    } finally {
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+      useBrowserStore.setState({ datasets: before.datasets, chrom: before.chrom, start: before.start, end: before.end } as any);
+    }
+  });
+
+  it('keeps dynamic panels batched without stale clustered filter_ids unless a Jupyter filter is active', async () => {
+    const { useBrowserStore } = await import('../../../stores/browserStore');
+    const before = useBrowserStore.getState();
+    const pending: Array<{ q: URLSearchParams }> = [];
+    getCompactReads.mockImplementation((q: URLSearchParams) => {
+      pending.push({ q: new URLSearchParams(q) });
+      return new Promise(() => {});
+    });
+    try {
+      await act(async () => {
+        useBrowserStore.setState({
+          datasets: [{ id: 'ds', data_type: 'bam' }, { id: 'other', data_type: 'bam' }] as any,
+          panels: [{ id: 'p1', contentType: 'dataset', datasetId: 'ds', collapsed: false, subTracks: [] }] as any,
+          chrom: 'chr1', start: 1000, end: 2000,
+          dynamicClustering: true,
+          clusterCentroids: { 0: [1, 0], 1: [0, 1] },
+          clusterPeakRegions: [{ start: 1200, end: 1400, mode: 'nuc' }],
+        } as any);
+        root.render(<Probe p={params({ clusteredReadIds: new Set(['r1', 'r2']), hasCluster: true })} />);
+      });
+      expect(pending).toHaveLength(1);
+      expect(pending[0].q.get('dataset_ids')).toBe('ds,other');
+      expect(pending[0].q.has('filter_ids')).toBe(false);
+
+      pending.length = 0;
+      await act(async () => {
+        root.render(<Probe p={params({
+          clusteredReadIds: new Set(['r1', 'r2']),
+          hasCluster: true,
+          hasJupyterFilter: true,
+          jupyterFilterSet: new Set(['r1']),
+        })} />);
+      });
+      const single = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(single).toBeTruthy();
+      expect(single!.q.get('filter_ids')).toBe('r1');
+    } finally {
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+      useBrowserStore.setState({
+        datasets: before.datasets,
+        panels: before.panels,
+        chrom: before.chrom,
+        start: before.start,
+        end: before.end,
+        dynamicClustering: before.dynamicClustering,
+        clusterCentroids: before.clusterCentroids,
+        clusterPeakRegions: before.clusterPeakRegions,
+      } as any);
+    }
+  });
+
+  it('preserves fitted displayed cohort at a displayed_only_v1 saved viewport until pan or cohort expansion (Round 11 H3 & M4)', async () => {
+    const { useBrowserStore } = await import('../../../stores/browserStore');
+    const { displayDisablesSampling, dynamicFitCohortKey } = await import('../../../utils/dynamicClusterCohort');
+    const before = useBrowserStore.getState();
+
+    // M4: svMinLen < 50 disables sampling even when svDisplayEnabled is false; gap fill also disables sampling.
+    expect(displayDisablesSampling({
+      readDisplayMode: 'sample', enabledCigarTypes: {} as any, svMinLen: 20,
+      fillSmallGaps: false, fillGapSize: 0, showDuplicateReads: false, showQcFailReads: false,
+      minFpQuality: 0, hideTerminalGaps: true, terminalGapThreshold: 500,
+    })).toBe(true);
+    expect(displayDisablesSampling({
+      readDisplayMode: 'sample', enabledCigarTypes: {} as any, svMinLen: 50,
+      fillSmallGaps: true, fillGapSize: 15, showDuplicateReads: false, showQcFailReads: false,
+      minFpQuality: 0, hideTerminalGaps: true, terminalGapThreshold: 500,
+    })).toBe(true);
+
+    const pending: Array<{ q: URLSearchParams }> = [];
+    getCompactReads.mockImplementation((q: URLSearchParams) => {
+      pending.push({ q: new URLSearchParams(q) });
+      return new Promise(() => {});
+    });
+    try {
+      const fitKey = dynamicFitCohortKey({
+        ...before,
+        readDisplayMode: 'sample',
+        loadAllReads: {},
+      } as any, 'ds', []);
+      // M6 & M3: per-dataset loadAllReads isolation and read-policy sensitivity.
+      const fitKeyOtherLoadAll = dynamicFitCohortKey({
+        ...before,
+        readDisplayMode: 'sample',
+        loadAllReads: { other: true },
+      } as any, 'ds', []);
+      expect(fitKeyOtherLoadAll).toBe(fitKey);
+      const fitKeySpanning = dynamicFitCohortKey({
+        ...before,
+        readDisplayMode: 'sample',
+        loadAllReads: {},
+        spanningOnly: !before.spanningOnly,
+      } as any, 'ds', []);
+      expect(fitKeySpanning).not.toBe(fitKey);
+      await act(async () => {
+        useBrowserStore.setState({
+          datasets: [{ id: 'ds', data_type: 'bam' }, { id: 'other', data_type: 'bam' }] as any,
+          panels: [{ id: 'p1', contentType: 'dataset', datasetId: 'ds', collapsed: false, subTracks: [] }] as any,
+          chrom: 'chr1', start: 1000, end: 2000,
+          readDisplayMode: 'sample',
+          loadAllReads: {},
+          dynamicClustering: true,
+          clusterCentroids: { 0: [1, 0], 1: [0, 1] },
+          clusterPeakRegions: [{ start: 1200, end: 1400, mode: 'nuc' }],
+          clusterPreparationSamples: {
+            ds: {
+              dataset_id: 'ds', result_key: 'ds', sample_seed: before.analysisSampleSeed, method: 'displayed_only_v1',
+              chrom: 'chr1', start: 1000, end: 2000, target_names: 2, selected_names: 2,
+              total_alignments: 2, prepared_reads: 2, used: 2, fingerprint: 'fp',
+              fit_cohort_key: fitKey,
+            },
+          },
+        } as any);
+        root.render(<Probe p={params({ clusteredReadIds: new Set(['r1', 'r2']), hasCluster: true })} />);
+      });
+      // At the saved displayed_only_v1 viewport, keep filter_ids so fitted reads are never replaced.
+      const atFit = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(atFit).toBeTruthy();
+      expect(atFit!.q.get('filter_ids')).toBe('r1,r2');
+
+      // Round 13 H3: focused refill at the saved displayed_only_v1 viewport must use live focus IDs (not frozen fitted_read_ids).
+      pending.length = 0;
+      await act(async () => {
+        root.render(<Probe p={params({
+          clusteredReadIds: new Set(['r1', 'r2', 'r3']),
+          hasCluster: true,
+          hasClusterFocus: true,
+          myClusterFocus: new Set([0]),
+          rootClusterFocusReadIds: new Set(['r1', 'r3']),
+        })} />);
+      });
+      const focusedReq = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(focusedReq).toBeTruthy();
+      expect(focusedReq!.q.get('filter_ids')).toBe('r1,r3');
+
+      // Round 23 M3 + Round 24 M1: numeric-suffix focus preserves exact focused identities
+      // (read_0014, and {r_1, z}) with exact_filter_ids=true so base aliases never steal working-set slots.
+      pending.length = 0;
+      await act(async () => {
+        useBrowserStore.setState({ chrom: 'chr1', start: 1000, end: 2000, clusterRefill: false } as any);
+        root.render(<Probe p={params({
+          clusteredReadIds: new Set(['read_0011', 'read_0014']),
+          hasCluster: true,
+          hasClusterFocus: true,
+          myClusterFocus: new Set([0]),
+          rootClusterFocusReadIds: new Set(['read_0014']),
+        })} />);
+      });
+      const exactNumReq = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(exactNumReq).toBeTruthy();
+      expect(exactNumReq!.q.get('filter_ids')).toBe('read_0014');
+      expect(exactNumReq!.q.get('exact_filter_ids')).toBe('true');
+
+      // Round 24 M2 (mixed namespace): combining a 2,400-read qualified cluster with a QNAME panel filter
+      // registers both groups via filter_set="id1,id2" so server intersects complete row identities before cap.
+      pending.length = 0;
+      registerReadSet.mockClear();
+      const bigQualCluster = new Set(Array.from({ length: 2400 }, (_, i) => `alignment-record:v1 ["libA","q_${i}",0]`));
+      await act(async () => {
+        root.render(<Probe p={params({
+          clusteredReadIds: bigQualCluster,
+          hasCluster: true,
+          hasClusterFocus: true,
+          myClusterFocus: new Set([0]),
+          rootClusterFocusReadIds: bigQualCluster,
+          hasFilter: true,
+          myFilteredReadIds: new Set(['q_2399']),
+        })} />);
+      });
+      const mixReq = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(mixReq).toBeTruthy();
+      expect(mixReq!.q.get('filter_set')).toContain(',');
+      expect(registerReadSet).toHaveBeenCalledTimes(2);
+
+      // Round 24 M2 (same qualified namespace): 3 pure-qualified sets intersect to their exact common member!
+      pending.length = 0;
+      registerReadSet.mockClear();
+      const targetQual = 'alignment-record:v1 ["libA","q_2399",0]';
+      const panelQual = new Set([targetQual, 'alignment-record:v1 ["libA","other_1",0]']);
+      const nbQual = new Set([targetQual, 'alignment-record:v1 ["libA","other_2",0]']);
+      await act(async () => {
+        root.render(<Probe p={params({
+          clusteredReadIds: bigQualCluster,
+          hasCluster: true,
+          hasClusterFocus: true,
+          myClusterFocus: new Set([0]),
+          rootClusterFocusReadIds: bigQualCluster,
+          hasFilter: true,
+          myFilteredReadIds: panelQual,
+          hasJupyterFilter: true,
+          jupyterFilterSet: nbQual,
+        })} />);
+      });
+      const interReq = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(interReq).toBeTruthy();
+      expect(registerReadSet).toHaveBeenCalledTimes(1);
+      expect(registerReadSet.mock.calls[0][0]).toEqual([targetQual]);
+      expect(interReq!.q.get('exact_filter_ids')).toBe('true');
+
+      // Round 25 M1: focused native cohort WITHOUT numeric suffixes ({r, z}) STILL sets exact_filter_ids=true
+      // so numeric-suffix sibling r_1 never displaces z under Low memory caps.
+      pending.length = 0;
+      await act(async () => {
+        root.render(<Probe p={params({
+          clusteredReadIds: new Set(['r', 'r_1', 'z']),
+          hasCluster: true,
+          hasClusterFocus: true,
+          myClusterFocus: new Set([0]),
+          rootClusterFocusReadIds: new Set(['r', 'z']),
+        })} />);
+      });
+      const exactNoSuffixReq = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(exactNoSuffixReq).toBeTruthy();
+      expect(exactNoSuffixReq!.q.get('filter_ids')).toBe('r,z');
+      expect(exactNoSuffixReq!.q.get('exact_filter_ids')).toBe('true');
+
+      // Round 25 M3: mixed-namespace ordinary QNAME filter group expands segment alias (r_1 -> [r, r_1])
+      // while keeping qualified identity group exact.
+      pending.length = 0;
+      registerReadSet.mockClear();
+      await act(async () => {
+        root.render(<Probe p={params({
+          hasFilter: true,
+          myFilteredReadIds: new Set(['alignment-record:v1 ["lib1","r",0]']),
+          hasJupyterFilter: true,
+          jupyterFilterSet: new Set(['r_1']),
+        })} />);
+      });
+      expect(registerReadSet).toHaveBeenCalledTimes(2);
+      const registeredGroups = registerReadSet.mock.calls.map(c => c[0]);
+      expect(registeredGroups).toContainEqual(['alignment-record:v1 ["lib1","r",0]']);
+      expect(registeredGroups).toContainEqual(['r_1']);
+
+      // Round 32 M6: Nested ordinary numeric-suffix filters (panel r_1 AND notebook r_1_2)
+      // register separate conjunctive filter_groups instead of collapsing to empty filter_ids!
+      pending.length = 0;
+      registerReadSet.mockClear();
+      await act(async () => {
+        root.render(<Probe p={params({
+          hasFilter: true,
+          myFilteredReadIds: new Set(['r_1']),
+          hasJupyterFilter: true,
+          jupyterFilterSet: new Set(['r_1_2']),
+        })} />);
+      });
+      expect(registerReadSet).toHaveBeenCalledTimes(2);
+      const nestedGroups = registerReadSet.mock.calls.map(c => c[0]);
+      expect(nestedGroups).toContainEqual(['r_1']);
+      expect(nestedGroups).toContainEqual(['r_1_2']);
+
+      // Round 26 M2: focus C0={r, z} PLUS redundant panel filter {r, z} retains exact_filter_ids=true.
+      pending.length = 0;
+      await act(async () => {
+        root.render(<Probe p={params({
+          clusteredReadIds: new Set(['r', 'r_1', 'z']),
+          hasCluster: true,
+          hasClusterFocus: true,
+          myClusterFocus: new Set([0]),
+          rootClusterFocusReadIds: new Set(['r', 'z']),
+          hasFilter: true,
+          myFilteredReadIds: new Set(['r', 'z']),
+        })} />);
+      });
+      const redundantFilterReq = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(redundantFilterReq).toBeTruthy();
+      expect(redundantFilterReq!.q.get('filter_ids')).toBe('r,z');
+      expect(redundantFilterReq!.q.get('exact_filter_ids')).toBe('true');
+
+      // Round 33 M3: single nested numeric-suffix ordinary filter (r_1_2) preserves original ID
+      // with exact_filter_ids unset so server strips once (r_1_2 -> r_1) instead of twice (-> r).
+      pending.length = 0;
+      await act(async () => {
+        root.render(<Probe p={params({
+          clusteredReadIds: null,
+          hasCluster: false,
+          hasClusterFocus: false,
+          myClusterFocus: null,
+          rootClusterFocusReadIds: null,
+          hasFilter: true,
+          myFilteredReadIds: new Set(['r_1_2']),
+          hasJupyterFilter: false,
+          jupyterFilterSet: null,
+        })} />);
+      });
+      const singleSuffixReq = pending.find(p => p.q.get('dataset_id') === 'ds');
+      expect(singleSuffixReq).toBeTruthy();
+      expect(singleSuffixReq!.q.get('filter_ids')).toBe('r_1_2');
+      expect(singleSuffixReq!.q.has('exact_filter_ids')).toBe(false);
+
+      // After panning away, unfilteredDynamic unlocks and drops stale filter_ids.
+      pending.length = 0;
+      await act(async () => {
+        useBrowserStore.setState({ chrom: 'chr1', start: 1500, end: 2500 } as any);
+        root.render(<Probe p={params({ start: 1500, end: 2500, clusteredReadIds: new Set(['r1', 'r2']), hasCluster: true })} />);
+      });
+      expect(pending.length).toBeGreaterThan(0);
+      expect(pending.at(-1)!.q.has('filter_ids')).toBe(false);
+    } finally {
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+      useBrowserStore.setState({
+        datasets: before.datasets,
+        panels: before.panels,
+        chrom: before.chrom,
+        start: before.start,
+        end: before.end,
+        readDisplayMode: before.readDisplayMode,
+        loadAllReads: before.loadAllReads,
+        dynamicClustering: before.dynamicClustering,
+        clusterCentroids: before.clusterCentroids,
+        clusterPeakRegions: before.clusterPeakRegions,
+        clusterPreparationSamples: before.clusterPreparationSamples,
+      } as any);
+    }
   });
 });

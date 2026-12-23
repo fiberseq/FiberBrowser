@@ -15,6 +15,7 @@ const SRC = path.resolve(__dirname, '..');
 const ALLOWED: Record<string, [number, string]> = {
   'api/sharedFetch.ts': [1, 'the shared helpers themselves (they apply signalFilterUrl)'],
   'api/trackedFetch.ts': [2, 'the loading-feedback transport (3.1.5): it passes each URL on unchanged; its callers are the shared helpers and the files listed here'],
+  'api/activity.ts': [1, 'non-blocking server activity poll (/api/activity): no reads'],
   'api/appUpdate.ts': [1, 'app and FiberHMM update checks: no reads'],
   'features/liveLift/api.ts': [1, 'whether live lift is enabled: no reads'],
   'features/liveLift/linking/navigation.ts': [2, 'lift map coordinates for navigation: no reads'],
@@ -153,6 +154,7 @@ describe('analysis requests carry the read filters', () => {
       'api/dafc.ts': 'linked-read sessions: the linked panel\'s own read set',
       'utils/datasetKinds.ts': 'a comment naming the route',
       'stores/uiSlice.ts': 'a comment naming the route',
+      'stores/activityStore.ts': 'claim keys matching display-read request paths (makes no requests)',
       'features/windowQuant/panel.tsx': 'the panel registry\'s endpoint list',
     };
     const offenders: string[] = [];

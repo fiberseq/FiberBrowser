@@ -49,28 +49,53 @@ def _cluster_state_lock(state) -> threading.Lock:
     return lock
 
 
-def _locked(fn, /, **kwargs):
+def _locked(fn, /, pre_queue_tokens=None, pre_queue_targets=None, **kwargs):
     from services.background_work import configure_worker_threads
     configure_worker_threads()
     from services.background_work import checkpoint
-    lock = _cluster_state_lock(kwargs["state"])
-    while not lock.acquire(timeout=0.05):
-        checkpoint()
+    from services.clustering_endpoint import with_pre_queue_publish_tokens
+    state = kwargs["state"]
+    lock = _cluster_state_lock(state)
+    if not lock.acquire(blocking=False):
+        from services.server_activity import track_activity, waiting_on_lock
+        req = kwargs.get("req")
+        ds_ids = list(getattr(req, "dataset_ids", None) or ()) if req is not None else []
+        with track_activity("cluster_fit", "Clustering…", state=state, datasets=ds_ids, phase="queued"):
+            with waiting_on_lock("Waiting for another clustering job…"):
+                while not lock.acquire(timeout=0.05):
+                    checkpoint()
     try:
         checkpoint()
-        return fn(**kwargs)
+        with with_pre_queue_publish_tokens(pre_queue_tokens, pre_queue_targets):
+            return fn(**kwargs)
     finally:
         lock.release()
 
 
-async def _cluster_state_change(fn, /, request=None, **kwargs):
+async def _cluster_state_change(fn, /, request=None, resolve_targets: bool = False, **kwargs):
     """``fn(**kwargs)`` in a worker thread, one cluster-state change at a time per workspace."""
+    state = kwargs.get("state")
+    pre_queue_tokens = None
+    pre_queue_targets = None
+    if state is not None:
+        from services.clustering_endpoint import capture_pre_queue_context
+        req = kwargs.get("req")
+        req_ds_ids = getattr(req, "dataset_ids", None) if req is not None else None
+        req_ds_id = kwargs.get("dataset_id")
+        pre_queue_tokens, pre_queue_targets = capture_pre_queue_context(
+            state, dataset_ids=req_ds_ids, dataset_id=req_ds_id, resolve_targets=resolve_targets,
+        )
     if request is None:
-        return await asyncio.to_thread(_locked, fn, **kwargs)
+        return await asyncio.to_thread(
+            _locked, fn, pre_queue_tokens=pre_queue_tokens, pre_queue_targets=pre_queue_targets, **kwargs,
+        )
     from services.background_work import Cancelled, cancelled_response, run_background
     try:
         # Stateful fits are never deduplicated; each retains its own cancellation.
-        return await run_background(request, object(), _locked, fn, **kwargs)
+        return await run_background(
+            request, object(), _locked, fn,
+            pre_queue_tokens=pre_queue_tokens, pre_queue_targets=pre_queue_targets, **kwargs,
+        )
     except Cancelled:
         return cancelled_response()
 CLUSTER_DIAGNOSTICS_ENV = "FIBERBROWSER_CLUSTER_DIAGNOSTICS"
@@ -138,20 +163,35 @@ async def scan_peaks(
     from services.signal_evidence import read_call_key, request_hide_uncalled
     body = req.model_dump_json() if hasattr(req, "model_dump_json") else req.json()
     scan_ids = list(req.dataset_ids or ([dataset_id] if dataset_id else getattr(state, "dataset_order", []) or []))
+    from services.analysis_query import notebook_read_filters
     from services.lift.capability import require_for_ids
     require_for_ids(state, scan_ids, "peaks")
-    # Shared only by a request for the same data (files, generation) under the same settings.
+    nb_filters = notebook_read_filters()
+    nb_key = tuple(
+        (ds, tuple(sorted(nb_filters[ds])))
+        for ds in sorted(set(scan_ids) | set(nb_filters.keys()))
+        if ds in nb_filters
+    )
+    # Shared only by a request for the same data (files, generation) under the same settings and notebook filters (Round 38 H5).
     key = ("scan_peaks", id(state), chrom, start, end, dataset_id, spanning,
            hashlib.sha1(body.encode()).hexdigest(), dataset_identity(state, scan_ids),
            repr(read_load_token(state, state.translate_chrom(chrom))), read_call_key(),
            bool(getattr(state, "infer_legacy_layers", True)), int(getattr(state, "legacy_nuc_min_size", 90) or 90),
-           repr(active_quality_filters(state)),
+           repr(active_quality_filters(state)), nb_key,
            # save_plot writes the owner's diagnostic PNG only for the owner's own requests: never share across scopes.
            current_request_is_remote())
+    scan_label = f"Scanning peaks ({len(scan_ids)} panels)…" if len(scan_ids) > 1 else "Scanning peaks…"
     try:
         return await run_background(
             request, key,
             _clustering_endpoint().run_scan_peaks_endpoint,
+            activity={
+                "kind": "scan_peaks",
+                "label": scan_label,
+                "state": state,
+                "datasets": scan_ids,
+                "phase": "queued",
+            },
             state=state,
             req=req,
             chrom=chrom,
@@ -159,6 +199,7 @@ async def scan_peaks(
             end=end,
             dataset_id=dataset_id,
             spanning=spanning,
+            notebook_filters_override=nb_filters,
         )
     except Cancelled:
         return cancelled_response()
@@ -168,6 +209,7 @@ async def scan_peaks(
 
 
 @router.post("/api/cluster_all")
+@router.post("/api/cluster_all/staged")
 async def do_cluster_all(
     req: ClusterAllRequest, 
     chrom: str = Query(...), 
@@ -183,11 +225,45 @@ async def do_cluster_all(
     If max_reads is provided, reproducibly sample to that count per dataset.
     """
     try:
+        _lifecycle_fields = (
+            "commit_staged_fit",
+            "commit_staged_fits",
+            "rollback_staged_fits",
+            "finalize_staged_fits",
+            "check_staged_commit_receipts",
+        )
+        is_lifecycle_op = (
+            any(getattr(req, f, None) is not None for f in _lifecycle_fields)
+            or bool(set(getattr(req, "model_fields_set", ())) & set(_lifecycle_fields))
+        )
+        if getattr(req, "publish", True) is False and not is_lifecycle_op:
+            from services.background_work import Cancelled, cancelled_response, configure_worker_threads, run_background
+            from services.clustering_endpoint import capture_pre_queue_context, with_pre_queue_publish_tokens
+            # Capture pre-queue dataset identities & resolved primary targets BEFORE queueing on
+            # background_work so queued staged/displayed-only fits cannot commit into a replacement
+            # dataset or re-resolve "primary" to another dataset (Round 31 H3 + H5).
+            pre_tokens, pre_targets = capture_pre_queue_context(
+                state, dataset_ids=getattr(req, "dataset_ids", None), resolve_targets=True,
+            )
+
+            def unpublished(**kwargs):
+                configure_worker_threads()
+                with with_pre_queue_publish_tokens(pre_tokens, pre_targets):
+                    return _clustering_endpoint().run_cluster_all_endpoint(**kwargs)
+
+            try:
+                return await run_background(
+                    request, object(), unpublished,
+                    state=state, req=req, chrom=chrom, start=start, end=end, spanning=spanning,
+                )
+            except Cancelled:
+                return cancelled_response()
         # Off the event loop (the neighbourhood graph also waits for any t-SNE
         # map being computed: services/read_projection.py runs them one at a time).
         return await _cluster_state_change(
             _clustering_endpoint().run_cluster_all_endpoint,
-            request=request, state=state, req=req, chrom=chrom, start=start, end=end, spanning=spanning,
+            request=request, resolve_targets=not is_lifecycle_op,
+            state=state, req=req, chrom=chrom, start=start, end=end, spanning=spanning,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -336,13 +412,22 @@ async def do_assign_to_clusters(
     ``publish: false`` changes no cluster state (a notebook's refill, the headless figure's, the browser's refill
     warm-up after a fit): it runs beside cluster-state changes, not after them, and stops when its client goes.
     """
-    if req.publish is False:
+    is_publish_assignments = getattr(req, "publish_assignments", None) is not None
+    if req.publish is False and not is_publish_assignments:
         from services.background_work import Cancelled, cancelled_response, run_background
         from services.background_work import configure_worker_threads
+        from services.clustering_endpoint import capture_pre_queue_context, with_pre_queue_publish_tokens
+        # Capture pre-queue dataset identities & resolved targets BEFORE queueing on background_work
+        # so deferred dynamic reassignment cannot return a publish_token for a replacement dataset
+        # (Round 31 H4 + H5).
+        pre_tokens, pre_targets = capture_pre_queue_context(
+            state, dataset_ids=getattr(req, "dataset_ids", None), resolve_targets=True,
+        )
 
         def unpublished(**kwargs):
             configure_worker_threads()
-            return _clustering_endpoint().run_assign_to_clusters_endpoint(**kwargs)
+            with with_pre_queue_publish_tokens(pre_tokens, pre_targets):
+                return _clustering_endpoint().run_assign_to_clusters_endpoint(**kwargs)
         try:
             return await run_background(request, object(), unpublished, state=state, req=req, chrom=chrom,
                                         start=start, end=end, spanning=spanning)
@@ -350,6 +435,8 @@ async def do_assign_to_clusters(
             return cancelled_response()
     return await _cluster_state_change(
         _clustering_endpoint().run_assign_to_clusters_endpoint,
+        request=request,
+        resolve_targets=not is_publish_assignments,
         state=state,
         req=req,
         chrom=chrom,
@@ -377,6 +464,7 @@ async def do_cluster(
     """
     return await _cluster_state_change(
         _clustering_endpoint().run_cluster_endpoint,
+        resolve_targets=True,
         state=state,
         req=req,
         chrom=chrom,

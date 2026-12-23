@@ -404,7 +404,7 @@ async def pipeline_submit(req: RunRequest, state=Depends(get_state)):
                 return {"success": False, "errors": [{"field": "", "message": busy, "hint": ""}],
                         "warnings": plan["warnings"]}
             _create_jobs(manager, plan, job_reads, group, created, owner(), bool(req.auto_open),
-                         _opener(req.opener) if req.auto_open else "")
+                         _opener(req.opener) if req.auto_open else "", state=state)
         return {"success": True, "jobs": created, "warnings": plan["warnings"], "group": group}
 
     try:
@@ -415,7 +415,7 @@ async def pipeline_submit(req: RunRequest, state=Depends(get_state)):
 
 
 def _create_jobs(manager, plan: dict, job_reads: list, group: str, created: list, user,
-                 auto_open: bool, opener: str = "") -> None:
+                 auto_open: bool, opener: str = "", *, state=None) -> None:
     """Register one job per sample of a validated plan (under manager.admission())."""
     from services import pipeline_inputs as pi
     from services.pipeline_jobs import new_job_id
@@ -441,7 +441,9 @@ def _create_jobs(manager, plan: dict, job_reads: list, group: str, created: list
             spec["opener"] = opener  # the page that may open it automatically (POST .../opened)
         if user:
             spec["user"] = user  # lab servers: who started it
-        created.append(manager.create(spec))
+        from services.pipeline_jobs import pipeline_activity_state
+        with pipeline_activity_state(state):
+            created.append(manager.create(spec))
 
 
 @router.get("/api/pipeline/jobs", dependencies=[Depends(local_only)])
@@ -486,7 +488,7 @@ async def pipeline_job_cancel(job_id: str):
 
 
 @router.post("/api/pipeline/jobs/{job_id}/retry", dependencies=[Depends(local_only)])
-async def pipeline_job_retry(job_id: str):
+async def pipeline_job_retry(job_id: str, state=Depends(get_state)):
     from services.lab.jobs import check_submit
     from services.pipeline_jobs import JobRefused
     _job_or_404(job_id)
@@ -496,8 +498,11 @@ async def pipeline_job_retry(job_id: str):
         from services.lab.jobs import spec_refusal
         manager = _manager()
         # Its stored cores, inputs and output folder must suit the current policy too.
-        return await asyncio.to_thread(manager.retry, job_id,
-                                       admit=lambda: spec_refusal(manager.spec(job_id)) or check_submit(1))
+        from services.pipeline_jobs import pipeline_activity_state
+        def _retry():
+            with pipeline_activity_state(state):
+                return manager.retry(job_id, admit=lambda: spec_refusal(manager.spec(job_id)) or check_submit(1))
+        return await asyncio.to_thread(_retry)
     except JobRefused as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except RuntimeError as exc:

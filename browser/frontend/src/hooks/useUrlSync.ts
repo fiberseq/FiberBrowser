@@ -4,6 +4,7 @@ import { FRONTEND_DIAGNOSTICS } from '../utils/diagnostics';
 import { isMetaChrom } from '../features/metaLocus/metaChrom';
 import { metaUrlState, restoreMetaLocusFromUrl } from '../features/metaLocus/metaLocusStore';
 import { parseMetaUrl, withMetaUrlParams } from '../features/metaLocus/metaUrl';
+import { markUrlChoseViewport } from '../utils/startupDatasets';
 
 const DEBUG = FRONTEND_DIAGNOSTICS;
 
@@ -49,6 +50,7 @@ export function useUrlSync() {
     if (metaSaved) {
       // A meta-locus link: reopen its pool (the server's cache makes a built one ready at once), then show its span.
       initialPositionSet.current = true;
+      markUrlChoseViewport();
       urlSyncEnabled.current = false;
       const startNum = parseInt(urlStart ?? '', 10);
       const endNum = parseInt(urlEnd ?? '', 10);
@@ -65,6 +67,7 @@ export function useUrlSync() {
         // Disable URL sync temporarily to avoid immediate overwrite
         urlSyncEnabled.current = false;
         initialPositionSet.current = true;  // Prevent server initial position from overriding
+        markUrlChoseViewport();
         const targetKey = `${urlChrom}:${startNum}-${endNum}`;
         const current = useBrowserStore.getState();
         suppressViewportSnapshotKey.current = `${current.chrom}:${current.start}-${current.end}` === targetKey ? null : targetKey;

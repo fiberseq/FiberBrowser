@@ -12,6 +12,8 @@ def test_sampled_scope_keeps_the_lowest_keys_per_dataset(monkeypatch):
     seen = {}
     monkeypatch.setattr(C, "_coacc_scope", lambda state, **k: seen.update(k) or "scoped")
     assert C.sampled_scope(None, scope, 10, 2, chrom="chrT", start=0, end=100) == "scoped"
-    by = json.loads(seen["read_ids_by_dataset"])
-    assert by["d1"] == sample_names([r["id"] for r in reads["d1"]], 10, 2, "d1")
-    assert sorted(by["d2"]) == sorted(r["id"] for r in reads["d2"])
+    by = json.loads(seen["read_scopes_by_dataset"])
+    assert by["d1"]["exact_read_ids"] is True
+    assert by["d1"]["read_ids"] == sample_names([r["id"] for r in reads["d1"]], 10, 2, "d1")
+    assert by["d2"]["exact_read_ids"] is True
+    assert sorted(by["d2"]["read_ids"]) == sorted(r["id"] for r in reads["d2"])

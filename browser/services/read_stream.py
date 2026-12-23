@@ -115,7 +115,11 @@ def stream_reads_response(build, options, *, prefetch=False, prefetch_sample_lev
         put(struct.pack('<I', len(data)) + data)
 
     def run():
+        from services.read_route_helpers import full_working_set_parallel, query_bool
         token = binary_read_context.set(True)
+        par_token = full_working_set_parallel.set(
+            not prefetch and query_bool(options.get('full_working_set'), False)
+        )
         stream = ReadStream(send, options)
         sink_token = read_sink.set(stream)
         try:
@@ -136,6 +140,7 @@ def stream_reads_response(build, options, *, prefetch=False, prefetch_sample_lev
                 pass
         finally:
             read_sink.reset(sink_token)
+            full_working_set_parallel.reset(par_token)
             binary_read_context.reset(token)
             # The consumer also checks worker completion: cancellation never
             # publishes a partial cohort, nor waits on a full queue to finish.

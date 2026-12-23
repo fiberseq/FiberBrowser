@@ -358,10 +358,33 @@ async def lift_molecule_provenance(dataset_id: str, req: MoleculeProvenanceReque
         raise HTTPException(422, str(exc)) from exc
     if is_lifted(dataset):
         return update_settings(state, dataset_id, dict(molecule_groups=settings.as_dict()["molecule_groups"], joint_dedup=settings.joint_dedup), None)
-    dataset.molecule_groups = settings.as_dict()["molecule_groups"]
-    dataset.joint_dedup = settings.joint_dedup
-    from services.dataset_registration import invalidate_dataset_caches
-    invalidate_dataset_caches(state, dataset_id)
+    from services.genome_loading import state_lock
+    new_groups = settings.as_dict()["molecule_groups"]
+    new_dedup = settings.joint_dedup
+    changed = False
+    with state_lock(state):
+        old_groups = [list(p) for p in (getattr(dataset, "molecule_groups", None) or ())]
+        old_dedup = getattr(dataset, "joint_dedup", "off")
+        if new_groups != old_groups or new_dedup != old_dedup:
+            changed = True
+            dataset.molecule_groups = new_groups
+            dataset.joint_dedup = new_dedup
+            # Changing native provenance changes qualified alignment-record identities, so clear
+            # any previously published clustering state alongside bumping cluster_fit_revision
+            # (matching update_settings for lifted datasets; Round 30 H3). Unchanged resubmissions
+            # are idempotent and preserve existing fits + rollback receipts (Round 31 M9).
+            dataset.cluster_assignments = {}
+            dataset.cluster_fit_id = None
+            dataset.cluster_fit_revision = int(getattr(dataset, "cluster_fit_revision", 0) or 0) + 1
+            dataset.cluster_element_info = None
+            dataset.cluster_peak_regions = None
+            dataset.cluster_feature_settings = None
+            dataset.cluster_preparation_sampling = None
+            dataset.cluster_refill_added = None
+            dataset.sorted_indices = None
+    if changed:
+        from services.dataset_registration import invalidate_dataset_caches
+        invalidate_dataset_caches(state, dataset_id)
     return {"success": True, "dataset": dataset.to_dict()}
 
 
@@ -406,10 +429,12 @@ def lift_export_bam(payload: dict, state=Depends(get_state)):  # sync: BAM I/O i
     if not windows:
         return JSONResponse({"success": False, "error": "No source sequence lifts to this region"}, status_code=404)
     qnames = sorted(raw_qnames([str(r) for r in read_ids], dataset))
+    from services.server_activity import track_activity
     fd, out_path = tempfile.mkstemp(prefix="fiberbrowser-subset-", suffix=".bam")
     os.close(fd)
     try:
-        result = write_read_subset_bam(state, dataset.id, chrom, start, end, qnames, out_path, source_windows=windows)
+        with track_activity("export", "Exporting BAM…", state=state, dataset=dataset.id, phase="writing BAM", total=len(qnames), unit="reads"):
+            result = write_read_subset_bam(state, dataset.id, chrom, start, end, qnames, out_path, source_windows=windows)
     except SubsetError as exc:
         os.unlink(out_path)
         return JSONResponse({"success": False, "error": str(exc)}, status_code=400)

@@ -56,11 +56,18 @@ async function wholeSetAssignments(page: Page, region: { chrom: string; start: n
     const s = window.__FIBERBROWSER_STORE__!.getState() as any;
     const body = { peak_regions: s.clusterPeakRegions, cluster_patterns: {}, cluster_centroids: s.clusterCentroids,
       cluster_peak_widths: s.clusterPeakWidths, dataset_ids: [key], subnucleosomal_threshold: 90, accessibility_threshold: 0.5,
-      overlap_mode: s.dynamicOverlapMode, max_distance: maxDistance, sample_seed: s.analysisSampleSeed };
-    const r = await fetch(`/api/assign_to_clusters?chrom=${region.chrom}&start=${region.start}&end=${region.end}&spanning=false&min_footprints=${minFootprints}&max_terminal_gap=${maxGap}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const j = await r.json();
-    return { assignments: j.results[key].assignments as Record<string, number>, working: j.results[key].working_count as number };
+      overlap_mode: s.dynamicOverlapMode, max_distance: maxDistance, sample_seed: s.analysisSampleSeed, publish: false };
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const r = await fetch(`/api/assign_to_clusters?chrom=${region.chrom}&start=${region.start}&end=${region.end}&spanning=false&min_footprints=${minFootprints}&max_terminal_gap=${maxGap}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (j?.results?.[key]) {
+        return { assignments: j.results[key].assignments as Record<string, number>, working: j.results[key].working_count as number };
+      }
+      if (!j?.stale) throw new Error(`assign_to_clusters missing results[${key}]: ${JSON.stringify(j)}`);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error(`assign_to_clusters remained stale for ${key}`);
   }, { key, region, maxDistance, minFootprints, maxGap });
 }
 

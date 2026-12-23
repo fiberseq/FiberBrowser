@@ -40,6 +40,8 @@ def run(state, req):
     if not is_read_signal_source(req.signal_source):
         raise ValueError('Pooled scanning needs a read signal source')
     base = getattr(state, '_genome_base', state)
+    from services.analysis_query import notebook_read_filters
+    nb_snapshot = {k: list(v) for k, v in notebook_read_filters().items()}
     numerator = np.zeros(req.length, dtype=np.int64)
     coverage = np.zeros(req.length, dtype=np.int64)
     members = {}
@@ -50,21 +52,81 @@ def run(state, req):
             raise ValueError('The correspondence dataset or reference changed')
         own_state = genome_view(base, v.genome)
         layer = scan_signal_layer_name(req.signal_source)
+        v_union = getattr(v, 'union_scopes', None)
+        v_groups = getattr(v, 'filter_groups', None)
+        v_exact = bool(getattr(v, 'exact_read_ids', False))
+        v_excl = getattr(v, 'exclude_read_ids', None)
+        v_read_ids = v.read_ids
+        has_complex_scope = bool(v_union is not None or v_groups is not None or v_excl)
         query = AnalysisReadQuery.from_request(own_state, chrom=v.chrom, start=v.start, end=v.end,
-            dataset_ids=[v.dataset_id], sample_seed=req.sample_seed, read_ids=v.read_ids,
+            dataset_ids=[v.dataset_id], sample_seed=req.sample_seed,
+            read_ids=None if has_complex_scope else v_read_ids,
+            exclude_read_ids_by_dataset={v.dataset_id: v_excl} if v_excl else None,
+            notebook_scope=True,
+            notebook_filters_override=nb_snapshot,
             include_methylation=scan_signal_needs_methylation(req.signal_source) or bool(v.strand),
             include_layers=scan_signal_needs_layers(req.signal_source), requested_layers=[layer] if layer else None,
             include_layer_qualities=False)
-        cached = None if v.strand else _compute_scan_counts_from_broad_cache(
-            state=own_state, query=query, dataset_id=v.dataset_id, signal_source=req.signal_source,
-            region_width=v.end-v.start)
+        nb_ids = query.notebook_read_ids_for_dataset(v.dataset_id)
+        # Reuse broad-cache scan counts only for predicates it evaluates identically (simple read_ids
+        # with single-level non-sibling ordinary or exact matching); disable for strands, groups,
+        # union_scopes, exclusions, or active notebook filters (Round 36 H8 / Round 37 H6).
+        use_shortcut = not v.strand and not has_complex_scope and nb_ids is None
+        cached = (
+            _compute_scan_counts_from_broad_cache(
+                state=own_state, query=query, dataset_id=v.dataset_id, signal_source=req.signal_source,
+                region_width=v.end-v.start, **({'exact_read_ids': True} if v_exact else {}),
+            )
+            if use_shortcut else None
+        )
         if cached is not None:
             num, cov, count = cached
         else:
-            reads = query.build_working_set(own_state, v.dataset_id, broad_prefetch_multiplier=1).reads
-            if v.read_ids is not None:
-                allowed = set(v.read_ids)
-                reads = [r for r in reads if r['id'] in allowed]
+            from contextlib import nullcontext
+            from services.read_selection import (
+                compile_scope_predicate,
+                read_matches_compiled_scope,
+                validate_scope_dict,
+                with_graph_record_keys,
+            )
+            from services.working_sets import excluding_read_ids, preserving_structured_read_scope
+            compiled_scope = None
+            scope_dict = None
+            # Only route through preserving_structured_read_scope (read_ids=None) when complex
+            # scopes or notebook filters require it; plain read_ids / exact_read_ids pass directly
+            # to build_working_set so working_sets max_working_reads capping matches warm broad-cache
+            # scanning identically (Round 37 H6).
+            use_structured_ctx = bool(has_complex_scope or nb_ids is not None)
+            if use_structured_ctx or v_exact or v_read_ids is not None:
+                eff_groups = list(v_groups) if v_groups is not None else None
+                if nb_ids is not None:
+                    eff_groups = [*(eff_groups or ()), [str(x) for x in nb_ids if x]]
+                validated_dict = validate_scope_dict({
+                    'read_ids': v_read_ids,
+                    'exact_read_ids': v_exact,
+                    'filter_groups': eff_groups,
+                    'union_scopes': v_union,
+                    'exclude_read_ids': list(v_excl) if v_excl else None,
+                })
+                compiled_scope = compile_scope_predicate(validated_dict)
+                if use_structured_ctx:
+                    scope_dict = validated_dict
+            excl_drop = with_graph_record_keys(list(v_excl)) if v_excl else None
+            with (
+                excluding_read_ids(excl_drop),
+                preserving_structured_read_scope(scope_dict) if scope_dict is not None else nullcontext(),
+            ):
+                reads = query.build_working_set(
+                    own_state, v.dataset_id,
+                    read_ids=None if scope_dict is not None else v_read_ids,
+                    exact_read_ids=False if scope_dict is not None else v_exact,
+                    broad_prefetch_multiplier=1,
+                    lift_hap=v.lift_hap,
+                    strand=v.strand,
+                    ignore_query_read_ids=scope_dict is not None,
+                ).reads
+            if compiled_scope is not None:
+                reads = [r for r in reads if read_matches_compiled_scope(r, compiled_scope)]
             if v.strand:
                 from services.read_strand import filter_reads_by_strand, strand_calls
                 reads = filter_reads_by_strand(reads, v.strand, strand_calls(own_state, v.dataset_id))

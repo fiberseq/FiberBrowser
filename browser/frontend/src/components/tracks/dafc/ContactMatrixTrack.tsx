@@ -21,6 +21,7 @@ import {
 import type { Gene } from '../../../types';
 import { sameChrom } from '../../../utils/chromAliases';
 import { downloadTextFile, exportTimestamp, formatContactMatrixTsv, safeFilenamePart } from '../../../utils/analysisExport';
+import { beginActivity, type ActivityHandle } from '../../../stores/activityStore';
 import { X } from '../../ui/Icons';
 
 interface Props {
@@ -169,7 +170,12 @@ export function ContactMatrixTrack({ width, height, onOpenRegions }: Props) {
     );
   }, [dafcChrom, dafcResolution, dafcLoadGeneration]);
 
+  const imageActivityRef = useRef<ActivityHandle | null>(null);
   const clearPendingImage = useCallback(() => {
+    if (imageActivityRef.current) {
+      imageActivityRef.current.end();
+      imageActivityRef.current = null;
+    }
     if (!imageRef.current) return;
     imageRef.current.onload = null;
     imageRef.current.onerror = null;
@@ -202,8 +208,12 @@ export function ContactMatrixTrack({ width, height, onOpenRegions }: Props) {
 
     const img = new Image();
     imageRef.current = img;
+    const act = beginActivity({ label: 'Loading contact matrix…', path: '/api/dafc/matrix/image' });
+    imageActivityRef.current = act;
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      act.end();
+      if (imageActivityRef.current === act) imageActivityRef.current = null;
       if (requestIdRef.current !== currentId) return;
       if (imageRef.current === img) imageRef.current = null;
       bufferRef.current = {
@@ -219,6 +229,8 @@ export function ContactMatrixTrack({ width, height, onOpenRegions }: Props) {
       setImageVersion(v => v + 1);
     };
     img.onerror = () => {
+      act.end();
+      if (imageActivityRef.current === act) imageActivityRef.current = null;
       if (requestIdRef.current !== currentId) return;
       if (imageRef.current === img) imageRef.current = null;
       setLoading(false);

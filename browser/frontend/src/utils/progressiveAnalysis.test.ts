@@ -22,12 +22,32 @@ describe('progressive analysis ownership', () => {
     expect(displayedScope(['a', 'a', 'b'], ['b', 'c'])).toEqual(['b']);
     expect(displayedScope(['a'], [])).toEqual([]);
     expect(displayedScope(undefined)).toEqual([]);
+    // H3: qualified native multi-library rows carry QNAME via aliasKeys while preserving exact qualified IDs.
+    expect(
+      displayedScope(
+        ['alignment-record:v1:libA:shared', 'alignment-record:v1:libB:shared', 'alignment-record:v1:libA:other'],
+        ['shared'],
+        {
+          'alignment-record:v1:libA:shared': ['shared', 'alignment-record:v1:libA:shared'],
+          'alignment-record:v1:libB:shared': ['shared', 'alignment-record:v1:libB:shared'],
+          'alignment-record:v1:libA:other': ['other', 'alignment-record:v1:libA:other'],
+        },
+      ),
+    ).toEqual(['alignment-record:v1:libA:shared', 'alignment-record:v1:libB:shared']);
   });
   it('leaves unready panels intact and avoids duplicate fits of an explicit complete scope', () => {
     expect(needsDisplayPreview([{ shown: ['a'] }, { shown: [] }])).toBe(false);
     expect(needsDisplayPreview([{ shown: ['a'], full: ['a', 'a'] }])).toBe(false);
     expect(needsDisplayPreview([{ shown: ['a'], full: ['a', 'b'] }])).toBe(true);
     expect(needsDisplayPreview([{ shown: ['a'] }])).toBe(true);
+    // A sibling panel that finished loading with 0 reads at this locus does not block preview,
+    // while any loading/stale/failed sibling (ready: false) blocks preview even if stale IDs remain.
+    expect(needsDisplayPreview([{ shown: ['a'] }, { shown: [], loadedEmpty: true }])).toBe(true);
+    expect(needsDisplayPreview([{ shown: ['a'], ready: true }, { shown: [], loadedEmpty: true, ready: true }])).toBe(true);
+    expect(needsDisplayPreview([{ shown: ['a'], ready: false }, { shown: [], loadedEmpty: true, ready: true }])).toBe(false);
+    expect(needsDisplayPreview([{ shown: ['a'], ready: true }, { shown: ['b'], ready: false }])).toBe(false);
+    expect(needsDisplayPreview([{ shown: ['a'], full: ['a'] }, { shown: [], loadedEmpty: true }])).toBe(false);
+    expect(needsDisplayPreview([{ shown: [], loadedEmpty: true }, { shown: [], loadedEmpty: true }])).toBe(false);
   });
   it('keeps a preview through display refetches and permits its own full replacement', () => {
     const run = beginProgressiveAnalysis('cluster', ['ds']);
@@ -108,5 +128,38 @@ describe('why a run stopped (3.0.0 audit MED-1)', () => {
     expect(useAnalysisProgress.getState().progress?.text).toBe(
       'Stopped: the clusters, filters, read order or settings changed before it finished, so nothing was applied. Sort again.');
     run.dispose();
+  });
+
+  it('displayed-only toolbar runs abort immediately on display cap, backgroundReadCap, or pin changes (Round 16 H2/M4)', async () => {
+    const { useReadActionsStore } = await import('../stores/readActionsStore');
+    const r1 = beginProgressiveAnalysis('cluster', ['ds'], { displayedOnly: true });
+    useBrowserStore.setState({ downsampleCount: 123 } as any);
+    expect(r1.signal.aborted).toBe(true);
+    r1.dispose();
+
+    const r2 = beginProgressiveAnalysis('cluster', ['ds'], { displayedOnly: true });
+    useBrowserStore.setState({ backgroundReadCap: 250 } as any);
+    expect(r2.signal.aborted).toBe(true);
+    r2.dispose();
+
+    const r3 = beginProgressiveAnalysis('cluster', ['ds'], { displayedOnly: true });
+    useReadActionsStore.getState().pulseReads(['pinned_r1']);
+    expect(r3.signal.aborted).toBe(true);
+    r3.dispose();
+    useReadActionsStore.getState().reset();
+
+    // Round 17 H2: resizing / changing displayed membership immediately aborts a displayed-only toolbar run.
+    useBrowserStore.setState({ activeReadIds: { ds: ['r', 'a'] } } as any);
+    const r4 = beginProgressiveAnalysis('cluster', ['ds'], {
+      displayedOnly: true,
+      displayedScopeForKey: (st, key) => displayedScope(st.activeReadIds?.[key], undefined, st.activeReadKeys?.[key]),
+    });
+    useBrowserStore.setState({ activeReadIds: { ds: ['r'] } } as any);
+    expect(r4.signal.aborted).toBe(true);
+    r4.dispose();
+
+    // Round 17 M6: prototype property names like constructor/toString/__proto__ do not crash displayedScope.
+    expect(displayedScope(['constructor', 'toString', '__proto__'], ['constructor', 'toString'], Object.create(null)))
+      .toEqual(['constructor', 'toString']);
   });
 });

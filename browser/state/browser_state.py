@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import math
+import threading
 import time
 from collections import OrderedDict
 from typing import Dict, List, Optional
@@ -25,6 +26,8 @@ from services.genome_registry import GENOME_REGISTRY
 from services.query_params import LEGACY_PRIMARY_DATASET_ID
 from utils.chrom import build_chrom_map, normalize_chrom_name, translate_chrom
 from utils.validation import is_source_ref, is_url
+
+_INITIAL_POS_SYNC_LOCK = threading.Lock()
 
 
 def detect_chroms_from_bam(bam_path):
@@ -944,7 +947,9 @@ class BrowserState:
                           legacy_nuc_min_size: int = None,
                           broad_prefetch_multiplier: Optional[int] = None,
                           force_reload: bool = False,
-                          hide_uncalled: Optional[bool] = None) -> WorkingSet:
+                          hide_uncalled: Optional[bool] = None,
+                          exact_read_ids: bool = False,
+                          allow_sampled_cache: bool = True) -> WorkingSet:
         """
         Build a working set for a viewport region from the broad cache.
         
@@ -1036,6 +1041,8 @@ class BrowserState:
             sample_seed=sample_seed,
             broad_prefetch_multiplier=broad_prefetch_multiplier,
             force_reload=force_reload,
+            exact_read_ids=exact_read_ids,
+            allow_sampled_cache=allow_sampled_cache,
             build_bam_reads=_load_bam_reads,
             build_bigbed_reads=_load_bigbed_reads,
             load_bigbed_marks=_load_bigbed_marks,
@@ -1271,52 +1278,132 @@ class BrowserState:
     
     INITIAL_DATA_WINDOW_BP = 2000
     INITIAL_DATA_SAMPLES = 6
+    INITIAL_DATA_WAIT_S = 4.0
 
     def _initial_data_position(self, dataset_ids: Optional[list] = None) -> Optional[dict]:
         """Densest of a few sampled read-covered windows, cached per dataset set.
 
         The window is short enough that long reads span it, so the first view
-        shows reads even with "full-length reads only" on.
+        shows reads even with "full-length reads only" on. Concurrent callers
+        for the same dataset/reference/policy key coalesce onto one bounded probe.
+        Transient probe failures (timeouts or errors) are never cached.
         """
         ids = tuple(d for d in self.dataset_order if dataset_ids is None or d in set(dataset_ids))
         if not ids:
             return None
         key = self._initial_data_position_key(ids)
-        cached = self.__dict__.get('_initial_data_position_cache')
-        if cached and cached[0] == key:
-            return cached[1]
+        with _INITIAL_POS_SYNC_LOCK:
+            cached = self.__dict__.get('_initial_data_position_cache')
+            if cached and cached[0] == key:
+                return cached[1]
+            inflight = self.__dict__.setdefault('_initial_data_position_inflight', {})
+            flight = inflight.get(key)
+            if flight is None:
+                flight = {'event': threading.Event(), 'result': None}
+                inflight[key] = flight
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            wait_s = float(getattr(self, 'INITIAL_DATA_WAIT_S', 4.0) or 4.0)
+            from services.server_activity import waiting_on_lock
+            with waiting_on_lock("Waiting for initial view…"):
+                if not flight['event'].wait(timeout=wait_s):
+                    return None
+            return flight['result']
         best = None
+        position = None
+        cacheable = False
         try:
-            from services.random_window import random_covered_window
+            from services.random_window import initial_position_probe_scope, random_covered_window
+            from services.server_activity import dataset_label_for, track_phase_or_activity
             from services.signal_evidence import max_terminal_gap_for_request
 
-            # Where the first view opens is no analysis: raw read density, without the Max gap pass (a loader pass per
-            # window that tripled the first /api/status and kept the Welcome card's launch cap from holding).
-            with max_terminal_gap_for_request(0):
+            first_label = dataset_label_for(self, ids[0]) if ids else None
+            op_label = f"Opening {first_label}…" if first_label else "Finding initial view…"
+            # Where the first view opens is no analysis: bounded raw read density on private
+            # handles (so startup /api/status never blocks on shared BAM locks or scans dense
+            # amplicons to EOF), without the Max gap pass.
+            definitive_empty = False
+            timed_out = False
+            with track_phase_or_activity(
+                "initial_position", op_label, state=self, datasets=ids,
+                phase="reading index", done=0, total=self.INITIAL_DATA_SAMPLES, unit="regions",
+            ) as act, max_terminal_gap_for_request(0), initial_position_probe_scope():
                 for seed in range(self.INITIAL_DATA_SAMPLES):
+                    act.set_progress(
+                        seed, self.INITIAL_DATA_SAMPLES, unit="regions",
+                        phase="reading index" if seed == 0 else "sampling covered regions", force=True,
+                    )
                     window = random_covered_window(self, span=self.INITIAL_DATA_WINDOW_BP, seed=seed, max_attempts=10,
                                                    dataset_ids=list(ids))
                     if window.get('success') and (best is None or window['max_coverage'] > best['max_coverage']):
                         best = window
+                    elif window.get('reason') in ('no_reads', 'contig_mismatch', 'no_datasets'):
+                        definitive_empty = True
+                        break
+                    elif window.get('reason') == 'timeout':
+                        timed_out = True
+                        break
+                act.set_progress(self.INITIAL_DATA_SAMPLES, self.INITIAL_DATA_SAMPLES, unit="regions", force=True)
+            if best:
+                position = {'chrom': best['chrom'], 'start': int(best['start']), 'end': int(best['end']), 'gene_name': ''}
+                cacheable = True
+            elif definitive_empty and not timed_out:
+                cacheable = True
         except Exception as exc:  # never block startup on this
             print(f"  Warning: could not pick a read-covered start position: {exc}")
-        position = None
-        if best:
-            position = {'chrom': best['chrom'], 'start': int(best['start']), 'end': int(best['end']), 'gene_name': ''}
-        # Kept only if nothing it depends on changed meanwhile (it runs off the event loop).
-        if self._initial_data_position_key(ids) == key:
-            self._initial_data_position_cache = (key, position)
+        finally:
+            try:
+                flight['result'] = position
+                if cacheable:
+                    try:
+                        current_key = self._initial_data_position_key(ids)
+                    except Exception:
+                        current_key = None
+                    if current_key == key:
+                        with _INITIAL_POS_SYNC_LOCK:
+                            self._initial_data_position_cache = (key, position)
+            finally:
+                with _INITIAL_POS_SYNC_LOCK:
+                    inflight = self.__dict__.get('_initial_data_position_inflight')
+                    if inflight is not None and inflight.get(key) is flight:
+                        del inflight[key]
+                flight['event'].set()
         return position
 
     def _initial_data_position_key(self, ids: tuple) -> tuple:
-        """What the sampled start position depends on: the datasets (and their
-        files) and the reference whose contigs and lengths bound the search."""
+        """What the sampled start position depends on: datasets (paths & generations),
+        the loaded reference's contigs/lengths, and the active request read policy."""
+        from services.dataset_generation import dataset_generation
+        from services.signal_evidence import (
+            request_hide_uncalled,
+            request_include_duplicates,
+            request_include_qcfail,
+            request_min_footprints,
+            request_min_fp_quality,
+            request_spanning,
+            signal_filter_key,
+        )
+
         datasets = getattr(self, 'datasets', {}) or {}
-        files = tuple((d, tuple(getattr(datasets.get(d), 'paths', None) or ())) for d in ids)
+        files = tuple(
+            (d, dataset_generation(self, d), tuple(getattr(datasets.get(d), 'paths', None) or ()))
+            for d in ids
+        )
         chroms = tuple((getattr(c, 'name', None), getattr(c, 'size', None)) for c in (getattr(self, 'chroms', None) or []))
         plasmids = tuple(sorted((getattr(self, 'plasmid_metadata', None) or {}).keys()))
+        policy = (
+            request_hide_uncalled(),
+            request_min_footprints(),
+            request_include_duplicates(),
+            request_include_qcfail(),
+            request_min_fp_quality(),
+            request_spanning(),
+            signal_filter_key(self),
+        )
         return (files, id(getattr(self, 'fasta', None)), getattr(self, 'fasta_path', None),
-                getattr(self, 'current_genome', None), chroms, plasmids)
+                getattr(self, 'current_genome', None), chroms, plasmids, policy)
 
     def _detect_chroms_from_bigbed(self, bigbed_path):
         """Detect chromosomes from bigBed file(s). Accepts directory or single file."""
@@ -1509,6 +1596,12 @@ class BrowserState:
             return None
 
         track = self.orthogonal_tracks[track_idx]
+        return self.get_track_data_for_track(track, chrom, start, end, bins=bins)
+
+    def get_track_data_for_track(self, track, chrom, start, end, bins=500):
+        """Get signal data from an already-resolved orthogonal track dict (safe against concurrent reorder)."""
+        if not isinstance(track, dict):
+            return None
         from services.orthogonal_tracks import get_track_data as _get_track_data
 
         start = int(start)

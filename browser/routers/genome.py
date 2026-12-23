@@ -216,15 +216,36 @@ async def get_status(state=Depends(get_state), dafc_state=Depends(get_dafc_state
     # dataset fits the loaded genome does the view stay put (the banner says
     # what to load; services/genome_check.py).
     from services.genome_check import blocking_mismatch, main_genome_dataset_ids
-    genome_mismatch = await asyncio.to_thread(blocking_mismatch, state) if state.datasets else None
-    main_ids = await asyncio.to_thread(main_genome_dataset_ids, state) if state.datasets else None
-    if not initial_position or (genome_mismatch and not main_ids):
-        initial_position = None
+    from services.server_activity import dataset_label_for, maybe_test_delay, track_activity
+
+    def _resolve_status_startup():
+        ds_ids = list(getattr(state, "dataset_order", None) or getattr(state, "datasets", {}).keys())
+        first_label = dataset_label_for(state, ds_ids[0]) if ds_ids else None
+        op_label = f"Opening {first_label}…" if first_label else "Checking datasets…"
+        with track_activity("initial_position", op_label, state=state, datasets=ds_ids, phase="reading index") as handle:
+            maybe_test_delay(
+                "initial_position",
+                handle,
+                steps=4,
+                phases=("reading index", "checking genome", "sampling covered regions", "selecting initial view"),
+            )
+            mismatch = blocking_mismatch(state) if state.datasets else None
+            main_ds = main_genome_dataset_ids(state) if state.datasets else None
+            if not initial_position or (mismatch and not main_ds):
+                pos = None
+            else:
+                handle.update(phase="sampling covered regions")
+                pos = state.get_initial_position(10000, main_ds) or get_default_initial_position(
+                    state.chroms if state.chroms else None,
+                    getattr(dafc_state, "chroms", None),
+                )
+            return mismatch, pos
+
+    if state.datasets or initial_position:
+        genome_mismatch, initial_position = await asyncio.to_thread(_resolve_status_startup)
     else:
-        initial_position = await asyncio.to_thread(state.get_initial_position, 10000, main_ids) or get_default_initial_position(
-            state.chroms if state.chroms else None,
-            getattr(dafc_state, "chroms", None),
-        )
+        genome_mismatch = None
+        initial_position = None
 
     return {
         "datasets": len(state.datasets),
@@ -334,28 +355,31 @@ async def load_fasta_endpoint(path: str,
 
     def load():
         # The whole publication (sequence, collection reset, error, the answer's fields) under the lock.
-        try:
-            if not path.startswith(("http://", "https://")):
-                access_error = path_access_error(path, original_path=original_path, expected="file")
-                if access_error:
-                    return set_error(access_error)
-            with reference_lock(state):
-                err = state._load_fasta(path)
-                if err is None and state.fasta is not None:
-                    state.reference_pairs = None
-                    state.fasta_error = None
-                    from services.recent_genomes import record
-                    record(state)
-                    return {
-                        "success": True,
-                        "path": state.fasta_path,
-                        "sequences": state.fasta.nreferences,
-                        "inferred_genome": state.current_genome,
-                    }
-                state.fasta_error = err or "Failed to load FASTA"
-                return {"success": False, "error": state.fasta_error}
-        except Exception as e:
-            return set_error(str(e))
+        from services.server_activity import track_activity
+        fasta_name = os.path.basename(path) if "://" not in str(path) else "FASTA"
+        with track_activity("genome_load", f"Loading reference {fasta_name}…", state=state, phase="opening FASTA"):
+            try:
+                if not path.startswith(("http://", "https://")):
+                    access_error = path_access_error(path, original_path=original_path, expected="file")
+                    if access_error:
+                        return set_error(access_error)
+                with reference_lock(state):
+                    err = state._load_fasta(path)
+                    if err is None and state.fasta is not None:
+                        state.reference_pairs = None
+                        state.fasta_error = None
+                        from services.recent_genomes import record
+                        record(state)
+                        return {
+                            "success": True,
+                            "path": state.fasta_path,
+                            "sequences": state.fasta.nreferences,
+                            "inferred_genome": state.current_genome,
+                        }
+                    state.fasta_error = err or "Failed to load FASTA"
+                    return {"success": False, "error": state.fasta_error}
+            except Exception as e:
+                return set_error(str(e))
     return await asyncio.to_thread(load)
 
 

@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
 import { withSiteLockSuppressed } from '../../stores/siteLock';
-import { clusterWindows } from '../../utils/clusterTargets';
+import { clusterWindows, windowReadIds, windowScope } from '../../utils/clusterTargets';
 import { getChromosomes, getGenes, getSequence } from '../../api/reference';
 import { fetchJson } from '../../api/sharedFetch';
 import { AnalysisPanelShell, AnalysisButton, CheckboxRow, JobStatus } from '../../components/controls/shared';
@@ -270,7 +270,7 @@ export function SyncPanel({ isFullView }: {
   const checks = result ? comparability(selected, result, frameLength, minimumReads, cover / 100) : null;
   const windowLabel = (w: { panelId: string; copy?: string }) => `${identities[w.panelId]?.label ?? '?'}${w.copy ?? ''}`;
   // What a clustering check was run on; a result for anything else is not shown.
-  const clusterKey = JSON.stringify([epoch, job?.id, selected.map(w => [windowKey(w), w.datasetId, w.genome, w.chrom, w.strand, w.blocks, w.readStrand, w.readIds?.length]), cover, clusterK]);
+  const clusterKey = JSON.stringify([epoch, job?.id, selected.map(w => [windowKey(w), w.datasetId, w.genome, w.chrom, w.strand, w.blocks, w.readStrand, w.readIds?.length, (w as { exactReadIds?: boolean }).exactReadIds ?? false, (w as { filterGroups?: string[][] }).filterGroups ?? null]), cover, clusterK]);
   useEffect(() => { useSyncPanelState.setState({ clusterFor: clusterKey }); }, [clusterKey]);
   const shownCluster = clusterCheck?.key === clusterKey ? clusterCheck : null;
   const clusterBusy = clusterState.busy && clusterState.key === clusterKey;
@@ -312,7 +312,17 @@ export function SyncPanel({ isFullView }: {
     setCopies({});
     setClusterCheck(null);
     const s = useBrowserStore.getState();
-    const captured = ordered.map(w => { const scope = clusterWindows({ ...s, panels: s.panels.filter(p => p.id === w.panelId), selectedDatasets: new Set() }, [w.datasetId])[0]; return { ...w, readIds: scope?.read_ids, readStrand: scope?.strand }; });
+    const captured = ordered.map(w => {
+      const scope = clusterWindows({ ...s, panels: s.panels.filter(p => p.id === w.panelId), selectedDatasets: new Set() }, [w.datasetId])[0];
+      const sc = windowScope(scope);
+      return {
+        ...w,
+        readIds: sc.filterGroups?.length ? sc.readIds : windowReadIds(scope),
+        ...(sc.exactReadIds ? { exactReadIds: true } : {}),
+        ...(sc.filterGroups?.length ? { filterGroups: sc.filterGroups } : {}),
+        readStrand: scope?.strand,
+      };
+    });
     setJob({ id: '', state: 'running', message: known ? 'Checking reads in the known correspondence' : 'Starting search', result: null });
     setSetupOpen(false);
     try {
@@ -414,7 +424,14 @@ export function SyncPanel({ isFullView }: {
     try {
       const out = await fetchJson<ClusterCheck>('/api/lab/region-sync/cluster', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ length: frameLength, k: clusterK, minCover: cover / 100, windows: selected.map(w => ({ key: windowKey(w), panelId: w.panelId, datasetId: w.datasetId, genome: w.genome, chrom: w.chrom, start: w.start, end: w.end, strand: w.strand, blocks: w.blocks, readIds: w.readIds, readStrand: w.readStrand })) })
+        body: JSON.stringify({ length: frameLength, k: clusterK, minCover: cover / 100, windows: selected.map(w => {
+          const ext = w as typeof w & { exactReadIds?: boolean; filterGroups?: string[][] };
+          return {
+            key: windowKey(w), panelId: w.panelId, datasetId: w.datasetId, genome: w.genome, chrom: w.chrom, start: w.start, end: w.end, strand: w.strand, blocks: w.blocks, readIds: w.readIds, readStrand: w.readStrand,
+            ...(ext.exactReadIds ? { exactReadIds: true } : {}),
+            ...(ext.filterGroups?.length ? { filterGroups: ext.filterGroups } : {}),
+          };
+        }) })
       });
       // Only the latest check reports, and only for the selection, coverage, k and session it ran on.
       if ((useSyncPanelState.getState().clusterState as { key?: string } | undefined)?.key !== key)

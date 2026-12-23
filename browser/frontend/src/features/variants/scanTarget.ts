@@ -1,16 +1,22 @@
 import type { BrowserState } from '../../stores/browserStore';
 import { datasetPanelView, targetPanelView } from '../../utils/panelScope';
-import { clusterWindows } from '../../utils/clusterTargets';
+import { clusterWindows, windowReadIds, windowScope } from '../../utils/clusterTargets';
 import type { ScanTarget } from './api';
 
 /** A dataset can have several views: scan the selected one, retaining its reference and read cohort. */
 export function variantScanTarget(s: BrowserState, datasetId: string, panelId?: string): ScanTarget {
   const view = panelId ? targetPanelView(s, panelId) : datasetPanelView(s, datasetId);
   const own = clusterWindows({ ...s, panels: s.panels.filter(p => p.id === view.panelId), selectedDatasets: new Set() }, [datasetId])[0];
+  const sc = windowScope(own);
+  const hasRestriction = sc.readIds !== undefined || Boolean(sc.filterGroups?.length) || Boolean(sc.excludeReadIds?.length);
   return {
     datasetId, chrom: view.chrom, start: Math.floor(view.start), end: Math.ceil(view.end),
     ...(view.genome ? { genome: view.genome } : {}),
-    ...(own?.read_ids !== undefined ? { readIds: own.read_ids, panelKey: own.result_key } : {}),
+    ...(sc.readIds !== undefined ? { readIds: sc.readIds } : {}),
+    ...(sc.exactReadIds ? { exactReadIds: true } : {}),
+    ...(sc.filterGroups?.length ? { filterGroups: sc.filterGroups } : {}),
+    ...(sc.excludeReadIds?.length ? { excludeReadIds: sc.excludeReadIds } : {}),
+    ...(hasRestriction && own ? { panelKey: own.result_key } : {}),
   };
 }
 

@@ -114,13 +114,16 @@ export function serialWrites(): (write: () => Promise<Response>) => Promise<Resp
 }
 
 /** A read-setting write (POST, or a join) from this page; its answer's revision is noted as this page's own. */
-export async function settingsWrite(path: string, body: unknown): Promise<Response> {
+export async function settingsWrite(path: string, body: unknown, options?: { signal?: AbortSignal }): Promise<Response> {
   inflight++;
   writeGeneration++;
   epoch++;
   try {
     const response = await fetchApiResponse(path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
     if (response.ok) {
       try { noteAnswer(await response.clone().json()); } catch { /* no body: nothing to note */ }
@@ -227,13 +230,16 @@ export function warnJoinFailed(): void {
 
 export const READ_SETTINGS_POLL_MS = 5000;
 export const JOIN_RETRIES = 3;
+export const JOIN_ATTEMPT_TIMEOUT_MS = 5_000;
 
 /** Join one setting: the server's answer for it, or null when every attempt failed (warned). */
 export async function joinReadSetting<T>(setting: ReadSetting, value: unknown, retries = JOIN_RETRIES,
-  delayMs = 1000): Promise<(T & { adopted?: boolean; changed?: boolean }) | null> {
+  delayMs = 1000, attemptTimeoutMs = JOIN_ATTEMPT_TIMEOUT_MS): Promise<(T & { adopted?: boolean; changed?: boolean }) | null> {
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
-      const response = await settingsWrite('/api/read_settings/join', { [setting]: value });
+      const response = await settingsWrite('/api/read_settings/join', { [setting]: value }, { signal: controller.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const answer = (await response.json())?.[setting];
       if (answer && typeof answer === 'object') return answer;
@@ -245,6 +251,8 @@ export async function joinReadSetting<T>(setting: ReadSetting, value: unknown, r
         return null;
       }
       await new Promise(resolve => setTimeout(resolve, delayMs * (attempt + 1)));
+    } finally {
+      clearTimeout(timer);
     }
   }
   return null;

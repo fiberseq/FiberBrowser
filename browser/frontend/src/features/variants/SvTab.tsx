@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { svLinkage, svsInView, type SnpParams, type SvClusterInView, type SvLinkage } from './api';
 import { useBrowserStore } from '../../stores/browserStore';
+import { useReadActionsStore } from '../../stores/readActionsStore';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import { splitBySv } from '../../utils/svAlleleSplit';
@@ -47,6 +48,7 @@ export function splitWeakSvs<T extends { support: number; putative?: number; amb
 
 export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: string; params: SnpParams; duplicates: boolean }) {
   useSplitPanelStore(s => s.reads);
+  useReadActionsStore(s => s.excludedReadIds);
   // After "Split into panels" the SVs of all the reads the split was made from (scanTarget.ts svSourcePanel): the
   // selected Reference panel has no carriers, and insert-expanded Carriers are a dataset without the insertion.
   const targetKey = useBrowserStore(s => JSON.stringify(svScanTarget(s, chosen)));
@@ -125,7 +127,14 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
     if (!thenPanels && p.collapsedBySplitGroup) { setNotice(SV_GROUP_SPLIT_NOTE); return; }
     const stateKey = p.stateKey ?? p.datasetId ?? p.id;
     try {
-      const def = await splitBySv({ stateKey, datasetId, chrom, viewStart: start, viewEnd: end, includePutative, includeAmbiguous, includeConflicting }, c);
+      const def = await splitBySv({
+        stateKey, datasetId, chrom, viewStart: start, viewEnd: end,
+        ...(target.readIds !== undefined ? { readIds: target.readIds } : {}),
+        ...(target.exactReadIds ? { exactReadIds: true } : {}),
+        ...(target.filterGroups?.length ? { filterGroups: target.filterGroups } : {}),
+        ...(target.excludeReadIds?.length ? { excludeReadIds: target.excludeReadIds } : {}),
+        includePutative, includeAmbiguous, includeConflicting,
+      }, c);
       if (thenPanels) {
         useSplitPanelStore.getState().request({ kind: 'frozen', panelId: p.id, title: def.label }, [p.id]);
       } else {
@@ -135,7 +144,7 @@ export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: st
       setNotice(`Could not split the reads: ${String((err as Error)?.message ?? err)}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datasetId, sourcePanelId, chrom, start, end, includePutative, includeAmbiguous, includeConflicting]);
+  }, [datasetId, sourcePanelId, chrom, start, end, targetKey, includePutative, includeAmbiguous, includeConflicting]);
 
   const loadLinkage = (c: SvClusterInView) => {
     const policy = evidencePolicy;

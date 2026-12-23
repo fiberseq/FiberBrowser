@@ -58,12 +58,12 @@ describe('SV display settings', () => {
   });
 
   it('is saved in sessions and snapshots; an older session gets the defaults', () => {
-    expect(SESSION_PRE_VIEWPORT_KEYS).toEqual(expect.arrayContaining(['svDisplayEnabled', 'svMinLen', 'svMinSupport']));
+    expect(SESSION_PRE_VIEWPORT_KEYS).toEqual(expect.arrayContaining(['svDisplayEnabled', 'svMinLen', 'svMinSupport', 'svMinVaf']));
     expect(SESSION_PRE_VIEWPORT_KEYS).not.toContain('svTrackCollapsed');
-    act(() => useBrowserStore.setState({ svMinLen: 300, svMinSupport: 7, svDisplayEnabled: false }));
-    expect(serializeState(useBrowserStore.getState())).toMatchObject({ svMinLen: 300, svMinSupport: 7, svDisplayEnabled: false });
+    act(() => useBrowserStore.setState({ svMinLen: 300, svMinSupport: 7, svMinVaf: 0.05, svDisplayEnabled: false }));
+    expect(serializeState(useBrowserStore.getState())).toMatchObject({ svMinLen: 300, svMinSupport: 7, svMinVaf: 0.05, svDisplayEnabled: false });
     act(() => applyImportedState({ frontend: { hideTerminalGaps: true } }));
-    expect(useBrowserStore.getState()).toMatchObject({ svMinLen: 50, svMinSupport: 3, svDisplayEnabled: true });
+    expect(useBrowserStore.getState()).toMatchObject({ svMinLen: 50, svMinSupport: 3, svMinVaf: 0.01, svDisplayEnabled: true });
     expect('svTrackCollapsed' in useBrowserStore.getState()).toBe(false);
     act(() => applyImportedState({ frontend: { svMinLen: 120 } }));
     expect(useBrowserStore.getState().svMinLen).toBe(120);

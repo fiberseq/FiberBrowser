@@ -31,7 +31,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
+import weakref
 
 JOBS_DIR_ENV = "FIBERBROWSER_JOBS_DIR"
 CORES_ENV = "FIBERBROWSER_PIPELINE_CORES"
@@ -540,6 +541,21 @@ class _FileLock:
         self.handle.close()
 
 
+from contextvars import ContextVar
+
+_pending_pipeline_state: ContextVar = ContextVar("_pipeline_activity_state", default=None)
+
+
+@contextlib.contextmanager
+def pipeline_activity_state(state):
+    """Attach the submitting BrowserState for JobManager.create/retry without altering their signatures."""
+    tok = _pending_pipeline_state.set(state)
+    try:
+        yield
+    finally:
+        _pending_pipeline_state.reset(tok)
+
+
 class JobManager:
     """The registry on disk plus the queue that starts, watches and ends jobs."""
 
@@ -559,6 +575,109 @@ class JobManager:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._summaries: set[str] = set()
+        self._activity_handles: dict[str, Any] = {}
+        self._activity_handle_keys: dict[str, Optional[int]] = {}
+        self._job_state_owners: dict[str, tuple[Optional[int], Optional[weakref.ref]]] = {}
+
+    def _record_job_owner(self, job_id: str, owner_state: Any) -> None:
+        from services.server_activity import state_key_for, unwrap_owner_state
+        root = unwrap_owner_state(owner_state)
+        tok = state_key_for(root)
+        ref = None
+        if root is not None:
+            try:
+                ref = weakref.ref(root)
+            except TypeError:
+                ref = None
+        self._job_state_owners[job_id] = (tok, ref)
+
+    def _resolve_activity_state_key(self, job_id: str, spec: dict) -> tuple[bool, Optional[int]]:
+        """Return ``(valid, state_key)``. Fails closed ``(False, None)`` if a recorded owner expired."""
+        from services.runtime import get_lab_mode
+        from services.server_activity import _peek_session, is_isolated_runtime, state_key_for
+        if job_id in self._job_state_owners:
+            tok, ref = self._job_state_owners[job_id]
+            if ref is not None and ref() is None:
+                # Recorded owning BrowserState was destroyed/expired: never rebind to another state.
+                if get_lab_mode():
+                    owner = spec.get("user")
+                    if owner:
+                        from services.lab.members import get_member_manager
+                        st = _peek_session(get_member_manager(), "member:" + str(owner))
+                        if st is not None:
+                            self._record_job_owner(job_id, st)
+                            return True, state_key_for(st)
+                return False, None
+            return True, tok
+        if get_lab_mode():
+            owner = spec.get("user")
+            if owner:
+                from services.lab.members import get_member_manager
+                st = _peek_session(get_member_manager(), "member:" + str(owner))
+                if st is not None:
+                    return True, state_key_for(st)
+            return False, None
+        if not is_isolated_runtime():
+            from state.runtime_state import get_browser_state
+            return True, state_key_for(get_browser_state())
+        return False, None
+
+    def _end_activity(self, job_id: str) -> None:
+        handle = self._activity_handles.pop(job_id, None)
+        self._activity_handle_keys.pop(job_id, None)
+        if handle is not None:
+            handle.end()
+
+    def _sync_activity(self, job_id: str, spec: dict, state: dict) -> None:
+        status = state.get("status")
+        if status not in ("running", "cancelling"):
+            self._end_activity(job_id)
+            return
+        from services.server_activity import get_registry, is_isolated_runtime
+        owner_ok, skey = self._resolve_activity_state_key(job_id, spec)
+        if not owner_ok or (skey is None and is_isolated_runtime()):
+            self._end_activity(job_id)
+            return
+        sample = spec.get("sample")
+        label = f"Running pipeline ({sample})…" if sample else "Running FiberHMM pipeline…"
+        phase = "cancelling" if status == "cancelling" else "running"
+        done: Optional[int] = None
+        total: Optional[int] = None
+        unit: Optional[str] = None
+        try:
+            prog = summarize_progress(read_events(self.progress_path(job_id), root=self.job_dir(job_id)))
+            steps = prog.get("steps") or []
+            running_step = next((s for s in steps if s.get("status") == "running"), None)
+            if status != "cancelling" and running_step:
+                phase = str(running_step.get("label") or running_step.get("name") or phase)
+                if isinstance(running_step.get("done"), (int, float)):
+                    done = int(running_step["done"])
+                    total = int(running_step["total"]) if isinstance(running_step.get("total"), (int, float)) and running_step["total"] > 0 else None
+                    unit = str(running_step.get("unit") or "items")
+            elif steps:
+                completed_steps = sum(1 for s in steps if s.get("status") in ("done", "skipped"))
+                done = completed_steps
+                total = len(steps)
+                unit = "steps"
+        except Exception:
+            pass
+        handle = self._activity_handles.get(job_id)
+        if handle is not None and self._activity_handle_keys.get(job_id) != skey:
+            self._end_activity(job_id)
+            handle = None
+        if handle is None:
+            self._activity_handles[job_id] = get_registry().begin(
+                "pipeline_job",
+                label,
+                state_key=skey,
+                phase=phase,
+                done=done,
+                total=total,
+                unit=unit,
+            )
+            self._activity_handle_keys[job_id] = skey
+        else:
+            handle.update(label=label, phase=phase, done=done, total=total, unit=unit)
 
     # ----- registry -------------------------------------------------------
     @contextlib.contextmanager
@@ -624,7 +743,7 @@ class JobManager:
         with self._registry():
             yield
 
-    def create(self, spec: dict, *, admit: Optional[Callable[[], Optional[str]]] = None) -> dict:
+    def create(self, spec: dict, *, admit: Optional[Callable[[], Optional[str]]] = None, state=None) -> dict:
         """Register a job (queued). ``spec['argv']`` must already hold the full argv list.
 
         ``admit``: called under the registry lock just before registering; a message
@@ -640,6 +759,9 @@ class JobManager:
             while os.path.exists(os.path.join(self.root, job_id)):
                 job_id = new_job_id()
             self.job_dir(job_id)  # a valid id
+            owner_state = state if state is not None else _pending_pipeline_state.get()
+            if owner_state is not None:
+                self._record_job_owner(job_id, owner_state)
             spec = {**spec, "id": job_id}
             # The complete record (spec and queued state) is written in a staging folder that
             # job_ids() never lists, then published with one rename.
@@ -740,6 +862,8 @@ class JobManager:
         with self._registry():
             if self.state(job_id).get("status") in ACTIVE:
                 raise RuntimeError("Cancel the job before removing it from the list.")
+            self._end_activity(job_id)
+            self._job_state_owners.pop(job_id, None)
             shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
 
     # ----- control --------------------------------------------------------
@@ -751,34 +875,40 @@ class JobManager:
             status = state.get("status")
             if status == "queued":
                 self._set_state(job_id, status="cancelled", finished_at=_now(), error="Cancelled before it started.")
+                self._end_activity(job_id)
             elif status in ("running", "cancelling"):
-                self._set_state(job_id, status="cancelling", cancel_requested=_now())
+                updated = self._set_state(job_id, status="cancelling", cancel_requested=_now())
                 self._signal(job_id, signal.SIGTERM)
+                with contextlib.suppress(KeyError):
+                    self._sync_activity(job_id, self.spec(job_id), updated)
         return self.describe(job_id)
 
-    def retry(self, job_id: str, *, admit: Optional[Callable[[], Optional[str]]] = None) -> dict:
+    def retry(self, job_id: str, *, admit: Optional[Callable[[], Optional[str]]] = None, state=None) -> dict:
         """Queue the same command again; the pipeline skips the steps it already finished.
 
         ``admit`` as for :meth:`create`: a retry is a new submission for the limits."""
         with self._registry():
-            state = self.state(job_id)
-            if state.get("status") in ACTIVE:
+            cur_state = self.state(job_id)
+            if cur_state.get("status") in ACTIVE:
                 raise RuntimeError("The job is still queued or running.")
             refusal = admit() if admit is not None else None
             if refusal:
                 raise JobRefused(refusal)
+            owner_state = state if state is not None else _pending_pipeline_state.get()
+            if owner_state is not None:
+                self._record_job_owner(job_id, owner_state)
             progress = self.progress_path(job_id)
             if os.path.exists(progress):
-                os.replace(progress, progress + f".{int(state.get('attempt') or 1)}")
+                os.replace(progress, progress + f".{int(cur_state.get('attempt') or 1)}")
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self._paths(job_id)["summary.json"])
             self._summaries.discard(job_id)
             self._verified.discard(job_id)
             _write_json(self._paths(job_id)["state.json"], {
-                "status": "queued", "created": state.get("created") or _now(), "queued_at": _now(),
-                "attempt": int(state.get("attempt") or 1) + 1,
+                "status": "queued", "created": cur_state.get("created") or _now(), "queued_at": _now(),
+                "attempt": int(cur_state.get("attempt") or 1) + 1,
                 # Opened once already: a retry does not open it again by itself.
-                **({k: state[k] for k in ("opened_at", "opened_by") if state.get(k)})})
+                **({k: cur_state[k] for k in ("opened_at", "opened_by") if cur_state.get(k)})})
         self.ensure_running()
         return self.describe(job_id)
 
@@ -852,7 +982,8 @@ class JobManager:
         self._verified.add(job_id)
         with open(self._paths(job_id)["pid"], "w", encoding="utf-8") as handle:
             handle.write(f"{proc.pid}\n")
-        self._set_state(job_id, status="running", started_at=_now(), pid=proc.pid)
+        updated = self._set_state(job_id, status="running", started_at=_now(), pid=proc.pid)
+        self._sync_activity(job_id, spec, updated)
         _keep_awake(proc.pid)
 
     def _alive(self, job_id: str, state: dict) -> tuple[bool, Optional[int]]:
@@ -913,6 +1044,7 @@ class JobManager:
                     changes["warning"] = "The pipeline finished but wrote no outputs.json."
             changes["outputs"] = outputs
         self._set_state(job_id, **changes)
+        self._end_activity(job_id)
         with contextlib.suppress(FileNotFoundError):
             os.remove(self._paths(job_id)["pid"])
         if changes["status"] == "done" and changes.get("outputs"):
@@ -952,15 +1084,23 @@ class JobManager:
                     alive, code = self._alive(job_id, state)
                     if alive:
                         running_cores += cores
+                        self._sync_activity(job_id, spec, state)
                         requested = state.get("cancel_requested")
                         if requested and time.time() - float(requested) > CANCEL_GRACE_S:
                             self._signal(job_id, getattr(signal, "SIGKILL", signal.SIGTERM))
                     else:
                         self._finish(job_id, state, code)
                 elif status == "queued":
+                    self._end_activity(job_id)
                     queued.append((float(state.get("queued_at") or 0), job_id, cores))
-                elif status == "done" and not os.path.exists(self._paths(job_id)["summary.json"]):
-                    self._summarize_later(job_id)
+                else:
+                    self._end_activity(job_id)
+                    if status == "done" and not os.path.exists(self._paths(job_id)["summary.json"]):
+                        self._summarize_later(job_id)
+            active_ids = set(self.job_ids())
+            for stale_id in list(self._activity_handles):
+                if stale_id not in active_ids:
+                    self._end_activity(stale_id)
             for _, job_id, cores in sorted(queued):
                 if running_cores > 0 and running_cores + cores > self.total_cores:
                     break
@@ -993,6 +1133,8 @@ class JobManager:
 
     def stop(self) -> None:
         self._stop.set()
+        for job_id in list(self._activity_handles):
+            self._end_activity(job_id)
 
 
 _manager: Optional[JobManager] = None

@@ -1,4 +1,4 @@
-import { unionScope, type PanelScope } from '../../utils/panelDisplayScope';
+import { compileScopePredicate, panelDisplayScope, scopeDigestOf, unionScope, type DisplayScopeState, type PanelScope } from '../../utils/panelDisplayScope';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 /**
  * Cluster on graph columns (DESIGN_GRAPH_PRIMARY §3.4–3.5; graph primary G4/G5).
@@ -47,6 +47,8 @@ import { trackedFetch } from '../../api/trackedFetch';
 export type GraphObservationSpec = GraphRunObservation;
 
 export interface GraphDestination { stateKey: string; observations: string[]; panelId: string; scope: string[] | null;
+  /** Full panel scope (preserving exact_read_ids & filter_groups for destination routing; Round 34 H6). */
+  panelScope?: PanelScope | null;
   /** 'qname': a linked source panel (P3), whose rows are the source records named by QNAME (§4.2). */
   keyBy?: 'qname' }
 
@@ -151,8 +153,12 @@ export function graphClusterPlan(st: PlanState, basis: Basis): GraphClusterPlan 
         bound?.revision ?? null])}`;
       const have = observations.get(id);
       const hiddenSet = useReadActionsStore.getState().excludedReadIds[w.result_key];
-      const scope: PanelScope = { ...(w.read_ids ? { read_ids: w.read_ids } : {}),
-        ...(hiddenSet?.size ? { exclude_read_ids: [...hiddenSet].sort() } : {}) };
+      const scope: PanelScope = {
+        ...(w.read_ids !== undefined ? { read_ids: w.read_ids } : {}),
+        ...(w.exact_read_ids ? { exact_read_ids: true } : {}),
+        ...(w.filter_groups?.length ? { filter_groups: w.filter_groups } : {}),
+        ...(hiddenSet?.size ? { exclude_read_ids: [...hiddenSet].sort() } : {}),
+      };
       if (have) have.scopes.push(scope);
       else observations.set(id, { ...spec, id, scopes: [scope] });
       ids.push(id);
@@ -183,22 +189,74 @@ export function graphClusterPlan(st: PlanState, basis: Basis): GraphClusterPlan 
       leftOut.push({ panelId: panel.id, reason: 'not on the graph\'s target or one of its paths' });
       continue;
     }
-    destinations.push({ stateKey: w.result_key, observations: ids, panelId: panel.id, scope: w.read_ids ?? null });
+    const buildDestPanelScope = (win: typeof w): PanelScope | null => {
+      const hiddenSet = useReadActionsStore.getState().excludedReadIds[win.result_key];
+      const baseDisplay = panelDisplayScope(st as DisplayScopeState, useReadActionsStore.getState().excludedReadIds, win.result_key, {
+        viewport: { chrom: win.chrom, start: win.start, end: win.end },
+      });
+      const hasAny = win.read_ids !== undefined
+        || Boolean(win.filter_groups?.length)
+        || Boolean(hiddenSet?.size)
+        || Boolean(baseDisplay.alias_keys);
+      if (!hasAny) return null;
+      return {
+        ...(win.read_ids !== undefined ? { read_ids: win.read_ids } : {}),
+        ...(win.exact_read_ids ? { exact_read_ids: true } : {}),
+        ...(win.filter_groups?.length ? { filter_groups: win.filter_groups } : {}),
+        ...(hiddenSet?.size ? { exclude_read_ids: [...hiddenSet].sort() } : {}),
+        ...(baseDisplay.alias_keys ? { alias_keys: baseDisplay.alias_keys } : {}),
+      };
+    };
+    const destPanelScope = buildDestPanelScope(w);
+    destinations.push({ stateKey: w.result_key, observations: ids, panelId: panel.id, scope: w.read_ids ?? null, panelScope: destPanelScope });
   }
   for (const w of sourceWindows) {
     const ids = linkedSourceObservations([...observations.values()] as (GraphRunObservation & { id: string })[], w.panel).map(o => o.id);
     if (!ids.length) { leftOut.push({ panelId: w.panel.id, reason: 'its lifted path is not in this run' }); continue; }
-    destinations.push({ stateKey: w.result_key, observations: ids, panelId: w.panel.id, scope: w.read_ids ?? null, keyBy: 'qname' });
+    const hiddenSet = useReadActionsStore.getState().excludedReadIds[w.result_key];
+    const baseDisplay = panelDisplayScope(st as DisplayScopeState, useReadActionsStore.getState().excludedReadIds, w.result_key, {
+      viewport: { chrom: w.chrom, start: w.start, end: w.end },
+    });
+    const hasAny = w.read_ids !== undefined
+      || Boolean(w.filter_groups?.length)
+      || Boolean(hiddenSet?.size)
+      || Boolean(baseDisplay.alias_keys);
+    const srcPanelScope: PanelScope | null = hasAny
+      ? {
+          ...(w.read_ids !== undefined ? { read_ids: w.read_ids } : {}),
+          ...(w.exact_read_ids ? { exact_read_ids: true } : {}),
+          ...(w.filter_groups?.length ? { filter_groups: w.filter_groups } : {}),
+          ...(hiddenSet?.size ? { exclude_read_ids: [...hiddenSet].sort() } : {}),
+          ...(baseDisplay.alias_keys ? { alias_keys: baseDisplay.alias_keys } : {}),
+        }
+      : null;
+    destinations.push({ stateKey: w.result_key, observations: ids, panelId: w.panel.id, scope: w.read_ids ?? null, panelScope: srcPanelScope, keyBy: 'qname' });
   }
+  const stripAliases = (sc: PanelScope): PanelScope => {
+    const { alias_keys: _a, union_scopes: sub, ...rest } = sc;
+    return {
+      ...rest,
+      ...(sub?.length ? { union_scopes: sub.map(stripAliases) } : {}),
+    };
+  };
   const obs = [...observations.values()].map(({ scopes, ...o }) => {
-    // The reads its destinations show between them (utils/panelDisplayScope.ts unionScope; Codex round 4 #7): each
-    // destination's shown reads less its hidden ones; any destination with every read: every read but those hidden in
-    // every such destination and shown by no other.
-    const u = unionScope(scopes);
-    return { ...o, ...(u.read_ids ? { read_ids: u.read_ids } : {}), ...(u.exclude_read_ids ? { exclude_read_ids: u.exclude_read_ids } : {}) };
+    // The reads its destinations show between them (utils/panelDisplayScope.ts unionScope; Codex round 4 #7 / Round 34 H6 / Round 35 H3):
+    // preserve exact_read_ids, conjunctive filter_groups, and multi-panel union_scopes on graph observations.
+    const u = stripAliases(unionScope(scopes));
+    return {
+      ...o,
+      ...(u.read_ids !== undefined ? { read_ids: u.read_ids } : {}),
+      ...(u.exact_read_ids ? { exact_read_ids: true } : {}),
+      ...(u.filter_groups?.length ? { filter_groups: u.filter_groups } : {}),
+      ...(u.union_scopes?.length ? { union_scopes: u.union_scopes } : {}),
+      ...(u.exclude_read_ids ? { exclude_read_ids: u.exclude_read_ids } : {}),
+    };
   }).sort((a, b) => a.id.localeCompare(b.id));
+  const isScopeEmpty = (sc: Pick<PanelScope, 'read_ids' | 'union_scopes'>): boolean =>
+    Boolean(sc.read_ids && !sc.read_ids.length)
+    || Boolean(sc.union_scopes?.length && sc.union_scopes.every(isScopeEmpty));
   const refusal = !obs.length ? 'No panel in this run shows reads on the graph\'s target or paths.'
-    : obs.every(o => o.read_ids && !o.read_ids.length) ? 'No reads pass the read filters, so there is nothing to cluster. Clear a filter to cluster.'
+    : obs.every(isScopeEmpty) ? 'No reads pass the read filters, so there is nothing to cluster. Clear a filter to cluster.'
       : null;
   return { scope: basis.scope, host, registration, target, targetContig, regions, observations: obs, destinations, leftOut,
     offContig: basis.regions.length - onTarget.length, refusal };
@@ -208,17 +266,29 @@ export function graphClusterPlan(st: PlanState, basis: Basis): GraphClusterPlan 
 
 /** A destination's labels: its observations' rows inside its own read scope, keyed by record key (lifted) or id. */
 export function destinationAssignments(dest: GraphDestination, results: Record<string, { assignments?: Record<string, number> }>): Record<string, number> {
-  // A linked source panel: its records by QNAME.
+  const pScope = dest.panelScope ?? null;
+  const compiledDest = pScope ? compileScopePredicate(pScope) : null;
+  // A linked source panel: its records by QNAME (applying complete destination panelScope and enforcing
+  // exclusions across both record identity and QNAME before any positive fallback; Round 35 M3 / Round 36 M4).
   if (dest.keyBy === 'qname') {
-    return sourceLabels({ assignments: Object.fromEntries(dest.observations.map(o => [o, results[o]?.assignments ?? {}])) }, dest.observations,
-      dest.scope ? new Set(dest.scope.map(qnameOfId)) : null);
+    const qScope = compiledDest
+      ? (id: string, q: string) => {
+          if (compiledDest.isExcluded(id) || compiledDest.isExcluded(q)) return false;
+          return compiledDest.match(id) || compiledDest.match(q);
+        }
+      : (dest.scope ? new Set(dest.scope.map(qnameOfId)) : null);
+    return sourceLabels(
+      { assignments: Object.fromEntries(dest.observations.map(o => [o, results[o]?.assignments ?? {}])) },
+      dest.observations,
+      qScope,
+    );
   }
-  const scope = dest.scope ? new Set(dest.scope) : null;
+  const scope = !compiledDest && dest.scope ? new Set(dest.scope) : null;
   const out: Record<string, number> = {};
   for (const oid of dest.observations) {
     for (const [id, label] of Object.entries(results[oid]?.assignments ?? {})) {
       const rk = recordKey(id);
-      if (scope && !idSetHas(scope, [id, qnameOfId(id)], rk)) continue;
+      if (compiledDest ? !compiledDest.match(id) : (scope && !idSetHas(scope, [id, qnameOfId(id)], rk))) continue;
       // A record a fitted observation labelled keeps that label over another path's "not a carrier".
       if (label === NOT_CARRIER_CLUSTER_ID && (out[rk ?? id] ?? -1) >= 0) continue;
       out[rk ?? id] = label;
@@ -247,7 +317,9 @@ export function routedDestinationLabels(dest: GraphDestination, observations: re
     && !(o.strand && (r.strand === 'CT' || r.strand === 'GA') && o.strand !== r.strand));
   const showsRecord = new Set(rows.filter(shown).map(r => `${r.datasetId}\u0000${r.rk}`));
   if (!showsRecord.size) return {};
-  const scope = dest.scope ? new Set(dest.scope) : null;
+  const pScope = dest.panelScope ?? null;
+  const matchDest = pScope ? compileScopePredicate(pScope).match : null;
+  const scope = !matchDest && dest.scope ? new Set(dest.scope) : null;
   const out: Record<string, number> = {};
   for (const o of [...others].sort((a, b) => a.id.localeCompare(b.id))) {
     for (const [id, label] of Object.entries(results[o.id]?.assignments ?? {})) {
@@ -255,7 +327,7 @@ export function routedDestinationLabels(dest: GraphDestination, observations: re
       const rk = recordKey(id);
       const key = rk ?? id;
       if (key in out || !showsRecord.has(`${o.dataset_id}\u0000${key}`)) continue;
-      if (scope && !idSetHas(scope, [id, qnameOfId(id)], rk)) continue;
+      if (matchDest ? !matchDest(id) : (scope && !idSetHas(scope, [id, qnameOfId(id)], rk))) continue;
       out[key] = label;
     }
   }
@@ -337,12 +409,25 @@ export async function runGraphCluster(s: BrowserState, basis: ClusterBasis,
   if (plan.refusal) throw new Error(plan.refusal);
   const runNumber = useRunResultStore.getState().runs.cluster;
   const identity = runIdentity(s, plan);
+  // Capture complete destination scope digests (including notebook filters & external hidden-read store)
+  // before dispatch so any scope change while the graph fit runs aborts commit (Round 36 H9).
+  const hiddenAtStart = useReadActionsStore.getState().excludedReadIds;
+  const jupyterAtStart = JSON.stringify(s.jupyterReadFilter ?? {});
+  const destScopeDigestsAtStart = plan.destinations.map(d => [
+    d.stateKey,
+    scopeDigestOf(panelDisplayScope(s as DisplayScopeState, hiddenAtStart, d.stateKey)),
+  ] as const);
   const response = await post<GraphClusterResponse>('/api/graph/cluster', graphRequestBody(s, plan));
   const now = useBrowserStore.getState();
   if (runNumber !== useRunResultStore.getState().runs.cluster) return;
   if (runIdentity(now, plan) !== identity)
     throw new Error('The view, its datasets or the graph changed while clustering. Cluster again here.');
-  if (plan.destinations.some(d => !sortStateStillCurrent(s, now, d.stateKey)) || now.activeClusterTreeNodeId !== s.activeClusterTreeNodeId)
+  const hiddenNow = useReadActionsStore.getState().excludedReadIds;
+  const scopeChanged = JSON.stringify(now.jupyterReadFilter ?? {}) !== jupyterAtStart
+    || destScopeDigestsAtStart.some(
+      ([stateKey, dig]) => scopeDigestOf(panelDisplayScope(now as DisplayScopeState, hiddenNow, stateKey)) !== dig,
+    );
+  if (scopeChanged || plan.destinations.some(d => !sortStateStillCurrent(s, now, d.stateKey)) || now.activeClusterTreeNodeId !== s.activeClusterTreeNodeId)
     throw new Error('The filters, branch or clusters changed while clustering. Cluster again here.');
   commitGraphRun(s, plan, response);
   const total = Object.values(response.results).reduce((n, r) => n + Object.values(r.assignments ?? {}).filter(c => c !== NOT_CARRIER_CLUSTER_ID).length, 0);
@@ -474,6 +559,7 @@ export function commitGraphRun(s: BrowserState, plan: GraphClusterPlan, response
         left_out: response.columns.left_out },
     },
     destinations: plan.destinations.map(d => ({ stateKey: d.stateKey, observations: d.observations, panelId: d.panelId, scope: d.scope,
+      ...(d.panelScope ? { panelScope: d.panelScope } : {}),
       ...(d.keyBy ? { keyBy: d.keyBy } : {}) })),
     names,
   };
@@ -584,13 +670,25 @@ export async function assignWithGraphRun(run: ClusterMatchedRun, signal?: AbortS
   // Each destination within its own scope; a panel opened since on one of the run's observations (a member popped
   // out later, a new haplotype panel) within its own read filter.
   const known = new Set(run.destinations.map(d => d.stateKey));
+  const hiddenNow = useReadActionsStore.getState().excludedReadIds;
   const later = graphRunStateKeys(run, st.panels, st.chrom, st.clusterAssignments).filter(k => !known.has(k)).flatMap(stateKey => {
     const p = st.panels.find(q => (q.stateKey ?? q.datasetId) === stateKey);
     const source = p ? linkedSourceObservations(g.observations, p).map(o => o.id) : [];
     const obs = source.length ? source : p ? g.observations.filter(o => observationShownBy(o, p)).map(o => o.id) : [];
-    const filter = st.filteredReadIds[stateKey];
-    return obs.length ? [{ stateKey, observations: obs, panelId: p!.id, scope: filter ? [...filter] : null,
-      ...(source.length ? { keyBy: 'qname' as const } : {}) }] : [];
+    if (!obs.length) return [];
+    const fullScope = panelDisplayScope(st as DisplayScopeState, hiddenNow, stateKey, { withFocus: false });
+    const hasScope = fullScope.read_ids !== undefined
+      || Boolean(fullScope.filter_groups?.length)
+      || Boolean(fullScope.exclude_read_ids?.length)
+      || Boolean(fullScope.alias_keys);
+    return [{
+      stateKey,
+      observations: obs,
+      panelId: p!.id,
+      scope: fullScope.read_ids ?? null,
+      panelScope: hasScope ? fullScope : null,
+      ...(source.length ? { keyBy: 'qname' as const } : {}),
+    }];
   });
   let added = 0;
   const touched: string[] = [];
@@ -601,7 +699,7 @@ export async function assignWithGraphRun(run: ClusterMatchedRun, signal?: AbortS
   const retained = Object.fromEntries(Object.entries(assignedObservations(run.assignments, response.results))
     .map(([oid, a]) => [oid, { assignments: a }]));
   for (const d of [...run.destinations, ...later]) {
-    const dest = { ...d, scope: d.scope ?? null };
+    const dest = { ...d, scope: d.scope ?? null, panelScope: d.panelScope ?? null };
     // (As the run wrote them: a supplementary labelled on its own path also reaches the member that shows its row.)
     const labels = { ...routedDestinationLabels(dest, g.observations, retained, drawn), ...destinationAssignments(dest, response.results) };
     const live = st.clusterAssignments[d.stateKey] ?? {};
@@ -615,7 +713,7 @@ export async function assignWithGraphRun(run: ClusterMatchedRun, signal?: AbortS
     // (svSplit: keep the run's C<parent>.<j> names, which an ordinary write would drop. Mirrored into the run's
     // tree node, which is the active one: its labels are model-assigned on fixed regions, not a viewport projection,
     // so leaving the branch and coming back keeps them.)
-    st.setClusterAssignments(d.stateKey, fresh, { mirror: true, merge: true, svSplit: true, ...runLabelSpace(st, run) });
+    st.setClusterAssignments(d.stateKey, fresh, { mirror: true, merge: true, transientDynamic: false, svSplit: true, ...runLabelSpace(st, run) });
   }
   if (added && run.names && Object.keys(run.names).length) mirrorGroupLabels(touched, run.names);
   // Panels joined since the run (a pop-out carrying its host's labels) are kept on the run's tree node too, with the
@@ -729,21 +827,35 @@ export function labelLinkedSource(panelId: string): number {
   const obs = linkedSourceObservations(run.graph.observations, p).map(o => o.id);
   if (!obs.length) return 0;
   const key = p.stateKey ?? p.datasetId ?? p.id;
-  const filter = st.filteredReadIds[key];
+  const hiddenNow = useReadActionsStore.getState().excludedReadIds;
+  const fullScope = panelDisplayScope(st as DisplayScopeState, hiddenNow, key, { withFocus: false });
+  const hasScope = fullScope.read_ids !== undefined
+    || Boolean(fullScope.filter_groups?.length)
+    || Boolean(fullScope.union_scopes?.length)
+    || Boolean(fullScope.exclude_read_ids?.length)
+    || Boolean(fullScope.alias_keys);
+  const destPanelScope: PanelScope | null = hasScope ? fullScope : null;
   const live = st.clusterAssignments[key] ?? {};
   // A source panel clustered on its own keeps its clustering: never merged, renamed or made a destination (Codex
   // review, group H round 2).
   if (!compatibleSourceLabels(run, live, obs)) return 0;
-  const fresh = Object.fromEntries(Object.entries(sourceLabels(run, obs, filter ? new Set([...filter].map(qnameOfId)) : null))
+  const compiledSrc = destPanelScope ? compileScopePredicate(destPanelScope) : null;
+  const qScope = compiledSrc
+    ? (id: string, q: string) => {
+        if (compiledSrc.isExcluded(id) || compiledSrc.isExcluded(q)) return false;
+        return compiledSrc.match(id) || compiledSrc.match(q);
+      }
+    : null;
+  const fresh = Object.fromEntries(Object.entries(sourceLabels(run, obs, qScope))
     .filter(([q, c]) => c !== UNASSIGNED_CLUSTER_ID && live[q] === undefined));
   if (!Object.keys(fresh).length) return 0;
   // (The run's labels: the run's label space, so the source follows the run's panels' order.)
-  st.setClusterAssignments(key, fresh, { mirror: true, merge: true, svSplit: true, ...runLabelSpace(st, run) });
+  st.setClusterAssignments(key, fresh, { mirror: true, merge: true, transientDynamic: false, svSplit: true, ...runLabelSpace(st, run) });
   if (run.names && Object.keys(run.names).length) mirrorGroupLabels([key], run.names);
   const now = useBrowserStore.getState();
   useBrowserStore.setState({ clusterMatchedRun: { ...run, panelAssignments: { ...run.panelAssignments, [key]: now.clusterAssignments[key] ?? {} },
     destinations: [...(run.destinations ?? []).filter(d => d.stateKey !== key), { stateKey: key, observations: obs, panelId: p.id,
-      scope: filter ? [...filter] : null, keyBy: 'qname' }] } });
+      scope: fullScope.read_ids ?? null, ...(destPanelScope ? { panelScope: destPanelScope } : {}), keyBy: 'qname' }] } });
   // On the run's tree node too, as for a destination it planned: its labels are the run's after the run has ended
   // (agy post-merge review, group A, HIGH 2).
   stampGraphProvenance(useBrowserStore.getState().clusterMatchedRun!, [key]);

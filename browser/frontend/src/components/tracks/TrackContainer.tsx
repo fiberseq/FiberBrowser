@@ -45,6 +45,7 @@ import { openCommandPalette } from '../../utils/commandPaletteStore';
 import { runAppCommand } from '../../utils/appCommands';
 import { launchOfferHidesWelcome, useLaunchUiStore } from '../../utils/launchSession';
 import { useOpeningStore } from '../../stores/openingStore';
+import { useStartupStore } from '../../stores/startupStore';
 import { OpeningPanels } from './OpeningPanels';
 import { datasetBodyFor } from './datasetBodyExtensions';
 import { stackHeights, usePanelContentHeightStore } from '../../stores/panelContentHeightStore';
@@ -384,6 +385,7 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
   const launchOfferUp = useLaunchUiStore(launchOfferHidesWelcome);
   // A dataset being opened shows its placeholder panel, not the Welcome card over it.
   const openingAny = useOpeningStore(s => s.opening.length > 0);
+  const startupActive = useStartupStore(s => s.hydrating || !!s.error);
   // Welcome-popup dismissal: sessionStorage-persisted so once the user
   // closes it (e.g. to access the empty browser for PCR primer design)
   // it stays closed for the rest of the session. Comes back on next
@@ -398,7 +400,7 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
     setWelcomeDismissed(true);
     try { window.sessionStorage.setItem('fiberhmm_welcome_dismissed', '1'); } catch {}
   }, []);
-  const welcomeShown = datasets.length === 0 && !welcomeDismissed && !launchOfferUp && !openingAny;
+  const welcomeShown = datasets.length === 0 && !welcomeDismissed && !launchOfferUp && !openingAny && !startupActive;
   // A modal dialog (N12): Escape dismisses it (unless a dialog it opened, the Library, is over it), focus goes in on
   // open and back where it was on dismissal. Being modal, it holds back the browser's shortcuts, except two that
   // still make sense over it: Cmd/Ctrl+K opens the command palette (dismissing the card first), and Undo/Redo

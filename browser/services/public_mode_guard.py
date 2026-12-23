@@ -37,7 +37,7 @@ _DELETE = "DELETE"
 PUBLIC_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     # --- the app itself and read-only data
     (_GET, "/"), (_GET, "/dafc"), (_GET, "/favicon.ico"),
-    (_GET, "/api/health"), (_GET, "/api/status"), (_GET, "/api/version"), (_GET, "/api/chroms"), (_GET, "/api/genomes"),
+    (_GET, "/api/health"), (_GET, "/api/activity"), (_GET, "/api/status"), (_GET, "/api/version"), (_GET, "/api/chroms"), (_GET, "/api/genomes"),
     (_GET, "/api/datasets"), (_GET, "/api/datasets/with_contig"),
     (_GET, "/api/catalog"), (_GET, "/api/plugins/registry"),
     (_GET, "/api/datasets/{dataset_id}/assembly"), (_GET, "/api/genome/check"),  # genome mismatch: report only
@@ -96,7 +96,7 @@ PUBLIC_ALLOWED: frozenset[tuple[str, str]] = frozenset({
 
     # --- analysis on this visitor's reads
     (_POST, "/api/scan_peaks"), (_POST, "/api/detect_peaks"),
-    (_POST, "/api/cluster"), (_POST, "/api/cluster_all"), (_POST, "/api/cluster_expand"),
+    (_POST, "/api/cluster"), (_POST, "/api/cluster_all"), (_POST, "/api/cluster_all/staged"), (_POST, "/api/cluster_expand"),
     (_POST, "/api/cluster_matched_views"),
     (_POST, "/api/cluster_projection"), (_POST, "/api/cluster_molecules"), (_POST, "/api/cluster/vplot"), (_POST, "/api/assign_to_clusters"),
     (_POST, "/api/dissolve_cluster"), (_POST, "/api/auto_cull_clusters"),

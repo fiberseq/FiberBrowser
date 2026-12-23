@@ -183,9 +183,12 @@ def load_genome_blocking(state, genome_id: str, info: dict) -> dict:
     another genome first (owner report, 3.1.0 RC). One reference change per state at a time (``reference_lock``):
     a second request waits for the first and then finds it loaded.
     """
+    from services.server_activity import track_activity
+    genome_name = info.get("name") or genome_id
     # One reference change per state at a time, the no-op check under the same lock: a load never sees, or
     # leaves, another load's half-installed reference.
-    with reference_lock(state):
+    with track_activity("genome_load", f"Loading reference {genome_name}…", state=state, phase="preparing reference"), \
+            reference_lock(state):
         if genome_sequence_loaded(state, genome_id):
             # Its sequence (maybe the user's own --fasta) stays: only a missing or foreign annotation is loaded.
             if annotation_needed(state, genome_id, info):
@@ -373,21 +376,24 @@ def load_genome_annotation_blocking(state, genome_id: str, info: dict) -> dict:
     """The registry genome's default annotation in place of the loaded one ("Reset to dm6 genes"): from the cache,
     else downloaded (with the download policy of a genome load). The FASTA is left alone. A reference of another
     assembly is refused: its genes would not be on its contigs."""
-    result = {"success": False, "genome_id": genome_id, "name": info.get("name", genome_id)}
-    if not info.get("gtf_url"):
-        result["gtf_error"] = f"{genome_id} has no annotation to load"
+    from services.server_activity import track_activity
+    genome_name = info.get("name") or genome_id
+    with track_activity("gtf_load", f"Loading {genome_name} gene annotations…", state=state, phase="loading GTF"):
+        result = {"success": False, "genome_id": genome_id, "name": info.get("name", genome_id)}
+        if not info.get("gtf_url"):
+            result["gtf_error"] = f"{genome_id} has no annotation to load"
+            return result
+        from services.genome_check import loaded_reference
+        reference = loaded_reference(state)
+        if reference["kind"] == "fasta" and reference["assembly"] and reference["assembly"] != genome_id:
+            result["gtf_error"] = f"The loaded reference is {reference['assembly']}, not {genome_id}: switch the genome instead"
+            return result
+        _load_registry_annotation(state, genome_id, info, result)
+        if result.get("gtf_loaded") and getattr(state, "fasta", None) is None and getattr(state, "current_genome", None) is None:
+            # Annotation only (no reference yet): the genome it is.
+            state.current_genome = genome_id
+        result["success"] = bool(result.get("gtf_loaded"))
         return result
-    from services.genome_check import loaded_reference
-    reference = loaded_reference(state)
-    if reference["kind"] == "fasta" and reference["assembly"] and reference["assembly"] != genome_id:
-        result["gtf_error"] = f"The loaded reference is {reference['assembly']}, not {genome_id}: switch the genome instead"
-        return result
-    _load_registry_annotation(state, genome_id, info, result)
-    if result.get("gtf_loaded") and getattr(state, "fasta", None) is None and getattr(state, "current_genome", None) is None:
-        # Annotation only (no reference yet): the genome it is.
-        state.current_genome = genome_id
-    result["success"] = bool(result.get("gtf_loaded"))
-    return result
 
 
 def _load_registry_annotation(state, genome_id: str, info: dict, result: dict) -> None:

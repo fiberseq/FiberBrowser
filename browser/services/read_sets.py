@@ -56,4 +56,33 @@ def combine_filter(state, filter_ids: str | None, filter_set: str | None) -> str
     return sorted(names) if names else [NO_READS]
 
 
+def combine_filter_groups(
+    state,
+    filter_ids: str | None,
+    filter_set: str | None,
+) -> tuple[str | list[str] | None, list[frozenset[str]] | None]:
+    """Resolve either a single filter_set (via ``combine_filter``) or comma-separated multi-group
+    registered sets for mixed-namespace conjunctive filtering before working-set caps (Round 24 M2)."""
+    if not filter_set or ',' not in filter_set:
+        return combine_filter(state, filter_ids, filter_set), None
+    groups: list[frozenset[str]] = []
+    for sid in (part.strip() for part in filter_set.split(',') if part.strip()):
+        names = resolve(state, sid)
+        if names is None:
+            raise KeyError(sid)
+        if not names:
+            return [NO_READS], None
+        groups.append(names)
+    if filter_ids:
+        extra = frozenset(i for i in filter_ids.split(',') if i)
+        if not extra:
+            return [NO_READS], None
+        groups.append(extra)
+    if not groups:
+        return [NO_READS], None
+    if len(groups) == 1:
+        return sorted(groups[0]), None
+    return None, groups
+
+
 NO_READS = '\u0000no-reads'

@@ -118,10 +118,27 @@ async def handle_workspace_request(request, call_next, workspace_id: str):
     if not valid_workspace_id(workspace_id):
         return JSONResponse(status_code=400, content={"success": False, "message": "Malformed workspace id."})
     manager = get_workspace_manager()
-    if request.url.path.startswith("/api/") and (
-            manager is None or not may_use(manager, workspace_id) or manager.get(workspace_id) is None):
-        # Another member's workspace looks exactly like an ended one.
-        return JSONResponse(status_code=410, headers={SANDBOX_EXPIRED_HEADER: "1"}, content={
-            "success": False, "sandbox_expired": True, "message": EXPIRED_MESSAGE})
+    path = request.url.path
+    if path.startswith("/api/"):
+        if path in ("/api/activity", "/api/tabs/heartbeat"):
+            # Lock-free ownership + existence check so activity polling and heartbeats never block on workspace locks.
+            # Heartbeats refresh idle lifetime; ordinary /api/activity polls do not extend expiry.
+            from services.runtime import get_lab_mode
+            allowed = True
+            if manager is None or workspace_id not in (getattr(manager, "sessions", None) or {}):
+                allowed = False
+            elif get_lab_mode():
+                owner = request_owner()
+                owners = getattr(manager, "owners", None)
+                allowed = owner is not None and isinstance(owners, dict) and owners.get(workspace_id) == owner
+            if allowed and path == "/api/tabs/heartbeat":
+                allowed = manager.touch_if_present(workspace_id)
+            if not allowed:
+                return JSONResponse(status_code=410, headers={SANDBOX_EXPIRED_HEADER: "1"}, content={
+                    "success": False, "sandbox_expired": True, "message": EXPIRED_MESSAGE})
+        elif manager is None or not may_use(manager, workspace_id) or manager.get(workspace_id) is None:
+            # Another member's workspace looks exactly like an ended one.
+            return JSONResponse(status_code=410, headers={SANDBOX_EXPIRED_HEADER: "1"}, content={
+                "success": False, "sandbox_expired": True, "message": EXPIRED_MESSAGE})
     with workspace_context(workspace_id):
         return await call_next(request)

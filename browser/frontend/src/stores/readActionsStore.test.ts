@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useBrowserStore } from './browserStore';
-import { applyExcludedReads, serializeExcludedReads, useReadActionsStore } from './readActionsStore';
+import { applyExcludedReads, applyPinnedReads, serializeExcludedReads, useReadActionsStore } from './readActionsStore';
 import { excludeReadsUndoably, showExcludedUndoably } from '../components/tracks/read-track/ReadTrackActions';
 import { resetViewUndoably } from '../utils/resetView';
 
@@ -33,6 +33,20 @@ describe('exclusions in snapshots', () => {
     const before = useReadActionsStore.getState().excludedReadIds;
     applyExcludedReads({ ds1: ['a'] });
     expect(useReadActionsStore.getState().excludedReadIds).toBe(before);
+  });
+
+  it('restores pinnedReadIds without disturbing transient highlights (M6)', () => {
+    useReadActionsStore.getState().highlightReads(['r_hi']);
+    const hiBefore = useReadActionsStore.getState().highlight;
+    applyPinnedReads(['r_pin_1', 'r_pin_1', 123, '', 'r_pin_2']);
+    expect(useReadActionsStore.getState().pinnedReadIds).toEqual(['r_pin_1', 'r_pin_2']);
+    expect(useReadActionsStore.getState().highlight).toBe(hiBefore);
+    const arrRef = useReadActionsStore.getState().pinnedReadIds;
+    applyPinnedReads(['r_pin_1', 'r_pin_2']);
+    expect(useReadActionsStore.getState().pinnedReadIds).toBe(arrRef);
+    applyPinnedReads(undefined);
+    expect(useReadActionsStore.getState().pinnedReadIds).toEqual([]);
+    expect(useReadActionsStore.getState().highlight).toBe(hiBefore);
   });
 });
 

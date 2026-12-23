@@ -468,3 +468,88 @@ describe('deferred SV summary', () => {
     clearLoadedReadRegions();
   });
 });
+
+it('keeps anchored prefetch plans alive across small pans when viewport_start/viewport_end and panel_key change', async () => {
+  const { getCompactReadsAll, setReadPrefetchMargin } = await import('./readOperations');
+  const { clearLoadedReadRegions } = await import('./loadedReadRegion');
+  const { markReadViewDrawn } = await import('../utils/viewIdle');
+  clearLoadedReadRegions();
+  vi.useFakeTimers();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+  const paint = () => { markReadViewDrawn(); while (frames.length) frames.shift()!(0); };
+  const fills: Array<{ query: URLSearchParams; signal: AbortSignal; finish: () => void }> = [];
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    const parsed = new URL(url, 'http://localhost');
+    if (parsed.searchParams.get('prefetch') === 'true') {
+      return new Promise<Response>((resolve, reject) => {
+        const entry = {
+          query: parsed.searchParams,
+          signal: init!.signal!,
+          finish: () => resolve({ ok: true, json: async () => ({ reads: [] }) } as Response),
+        };
+        fills.push(entry);
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    }
+    return Promise.resolve({ ok: true, json: async () => ({ datasets: { a: { reads: [{ id: 'r1' }] } } }) } as Response);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  setReadPrefetchMargin(1, 5);
+  const viewParams = (start: number, extra: Record<string, string> = {}) => new URLSearchParams({
+    dataset_ids: 'a', chrom: 'chr1',
+    start: String(start), end: String(start + 1000),
+    viewport_start: String(start), viewport_end: String(start + 1000),
+    max_reads: '500', min_footprints: '5', ...extra,
+  });
+  try {
+    await getCompactReadsAll(viewParams(10000));
+    paint();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fills).toHaveLength(1);
+    const firstTile = fills[0];
+    expect([firstTile.query.get('start'), firstTile.query.get('end')]).toEqual(['8000', '13000']);
+
+    // Small pan (+5% and +10%) with updated viewport_start/viewport_end and panel_key must NOT abort or restart the tile.
+    await getCompactReadsAll(viewParams(10050, { panel_key: 'panel-copy' }));
+    expect(firstTile.signal.aborted).toBe(false);
+    // Toggling spanning + coverage_sample (All reads <-> Full-length) WHILE a server broad-cache prefetch
+    // is actively pending must NOT abort or restart it, and server prefetches normalize spanning=false.
+    expect(firstTile.query.get('spanning')).toBe('false');
+    await getCompactReadsAll(viewParams(10050, { spanning: 'true', coverage_sample: 'false' }));
+    expect(firstTile.signal.aborted).toBe(false);
+    expect(fills).toHaveLength(1);
+    await getCompactReadsAll(viewParams(10050, { spanning: 'false', coverage_sample: 'true' }));
+    expect(firstTile.signal.aborted).toBe(false);
+    expect(fills).toHaveLength(1);
+    await getCompactReadsAll(viewParams(10150));
+    expect(firstTile.signal.aborted).toBe(false);
+    expect(fills).toHaveLength(1);
+    firstTile.finish();
+    paint();
+    await vi.advanceTimersByTimeAsync(1500);
+    // Outward expansion stays on the anchored tile grid ([11000, 16000]), never re-anchoring at [8150, 13150].
+    expect(fills).toHaveLength(2);
+    expect([fills[1].query.get('start'), fills[1].query.get('end')]).toEqual(['11000', '16000']);
+    // Panning back into the warmed tile keeps the plan intact and does not re-warm [8000, 13000].
+    await getCompactReadsAll(viewParams(10000));
+    expect(fills[1].signal.aborted).toBe(false);
+    fills[1].finish();
+    paint();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fills).toHaveLength(2);
+
+    // Filter change MUST still invalidate and restart prefetch cleanly.
+    await getCompactReadsAll(viewParams(10150, { min_footprints: '0' }));
+    paint();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fills.length).toBeGreaterThanOrEqual(3);
+    expect(fills[fills.length - 1].query.get('min_footprints')).toBe('0');
+  } finally {
+    setReadPrefetchMargin(0.5);
+    await vi.advanceTimersByTimeAsync(1);
+    clearLoadedReadRegions();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

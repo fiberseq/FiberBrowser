@@ -51,17 +51,62 @@ export function refillIsCurrent(info: ClusterRefillInfo | undefined, requestKey:
   return !!info && requestKey != null && info.requestKey === requestKey && (info.written === undefined || info.written === current);
 }
 
+const dynamicAddedOwner = new WeakMap<Record<string, number>, Record<string, number>>();
+
+/** Bind a dynamic-projection delta map to the exact live assignments map that produced it. */
+export function bindDynamicAddedOwner(
+  dyn: Record<string, number>,
+  writtenAssignments: Record<string, number>,
+): void {
+  dynamicAddedOwner.set(dyn, writtenAssignments);
+}
+
+/** Return ``dynamicAdded`` only when it still belongs to ``current`` (unbound test maps pass through). */
+export function activeDynamicAdded(
+  current: Record<string, number> | undefined,
+  dynamicAdded: Record<string, number> | undefined,
+): Record<string, number> | undefined {
+  if (!dynamicAdded || !current) return undefined;
+  const owner = dynamicAddedOwner.get(dynamicAdded);
+  if (owner !== undefined && owner !== current) return undefined;
+  return dynamicAdded;
+}
+
+/** Strip transient dynamic pan additions from a panel's live assignments so only immutable fitted labels remain. */
+export function fittedOnlyAssignments(
+  current: Record<string, number> | undefined,
+  dynamicAdded: Record<string, number> | undefined,
+): Record<string, number> {
+  const out: Record<string, number> = Object.create(null);
+  if (!current) return out;
+  const activeDyn = activeDynamicAdded(current, dynamicAdded);
+  for (const [id, label] of Object.entries(current)) {
+    if (activeDyn && Object.prototype.hasOwnProperty.call(activeDyn, id) && activeDyn[id] === label) {
+      continue;
+    }
+    out[id] = label;
+  }
+  return out;
+}
+
 /** The assignments a session or snapshot keeps: the fit's own (`base`) where a pass's labels are live (a reload runs
- * the pass again). */
+ * the pass again), with transient dynamic pan projections stripped so saved state keeps immutable fitted labels. */
 export function fitAssignments(
   assignments: Record<string, Record<string, number>>,
   info: Record<string, ClusterRefillInfo> | undefined,
+  dynamicAdded?: Record<string, Record<string, number>> | undefined,
 ): Record<string, Record<string, number>> {
   let out = assignments;
-  for (const [key, i] of Object.entries(info ?? {})) {
-    if (i?.base && i.written && i.written === assignments[key]) {
+  const allKeys = new Set([...Object.keys(info ?? {}), ...Object.keys(dynamicAdded ?? {})]);
+  for (const key of allKeys) {
+    const i = info?.[key];
+    const base = (i?.base && i.written && i.written === assignments[key]) ? i.base : assignments[key];
+    if (!base) continue;
+    const dyn = activeDynamicAdded(base, dynamicAdded?.[key]);
+    const stripped = dyn && Object.keys(dyn).length > 0 ? fittedOnlyAssignments(base, dyn) : base;
+    if (stripped !== assignments[key]) {
       if (out === assignments) out = { ...assignments };
-      out[key] = i.base;
+      out[key] = stripped;
     }
   }
   return out;
@@ -108,9 +153,10 @@ export function mergeRefill(
   const have = base ?? {};
   // Exactly the working set's labels while the pass is current (counts follow the read filters); the fit's own map
   // (`base`) comes back once no cluster is hidden (useClusterRefill staleRefills) or the refill is turned off.
-  const final: Record<string, number> = {};
-  const added: Record<string, number> = {};
-  const counts: Record<string, number> = {};
+  // Use null-prototype dictionaries so valid read IDs like "__proto__" or "constructor" are stored safely (Round 18 M5).
+  const final: Record<string, number> = Object.create(null);
+  const added: Record<string, number> = Object.create(null);
+  const counts: Record<string, number> = Object.create(null);
   let total = 0;
   for (const [id, cluster] of Object.entries(returned)) {
     const fitted = Object.prototype.hasOwnProperty.call(have, id);

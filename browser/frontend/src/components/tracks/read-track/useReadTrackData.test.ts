@@ -4,6 +4,9 @@ import {
   requestFilterParamFromSets,
   readFilterFitsRequest,
   clusterCohortNeedsFullPool,
+  hasExactLiftedIds,
+  MAX_REGISTERED_FILTER_IDS,
+  resolveClusterPoolScope,
   canBatchReadDatasets,
   coverageRequestKey,
   displayCapacity,
@@ -71,6 +74,27 @@ describe('read payload membership scope', () => {
   it('keeps dense independent loads eligible for streaming and cohort reuse', () => {
     expect(canBatchReadDatasets(2, false, '', null, true)).toBe(false);
     expect(canBatchReadDatasets(2, false, '', null, false)).toBe(true);
+  });
+
+  it('caps large unfocused dynamic cohorts while preserving stable partial and lifted cohorts', () => {
+    const hugeCluster = new Set(Array.from({ length: 10_000 }, (_, i) => `r_${i}`));
+    const smallLongCluster = new Set(Array.from({ length: 750 }, (_, i) => `m84046/${i}/ccs`));
+    const focus = new Set(['r_1', 'r_2']);
+    const liftedFocus = new Set(['lift-cohort:v1 ["mol1","q1"]', 'lift-record:v1 ["mol2","q2"]']);
+    // Large unfocused dynamic cohort: does NOT force max_reads=0.
+    expect(resolveClusterPoolScope(null, false, hugeCluster, 2_000, true)).toBeNull();
+    expect(clusterCohortNeedsFullPool(resolveClusterPoolScope(null, false, hugeCluster, 2_000, true), '')).toBe(false);
+    // Small sampled dynamic cohort (<= cap): still eligible for full-pool fallback if URL cap is hit.
+    expect(resolveClusterPoolScope(null, false, smallLongCluster, 2_000, true)).toBe(smallLongCluster);
+    // Stable (non-dynamic) unfocused cohort keeps its cohort scope (filter_set for plain IDs, full pool if lifted).
+    expect(resolveClusterPoolScope(null, false, hugeCluster, 2_000, false)).toBe(hugeCluster);
+    // Explicit focus always preserves focus scope.
+    expect(resolveClusterPoolScope(focus, false, hugeCluster, 2_000, true)).toBe(focus);
+    // Placement-specific lifted IDs are detected so filter_set does not collapse them to bare QNAMEs.
+    expect(hasExactLiftedIds(liftedFocus)).toBe(true);
+    expect(hasExactLiftedIds(focus)).toBe(false);
+    // Registered read sets stay within services/read_sets.py MAX_IDS (500,000).
+    expect(MAX_REGISTERED_FILTER_IDS).toBe(500_000);
   });
 });
 

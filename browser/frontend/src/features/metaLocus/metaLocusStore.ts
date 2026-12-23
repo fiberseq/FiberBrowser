@@ -8,6 +8,7 @@
  */
 import { create } from 'zustand';
 import { useBrowserStore } from '../../stores/browserStore';
+import { activeDynamicAdded, bindDynamicAddedOwner } from '../clusterRefill/clusterRefill';
 import {
   cancelMetaLocusPool, findMoreMetaLocus, metaLocusStatus, probeMetaLocusPool, refillMetaLocus, setMetaLocusView, startMetaLocusPool,
   type ClusterEstimate, type FindMoreResult, type MetaLocusSpec, type MetaLocusStatus, type MetaLocusView, type MetaLocusViewRequest,
@@ -138,28 +139,33 @@ export function returnToMetaLocus(): boolean {
 export const PROVISIONAL_AT = 0.25;
 
 async function poll(poolId: string, token: number, onReady?: () => void | Promise<void>,
-  onProgress?: (status: MetaLocusStatus) => void | Promise<void>): Promise<void> {
+  onProgress?: (status: MetaLocusStatus) => void | Promise<void>, expectedOpSeq?: number): Promise<void> {
+  const isCurrent = () => token === pollToken && (expectedOpSeq === undefined || expectedOpSeq === viewOpSeq);
   try {
     const status = await metaLocusStatus(poolId);
-    if (token !== pollToken) return;
+    if (!isCurrent()) return;
     useMetaLocusStore.setState({ status });
     if (status.status === 'building') {
       await onProgress?.(status);
-      pollTimer = setTimeout(() => void poll(poolId, token, onReady, onProgress), POLL_MS);
+      if (!isCurrent()) return;
+      pollTimer = setTimeout(() => void poll(poolId, token, onReady, onProgress, expectedOpSeq), POLL_MS);
       return;
     }
-    await settle(status, onReady);
+    await settle(status, onReady, expectedOpSeq);
+    if (isCurrent()) useMetaLocusStore.setState({ busy: false });
   } catch (error) {
-    if (token === pollToken) buildFailed(errorWords(error));
+    if (isCurrent()) buildFailed(errorWords(error), expectedOpSeq);
   }
 }
 
 /** A terminal status (from a poll or straight from Cancel): ready shows the working set, cancelled and error
- *  clean up as a build that ended without a pool. */
-async function settle(status: MetaLocusStatus, onReady?: () => void | Promise<void>): Promise<void> {
+ *  clean up as a build that ended without a pool. Guarded by viewOpSeq so superseded polls never interrupt
+ *  a newer resample or clear its busy flag (Round 42 M7). */
+async function settle(status: MetaLocusStatus, onReady?: () => void | Promise<void>, expectedOpSeq?: number): Promise<void> {
+  if (expectedOpSeq !== undefined && expectedOpSeq !== viewOpSeq) return;
   if (status.status === 'ready') await onReady?.();
-  else if (status.status === 'cancelled') cancelled();
-  else if (status.status === 'error') buildFailed(status.error ?? 'The pool could not be built');
+  else if (status.status === 'cancelled') cancelled(expectedOpSeq);
+  else if (status.status === 'error') buildFailed(status.error ?? 'The pool could not be built', expectedOpSeq);
 }
 
 /** The server's own words when it gave them (e.g. "No BED file at …"). */
@@ -169,10 +175,11 @@ function errorWords(error: unknown): string {
 }
 
 /** A build that failed (or was cancelled): back to the real locus, and the dialog again with the error. */
-function buildFailed(message: string | null): void {
+function buildFailed(message: string | null, expectedOpSeq?: number): void {
+  if (expectedOpSeq !== undefined && expectedOpSeq !== viewOpSeq) return;
   const s = useBrowserStore.getState();
   if (isMetaChrom(s.chrom)) backToRealLocus();
-  useMetaLocusStore.setState(message ? { error: message, dialogOpen: true } : { error: null });
+  useMetaLocusStore.setState(message ? { error: message, dialogOpen: true, busy: false } : { error: null, busy: false });
 }
 
 const LAST_SETTINGS_KEY = 'fiberbrowser.metaLocus.lastSettings';
@@ -185,9 +192,18 @@ export function rememberSettings(settings: MetaLocusLastSettings): void {
   try { localStorage.setItem(LAST_SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage off: nothing kept */ }
 }
 
+/** Monotonically increasing sequence for view-mutating pool operations (resample, moreReads,
+ * clearExtra, findMore, refill, open) so delayed earlier responses never overwrite a newer view (Round 36 M8). */
+let viewOpSeq = 0;
+
 /** Ask the server for the working set (count, seed) and show it. */
-async function initialView(poolId: string, request: MetaLocusViewRequest): Promise<void> {
+async function initialView(poolId: string, request: MetaLocusViewRequest, expectedOpSeq?: number): Promise<void> {
+  const opSeq = expectedOpSeq ?? ++viewOpSeq;
+  if (opSeq !== viewOpSeq) return;
   const view = await setMetaLocusView(poolId, request);
+  if (opSeq !== viewOpSeq) return;
+  const st = useMetaLocusStore.getState().status;
+  if (!st || st.pool_id !== poolId || st.status === 'cancelled') return;
   applyView(view);
 }
 
@@ -195,8 +211,12 @@ async function initialView(poolId: string, request: MetaLocusViewRequest): Promi
  * Open a BED as a meta-locus: start the pool (built in the background; a cached pool is ready at once), follow its
  * progress, then set the working set and show it.
  */
-export async function openMetaLocus(spec: MetaLocusSpec, options: { count?: number; seed?: number; extra_entries?: Array<[string, string, number]>; navigate?: boolean | 'if-moved' } = {}): Promise<void> {
+export async function openMetaLocus(spec: MetaLocusSpec, options: { count?: number; seed?: number; extra_entries?: Array<[string, string, number]>; navigate?: boolean | 'if-moved'; onOpSeq?: (seq: number) => void } = {}): Promise<void> {
   stopPolling();
+  // Claim a viewOpSeq at startup so any newer resample / open / clearExtra / moreReads supersedes
+  // a delayed startMetaLocusPool response or its follow-up poll/initialView (Round 37 M8).
+  const opSeq = ++viewOpSeq;
+  options.onOpSeq?.(opSeq);
   const count = options.count ?? useMetaLocusStore.getState().count ?? DEFAULT_COUNT;
   const seed = options.seed ?? 1;
   // The dialog stays open until the server has accepted the BED: a bad path, an unreadable BED or no dataset is
@@ -204,6 +224,7 @@ export async function openMetaLocus(spec: MetaLocusSpec, options: { count?: numb
   useMetaLocusStore.setState({ count, seed, error: null, busy: true });
   try {
     const status = await startMetaLocusPool(spec);
+    if (opSeq !== viewOpSeq) return;
     if (status.status === 'error') { useMetaLocusStore.setState({ error: status.error ?? 'The pool could not be built' }); return; }
     const savedPath = typeof status.spec?.bed_path === 'string' ? status.spec.bed_path : spec.bed_path;
     const { bed_text: _text, ...kept } = spec;
@@ -212,6 +233,7 @@ export async function openMetaLocus(spec: MetaLocusSpec, options: { count?: numb
     // more) are not kept. Only a fresh Open (no list given) leaves the pool's own.
     const extra = options.extra_entries !== undefined ? { extra_entries: options.extra_entries } : {};
     const go = () => {
+      if (opSeq !== viewOpSeq) return;
       if (options.navigate === 'if-moved') {
         // A restored session already shows its meta contig (zoom and clusters kept): move only if the pool is another.
         const here = useBrowserStore.getState().chrom;
@@ -229,21 +251,26 @@ export async function openMetaLocus(spec: MetaLocusSpec, options: { count?: numb
     const token = ++pollToken;
     let provisional = false;
     const ready = async () => {
-      await initialView(status.pool_id, { seed, count, ...extra });
+      if (opSeq !== viewOpSeq) return;
+      await initialView(status.pool_id, { seed, count, ...extra }, opSeq);
       go();
     };
     const progress = async (st: MetaLocusStatus) => {
+      if (opSeq !== viewOpSeq) return;
       if (!provisional && Number(st.progress?.fraction ?? 0) >= PROVISIONAL_AT) {
         provisional = true;
-        await initialView(st.pool_id, { seed, count });
+        await initialView(st.pool_id, { seed, count }, opSeq);
       }
     };
     if (status.status === 'ready') await ready();
-    else if (status.status === 'building') await poll(status.pool_id, token, ready, progress);
+    else if (status.status === 'building') await poll(status.pool_id, token, ready, progress, opSeq);
   } catch (error) {
+    if (opSeq !== viewOpSeq) return;
     useMetaLocusStore.setState({ error: errorWords(error), dialogOpen: options.navigate === 'if-moved' ? useMetaLocusStore.getState().dialogOpen : true });
   } finally {
-    useMetaLocusStore.setState({ busy: false });
+    if (opSeq === viewOpSeq) {
+      useMetaLocusStore.setState({ busy: false });
+    }
   }
 }
 
@@ -255,52 +282,65 @@ export async function openMetaLocus(spec: MetaLocusSpec, options: { count?: numb
 export async function cancelMetaLocus(): Promise<void> {
   const { status } = useMetaLocusStore.getState();
   if (!status) return;
-  // The open's own poll (with its provisional / ready steps) is replaced by one that only waits for the end.
+  const poolId = status.pool_id;
+  // Invalidate any in-flight openMetaLocus / provisional initialView immediately so a delayed
+  // provisional response can never resurrect a cancelled build's view (Round 40 M8).
   stopPolling();
+  const opSeq = ++viewOpSeq;
   const token = ++pollToken;
   try {
-    const next = await cancelMetaLocusPool(status.pool_id);
-    if (token !== pollToken) return;
-    useMetaLocusStore.setState({ status: next });
+    const next = await cancelMetaLocusPool(poolId);
+    if (token !== pollToken || opSeq !== viewOpSeq) return;
+    if (useMetaLocusStore.getState().status?.pool_id !== poolId) return;
+    useMetaLocusStore.setState({ status: next, ...(next.status !== 'building' ? { busy: false } : {}) });
     // The build may have finished (or failed) before it could stop: show its working set as an Open would.
     const finished = async () => {
+      if (opSeq !== viewOpSeq || useMetaLocusStore.getState().status?.pool_id !== poolId) return;
       const { seed, count } = useMetaLocusStore.getState();
-      await initialView(status.pool_id, { seed, count });
+      await initialView(poolId, { seed, count }, opSeq);
     };
     if (next.status === 'building') {
-      pollTimer = setTimeout(() => void poll(status.pool_id, token, finished), POLL_MS);
+      pollTimer = setTimeout(() => void poll(poolId, token, finished, undefined, opSeq), POLL_MS);
     } else {
-      await settle(next, finished);
+      await settle(next, finished, opSeq);
     }
   } catch (error) {
-    if (token !== pollToken) return;
-    useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error) });
+    if (token !== pollToken || opSeq !== viewOpSeq) return;
+    useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error), busy: false });
     // The cancel request failed, the build did not: keep following it (the strip must not freeze on "Building").
-    if (useMetaLocusStore.getState().status?.status === 'building') {
-      pollTimer = setTimeout(() => void poll(status.pool_id, token, async () => {
+    if (useMetaLocusStore.getState().status?.pool_id === poolId && useMetaLocusStore.getState().status?.status === 'building') {
+      pollTimer = setTimeout(() => void poll(poolId, token, async () => {
+        if (opSeq !== viewOpSeq || useMetaLocusStore.getState().status?.pool_id !== poolId) return;
         const { seed, count } = useMetaLocusStore.getState();
-        await initialView(status.pool_id, { seed, count });
-      }), POLL_MS);
+        await initialView(poolId, { seed, count }, opSeq);
+      }, undefined, opSeq), POLL_MS);
     }
   }
 }
 
 /** A build that ended cancelled: no provisional reads left, back to the real locus. */
-function cancelled(): void {
-  useMetaLocusStore.setState({ view: null });
-  buildFailed(null);
+function cancelled(expectedOpSeq?: number): void {
+  if (expectedOpSeq !== undefined && expectedOpSeq !== viewOpSeq) return;
+  useMetaLocusStore.setState({ view: null, busy: false });
+  buildFailed(null, expectedOpSeq);
 }
 
 async function changeView(request: MetaLocusViewRequest): Promise<void> {
   const { status } = useMetaLocusStore.getState();
   if (!status || status.status !== 'ready') return;
+  const poolIdAtStart = status.pool_id;
+  const opSeq = ++viewOpSeq;
   useMetaLocusStore.setState({ busy: true, error: null });
   try {
-    applyView(await setMetaLocusView(status.pool_id, request));
+    const view = await setMetaLocusView(poolIdAtStart, request);
+    if (opSeq !== viewOpSeq || useMetaLocusStore.getState().status?.pool_id !== poolIdAtStart) return;
+    applyView(view);
   } catch (error) {
-    useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error) });
+    if (opSeq === viewOpSeq) {
+      useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error) });
+    }
   } finally {
-    useMetaLocusStore.setState({ busy: false });
+    if (opSeq === viewOpSeq) useMetaLocusStore.setState({ busy: false });
   }
 }
 
@@ -338,18 +378,23 @@ export async function findMoreLikeThis(readIds: Record<string, string[]>, k = 20
   if (!status || status.status !== 'ready') return null;
   const requested = Object.values(readIds).reduce((n, ids) => n + ids.length, 0);
   if (!requested) return null;
+  const poolIdAtStart = status.pool_id;
+  const opSeq = ++viewOpSeq;
   useMetaLocusStore.setState({ busy: true, error: null });
   try {
-    const result = await findMoreMetaLocus(status.pool_id, { read_ids: readIds, k });
+    const result = await findMoreMetaLocus(poolIdAtStart, { read_ids: readIds, k });
+    if (opSeq !== viewOpSeq || useMetaLocusStore.getState().status?.pool_id !== poolIdAtStart) return null;
     const summary = { ...result, requested };
     useMetaLocusStore.setState({ findMore: summary });
     applyView(result.view);
     return summary;
   } catch (error) {
-    useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error) });
+    if (opSeq === viewOpSeq) {
+      useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error) });
+    }
     return null;
   } finally {
-    useMetaLocusStore.setState({ busy: false });
+    if (opSeq === viewOpSeq) useMetaLocusStore.setState({ busy: false });
   }
 }
 
@@ -367,29 +412,84 @@ export function clusterAssignmentsByDataset(): Record<string, Record<string, num
 
 /** "Keep workspace full": top up each cluster from the pool; per-cluster pool estimates come back. */
 export async function refillWorkspace(): Promise<void> {
-  const { status } = useMetaLocusStore.getState();
+  const { status, view: viewAtStart } = useMetaLocusStore.getState();
   if (!status || status.status !== 'ready') return;
   const assignments = clusterAssignmentsByDataset();
   if (!Object.keys(assignments).length) return;
-  const peaks = (useBrowserStore.getState().clusterPeakRegions ?? []) as Array<{ start: number; end: number }>;
+  const poolIdAtStart = status.pool_id;
+  const viewGenAtStart = viewAtStart?.generation ?? null;
+  const opSeq = ++viewOpSeq;
+  const before = useBrowserStore.getState();
+  const fitSigAtStart = before.clusterModelSignature;
+  const fitSpaceAtStart = before.clusterModelLabelSpace;
+  const branchAtStart = before.activeClusterTreeNodeId;
+  const liveRefsAtStart: Record<string, Record<string, number> | undefined> = Object.fromEntries(
+    Object.keys(assignments).map(dsId => [dsId, before.clusterAssignments[dsId]]),
+  );
+  const peaks = (before.clusterPeakRegions ?? []) as Array<{ start: number; end: number }>;
   useMetaLocusStore.setState({ busy: true, error: null });
   try {
-    const result = await refillMetaLocus(status.pool_id, {
+    const result = await refillMetaLocus(poolIdAtStart, {
       assignments,
       ...(peaks.length ? { peak_regions: peaks.map(p => [p.start, p.end] as [number, number]) } : {}),
     });
+    const metaNow = useMetaLocusStore.getState();
+    const s = useBrowserStore.getState();
+    // Discard stale responses when a newer view operation started, or pool/generation/branch/fit/assignments
+    // changed while the refill request was in flight (Round 35 M8 / Round 36 M8).
+    const assignmentsReplaced = Object.entries(liveRefsAtStart).some(
+      ([dsId, ref]) => s.clusterAssignments[dsId] !== ref,
+    );
+    const generationChanged = viewGenAtStart !== null && (metaNow.view?.generation ?? null) !== viewGenAtStart;
+    if (
+      opSeq !== viewOpSeq
+      || generationChanged
+      || metaNow.status?.pool_id !== poolIdAtStart
+      || metaNow.status?.status !== 'ready'
+      || s.clusterModelSignature !== fitSigAtStart
+      || s.clusterModelLabelSpace !== fitSpaceAtStart
+      || s.activeClusterTreeNodeId !== branchAtStart
+      || assignmentsReplaced
+    ) {
+      return;
+    }
     useMetaLocusStore.setState({ refill: { per_cluster: result.per_cluster ?? [], scanned: result.scanned ?? 0 } });
     if (result.assignments) {
-      const s = useBrowserStore.getState();
       const merged = { ...s.clusterAssignments };
-      for (const [datasetId, added] of Object.entries(result.assignments)) merged[datasetId] = { ...(merged[datasetId] ?? {}), ...added };
-      useBrowserStore.setState({ clusterAssignments: merged } as never);
+      const nextDyn = { ...(s.clusterDynamicAdded ?? {}) };
+      for (const [datasetId, added] of Object.entries(result.assignments)) {
+        const live = s.clusterAssignments[datasetId] ?? {};
+        const prevDyn = activeDynamicAdded(live, s.clusterDynamicAdded?.[datasetId]);
+        const nextMap: Record<string, number> = { ...live, ...added };
+        merged[datasetId] = nextMap;
+        // Preserve transient dynamic-pan ownership instead of deleting clusterDynamicAdded,
+        // so prior pan projections are never promoted into serialized fitted labels (Round 35 M8).
+        if (prevDyn) {
+          const retainedDyn: Record<string, number> = {};
+          for (const [id, label] of Object.entries(prevDyn)) {
+            if (!Object.prototype.hasOwnProperty.call(added, id) && nextMap[id] === label) {
+              retainedDyn[id] = label;
+            }
+          }
+          if (Object.keys(retainedDyn).length > 0) {
+            bindDynamicAddedOwner(retainedDyn, nextMap);
+            nextDyn[datasetId] = retainedDyn;
+          } else {
+            delete nextDyn[datasetId];
+          }
+        } else {
+          delete nextDyn[datasetId];
+        }
+      }
+      useBrowserStore.setState({ clusterAssignments: merged, clusterDynamicAdded: nextDyn } as never);
     }
     applyView(result.view);
   } catch (error) {
-    useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error) });
+    if (opSeq === viewOpSeq) {
+      useMetaLocusStore.setState({ error: error instanceof Error ? error.message : String(error) });
+    }
   } finally {
-    useMetaLocusStore.setState({ busy: false });
+    if (opSeq === viewOpSeq) useMetaLocusStore.setState({ busy: false });
   }
 }
 
@@ -494,18 +594,28 @@ export async function alignImportedMetaChrom(result: Record<string, unknown>): P
 export async function restoreMetaLocusSession(saved: unknown, onMetaContig: boolean): Promise<void> {
   if (!saved || typeof saved !== 'object') {
     stopPolling();
+    // Invalidate any in-flight openMetaLocus / changeView startup so a delayed response
+    // cannot resurrect an old pool after session reset (Round 38 M9).
+    viewOpSeq += 1;
     useMetaLocusStore.setState({ ...initial });
     return;
   }
   const raw = saved as Partial<MetaLocusSession>;
-  if (!raw.bed_path) return;
+  if (!raw.bed_path) {
+    stopPolling();
+    viewOpSeq += 1;
+    return;
+  }
   const spec = sessionSpec({ ...raw, bed_path: raw.bed_path });
   // (A pool open before the restore is not this session's: its status must not pass for this one's.)
   useMetaLocusStore.setState({ lastRealLocus: raw.lastRealLocus ?? null, status: null, view: null, notice: null });
+  const expectedOpSeq = viewOpSeq + 1;
   await openMetaLocus(spec, {
     count: Number(raw.count) || DEFAULT_COUNT, seed: parseSeed(raw.seed),
     extra_entries: Array.isArray(raw.extra_entries) ? raw.extra_entries : [], navigate: onMetaContig ? 'if-moved' : false,
   });
+  // Abort continuation if another session restore/reset superseded this delayed openMetaLocus (Round 39 M8).
+  if (viewOpSeq !== expectedOpSeq) return;
   // enterMetaLocus remembered the session's own view as the real locus: put the saved one back.
   useMetaLocusStore.setState({ lastRealLocus: raw.lastRealLocus ?? null });
   // A BED that is gone (or a pool that cannot be opened) is said in a notice, not left as an empty meta view; the
@@ -612,10 +722,19 @@ export async function restoreMetaLocusFromUrl(saved: MetaUrlState, viewport: { s
   const fallback = () => {
     if (saved.back) useBrowserStore.getState().setViewport(saved.back.chrom, saved.back.start, saved.back.end);
   };
+  let opSeq = -1;
   useMetaLocusStore.setState({ lastRealLocus: saved.back ?? null });
-  await openMetaLocus(saved.spec, { seed: saved.seed, count: saved.count, navigate: false });
+  await openMetaLocus(saved.spec, {
+    seed: saved.seed,
+    count: saved.count,
+    navigate: false,
+    onOpSeq: seq => { opSeq = seq; },
+  });
+  // Guard URL-restore continuation by operation ownership so a superseded restore never
+  // navigates a newer pool or overwrites its status (Round 43 M7).
+  if (opSeq !== viewOpSeq) return false;
   const { status, error } = useMetaLocusStore.getState();
-  if (!status || status.status !== 'ready') {
+  if (!status || (status.status !== 'ready' && status.status !== 'building')) {
     const gone = /no bed file|not found|404/i.test(error ?? '');
     useMetaLocusStore.setState({
       notice: gone ? `The meta-locus BED of this link is gone (${saved.spec.bed_path}).` : `The meta-locus of this link could not be opened${error ? `: ${error}` : ''}.`,

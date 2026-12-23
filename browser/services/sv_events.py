@@ -18,6 +18,7 @@ import contextvars
 
 import bisect
 import json
+import math
 import re
 from functools import lru_cache
 from typing import Iterable, Optional, Sequence
@@ -682,24 +683,32 @@ def _sorted_median(s):
     return s[mid] if n % 2 else (s[mid - 1] + s[mid]) / 2
 
 
+def _read_sv_events(read: dict):
+    """Canonical SV event list for a read (consistent across discovery, indexing, and classification)."""
+    return read.get("sv_evidence") or read.get("sv") or ()
+
+
 def cluster_sv_events(reads: Iterable[dict], start: int, end: int, min_len: int, *,
                       reconcile_members: bool = True) -> tuple[list[dict], list[dict]]:
     """Cluster the reads' D/I events in ``[start, end)`` and pile up their clips.
 
     Returns (clusters, clip piles). A cluster is ``{t, ref, len, end, members:
     set(read ids)}``; a pile ``{side, ref, n}``."""
+    # Materialize single-use iterators before the molecule-map pass (Round 42 L2).
+    reads = list(reads)
     items = []
     event_metadata = {}
     seen_items = set()
     evidence_items = set()
     clips = []
+    mol_key_map = _sv_molecule_key_map(reads)
     for read in reads:
         if read.get("live_lift"):
             continue  # map display observations are not native read evidence
-        events = read.get("sv_evidence", read.get("sv"))
+        events = _read_sv_events(read)
         if not events:
             continue
-        rid = read.get("id")
+        rid = _sv_molecule_key(read, mol_key_map)
         for ev in events:
             t = ev.get("t")
             if t not in ("D", "I", "S"):
@@ -827,12 +836,13 @@ def insertion_clip_at(events: Iterable[dict], ref: int, length: int, uncertainty
     ``insertion_clip_min`` long, the nearest one."""
     tol = insertion_clip_tolerance(length)
     floor = insertion_clip_min(length)
+    lo, hi = uncertainty or (ref, ref)
     best = None
     for ev in events or ():
         if ev.get("t") != "S" or int(ev.get("len", 0)) < floor:
             continue
-        lo, hi = uncertainty or (ref, ref)
-        d = max(lo - int(ev["ref"]), int(ev["ref"]) - hi, 0)
+        ev_ref = int(ev["ref"])
+        d = max(lo - ev_ref, ev_ref - hi, 0)
         if d <= tol and (best is None or d < best[0]):
             best = (d, ev)
     return best[1] if best else None
@@ -849,7 +859,7 @@ def carrier_evidence(read: dict, t: str, ref: int, length: int, chrom: Optional[
     """
     if read.get("live_lift"):
         return None  # authoritative projection remains capability-gated
-    events = read.get("sv_evidence", read.get("sv")) or ()
+    events = _read_sv_events(read)
     best = None
     for ev in events:
         if ev.get("t") == t and allele_matches(ev, t, ref, length, uncertainty):
@@ -875,6 +885,11 @@ def carrier_evidence(read: dict, t: str, ref: int, length: int, chrom: Optional[
     segments = [ev for ev in events if ev.get("t") == "SA"]
     for clip in clips:
         cref = int(clip["ref"])
+        side = clip["side"]
+        is_right_hit = side == "R" and abs(cref - ref) <= tol
+        is_left_hit = side == "L" and abs(cref - end) <= tol
+        if not (is_right_hit or is_left_hit):
+            continue
         for seg in segments:
             if chrom is not None and seg.get("chrom") != chrom:
                 continue
@@ -882,9 +897,9 @@ def carrier_evidence(read: dict, t: str, ref: int, length: int, chrom: Optional[
                 continue  # an inversion's segment, not a deletion's
             seg_start = int(seg["pos"])
             seg_end = seg_start + int(seg.get("cigar_ref_len", 0))
-            if clip["side"] == "R" and abs(cref - ref) <= tol and abs(seg_start - end) <= tol:
+            if is_right_hit and abs(seg_start - end) <= tol:
                 return {"kind": "sa", "clip": clip, "level": "putative"}
-            if clip["side"] == "L" and abs(cref - end) <= tol and abs(seg_end - ref) <= tol:
+            if is_left_hit and abs(seg_end - ref) <= tol:
                 return {"kind": "sa", "clip": clip, "level": "putative"}
     for clip in clips:
         if ((clip['side'] == 'R' and lo - tol <= int(clip['ref']) <= hi + tol)
@@ -896,33 +911,107 @@ def carrier_evidence(read: dict, t: str, ref: int, length: int, chrom: Optional[
 def junction_evidence(read: dict, t: str, ref: int, length: int, chrom=None, *, uncertainty=None) -> Optional[dict]:
     """Only high-quality, same-strand, non-overlapping query-collinear junctions confirm."""
     segments = read.get('sv_segments') or []
+    if len(segments) < 2 or t not in ('D', 'I'):
+        return None
     tol = breakpoint_tolerance(length)
     lo, hi = uncertainty or (ref, ref)
+    lo_bound, hi_bound = lo - tol, hi + tol
+    left_candidates = []
     for left in segments:
         if int(left.get('mapq', 0)) < SV_JUNCTION_MIN_MAPQ or 'q_end' not in left:
             continue
-        for right in segments:
-            if (left is right or int(right.get('mapq', 0)) < SV_JUNCTION_MIN_MAPQ
-                    or left.get('strand') != right.get('strand') or left.get('chrom') != right.get('chrom')
-                    or (chrom is not None and left.get('chrom') != chrom)
-                    or left.get('query_length') != right.get('query_length') or 'q_start' not in right):
+        left_chrom = left.get('chrom')
+        if chrom is not None and left_chrom != chrom:
+            continue
+        if 'pos' not in left or 'cigar_ref_len' not in left:
+            continue
+        lend = int(left['pos']) + int(left['cigar_ref_len'])
+        if lo_bound <= lend <= hi_bound:
+            left_candidates.append((left, left_chrom, left.get('strand'), left.get('query_length'), lend, int(left['q_end'])))
+    if not left_candidates:
+        return None
+    # Index eligible right segments by (chrom, strand, query_length) sorted by reference start
+    # (and lazily by query start for dense overlapping-position buckets) while keeping original
+    # segment indices so selection matches exact input-order precedence without quadratic scans.
+    right_by_key: dict[tuple, list[tuple[int, int, int, dict]]] = {}
+    for idx, right in enumerate(segments):
+        if int(right.get('mapq', 0)) < SV_JUNCTION_MIN_MAPQ or 'q_start' not in right or 'pos' not in right:
+            continue
+        rchrom = right.get('chrom')
+        if chrom is not None and rchrom != chrom:
+            continue
+        rkey = (rchrom, right.get('strand'), right.get('query_length'))
+        right_by_key.setdefault(rkey, []).append((int(right['pos']), idx, int(right['q_start']), right))
+    indexed_rights: dict[tuple, tuple[list[int], list[tuple[int, int, int, dict]]]] = {}
+    indexed_by_q: dict[tuple, tuple[list[int], list[tuple[int, int, int, dict]]]] = {}
+    for rkey, items in right_by_key.items():
+        items.sort(key=lambda item: (item[0], item[1]))
+        indexed_rights[rkey] = ([item[0] for item in items], items)
+
+    _CLIP_UNSET = object()
+    clip_cache = _CLIP_UNSET
+    for left, left_chrom, left_strand, left_qlen, lend, qleft in left_candidates:
+        rkey = (left_chrom, left_strand, left_qlen)
+        bucket = indexed_rights.get(rkey)
+        if bucket is None:
+            continue
+        rpositions, ritems = bucket
+        target_rstart = lend + length if t == 'D' else lend
+        start_idx = bisect.bisect_left(rpositions, math.floor(target_rstart - tol))
+        end_idx = bisect.bisect_right(rpositions, math.ceil(target_rstart + tol))
+        if end_idx <= start_idx:
+            continue
+        candidates_slice = ritems[start_idx:end_idx]
+        if end_idx - start_idx > 16:
+            q_bucket = indexed_by_q.get(rkey)
+            if q_bucket is None:
+                q_sorted = sorted(ritems, key=lambda item: (item[2], item[1]))
+                q_bucket = ([item[2] for item in q_sorted], q_sorted)
+                indexed_by_q[rkey] = q_bucket
+            qvals, qitems = q_bucket
+            if t == 'D':
+                q_lo_val, q_hi_val = qleft, qleft + SV_CLIP_TOL_BP
+            elif length <= 0:
+                q_lo_val, q_hi_val = qleft, qleft
+            else:
+                q_lo_val = math.floor(qleft + length * (1.0 - SV_LENGTH_TOL_FRAC))
+                q_hi_val = math.ceil(qleft + length / (1.0 - SV_LENGTH_TOL_FRAC))
+            q_start_i = bisect.bisect_left(qvals, q_lo_val)
+            q_end_i = bisect.bisect_right(qvals, q_hi_val)
+            if q_end_i <= q_start_i:
                 continue
-            lend = int(left['pos']) + int(left['cigar_ref_len'])
-            rstart = int(right['pos'])
-            qleft, qright = int(left['q_end']), int(right['q_start'])
+            if (q_end_i - q_start_i) < (end_idx - start_idx):
+                candidates_slice = qitems[q_start_i:q_end_i]
+
+        best_orig_idx: Optional[int] = None
+        best_result: Optional[dict] = None
+        for rstart, orig_idx, qright, right in candidates_slice:
+            if best_orig_idx is not None and orig_idx >= best_orig_idx:
+                continue
+            if left is right:
+                continue
             gap = qright - qleft
-            if gap < 0 or not lo - tol <= lend <= hi + tol:
+            if gap < 0:
                 continue
             if t == 'D' and abs(rstart - lend - length) <= tol and gap <= SV_CLIP_TOL_BP:
-                return {'kind': 'sa', 'level': 'confirmed', 'junction': [left, right]}
-            if t == 'I' and abs(rstart - lend) <= tol and events_match('I', ref, gap, ref, length):
+                best_orig_idx = orig_idx
+                best_result = {'kind': 'sa', 'level': 'confirmed', 'junction': [left, right]}
+            elif t == 'I' and abs(rstart - lend) <= tol and events_match('I', ref, gap, ref, length):
                 # A hard-clipped interval has no sequence in this record.
                 a, b = read.get('sequence_span', [0, 0])
                 if a <= qleft and qright <= b:
-                    clip = insertion_clip_at([ev for ev in read.get('sv_evidence') or read.get('sv') or []
-                                              if not ev.get('h')], ref, length, uncertainty)
-                    if clip is not None:
-                        return {'kind': 'sa', 'level': 'confirmed', 'clip': clip, 'junction': [left, right]}
+                    if clip_cache is _CLIP_UNSET:
+                        clip_cache = insertion_clip_at(
+                            [ev for ev in read.get('sv_evidence') or read.get('sv') or [] if not ev.get('h')],
+                            ref,
+                            length,
+                            uncertainty,
+                        )
+                    if clip_cache is not None:
+                        best_orig_idx = orig_idx
+                        best_result = {'kind': 'sa', 'level': 'confirmed', 'clip': clip_cache, 'junction': [left, right]}
+        if best_result is not None:
+            return best_result
     return None
 
 
@@ -993,7 +1082,7 @@ def read_spans(read: dict, a: int, b: int) -> Optional[bool]:
 
 def classify_allele_evidence(read: dict, t: str, ref: int, length: int, margin: int = SV_SPAN_MARGIN,
                              chrom: Optional[str] = None, *, targets=(), include_putative=False, include_ambiguous=False, include_conflicting=False, conflict_options=None,
-                             target_end=None, uncertainty=None) -> tuple[int, Optional[dict]]:
+                             target_end=None, uncertainty=None, _clip_targets_memo=None) -> tuple[int, Optional[dict]]:
     """(allele, evidence): 0 carrier (with ``carrier_evidence``), 1 reference
     (spans both breakpoints +- margin without it), 2 not informative. A read
     with another insertion at an insertion's site is not informative
@@ -1009,10 +1098,23 @@ def classify_allele_evidence(read: dict, t: str, ref: int, length: int, margin: 
             if reason:
                 evidence = {**evidence, 'level': 'conflicting', 'reason': reason}
         if evidence['level'] == 'putative':
-            compatible = {(t, ref, length)}
-            for target in targets:
-                if clip_matches(evidence['clip'], target):
-                    compatible.add((target['t'], target['ref'], target['len']))
+            clip = evidence['clip']
+            if _clip_targets_memo is not None:
+                ckey = (clip.get('t'), int(clip['ref']), int(clip.get('len', 0)), clip.get('side'))
+                matched = _clip_targets_memo.get(ckey)
+                if matched is None:
+                    matched = tuple(
+                        (target['t'], target['ref'], target['len'])
+                        for target in targets
+                        if clip_matches(clip, target)
+                    )
+                    _clip_targets_memo[ckey] = matched
+                compatible = {(t, ref, length), *matched}
+            else:
+                compatible = {(t, ref, length)}
+                for target in targets:
+                    if clip_matches(clip, target):
+                        compatible.add((target['t'], target['ref'], target['len']))
             if len(compatible) > 1:
                 evidence = {**evidence, 'level': 'ambiguous', 'targets': sorted(compatible)}
         return (0 if evidence['level'] == 'confirmed' or (include_putative and evidence['level'] == 'putative')
@@ -1033,13 +1135,94 @@ def classify_allele(read: dict, t: str, ref: int, length: int, margin: int = SV_
     return classify_allele_evidence(read, t, ref, length, margin, chrom)[0]
 
 
+def _sv_declared_library(read) -> Optional[str]:
+    """Return the explicit declared source library label if present, never a raw BAM file path
+    on an undeclared merged dataset (Round 43 H4)."""
+    dlib = read.get('declared_library_id')
+    if dlib is not None:
+        return str(dlib)
+    aid = read.get('analysis_id')
+    lib = read.get('library_id')
+    if lib is not None and isinstance(aid, str) and aid.startswith('alignment-record:v1:'):
+        return str(lib)
+    return None
+
+
+def _sv_record_source(read) -> Optional[str]:
+    """Source identity for a native or compact read record (declared_library_id, qualified library_id,
+    _path, or _key[0])."""
+    dlib = _sv_declared_library(read)
+    if dlib is not None:
+        return dlib
+    src = read.get('_path')
+    if src is not None:
+        return str(src)
+    key = read.get('_key')
+    if isinstance(key, (tuple, list)) and key and key[0] is not None:
+        return str(key[0])
+    return None
+
+
+def _sv_molecule_key_map(reads) -> dict[tuple, str]:
+    """Map every declared physical molecule ``(source, QNAME)`` to one deterministic canonical
+    ``analysis_id`` so multiple primaries and supplementary-only windows of the SAME physical
+    molecule vote and reconcile together (Round 42 H3 / Round 43 H4)."""
+    reads_list = reads if isinstance(reads, list) else list(reads)
+    primary: dict[tuple, str] = {}
+    for read in reads_list:
+        aid = read.get('analysis_id')
+        if aid and not read.get('supplementary') and not read.get('live_lift'):
+            src = _sv_record_source(read)
+            if src is not None:
+                key = (src, read.get('id'))
+                cur = primary.get(key)
+                aid_s = str(aid)
+                if cur is None or aid_s < cur:
+                    primary[key] = aid_s
+    # Also reconcile supplementary-only windows where no primary lies in view.
+    has_primary = set(primary.keys())
+    for read in reads_list:
+        aid = read.get('analysis_id')
+        if aid and read.get('supplementary') and not read.get('live_lift'):
+            src = _sv_record_source(read)
+            if src is not None:
+                key = (src, read.get('id'))
+                if key in has_primary:
+                    continue
+                cur = primary.get(key)
+                aid_s = str(aid)
+                if cur is None or aid_s < cur:
+                    primary[key] = aid_s
+    return primary
+
+
+def _sv_molecule_key(read, primary_map: dict[tuple, str]):
+    if read.get('live_lift'):
+        return read.get('id')
+    src = _sv_record_source(read)
+    if src is not None:
+        mapped = primary_map.get((src, read.get('id')))
+        if mapped is not None:
+            return mapped
+    aid = read.get('analysis_id')
+    return str(aid) if aid else read.get('id')
+
+
 def classify_molecules(entries, *, t: str, ref: int, length: int, margin: int = SV_SPAN_MARGIN,
-                       chrom: Optional[str] = None, targets=None, include_putative=True, include_ambiguous=False, include_conflicting=False, conflict_options=None, target_end=None, uncertainty=None) -> dict:
-    """Classify (compact read, original item) entries, once per QNAME."""
+                       chrom: Optional[str] = None, targets=None, include_putative=True, include_ambiguous=False, include_conflicting=False, conflict_options=None, target_end=None, uncertainty=None, _prepared_bundles=None, _clip_targets_memo=None) -> dict:
+    """Classify (compact read, original item) entries, once per molecule identity (QNAME for
+    single-library datasets, declared-library alignment-record:v1 for multi-library datasets; Round 39 H10)."""
+    entries_list = list(entries)
+    primary_aid_by_file_qname = _sv_molecule_key_map(read for read, _ in entries_list)
     grouped = {}
-    for read, item in entries:
+    for read, item in entries_list:
+        rid = _sv_molecule_key(read, primary_aid_by_file_qname)
+        if _prepared_bundles is not None and rid in _prepared_bundles:
+            if rid not in grouped:
+                grouped[rid] = _prepared_bundles[rid]
+            continue
         for alignment in ([read] if read.get('live_lift') else read.get('sv_alignments') or [read]):
-            grouped.setdefault(read.get('id'), []).append((alignment, item))
+            grouped.setdefault(rid, []).append((alignment, item))
     if targets is None:
         rows = [read for bundle in grouped.values() for read, _ in bundle]
         targets, _ = cluster_sv_events(rows, 0, 2**63, min(SV_MIN_LEN_DEFAULT, length), reconcile_members=False)
@@ -1053,146 +1236,412 @@ def classify_molecules(entries, *, t: str, ref: int, length: int, margin: int = 
         bounds = [target.get('uncertainty', (target['ref'], target['ref'])) for target in targets
                   if target['t'] == t and events_match(t, target['ref'], target['len'], ref, length)]
         uncertainty = (min([ref] + [b[0] for b in bounds]), max([ref] + [b[1] for b in bounds]))
+    from services.sv_molecules import unique_segments
     by_name = {}
     for name, bundle in grouped.items():
-        from services.sv_molecules import unique_segments
-        segments = unique_segments([read for read, _ in bundle]) if len(bundle) > 1 else None
+        if _prepared_bundles is not None and name in _prepared_bundles:
+            prepared = bundle
+        elif len(bundle) > 1:
+            segments = unique_segments([read for read, _ in bundle])
+            prepared = [({**read, 'sv_segments': segments}, item) for read, item in bundle]
+        else:
+            prepared = bundle
         calls = []
-        for read, item in bundle:
-            if segments is not None:
-                read = {**read, 'sv_segments': segments}
+        for read, item in prepared:
             allele, evidence = classify_allele_evidence(read, t, ref, length, margin,
-                chrom=read.get('file_chrom', chrom), targets=targets, include_putative=include_putative, include_ambiguous=include_ambiguous, include_conflicting=include_conflicting, conflict_options=conflict_options, target_end=target_end, uncertainty=uncertainty)
+                chrom=read.get('file_chrom', chrom), targets=targets, include_putative=include_putative, include_ambiguous=include_ambiguous, include_conflicting=include_conflicting, conflict_options=conflict_options, target_end=target_end, uncertainty=uncertainty, _clip_targets_memo=_clip_targets_memo)
             calls.append({'allele': allele, 'evidence': evidence, 'record': item, 'read': read})
-        def rank(call):
-            ev = call['evidence'] or {}
-            level = ev.get('level')
-            return ({'confirmed': 0, 'putative': 1, 'conflicting': 2, 'ambiguous': 3}.get(level, 4 if call['allele'] == 1 else 5),
-                    {'cigar': 0, 'sa': 1, 'clip': 2}.get(ev.get('kind'), 3),
-                    bool(call['read'].get('supplementary')),
-                    repr(sorted((call['read'].get('sv_evidence') or call['read'].get('sv') or []), key=repr)))
-        winner = calls[0] if len(calls) == 1 else min(calls, key=rank)
+        if len(calls) == 1:
+            winner = calls[0]
+        else:
+            # When two non-supplementary primary records of the same declared physical molecule
+            # directly disagree (one carrier, one reference), reconcile as conflicting rather than
+            # letting one primary silently override the other (Round 42 H3). Legacy single-library /
+            # undeclared merged-file cohorts retain their documented split precedence below.
+            primary_calls = [c for c in calls if not c['read'].get('supplementary')]
+            primary_alleles = {c['allele'] for c in primary_calls}
+            has_declared_library = any(_sv_declared_library(c['read']) is not None for c in primary_calls)
+            if has_declared_library and len(primary_calls) >= 2 and 0 in primary_alleles and 1 in primary_alleles:
+                winner = {
+                    'allele': 2,
+                    'evidence': {'kind': 'conflict', 'level': 'conflicting', 'reason': 'conflicting_molecule_alignments'},
+                    'record': primary_calls[0]['record'],
+                    'read': primary_calls[0]['read'],
+                }
+            else:
+                def primary_rank(call):
+                    ev = call['evidence'] or {}
+                    level = ev.get('level')
+                    return ({'confirmed': 0, 'putative': 1, 'conflicting': 2, 'ambiguous': 3}.get(level, 4 if call['allele'] == 1 else 5),
+                            {'cigar': 0, 'sa': 1, 'clip': 2}.get(ev.get('kind'), 3),
+                            bool(call['read'].get('supplementary')))
+                ranked = [(primary_rank(c), c) for c in calls]
+                best_primary = min(r for r, _c in ranked)
+                tied = [c for r, c in ranked if r == best_primary]
+                if len(tied) == 1:
+                    winner = tied[0]
+                else:
+                    winner = min(
+                        tied,
+                        key=lambda call: repr(sorted((call['read'].get('sv_evidence') or call['read'].get('sv') or []), key=repr)),
+                    )
         by_name[name] = {**winner, 'evidence_bundle': calls}
     return by_name
 
 
+_SV_COHORT_CACHE_BYTES = 64 * 1024 * 1024
+_sv_cohort_cache = None
+
+
+def _get_sv_cohort_cache():
+    global _sv_cohort_cache
+    if _sv_cohort_cache is None:
+        from services.byte_cache import ByteCache
+        _sv_cohort_cache = ByteCache(_SV_COHORT_CACHE_BYTES)
+    return _sv_cohort_cache
+
+
+class _SvCohortIndexEntry:
+    __slots__ = ("data", "retained_bytes")
+
+    def __init__(self, data: dict, retained_bytes: int):
+        self.data = data
+        self.retained_bytes = int(retained_bytes)
+
+
+def _special_outer_bounds(read: dict, rs: int, re_: int) -> tuple[int, int]:
+    """Conservative outer reference span covering any single block/span of ``read``."""
+    if "aligned_blocks" in read:
+        ab = read["aligned_blocks"]
+        if not ab:
+            return 1, 0
+        lo = min(int(s) for s, _e in ab)
+        hi = max(int(e) for _s, e in ab)
+        return lo, hi
+    spans = read.get("alignment_spans")
+    if spans:
+        lo = min(int(s) for s, _e in spans)
+        hi = max(int(e) for _s, e in spans)
+        return lo, hi
+    return rs, re_
+
+
 def sv_summary_for_reads(reads: Sequence[dict], start: int, end: int, min_len: int, *,
                          margin: int = SV_SPAN_MARGIN, scope: str = "all", chrom: Optional[str] = None, conflict_options=None,
-                         fast: bool = True) -> Optional[dict]:
+                         fast: bool = True, _cohort_cache_host=None) -> Optional[dict]:
     """Classify final targets with the split/lens rule, counting QNAMEs. ``fast=False`` classifies every candidate
     one by one (the reference the fast count is tested against).
 
     The index only selects possible carriers/reference records; classification
     and molecule reduction are shared. No original cluster membership is trusted.
     """
+    import weakref
     import numpy as np
+    from services.server_activity import track_phase_or_activity
 
-    clusters, clips = cluster_sv_events(reads, start, end, min_len, reconcile_members=False)
-    if not clusters and not clips:
-        return None
-    competition = clusters if min_len == SV_MIN_LEN_DEFAULT else cluster_sv_events(
-        reads, start, end, min(min_len, SV_MIN_LEN_DEFAULT), reconcile_members=False)[0]
-    starts, ends, plain, special, event_items, event_ranges = [], [], [], [], [], []
-    molecule_indices = {}
-    try:
-        from services.background_work import checkpoint as _checkpoint
-    except ImportError:   # pragma: no cover - the SV module alone
-        _checkpoint = None
-    if _checkpoint is not None:
-        _checkpoint()
-    for i, read in enumerate(reads):
-        if _checkpoint is not None and not i & 1023:
-            _checkpoint()   # a follow-up whose client went (hide/show) stops here
-        molecule_indices.setdefault(read.get('id'), []).append(i)
-        rs, re_ = read.get("reference_start"), read.get("reference_end")
-        if isinstance(rs, int) and isinstance(re_, int):
-            if read.get("alignment_spans"):
-                special.append(i)
-            else:
-                plain.append(i)
-                starts.append(rs)
-                ends.append(re_)
-        for ev in read.get("sv_evidence", read.get("sv")) or ():
-            if ev.get("t") in ("I", "D", "S"):
-                event_items.append((int(ev["ref"]), i))
-                lo, hi = ev.get('uncertainty', (ev['ref'], ev['ref']))
-                if hi > lo:
-                    event_ranges.append((lo, hi, i))
-        for segment in read.get('sv_segments') or []:
-            if chrom is None or segment.get('chrom') == chrom or segment.get('chrom') == read.get('file_chrom'):
-                event_items.extend(((int(segment['pos']), i),
-                                    (int(segment['pos']) + int(segment['cigar_ref_len']), i)))
-    event_items.sort()
-    event_refs = [r for r, _i in event_items]
-    starts, ends, plain = np.asarray(starts), np.asarray(ends), np.asarray(plain, dtype=int)
-    range_starts, range_ends, range_rows = (np.asarray(values, dtype=int)
-        for values in zip(*event_ranges)) if event_ranges else (np.array([], dtype=int),) * 3
-    # One-row molecules (classified directly below).
-    single = [len(molecule_indices[read.get('id')]) == 1 and not read.get('sv_alignments') for read in reads] if fast else None
-    memo_token = _deletion_memo.set({id(read): (read, _large_deletions(read)) for read in reads}) if fast else None
-    try:
-        return _summarize_clusters(reads, clusters, clips, competition, molecule_indices, single, starts, ends, plain,
-                                   special, event_items, event_refs, range_starts, range_ends, range_rows,
-                                   margin=margin, scope=scope, min_len=min_len, chrom=chrom,
-                                   conflict_options=conflict_options, fast=fast)
-    finally:
-        if memo_token is not None:
-            _deletion_memo.reset(memo_token)
+    n_reads = len(reads)
+    with track_phase_or_activity(
+        "sv_summary", "Analysing structural variants…", phase="computing SV summary",
+        done=0, total=n_reads, unit="reads",
+    ) as _sv_act:
+        cached_idx = None
+        cache_key = None
+        cohort_cache = None
+        if fast and _cohort_cache_host is not None:
+            cache_key = (id(_cohort_cache_host), id(reads), n_reads, chrom)
+            cohort_cache = _get_sv_cohort_cache()
+            entry = cohort_cache.get(cache_key)
+            if entry is not None:
+                cached_idx = entry.data
+
+        cluster_source = cached_idx["sv_reads"] if cached_idx is not None else reads
+        clusters, clips = cluster_sv_events(cluster_source, start, end, min_len, reconcile_members=False)
+        if not clusters and not clips:
+            return None
+        competition = clusters if min_len == SV_MIN_LEN_DEFAULT else cluster_sv_events(
+            cluster_source, start, end, min(min_len, SV_MIN_LEN_DEFAULT), reconcile_members=False)[0]
+        if cached_idx is not None:
+            mol_keys = cached_idx["mol_keys"]
+            molecule_indices = cached_idx["molecule_indices"]
+            single = cached_idx["single"]
+            starts = cached_idx["starts"]
+            ends = cached_idx["ends"]
+            plain = cached_idx["plain"]
+            special_rows = cached_idx["special_rows"]
+            special_starts = cached_idx["special_starts"]
+            special_ends = cached_idx["special_ends"]
+            event_items = cached_idx["event_items"]
+            event_refs = cached_idx["event_refs"]
+            range_starts = cached_idx["range_starts"]
+            range_ends = cached_idx["range_ends"]
+            range_rows = cached_idx["range_rows"]
+            vec_starts = cached_idx["vec_starts"]
+            vec_ends = cached_idx["vec_ends"]
+            vec_pos_by_row = cached_idx["vec_pos_by_row"]
+            deletion_memo_map = cached_idx["deletion_memo_map"]
+        else:
+            starts, ends, plain = [], [], []
+            special_list, special_starts_list, special_ends_list = [], [], []
+            event_items, event_ranges = [], []
+            molecule_indices = {}
+            try:
+                from services.background_work import checkpoint as _checkpoint
+            except ImportError:   # pragma: no cover - the SV module alone
+                _checkpoint = None
+            if _checkpoint is not None:
+                _checkpoint()
+            # First pass: group molecules so we know single-row molecules before indexing spans/segments.
+            mol_key_map = _sv_molecule_key_map(reads)
+            mol_keys = [_sv_molecule_key(read, mol_key_map) for read in reads]
+            for i, read in enumerate(reads):
+                if not i & 1023 and _checkpoint is not None:
+                    _checkpoint()
+                molecule_indices.setdefault(mol_keys[i], []).append(i)
+            # One-row molecules (classified directly below).
+            single = [len(molecule_indices[mol_keys[i]]) == 1 and not read.get('sv_alignments') for i, read in enumerate(reads)] if fast else None
+            # Single-row non-lifted reads with <2 sv_segments and a single reference span (either a 1-block
+            # aligned_blocks or a legacy record with no alignment_spans/large deletions) only need Python
+            # classification for a cluster when an indexed SV event or range falls near that cluster;
+            # everywhere else they are reference-informative iff their span covers [u0 - margin, cend + u1 - ref + margin].
+            vec_rows, vec_starts_list, vec_ends_list = [], [], []
+            sv_reads = [] if (fast and _cohort_cache_host is not None) else None
+            deletion_memo_map = {} if fast else None
+            for i, read in enumerate(reads):
+                if not i & 511:
+                    if _checkpoint is not None and not i & 1023:
+                        _checkpoint()   # a follow-up whose client went (hide/show) stops here
+                    _sv_act.set_progress(i, n_reads, unit="reads")
+                has_aligned_blocks = "aligned_blocks" in read
+                large_del = None
+                if fast and not has_aligned_blocks:
+                    large_del = _large_deletions(read)
+                    deletion_memo_map[id(read)] = (read, large_del)
+                rs, re_ = read.get("reference_start"), read.get("reference_end")
+                if isinstance(rs, int) and isinstance(re_, int):
+                    if fast:
+                        segs = read.get("sv_segments") or ()
+                        vec_eligible = single[i] and not read.get("live_lift") and len(segs) < 2
+                        if has_aligned_blocks:
+                            ab = read["aligned_blocks"]
+                            if len(ab) == 1:
+                                vs, ve = int(ab[0][0]), int(ab[0][1])
+                                if vec_eligible:
+                                    vec_rows.append(i)
+                                    vec_starts_list.append(vs)
+                                    vec_ends_list.append(ve)
+                                else:
+                                    special_list.append(i)
+                                    special_starts_list.append(vs)
+                                    special_ends_list.append(ve)
+                            elif len(ab) > 1:
+                                slo, shi = _special_outer_bounds(read, rs, re_)
+                                special_list.append(i)
+                                special_starts_list.append(slo)
+                                special_ends_list.append(shi)
+                            # Empty aligned_blocks never spans; only event_items/event_ranges can recruit it.
+                        elif read.get("alignment_spans") or large_del:
+                            slo, shi = _special_outer_bounds(read, rs, re_)
+                            special_list.append(i)
+                            special_starts_list.append(slo)
+                            special_ends_list.append(shi)
+                        elif vec_eligible:
+                            vec_rows.append(i)
+                            vec_starts_list.append(rs)
+                            vec_ends_list.append(re_)
+                        else:
+                            plain.append(i)
+                            starts.append(rs)
+                            ends.append(re_)
+                    else:
+                        if read.get("alignment_spans"):
+                            slo, shi = _special_outer_bounds(read, rs, re_)
+                            special_list.append(i)
+                            special_starts_list.append(slo)
+                            special_ends_list.append(shi)
+                        else:
+                            plain.append(i)
+                            starts.append(rs)
+                            ends.append(re_)
+                ev_list = _read_sv_events(read)
+                if sv_reads is not None and ev_list and not read.get("live_lift"):
+                    sv_reads.append(read)
+                for ev in ev_list:
+                    if ev.get("t") in ("I", "D", "S"):
+                        ev_ref = int(ev["ref"])
+                        event_items.append((ev_ref, i))
+                        lo, hi = ev.get('uncertainty', (ev_ref, ev_ref))
+                        if hi > lo or lo != ev_ref:
+                            event_ranges.append((int(lo), int(hi), i))
+                segs = read.get('sv_segments') or ()
+                # junction_evidence requires >=2 segments (or a multi-row molecule whose alignments merge segments).
+                if not fast or len(segs) >= 2 or not single[i]:
+                    for segment in segs:
+                        if chrom is None or segment.get('chrom') == chrom or segment.get('chrom') == read.get('file_chrom'):
+                            event_items.extend(((int(segment['pos']), i),
+                                                (int(segment['pos']) + int(segment['cigar_ref_len']), i)))
+            _sv_act.set_progress(n_reads, n_reads, unit="reads")
+            event_items.sort()
+            event_refs = [r for r, _i in event_items]
+            starts, ends, plain = np.asarray(starts, dtype=int), np.asarray(ends, dtype=int), np.asarray(plain, dtype=int)
+            special_rows = np.asarray(special_list, dtype=int)
+            special_starts = np.asarray(special_starts_list, dtype=int)
+            special_ends = np.asarray(special_ends_list, dtype=int)
+            range_starts, range_ends, range_rows = (np.asarray(values, dtype=int)
+                for values in zip(*event_ranges)) if event_ranges else (np.array([], dtype=int),) * 3
+            vec_starts = np.asarray(vec_starts_list, dtype=int) if vec_rows else None
+            vec_ends = np.asarray(vec_ends_list, dtype=int) if vec_rows else None
+            vec_pos_by_row = {row_idx: pos for pos, row_idx in enumerate(vec_rows)} if vec_rows else {}
+            if fast and _cohort_cache_host is not None and cache_key is not None and cohort_cache is not None:
+                built_idx = {
+                    "sv_reads": sv_reads,
+                    "mol_keys": mol_keys,
+                    "molecule_indices": molecule_indices,
+                    "single": single,
+                    "starts": starts,
+                    "ends": ends,
+                    "plain": plain,
+                    "special_rows": special_rows,
+                    "special_starts": special_starts,
+                    "special_ends": special_ends,
+                    "event_items": event_items,
+                    "event_refs": event_refs,
+                    "range_starts": range_starts,
+                    "range_ends": range_ends,
+                    "range_rows": range_rows,
+                    "vec_starts": vec_starts,
+                    "vec_ends": vec_ends,
+                    "vec_pos_by_row": vec_pos_by_row,
+                    "deletion_memo_map": deletion_memo_map,
+                }
+                # Conservative byte accounting so cohort SV indexes stay within _SV_COHORT_CACHE_BYTES.
+                est_bytes = (
+                    starts.nbytes + ends.nbytes + plain.nbytes
+                    + special_rows.nbytes + special_starts.nbytes + special_ends.nbytes
+                    + range_starts.nbytes + range_ends.nbytes + range_rows.nbytes
+                    + (vec_starts.nbytes + vec_ends.nbytes if vec_starts is not None else 0)
+                    + len(molecule_indices) * 160
+                    + len(vec_pos_by_row) * 72
+                    + len(event_items) * 64
+                    + len(deletion_memo_map or ()) * 80
+                    + n_reads * 24 + 4096
+                )
+                cohort_cache[cache_key] = _SvCohortIndexEntry(built_idx, est_bytes)
+                try:
+                    weakref.finalize(_cohort_cache_host, cohort_cache.pop, cache_key, None)
+                except TypeError:
+                    pass
+        memo_token = _deletion_memo.set(deletion_memo_map) if deletion_memo_map is not None else None
+        try:
+            return _summarize_clusters(reads, clusters, clips, competition, mol_keys, molecule_indices, single, starts, ends, plain,
+                                       special_rows, special_starts, special_ends,
+                                       event_items, event_refs, range_starts, range_ends, range_rows,
+                                       margin=margin, scope=scope, min_len=min_len, chrom=chrom,
+                                       conflict_options=conflict_options, fast=fast,
+                                       pure_starts=vec_starts, pure_ends=vec_ends,
+                                       pure_pos_by_row=vec_pos_by_row, activity=_sv_act)
+        finally:
+            if memo_token is not None:
+                _deletion_memo.reset(memo_token)
 
 
-def _summarize_clusters(reads, clusters, clips, competition, molecule_indices, single, starts, ends, plain, special,
+def _summarize_clusters(reads, clusters, clips, competition, mol_keys, molecule_indices, single, starts, ends, plain,
+                        special_rows, special_starts, special_ends,
                         event_items, event_refs, range_starts, range_ends, range_rows, *, margin, scope, min_len, chrom,
-                        conflict_options, fast):
+                        conflict_options, fast, pure_starts=None, pure_ends=None, pure_pos_by_row=None, activity=None):
     """sv_summary_for_reads' per-target classification over its indexes."""
+    import numpy as np
     try:
         from services.background_work import checkpoint
     except ImportError:   # pragma: no cover - the SV module alone
         checkpoint = None
     out_clusters = []
-    for c in clusters:
+    multi_bundles = {} if fast else None
+    clip_targets_memo = {} if fast else None
+    unique_segments_fn = None
+    n_clusters = len(clusters)
+    for ci, c in enumerate(clusters):
+        if activity is not None and n_clusters > 1:
+            activity.set_progress(ci, n_clusters, unit="clusters", phase="computing SV summary")
         t, ref, length, cend = c["t"], c["ref"], c["len"], c["end"]
         ulo, uhi = c.get('uncertainty', (ref, ref))
-        a, b = ulo - margin, cend + uhi - ref + margin
-        candidates = set(plain[(starts <= a) & (ends >= b)].tolist())
-        candidates.update(i for i in special if read_spans(reads[i], a, b))
+        bounds = [target.get('uncertainty', (target['ref'], target['ref'])) for target in competition
+                  if target['t'] == t and events_match(t, target['ref'], target['len'], ref, length)]
+        # Include the displayed cluster's own uncertainty bounds alongside matching competition targets
+        # so plain, special, vectorized, and scalar allele classification all use one authoritative interval.
+        u = (min([ref, ulo] + [b[0] for b in bounds]), max([ref, uhi] + [b[1] for b in bounds]))
+        req_a, req_b = u[0] - margin, cend + u[1] - ref + margin
+        candidates = set(plain[(starts <= req_a) & (ends >= req_b)].tolist()) if len(plain) else set()
+        if len(special_rows):
+            maybe_special = special_rows[(special_starts <= req_a) & (special_ends >= req_b)]
+            candidates.update(int(i) for i in maybe_special if read_spans(reads[int(i)], req_a, req_b))
         # A matching CIGAR length is at most target_length / (1 - length_tol).
         # Also includes every eligible insertion clip or deletion clip+SA.
         tol = max(insertion_clip_tolerance(length), breakpoint_tolerance(length / (1 - SV_LENGTH_TOL_FRAC)))
         # An observed allele can have a distant canonical point while its
         # equivalent placements overlap this target. Index both interval axes.
-        candidates.update(range_rows[(range_starts <= uhi + tol) & (range_ends >= ulo - tol)].tolist())
-        for offset in (0, cend - ref) if t == "D" else (0,):
-            lo = bisect.bisect_left(event_refs, ulo + offset - tol)
-            hi = bisect.bisect_right(event_refs, uhi + offset + tol)
+        if len(range_rows):
+            candidates.update(range_rows[(range_starts <= u[1] + tol) & (range_ends >= u[0] - tol)].tolist())
+        offsets = tuple(dict.fromkeys((0, length, cend - ref))) if t == "D" else (0,)
+        for offset in offsets:
+            lo = bisect.bisect_left(event_refs, u[0] + offset - tol)
+            hi = bisect.bisect_right(event_refs, u[1] + offset + tol)
             candidates.update(i for _r, i in event_items[lo:hi])
         # A selected segment brings its molecule's other local alignments too.
-        candidates.update(j for i in tuple(candidates) for j in molecule_indices[reads[i].get('id')])
+        candidates.update(j for i in tuple(candidates) for j in molecule_indices[mol_keys[i]])
         if checkpoint is not None:
             checkpoint()
+        pure_ref_informative = 0
+        if pure_starts is not None and len(pure_starts):
+            vec_spans = (pure_starts <= req_a) & (pure_ends >= req_b)
+            pure_ref_informative = int(np.count_nonzero(vec_spans))
+            if candidates and pure_ref_informative and pure_pos_by_row:
+                for i in candidates:
+                    vpos = pure_pos_by_row.get(i)
+                    if vpos is not None and vec_spans[vpos]:
+                        pure_ref_informative -= 1
         # A one-row molecule (no other alignment) is its own winner: classified directly, without
         # classify_molecules' bundle bookkeeping (most reads of a deep view; the call is classify_molecules' own).
         single_rows = [i for i in candidates if single[i]] if fast else []
         calls = {}
         if single_rows:
             candidates.difference_update(single_rows)
-            bounds = [target.get('uncertainty', (target['ref'], target['ref'])) for target in competition
-                      if target['t'] == t and events_match(t, target['ref'], target['len'], ref, length)]
-            u = (min([ref] + [b[0] for b in bounds]), max([ref] + [b[1] for b in bounds]))
             for n, i in enumerate(sorted(single_rows)):
                 if checkpoint is not None and not n & 511:
                     checkpoint()
                 read = reads[i]
                 allele, evidence = classify_allele_evidence(
                     read, t, ref, length, margin, chrom=read.get('file_chrom', chrom), targets=competition,
-                    include_putative=False, conflict_options=conflict_options, target_end=cend, uncertainty=u)
-                calls[read.get('id')] = {'allele': allele, 'evidence': evidence}
-        calls.update(classify_molecules(((reads[i], None) for i in sorted(candidates)),
-                                        t=t, ref=ref, length=length, margin=margin, chrom=chrom, targets=competition, target_end=cend, include_putative=False, conflict_options=conflict_options))
+                    include_putative=False, conflict_options=conflict_options, target_end=cend, uncertainty=u,
+                    _clip_targets_memo=clip_targets_memo)
+                calls[mol_keys[i]] = {'allele': allele, 'evidence': evidence}
+        if candidates:
+            if multi_bundles is not None:
+                if unique_segments_fn is None:
+                    from services.sv_molecules import unique_segments as unique_segments_fn
+                for i in candidates:
+                    rid = mol_keys[i]
+                    if rid not in multi_bundles:
+                        raw_bundle = [
+                            (alignment, None)
+                            for j in molecule_indices[rid]
+                            for alignment in ([reads[j]] if reads[j].get('live_lift') else reads[j].get('sv_alignments') or [reads[j]])
+                        ]
+                        if len(raw_bundle) > 1:
+                            segs = unique_segments_fn([r for r, _ in raw_bundle])
+                            multi_bundles[rid] = [({**r, 'sv_segments': segs}, item) for r, item in raw_bundle]
+                        else:
+                            multi_bundles[rid] = raw_bundle
+            calls.update(classify_molecules(((reads[i], None) for i in sorted(candidates)),
+                                            t=t, ref=ref, length=length, margin=margin, chrom=chrom,
+                                            targets=competition, target_end=cend, include_putative=False,
+                                            conflict_options=conflict_options, uncertainty=u,
+                                            _prepared_bundles=multi_bundles,
+                                            _clip_targets_memo=clip_targets_memo))
         carriers = [call for call in calls.values() if call["allele"] == 0]
         out_clusters.append({
             **{key: c[key] for key in ('ref_len', 'alt_len', 'raw_ref', 'uncertainty') if key in c},
             "id": f"{t}:{ref}:{length}", "t": t, "ref": ref, "len": length, "end": cend,
-            "support": len(carriers), "informative": sum(call["allele"] < 2 for call in calls.values()),
+            "support": len(carriers), "informative": pure_ref_informative + sum(call["allele"] < 2 for call in calls.values()),
             "confirmed": len(carriers),
             "putative": sum((call['evidence'] or {}).get('level') == 'putative' for call in calls.values()),
             "conflicting": sum((call['evidence'] or {}).get('level') == 'conflicting' for call in calls.values()),
@@ -1200,13 +1649,15 @@ def _summarize_clusters(reads, clusters, clips, competition, molecule_indices, s
             "sa_support": sum(call["evidence"]["kind"] == "sa" for call in carriers),
             "clip_support": sum(call["evidence"]["kind"] == "clip" for call in carriers),
         })
+    if activity is not None and n_clusters > 1:
+        activity.set_progress(n_clusters, n_clusters, unit="clusters", phase="computing SV summary")
     out_clusters.sort(key=lambda c: (c["ref"], c["t"]))
     if checkpoint is not None:
         checkpoint()   # a cancelled pass publishes nothing
     return {
         "min_len": int(min_len), "margin": int(margin), "scope": scope,
         "conflict_options": normalize_conflict_options(conflict_options),
-        "n_reads": len({read.get("id") for read in reads}), "clusters": out_clusters, "clips": clips,
+        "n_reads": len(molecule_indices), "clusters": out_clusters, "clips": clips,
         "evidence_targets": [{key: c[key] for key in ('t', 'ref', 'len', 'uncertainty') if key in c} for c in competition],
     }
 

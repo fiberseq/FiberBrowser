@@ -60,8 +60,11 @@ test('P → build a size plot → pan, it follows → pin, it stays → save and
   await expect(page.getByTestId('workspace-plots')).toHaveAttribute('aria-pressed', 'true');
 
   // Build: Size enrichment · All footprints · current view · by dataset (the defaults, chosen explicitly).
-  const first = page.waitForRequest(r => isSizes(r) && sizesBody(r).group_by === 'all', { timeout: 90_000 });
   await ws.getByTestId('plots-type-vplot').click();
+  const first = page.waitForRequest(
+    r => isSizes(r) && sizesBody(r).group_by === 'all' && sizesBody(r).mode === 'span',
+    { timeout: 90_000 },
+  );
   await ws.getByTestId('plots-type-size-enrichment').click();
   await ws.getByTestId('plots-source-all_footprints').click();
   await ws.getByTestId('plots-group-dataset').click();

@@ -16,6 +16,7 @@ vi.mock('../../api/clustering', async (orig) => ({
 }));
 
 import { markRefillRunning, refillJobs, REFILL_WARMUP_MS, useClusterRefill, warmRefillJobs } from './useClusterRefill';
+import { setClusteringBusy, useAnalysisProgress } from '../../utils/progressiveAnalysis';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,7 +39,11 @@ function base(): any {
 }
 
 describe('clusterRefillRunning', () => {
-  beforeEach(() => { pending.length = 0; useBrowserStore.setState(base()); });
+  beforeEach(() => {
+    pending.length = 0;
+    useAnalysisProgress.setState({ progress: null, activeKind: null, clusteringBusy: false });
+    useBrowserStore.setState(base());
+  });
 
   it('markRefillRunning sets and clears panels', () => {
     markRefillRunning(['A', 'B'], true);
@@ -102,6 +107,45 @@ describe('clusterRefillRunning', () => {
       await act(async () => { vi.advanceTimersByTime(REFILL_WARMUP_MS + 10); });
       expect(pending).toHaveLength(3);
       expect(pending[2].publish).toBe(false);
+      act(() => { root.unmount(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips refill warm-up while clustering is running or on a preview fit, and resumes after cancellation', async () => {
+    expect(warmRefillJobs(base() as any, {}, { revision: 0, ready: true }, true)).toEqual([]);
+    expect(warmRefillJobs({
+      ...base(),
+      clusterPreparationSamples: { A: { method: 'displayed_reads_v1' } },
+    } as any)).toEqual([]);
+    // Displayed-only fits suppress eager background warm-up scans while keeping on-demand
+    // refill active whenever the user hides or focuses a cluster.
+    const displayedOnlyState = {
+      ...base(),
+      clusterPreparationSamples: { A: { method: 'displayed_only_v1' } },
+    };
+    expect(warmRefillJobs(displayedOnlyState as any)).toEqual([]);
+    expect(refillJobs({ ...displayedOnlyState, clusterFocus: { A: new Set([0]) } } as any)).toHaveLength(1);
+    // A canceled clustering run leaves progress non-null (refining:false) with activeKind:null and clusteringBusy:false:
+    // warm-ups must remain eligible rather than staying suppressed forever.
+    vi.useFakeTimers();
+    try {
+      setClusteringBusy(true);
+      const root = createRoot(document.createElement('div'));
+      act(() => { root.render(<Host />); });
+      await act(async () => { vi.advanceTimersByTime(REFILL_WARMUP_MS + 10); });
+      expect(pending).toHaveLength(0);
+      act(() => {
+        useAnalysisProgress.setState({
+          progress: { kind: 'cluster', refining: false, text: 'Stopped' },
+          activeKind: null,
+          clusteringBusy: false,
+        });
+      });
+      await act(async () => { vi.advanceTimersByTime(REFILL_WARMUP_MS + 10); });
+      expect(pending).toHaveLength(1);
+      expect(pending[0].publish).toBe(false);
       act(() => { root.unmount(); });
     } finally {
       vi.useRealTimers();

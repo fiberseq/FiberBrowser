@@ -400,6 +400,7 @@ export function FootprintAnalysisPanel({ isFullView }: Props) {
         vplot: false,
         coocc: false,
         readIdsByDataset: source.readIdsByDataset ?? focusedReadIdArrays ?? undefined,
+        readScopesByDataset: source.readScopesByDataset,
         strandByDataset,
         layer,
         maxReads: analysisSampleCount ?? undefined,

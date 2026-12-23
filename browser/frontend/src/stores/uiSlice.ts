@@ -35,6 +35,8 @@ export interface ReadTrackStatus {
   overlapping: number;
   spanning: number;
   strand: 'CT' | 'GA' | null;
+  /** Server working-set sampling level for this settled viewport (0 = unsampled/full, >0 = hash-sampled). */
+  samplingLevel?: number | null;
 }
 export type ReadSeparatorMode = 'auto' | 'fixed' | 'off';
 
@@ -290,7 +292,9 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
   readDisplayMode: 'sample',
   allReadsDisplayCap: performanceProfile.defaultAllReadsDisplayCap,
   backgroundReadCap: performanceProfile.defaultBackgroundReadCap,
-  clusterPreparationCount: 10000,
+  // 0 = Displayed reads only (fast 1-step clustering; subcluster focus/hide pulls from all reads on demand).
+  // > 0 = Preview displayed reads then refine full set; null = Full run only.
+  clusterPreparationCount: 0,
   clusterPreparationSamples: {},
   setClusterPreparationCount: (count) => set({ clusterPreparationCount: count }),
   analysisSampleCount: null,

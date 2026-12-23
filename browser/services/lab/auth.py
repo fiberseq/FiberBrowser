@@ -294,10 +294,18 @@ def _render_user(request) -> tuple[Optional[LabUser], bool]:
 # Identification
 # ---------------------------------------------------------------------------
 
+_USERS_FILE_CACHE: dict[str, object] = {}
+
+
 def users_file():
     from services.lab import get_config
     from services.lab.users import UsersFile
-    return UsersFile(get_config().users_file)
+    path = str(get_config().users_file)
+    cached = _USERS_FILE_CACHE.get(path)
+    if cached is None:
+        cached = UsersFile(path)
+        _USERS_FILE_CACHE[path] = cached
+    return cached
 
 
 def identify(request) -> tuple[Optional[LabUser], Optional[str], Optional[str]]:
@@ -393,6 +401,9 @@ def install_lab_auth(app) -> None:
         render_user, render_from_query = _render_user(request)
         if render_user is not None:
             user, expected_csrf = render_user, None
+        elif path in ("/api/activity", "/api/tabs/heartbeat") and cfg.auth.mode in ("accounts", "proxy"):
+            import asyncio
+            user, expected_csrf, _token = await asyncio.to_thread(identify, request)
         else:
             user, expected_csrf, _token = identify(request)
         if user is None:

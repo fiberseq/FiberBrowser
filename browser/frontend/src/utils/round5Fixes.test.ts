@@ -49,6 +49,43 @@ describe('r4 #3 the display scope matches identities as the read track does', ()
     store.setState({ filteredReadIds: { A: new Set([b]) } } as never);
     expect(panelDisplayScope(store.getState() as never, {}, 'A').read_ids).toEqual([]);
   });
+  it('preserves exact focus and conjunctive filter_groups in assignmentsInScope, inScope, and unionScope (Round 33 M5)', async () => {
+    const { panelDisplayScope, assignmentsInScope, inScope, unionScope } = await import('./panelDisplayScope');
+    const assignments = { r: 1, r_1: 0, r_2: 2, z: 2 };
+    // 1) Exact cluster focus on cluster 0 ({ r_1 }) must never re-expand to r or r_2.
+    store.setState({
+      clusterAssignments: { A: assignments },
+      clusterFocus: { A: new Set([0]) },
+      filteredReadIds: {},
+      jupyterReadFilter: {},
+      panels: [panel('p1', 'A')],
+    } as never);
+    const scFocus = panelDisplayScope(store.getState() as never, {}, 'A');
+    expect(scFocus.exact_read_ids).toBe(true);
+    expect(assignmentsInScope(assignments, scFocus)).toEqual({ r_1: 0 });
+    expect(inScope(scFocus, 'r_1')).toBe(true);
+    expect(inScope(scFocus, 'r')).toBe(false);
+    expect(inScope(scFocus, 'r_2')).toBe(false);
+    expect(unionScope([scFocus]).exact_read_ids).toBe(true);
+    // 2) Panel r AND notebook r_1_2 matches only r_1.
+    store.setState({
+      clusterFocus: {},
+      filteredReadIds: { A: new Set(['r']) },
+      jupyterReadFilter: { A: ['r_1_2'] },
+    } as never);
+    const scConj1 = panelDisplayScope(store.getState() as never, {}, 'A');
+    expect(assignmentsInScope(assignments, scConj1)).toEqual({ r_1: 0 });
+    expect(inScope(scConj1, 'r_1')).toBe(true);
+    expect(inScope(scConj1, 'r')).toBe(false);
+    expect(inScope(scConj1, 'r_2')).toBe(false);
+    // 3) Panel r_1 AND notebook r_1_2 matches only r_1.
+    store.setState({
+      filteredReadIds: { A: new Set(['r_1']) },
+      jupyterReadFilter: { A: ['r_1_2'] },
+    } as never);
+    const scConj2 = panelDisplayScope(store.getState() as never, {}, 'A');
+    expect(assignmentsInScope(assignments, scConj2)).toEqual({ r_1: 0 });
+  });
 });
 
 describe('r4 #7 a fit over several panels holds only reads some panel shows', () => {

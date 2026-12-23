@@ -90,11 +90,17 @@ describe('ClusterPanel toolbar groups', () => {
     expect(byId('peak-scan-stopped')).toBeNull();
   });
 
-  it('lets the user choose a preview with full refinement or a full run only', async () => {
+  it('lets the user choose displayed reads, a preview with full refinement, or a full run only', async () => {
+    expect(useBrowserStore.getInitialState().clusterPreparationCount).toBe(0);
     await renderPanel();
     await click('toolbar-group-toggle-cluster');
     const select = byId('cluster-preparation-select') as HTMLSelectElement;
     expect(select.value).toBe('10000');
+    await act(async () => {
+      select.value = '0';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(useBrowserStore.getState().clusterPreparationCount).toBe(0);
     await act(async () => {
       select.value = '';
       select.dispatchEvent(new Event('change', { bubbles: true }));

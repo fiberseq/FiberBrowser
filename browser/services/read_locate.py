@@ -267,12 +267,16 @@ def _scan_bam_records(search: _Search, state, dataset, path: str, bam, intervals
         except Exception as err:  # noqa: BLE001 - no index, gone, no access: not "not found"
             search.failed(dataset, path, _error_text(err))
             continue
+        from services.server_activity import current_activity
+        _act = current_activity()
         n = 0
         try:
             for read in iterator:
                 n += 1
                 if n % CHECK_EVERY == 0:
                     search.scanned += CHECK_EVERY
+                    if _act is not None:
+                        _act.set_progress(search.scanned, None, unit="reads")
                     if search.out_of_budget():
                         return
                 requested = wanted.get(read.query_name)
@@ -448,19 +452,22 @@ def locate_reads(
                         "chrom": _state_chrom(state, cached["contig"], dataset),
                     })
 
-    for dataset in datasets:
-        for path in dataset.paths or []:
-            if search.done() or search.out_of_budget():
-                break
-            try:
-                intervals = _intervals(scope, dataset, path, chrom, start, end)
-            except Exception as err:  # noqa: BLE001 - unreadable: reported, the search incomplete
-                search.failed(dataset, path, _error_text(err))
-                continue
-            if dataset.data_type in ("bam", "bam_livelift"):
-                _scan_bam(search, state, dataset, path, intervals)
-            else:
-                _scan_bigbed(search, state, dataset, path, intervals)
+    from services.server_activity import track_activity
+    ds_ids = [getattr(d, "id", None) for d in datasets if getattr(d, "id", None)]
+    with track_activity("analysis", "Finding reads…", state=state, datasets=ds_ids, phase=f"searching {scope}"):
+        for dataset in datasets:
+            for path in dataset.paths or []:
+                if search.done() or search.out_of_budget():
+                    break
+                try:
+                    intervals = _intervals(scope, dataset, path, chrom, start, end)
+                except Exception as err:  # noqa: BLE001 - unreadable: reported, the search incomplete
+                    search.failed(dataset, path, _error_text(err))
+                    continue
+                if dataset.data_type in ("bam", "bam_livelift"):
+                    _scan_bam(search, state, dataset, path, intervals)
+                else:
+                    _scan_bigbed(search, state, dataset, path, intervals)
     return _result(search, scope, datasets)
 
 

@@ -1,6 +1,6 @@
 import { getDatasetLayerLabel } from '../../utils/layerColors';
 import { ClusterRefillControl } from '../../features/clusterRefill/ClusterRefillControl';
-import { REFILL_MERGE_REFUSAL, refillHoldsAssignments } from '../../features/clusterRefill/clusterRefill';
+import { REFILL_MERGE_REFUSAL, fitAssignments, refillHoldsAssignments } from '../../features/clusterRefill/clusterRefill';
 import { keysInOneLabelSpace } from '../../stores/sharedClusterOrder';
 import { usePanelDisplayScopes } from '../../hooks/usePanelDisplayScopes';
 import { assignmentsInScope, scopeDigestOf } from '../../utils/panelDisplayScope';
@@ -60,7 +60,7 @@ import { chartRoundStillCurrent, clusterChartScope, clusterChartScopeNote, clust
 import { getGenes } from '../../api/reference';
 import type { Gene } from '../../types';
 import { panelGenomeLabel, usePanelGenomeStore } from '../../stores/panelGenomeStore';
-import { qnameOfId } from '../../utils/recordKeys';
+import { qnameOfId, recordKey } from '../../utils/recordKeys';
 import {
   AnalysisButton,
   AnalysisPanelHeader,
@@ -678,7 +678,7 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
     }
     // Provenance: the merge preview's settings, and the merges behind the clusters on show.
     const st = useBrowserStore.getState();
-    const mergeStatus = mergeLogStatus(st.clusterMergeLog, st.clusterAssignments);
+    const mergeStatus = mergeLogStatus(st.clusterMergeLog, fitAssignments(st.clusterAssignments, st.clusterRefillInfo, st.clusterDynamicAdded));
     const mergeProvenance: Record<string, unknown> = {
       ...(projectionView !== 'before' ? {
         merge_strategy: mergeSettings.strategy,
@@ -977,15 +977,17 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
 
   // Unmerge: the clusters merged into each cluster on show, to split back one at a time.
   const clusterMergeLog = useBrowserStore(s => s.clusterMergeLog);
+  const clusterRefillInfo = useBrowserStore(s => s.clusterRefillInfo);
+  const clusterDynamicAdded = useBrowserStore(s => s.clusterDynamicAdded);
   const mergedInto = useMemo(() => {
-    if (mergeLogStatus(clusterMergeLog, clusterAssignments) !== 'merged') return {};
+    if (mergeLogStatus(clusterMergeLog, fitAssignments(clusterAssignments, clusterRefillInfo, clusterDynamicAdded)) !== 'merged') return {};
     const out: Record<number, MergedClusterInfo[]> = {};
     for (const info of mergedClusters(clusterMergeLog)) {
       if (info.target === null) continue;
       (out[info.target] ??= []).push(info);
     }
     return out;
-  }, [clusterMergeLog, clusterAssignments]);
+  }, [clusterMergeLog, clusterAssignments, clusterRefillInfo, clusterDynamicAdded]);
   const splitBack = useCallback((stepId: string, cluster: number) => {
     useBrowserStore.getState().splitBackMergedCluster(stepId, cluster);
   }, []);
@@ -1199,17 +1201,19 @@ export function ClusterDetailPanel({ isFullView }: { isFullView?: boolean }) {
     if (isRegularityColor(mapColorBy)) {
       const sk = projectionRound?.keyByDataset[ds];
       const m = sk ? regMolecules[sk] : undefined;
-      const v = m?.get(rid) ?? m?.get(qnameOfId(rid));
+      const rk = recordKey(rid);
+      const v = m?.get(rid) ?? (rk ? m?.get(rk) : undefined) ?? m?.get(qnameOfId(rid));
       return v ? { span: 0, m6aPerKb: null, frac: {}, regMedian: v[0], regMax: v[1] } : undefined;
     }
     const m = moleculeOf(ds, rid);
     return m ? { span: m.span, m6aPerKb: m.m6a_per_kb, frac: m.frac, regMedian: null, regMax: null } : undefined;
   }, [mapColorBy, projectionRound, regMolecules, moleculeOf]);
-  // A molecule's geometry group (by QNAME; null: not among the patch analysis's molecules).
+  // A molecule's geometry group (by qualified identity, record key, or QNAME; null: not among the patch analysis's molecules).
   const geoGroups = mapColorBy === MAP_COLOR_GEOMETRY_LOW ? geometries.groupsLow : geometries.groups;
   const geometryOf = useCallback((ds: string, rid: string): number | null => {
     const m = geoGroups[ds];
-    return m ? (m.get(rid) ?? m.get(qnameOfId(rid)) ?? null) : null;
+    const rk = recordKey(rid);
+    return m ? (m.get(rid) ?? (rk ? m.get(rk) : undefined) ?? m.get(qnameOfId(rid)) ?? null) : null;
   }, [geoGroups]);
   const mapColoring = useMemo(() => {
     if (!projectionData || mapColorBy === MAP_COLOR_CLUSTER) return { colors: null, legend: { kind: 'none' as const } };

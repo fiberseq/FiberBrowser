@@ -5,7 +5,7 @@ import { openCoaccPlot } from '../features/plots/coaccEntry';
  * with the Export dialog's Data tab); tables whose data lives in an analysis
  * panel open that panel, whose header has the export buttons.
  */
-import { consensusExportUrl } from '../api/consensusWorkflow';
+import { downloadConsensusExport } from '../api/consensusWorkflow';
 import { useConsensusViewStore } from '../stores/consensusViewStore';
 import { useDafcStore } from '../stores/dafcStore';
 import { useReadStatusStore } from '../stores/readStatusStore';
@@ -237,13 +237,10 @@ export function registerBuiltinDataExports(): void {
     title: 'Class result + provenance', format: '.json.gz',
     description: 'The frozen class run with its curation, to import again or share.',
     available: () => needs(classRun() != null, 'No class run yet: Footprints > Classes finds them'),
-    run: () => {
+    run: async () => {
       const id = classRun();
       if (!id) return;
-      const a = document.createElement('a');
-      a.href = consensusExportUrl(id);
-      a.download = `fiberhmm-consensus-${id}.json.gz`;
-      a.click();
+      await downloadConsensusExport(id);
     },
     buttonLabel: 'Download .json.gz',
   });

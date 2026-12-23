@@ -116,14 +116,16 @@ async def export_derived_layers(
             include_layers=True,
         )
         try:
-            results = materialize_derived_layer_bundles(
-                state=state,
-                query=query,
-                groups=groups,
-                output_dir=request.output_dir,
-                bundle_name=request.bundle_name,
-                genome=getattr(state, "current_genome", None),
-            )
+            from services.server_activity import track_activity
+            with track_activity("export", "Exporting layers…", state=state, datasets=query.dataset_ids, phase="writing layer bundle"):
+                results = materialize_derived_layer_bundles(
+                    state=state,
+                    query=query,
+                    groups=groups,
+                    output_dir=request.output_dir,
+                    bundle_name=request.bundle_name,
+                    genome=getattr(state, "current_genome", None),
+                )
             for result in results:
                 if result.bigbed_path:
                     dataset = state.datasets.get(result.dataset_id)

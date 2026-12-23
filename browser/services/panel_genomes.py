@@ -209,12 +209,20 @@ def for_datasets(state, dataset_ids) -> Any:
 # Loading a reference into a context
 # ---------------------------------------------------------------------------
 
-def _empty_context():
+from contextvars import ContextVar
+
+_pending_activity_owner: ContextVar = ContextVar("_panel_genome_activity_owner", default=None)
+
+
+def _empty_context(owner_state=None):
     from state.browser_state import BrowserState
     # Reference loaders reuse this state; analyses use the owning workspace's
     # view. Loading a FASTA must not reset machine budgets or Auto's browser tier.
     ctx = BrowserState(None, reference_only=True)
     object.__setattr__(ctx, '_panel_context', True)  # its lock is a context lock (services/lock_order)
+    owner = owner_state if owner_state is not None else _pending_activity_owner.get()
+    if owner is not None:
+        object.__setattr__(ctx, '_activity_owner', owner)
     return ctx
 
 
@@ -302,6 +310,9 @@ def _resume_annotation(ctx, genome_id: str) -> None:
     from services.genome_loading import load_genome_blocking
     from services.genome_registry import GENOME_REGISTRY
     from services.runtime import allow_shared_writes
+    owner = _pending_activity_owner.get()
+    if owner is not None:
+        object.__setattr__(ctx, '_activity_owner', owner)
     with allow_shared_writes():
         result = load_genome_blocking(ctx, genome_id, GENOME_REGISTRY[genome_id])
     spec = getattr(ctx, '_panel_genome_spec', None)
@@ -322,23 +333,27 @@ def _resume_annotation(ctx, genome_id: str) -> None:
 
 
 def _load_fasta_context(fasta_path: str, gtf_path: Optional[str]):
-    ctx = _empty_context()
-    err = ctx._load_fasta(fasta_path)
-    if err:
-        raise RuntimeError(err)
-    if gtf_path:
-        from services.gene_annotations import load_gtf
-        ctx.gtf_data = load_gtf(gtf_path)
-        ctx.gtf_path = gtf_path
+    from services.server_activity import track_activity
     label = _stem(fasta_path)
-    from services.genome_check import loaded_reference
-    assembly = loaded_reference(ctx).get('assembly')
-    ctx._panel_genome_spec = {'kind': 'fasta', 'genome_id': None, 'assembly': assembly, 'label': label,
-                              'source': {'fasta_path': fasta_path, **({'gtf_path': gtf_path} if gtf_path else {})}}
-    # A reference a plugin pack built: named for what it is, however it is attached.
-    from plugins.packs import run_hooks
-    run_hooks("fasta_context", ctx, fasta_path)
-    return ctx
+    owner = _pending_activity_owner.get()
+    with track_activity("genome_load", f"Loading reference {label}…", state=owner, phase="opening FASTA") as act:
+        ctx = _empty_context(owner_state=owner)
+        err = ctx._load_fasta(fasta_path)
+        if err:
+            raise RuntimeError(err)
+        if gtf_path:
+            act.update(phase="loading gene annotations")
+            from services.gene_annotations import load_gtf
+            ctx.gtf_data = load_gtf(gtf_path)
+            ctx.gtf_path = gtf_path
+        from services.genome_check import loaded_reference
+        assembly = loaded_reference(ctx).get('assembly')
+        ctx._panel_genome_spec = {'kind': 'fasta', 'genome_id': None, 'assembly': assembly, 'label': label,
+                                  'source': {'fasta_path': fasta_path, **({'gtf_path': gtf_path} if gtf_path else {})}}
+        # A reference a plugin pack built: named for what it is, however it is attached.
+        from plugins.packs import run_hooks
+        run_hooks("fasta_context", ctx, fasta_path)
+        return ctx
 
 
 def _header_fasta(dataset) -> Optional[str]:
@@ -463,15 +478,27 @@ def _prepare_context(state, dataset_ids, *, genome_id, fasta_path, gtf_path, con
                 return None
         if existing is not None and not force:
             # Its annotation waited for a confirmation: finished in place (outside the registry lock).
-            _resume_annotation(existing, genome_id)
+            tok = _pending_activity_owner.set(state)
+            try:
+                _resume_annotation(existing, genome_id)
+            finally:
+                _pending_activity_owner.reset(tok)
             return None
-        return _load_registry(genome_id)
+        tok = _pending_activity_owner.set(state)
+        try:
+            return _load_registry(genome_id)
+        finally:
+            _pending_activity_owner.reset(tok)
     if fasta_path:
         source = {'fasta_path': fasta_path, **({'gtf_path': gtf_path} if gtf_path else {})}
         with _LOCK:
             if any(_same_source(c, source) for c in contexts(state).values()) and not force:
                 return None
-        return _load_fasta_context(fasta_path, gtf_path)
+        tok = _pending_activity_owner.set(state)
+        try:
+            return _load_fasta_context(fasta_path, gtf_path)
+        finally:
+            _pending_activity_owner.reset(tok)
     if contigs and len(dataset_ids) == 1:
         return _load_contigs_context(state, dataset_ids[0])
     return None

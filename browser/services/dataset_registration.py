@@ -224,6 +224,26 @@ def invalidate_dataset_caches(state: Any, dataset_id: str) -> None:
     if coverage:
         for key in [k for k in coverage if any(ident and ident[0] == dataset_id for ident in k[0])]:
             del coverage[key]
+    # Invalidate nucleosome cohort & regularity caches for this dataset (e.g., provenance updates; Round 40 H7).
+    nuc_cohorts = state.__dict__.get("_nuc_cohorts")
+    if nuc_cohorts:
+        try:
+            from services.nuc.observations import _COHORT_LOCK
+            with _COHORT_LOCK:
+                for key in [k for k in list(nuc_cohorts) if k and getattr(k[0], "browser_id", None) == dataset_id]:
+                    nuc_cohorts.pop(key, None)
+        except Exception:
+            pass
+    try:
+        from services.nuc.regularity import invalidate_regularity_cache
+        invalidate_regularity_cache(dataset_id)
+    except Exception:
+        pass
+    try:
+        from services.nuc.nucgeo import invalidate_geometry_cache
+        invalidate_geometry_cache(dataset_id)
+    except Exception:
+        pass
 
 
 def invalidate_dataset_layer_caches(state: Any, dataset_id: str, layers: Iterable[str]) -> int:
@@ -650,46 +670,53 @@ def add_dataset_to_state(
     ``data_type``: set instead of detected (a live-lift dataset, ``bam_livelift``); ``configure(dataset)``
     runs after its layers are configured, before it is published."""
     from services.genome_loading import state_lock
+    from services.server_activity import track_phase_or_activity
     primary_path, is_bam = validate_dataset_source(path)
+    display_label = label or dataset_id or os.path.basename(primary_path)
     lock = state_lock(state)
-    with lock:
-        dataset_id = unique_dataset_id(dataset_id, {**state.datasets, **dict.fromkeys(_reserved(state))})
-        _reserved(state).add(dataset_id)
-    dataset = Dataset(dataset_id, path, label, data_type=data_type)
-    try:
-        try:
-            if is_bam:
-                configure_bam_dataset_layers(dataset, primary_path)
-            else:
-                configure_bigbed_dataset_layers(state, dataset_id, dataset, primary_path)
-            if configure is not None:
-                configure(dataset)
-            detect = detect_bam_chroms if is_bam else detect_bigbed_chroms
-            chroms = None if state.chroms else detect(primary_path)
-            while True:
-                with lock:
-                    if state.chroms or chroms is not None:
-                        dataset.color = DATASET_COLORS[len(state.datasets) % len(DATASET_COLORS)]
-                        state.datasets[dataset_id] = dataset
-                        state.dataset_order.append(dataset_id)
-                        if not state.chroms and chroms is not None:
-                            state.chroms = chroms
-                            state.chrom_map = build_chrom_map(state.chroms)
-                            if state.chrom_map:
-                                log_dataset_diagnostic(f"  Chromosome mapping enabled (detected {len(state.chroms)} chromosomes)")
-                        if hasattr(state, "infer_circular_chroms_from_dataset"):
-                            state.infer_circular_chroms_from_dataset(dataset)
-                        break
-                # The chromosomes were cleared meanwhile: read the header (outside the lock) and try again.
-                chroms = detect(primary_path)
-        except Exception:
-            # A failed registration leaves nothing behind: the caller reports the
-            # failure, so the dataset must not stay half-loaded in the state.
-            from services.file_handles import release_dataset_handles
-            release_dataset_handles(dataset)
-            raise
-    finally:
+    with track_phase_or_activity("bam_open", f"Opening {display_label}…", state=state, dataset=dataset_id, phase="reading index") as act:
         with lock:
-            _reserved(state).discard(dataset_id)
+            dataset_id = unique_dataset_id(dataset_id, {**state.datasets, **dict.fromkeys(_reserved(state))})
+            _reserved(state).add(dataset_id)
+        act.update(dataset=dataset_id, datasets=[dataset_id])
+        dataset = Dataset(dataset_id, path, label, data_type=data_type)
+        try:
+            try:
+                if is_bam:
+                    act.update(phase="inspecting BAM tags")
+                    configure_bam_dataset_layers(dataset, primary_path)
+                else:
+                    act.update(phase="inspecting BigBed")
+                    configure_bigbed_dataset_layers(state, dataset_id, dataset, primary_path)
+                if configure is not None:
+                    configure(dataset)
+                act.update(phase="reading header")
+                detect = detect_bam_chroms if is_bam else detect_bigbed_chroms
+                chroms = None if state.chroms else detect(primary_path)
+                while True:
+                    with lock:
+                        if state.chroms or chroms is not None:
+                            dataset.color = DATASET_COLORS[len(state.datasets) % len(DATASET_COLORS)]
+                            state.datasets[dataset_id] = dataset
+                            state.dataset_order.append(dataset_id)
+                            if not state.chroms and chroms is not None:
+                                state.chroms = chroms
+                                state.chrom_map = build_chrom_map(state.chroms)
+                                if state.chrom_map:
+                                    log_dataset_diagnostic(f"  Chromosome mapping enabled (detected {len(state.chroms)} chromosomes)")
+                            if hasattr(state, "infer_circular_chroms_from_dataset"):
+                                state.infer_circular_chroms_from_dataset(dataset)
+                            break
+                    # The chromosomes were cleared meanwhile: read the header (outside the lock) and try again.
+                    chroms = detect(primary_path)
+            except Exception:
+                # A failed registration leaves nothing behind: the caller reports the
+                # failure, so the dataset must not stay half-loaded in the state.
+                from services.file_handles import release_dataset_handles
+                release_dataset_handles(dataset)
+                raise
+        finally:
+            with lock:
+                _reserved(state).discard(dataset_id)
 
-    return dataset
+        return dataset

@@ -7,19 +7,33 @@ import { useEffect, useState } from 'react';
 import { fetchJson } from '../api/sharedFetch';
 import { copyText } from './clipboard';
 import { useReadActionsStore } from '../stores/readActionsStore';
+import { useBrowserStore } from '../stores/browserStore';
 
 export interface InsertionRef {
   datasetId: string;
   chrom: string;
   readId: string;
+  analysisId?: string;
+  sourceIdentity?: string;
   event: { ref: number; raw_ref?: number; q: number; len: number; seq?: string };
 }
 
 const cache = new Map<string, Promise<string>>();
 const MAX_CACHED = 200;
 
+function datasetSourceIdentity(datasetId: string): string {
+  const ds = useBrowserStore.getState().datasets.find(d => d.id === datasetId);
+  if (!ds) return '';
+  return JSON.stringify(ds.source_identity ?? ds.paths ?? ds.path ?? '');
+}
+
 function keyOf(r: InsertionRef): string {
-  return [r.datasetId, r.chrom, r.readId, r.event.raw_ref ?? r.event.ref, r.event.q, r.event.len].join('|');
+  const srcId = r.sourceIdentity ?? datasetSourceIdentity(r.datasetId);
+  return [r.datasetId, srcId, r.chrom, r.readId, r.analysisId ?? '', r.event.raw_ref ?? r.event.ref, r.event.q, r.event.len].join('|');
+}
+
+export function clearInsertedSequenceCache(): void {
+  cache.clear();
 }
 
 export function fetchInsertedSequence(r: InsertionRef): Promise<string> {
@@ -31,6 +45,7 @@ export function fetchInsertedSequence(r: InsertionRef): Promise<string> {
   const params = new URLSearchParams({
     dataset_id: r.datasetId, chrom: r.chrom, ref: String(r.event.raw_ref ?? r.event.ref), read_id: r.readId,
     q: String(r.event.q), len: String(r.event.len),
+    ...(r.analysisId ? { analysis_id: r.analysisId } : {}),
   });
   const promise = fetchJson<{ seq: string }>(`/api/sv/insert_seq?${params}`).then(out => out.seq);
   promise.catch(() => cache.delete(key));
@@ -56,7 +71,12 @@ export async function copyInsertedSequence(r: InsertionRef & { stateKey: string 
 /** The first `n` inserted bases for a hover (null while loading or on failure). */
 export function useInsertedBases(r: InsertionRef | null, n = 30): string | null {
   const [bases, setBases] = useState<string | null>(null);
-  const key = r ? keyOf(r) : '';
+  const storeSourceIdentity = useBrowserStore(s => {
+    if (!r) return '';
+    const ds = s.datasets.find(d => d.id === r.datasetId);
+    return ds ? JSON.stringify(ds.source_identity ?? ds.paths ?? ds.path ?? '') : '';
+  });
+  const key = r ? keyOf({ ...r, sourceIdentity: r.sourceIdentity ?? storeSourceIdentity }) : '';
   useEffect(() => {
     setBases(null);
     if (!r) return;

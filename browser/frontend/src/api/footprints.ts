@@ -163,6 +163,7 @@ export async function analyzeFootprints(
       minFamilyConfidence?: number;
     }>;
     readIdsByDataset?: Record<string, string[]>;
+    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
     /** DAF-seq panels showing one strand: dataset id -> strand. */
     strandByDataset?: Record<string, 'CT' | 'GA'>;
     maxReads?: number;
@@ -217,6 +218,7 @@ export async function analyzeFootprints(
       profile_window: options?.profileWindow ?? 500,
       groups: options?.groups ?? null,
       read_ids_by_dataset: options?.readIdsByDataset ?? null,
+      ...(options?.readScopesByDataset && Object.keys(options.readScopesByDataset).length ? { read_scopes_by_dataset: options.readScopesByDataset } : {}),
       ...(options?.strandByDataset && Object.keys(options.strandByDataset).length ? { strand_by_dataset: options.strandByDataset } : {}),
       max_reads: options?.maxReads ?? null,
       sample_seed: options?.sampleSeed ?? null,

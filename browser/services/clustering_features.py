@@ -1027,7 +1027,11 @@ def extract_features_grouped(compact_reads, peak_regions, region_start, groups=N
         return extract_features_from_compact(compact_reads, peak_regions, region_start, **kwargs)
     # Molecule metric columns rank against the whole cohort, not each window's reads.
     if kwargs.get("metric_cohort") is None:
-        metric_ids = molecule_metric_ids(kwargs.get("peak_modes"), kwargs.get("cluster_feature_rules"))
+        all_modes = list(kwargs.get("peak_modes") or ())
+        for spec in groups.values():
+            if len(spec) >= 5 and spec[4]:
+                all_modes.extend(spec[4])
+        metric_ids = molecule_metric_ids(all_modes or kwargs.get("peak_modes"), kwargs.get("cluster_feature_rules"))
         if metric_ids:
             kwargs = {**kwargs, "metric_cohort": molecule_metric_cohort(compact_reads, metric_ids)}
     by_group = {}
@@ -1036,9 +1040,16 @@ def extract_features_grouped(compact_reads, peak_regions, region_start, groups=N
     blocks, read_ids, peak_widths, peak_modes_used = [], [], None, None
     for group, reads in by_group.items():
         if group in groups:
-            peaks, start, context, *positions = groups[group]
+            peaks, start, context, *rest = groups[group]
+            positions = rest[0] if len(rest) >= 1 and rest[0] is not None else None
+            group_modes = rest[1] if len(rest) >= 2 and rest[1] is not None else None
+            extra = {"cluster_rule_context": context}
+            if positions is not None:
+                extra["peak_positions"] = positions
+            if group_modes is not None:
+                extra["peak_modes"] = group_modes
             X, ids, widths, modes = extract_features_from_compact(
-                reads, peaks, start, **{**kwargs, "cluster_rule_context": context, **({"peak_positions": positions[0]} if positions else {})})
+                reads, peaks, start, **{**kwargs, **extra})
         else:
             X, ids, widths, modes = extract_features_from_compact(reads, peak_regions, region_start, **kwargs)
         if len(ids) == 0:

@@ -175,7 +175,7 @@ async function openEntries(selected: LibraryEntry[], all: LibraryEntry[], downlo
   // start-up load is still under way): ask, rather than loading that genome a second time.
   let serverGenome: string | null | undefined;
   if (plan.genome && store.currentGenome !== plan.genome) {
-    try { serverGenome = (await getStatus()).current_genome ?? null; } catch { serverGenome = undefined; }
+    try { serverGenome = (await getStatus(false)).current_genome ?? null; } catch { serverGenome = undefined; }
   }
   if (plan.genome && store.currentGenome !== plan.genome && serverGenome === plan.genome) {
     store.setCurrentGenome(plan.genome);

@@ -120,6 +120,10 @@ test('a nucleosome layer colour reaches the read track, metaprofile and cluster 
   test.setTimeout(300_000);
   await openAt(page, server);
 
+  // Labels → Layer colours: open the panel first so the read-track canvas is at its steady width
+  // before sampling a built-in green nucleosome pixel and re-checking the exact same pixel after colour changes.
+  const labels = await openLayerColours(page);
+  await expect.poll(() => page.locator('[data-read-track-loading="true"]').count(), { timeout: 20_000 }).toBe(0);
   const p = await findNucPixel(page);
   expect(isGreen(await pixelAt(page, p))).toBe(true);
   await expect.poll(() => metaprofilePicked(page), { timeout: 20_000 }).toBe(0);
@@ -127,8 +131,7 @@ test('a nucleosome layer colour reaches the read track, metaprofile and cluster 
   expect(builtinSource).toBeTruthy();
   await shot(page, '1-builtin.png');
 
-  // Labels → Layer colours: the nucleosome layer in yellow.
-  const labels = await openLayerColours(page);
+  // Set the nucleosome layer in yellow.
   const nucKey = (await labels.locator('[data-testid^="layer-colour-row-"]').first().getAttribute('data-testid'))!.replace('layer-colour-row-', '');
   expect(['nuc']).toContain(nucKey);
   await labels.getByTestId(`layer-colour-input-${nucKey}`).fill(PICK);
@@ -175,8 +178,9 @@ test('a nucleosome layer colour reaches the read track, metaprofile and cluster 
 
   // Reset: the built-in colour everywhere.
   const labels2 = await openLayerColours(page);
+  const q2 = await findPickedOrNuc(page, q);
   await labels2.getByTestId(`layer-colour-reset-${nucKey}`).click();
-  await expect.poll(async () => isGreen(await pixelAt(page, q)), { timeout: 20_000 }).toBe(true);
+  await expect.poll(async () => isGreen(await pixelAt(page, q2)), { timeout: 20_000 }).toBe(true);
   await expect.poll(() => nucSourceColor(page), { timeout: 20_000 }).toBe(builtinSource);
   await expect.poll(() => metaprofilePicked(page), { timeout: 20_000 }).toBe(0);
   await shot(page, '5-reset.png');
@@ -189,10 +193,10 @@ test('a nucleosome layer colour reaches the read track, metaprofile and cluster 
     .toEqual({ [nucKey]: PICK });
   await labels2.getByTestId(`layer-colour-reset-${nucKey}`).click();
   await expect(labels2.getByTestId(`layer-colour-source-${nucKey}`)).toHaveText('your default');
-  await expect.poll(async () => isPicked(await pixelAt(page, q)), { timeout: 20_000 }).toBe(true);
+  await expect.poll(async () => isPicked(await pixelAt(page, q2)), { timeout: 20_000 }).toBe(true);
   await shot(page, '6-saved-default.png');
   await labels2.getByTestId('layer-colour-clear-default').click();
-  await expect.poll(async () => isGreen(await pixelAt(page, q)), { timeout: 20_000 }).toBe(true);
+  await expect.poll(async () => isGreen(await pixelAt(page, q2)), { timeout: 20_000 }).toBe(true);
   await expect.poll(async () => (await (await fetch(`${server.baseUrl}/api/preferences/analysis`)).json()).layer_colors, { timeout: 15_000 })
     .toEqual({});
 });

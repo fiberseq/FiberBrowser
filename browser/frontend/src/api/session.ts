@@ -15,7 +15,7 @@ import { normalizePinnedMotifs } from '../utils/pinnedMotifs';
 import { clampMotifP, normalizeCustomMotifs, normalizeScoreMode } from '../utils/motifSettings';
 import { storeExtensions } from '../stores/storeExtensions';
 import { missingPacksNote, missingSessionPacks, usesPackParts, withoutMissingPackState } from './sessionPacks';
-import { applyExcludedReads, useReadActionsStore } from '../stores/readActionsStore';
+import { applyExcludedReads, applyPinnedReads, useReadActionsStore } from '../stores/readActionsStore';
 import { useBrowserStore } from '../stores/browserStore';
 import { DEFAULT_MIN_FOOTPRINTS } from '../stores/uiSlice';
 import { restoredMergeSettings, serializeState } from '../stores/historySlice';
@@ -42,7 +42,7 @@ import { emitTutorialEvent } from '../utils/tutorialEvents';
 import { useRegionCatalogStore } from '../stores/regionCatalogStore';
 import { normalizeHighlights } from '../stores/highlightSlice';
 import { normalizeSvCarrierEvidence, normalizeClusterGroupLabels, normalizeSvSplits } from '../stores/svSlice';
-import { clampMinSvLen, SV_MIN_LEN_DEFAULT, clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT } from '../components/tracks/read-track/svDrawing';
+import { clampMinSvLen, SV_MIN_LEN_DEFAULT, clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT, clampMinSvVaf, SV_MIN_VAF_DEFAULT } from '../components/tracks/read-track/svDrawing';
 import { DEFAULT_CLASS_REGION_MODE, isClassRegionMode } from '../utils/classRegion';
 import { CLASS_REGION_RESET_EVENT } from '../utils/analysisCommands';
 import { normalizeSignalFilters } from '../utils/signalFilters';
@@ -54,12 +54,12 @@ export { deserializeSets } from '../stores/hydration';
 const API_BASE = '/api';
 
 export const SESSION_PRE_VIEWPORT_KEYS = [
-  'viewMode', 'sortMode', 'sortSelection', 'filterMode', 'spanningOnly', 'downsampleCount', 'readDisplayMode', 'allReadsDisplayCap', 'backgroundReadCap', 'clusterPreparationCount', 'clusterPreparationSamples', 'analysisSampleCount', 'analysisSampleSeed', 'classRegionMode',
+  'viewMode', 'sortMode', 'sortSelection', 'filterMode', 'spanningOnly', 'downsampleCount', 'readDisplayMode', 'loadAllReads', 'allReadsDisplayCap', 'backgroundReadCap', 'clusterPreparationCount', 'analysisSampleCount', 'analysisSampleSeed', 'classRegionMode',
   'clusterK', 'clusterResolution', 'clusterMethod', 'clusterOrderScope', 'clusterPeakMode', 'clusterFeatureRules', 'analysisSortRules', 'analysisFilterRules', 'subnucleosomalThreshold', 'accessibilityThreshold',
   'mergeMinFraction', 'mergeMaxSimilarity', 'mergeStrategy', 'mergeThresholds', 'clusterViewSettings',
   'enabledModTypes', 'cachedLayerTypes', 'legacyLayerInference', 'legacyNucMinSize', 'clickTargetLayer', 'footprintAnalysisLayer',
   'fillSmallGaps', 'fillGapSize', 'hideTerminalGaps', 'terminalGapThreshold', 'hideShortEndFootprints', 'minFpQuality', 'minFootprints', 'minFootprintsAuto', 'minFootprintsBeforeAllReads', 'showDuplicateReads', 'showQcFailReads', 'signalFilters',
-  'enabledCigarTypes', 'svDisplayEnabled', 'svMinLen', 'svMinSupport', 'svConflictOptions', 'isReversed', 'darkMode', 'peakSettings', 'activeColormap', 'fillReadHeight', 'showHiddenTrackStrip',
+  'enabledCigarTypes', 'svDisplayEnabled', 'svMinLen', 'svMinSupport', 'svMinVaf', 'svConflictOptions', 'isReversed', 'darkMode', 'peakSettings', 'activeColormap', 'fillReadHeight', 'showHiddenTrackStrip',
   'readSeparatorMode', 'readSeparatorMinHeight', 'readSeparatorWidth',
   'showReadTooltip', 'showCoverageHistogram', 'maxRegionForReads', 'motifThreshold', 'readRowHeight',
   'readScrollOffsets', 'showGenomeOverview', 'publicMode',
@@ -75,7 +75,7 @@ export const SESSION_PRE_VIEWPORT_KEYS = [
 ] as const;
 
 export const SESSION_POST_VIEWPORT_KEYS = [
-  'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
+  'clusterAssignments', 'clusterPreparationSamples', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
   'clusterPeakWidths', 'clusterModelLabelSpace', 'clusterModelSignature', 'clusterModelFitKeys', 'clusterMetricCohort', 'clusterPeakRegions', 'clusterWindowPeaks', 'clusterMatchedRun',
   'clusterTreeNodes', 'clusterTreeRootIds', 'activeClusterTreeNodeId',
   'dynamicClustering', 'dynamicOverlapMode', 'clusterRefill', 'clusterRefillMaxDistance', 'readSortOrder', 'readStateDetails',
@@ -96,7 +96,7 @@ export const SESSION_POST_VIEWPORT_KEYS = [
 
 /** Analysis state that belongs to a session: reset on import before the session's own is applied. */
 const SESSION_OWNED_ANALYSIS_KEYS = [
-  'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
+  'clusterAssignments', 'clusterDynamicAdded', 'clusterPreparationSamples', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
   'clusterPeakWidths', 'clusterModelLabelSpace', 'clusterModelSignature', 'clusterModelFitKeys', 'clusterMetricCohort', 'clusterPeakRegions', 'clusterWindowPeaks', 'clusterMatchedRun',
   'clusterTreeNodes', 'clusterTreeRootIds', 'activeClusterTreeNodeId',
   'dynamicClustering', 'readSortOrder', 'readStateDetails',
@@ -485,6 +485,7 @@ export function applyImportedState(result: Record<string, unknown>): void {
     batch.svMinLen = clampMinSvLen(batch.svMinLen ?? SV_MIN_LEN_DEFAULT);
     batch.svConflictOptions = normalizeSvConflictOptions(batch.svConflictOptions);
     batch.svMinSupport = clampMinSvSupport(batch.svMinSupport ?? SV_MIN_SUPPORT_DEFAULT);
+    batch.svMinVaf = clampMinSvVaf(batch.svMinVaf ?? SV_MIN_VAF_DEFAULT);
     if ('clusterFeatureRules' in batch) {
       batch.clusterFeatureRules = normalizeClusterFeatureRules(batch.clusterFeatureRules);
     }
@@ -704,8 +705,9 @@ export function applyImportedState(result: Record<string, unknown>): void {
     if (Object.keys(postBatch).length > 0) {
       store.setState(postBatch as any);
     }
-    // Reads hidden with "Exclude selected" (kept in the read actions store).
+    // Reads hidden with "Exclude selected" and pinned reads (kept in the read actions store).
     applyExcludedReads(frontend.excludedReadIds);
+    applyPinnedReads(frontend.pinnedReadIds);
   }
 
   // 8. Backward compat: panels without contentType default to 'dataset'

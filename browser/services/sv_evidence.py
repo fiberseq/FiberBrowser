@@ -137,13 +137,14 @@ def scan_region(state, dataset, dataset_id, chrom, start, end, floor, *, stamps,
             if end > entry['hi']:
                 check()
                 added += scanner(state, dataset_id, chrom, entry['hi'], end, floor)
-        seen = {c['_key'] for c in entry['entries']}
+        seen = {c.get('_tile_key', c['_key']) for c in entry['entries']}
         result = list(entry['entries'])
         for i, c in enumerate(added):
             if not i & 255:
                 check()
-            if c['_key'] not in seen:
-                seen.add(c['_key']); result.append(c)
+            tk = c.get('_tile_key', c['_key'])
+            if tk not in seen:
+                seen.add(tk); result.append(c)
         if len(result) > SCAN_MAX_RECORDS or retained_size(result) > SCAN_MAX_BYTES:
             raise ResourceResult('budget_exceeded', 'native_scan_merge', max_records=SCAN_MAX_RECORDS, max_bytes=SCAN_MAX_BYTES)
         lo, hi = min(start, entry['lo']), max(end, entry['hi'])
@@ -203,28 +204,45 @@ def call_rule_keeps(entry, hide_uncalled: bool, min_footprints=None) -> bool:
     return int(calls) >= threshold
 
 
-def select_cohort(entries, *, read_ids=None, include_duplicates=True, include_qcfail=True, hide_uncalled=False):
+def select_cohort(entries, *, read_ids=None, read_scope=None, include_duplicates=True, include_qcfail=True, hide_uncalled=False):
     """Filter the raw superset without rescuing a rejected primary via SA.
 
     Legacy consumers merge QNAMEs across files only at classification. Duplicate
     eligibility is decided per input file, as it was during BAM spooling.
     ``hide_uncalled``: drop molecules whose primary has no footprint calls (call_rule_keeps).
     """
-    if read_ids is None and include_duplicates and include_qcfail and not hide_uncalled:
+    if read_ids is None and read_scope is None and include_duplicates and include_qcfail and not hide_uncalled:
         return entries
+    from services.read_selection import read_matches_compiled_scope
     def molecule(c):
-        return (c.get('_key', (None,))[0], c['id'])
+        src = c.get('library_id') or c.get('_path') or (c.get('_key', (None,))[0])
+        return (src, c['id'])
+    # Resolve molecule membership BEFORE applying exact inclusion/exclusion so a primary's
+    # supplementary evidence follows its primary's scope decision rather than being detached
+    # on exact include or left behind on exact exclude (Round 42 H2).
     kept_primary, primary = set(), set()
     for i, c in enumerate(entries):
         if not i & 255:
             checkpoint()
         if not c.get('supplementary'):
             primary.add(molecule(c))
-            if ((include_duplicates or not c.get('duplicate')) and (include_qcfail or not c.get('qcfail'))
+            if ((read_ids is None or c['id'] in read_ids)
+                    and (read_scope is None or read_matches_compiled_scope(c, read_scope))
+                    and (include_duplicates or not c.get('duplicate'))
+                    and (include_qcfail or not c.get('qcfail'))
                     and call_rule_keeps(c, hide_uncalled)):
                 kept_primary.add(molecule(c))
-    return [c for c in entries if (read_ids is None or c['id'] in read_ids)
-            and (include_duplicates or not c.get('duplicate'))
-            and (include_qcfail or not c.get('qcfail'))
-            and call_rule_keeps(c, hide_uncalled)
-            and (molecule(c) not in primary or molecule(c) in kept_primary)]
+    out = []
+    for c in entries:
+        if not ((include_duplicates or not c.get('duplicate'))
+                and (include_qcfail or not c.get('qcfail'))
+                and call_rule_keeps(c, hide_uncalled)):
+            continue
+        mol = molecule(c)
+        if c.get('supplementary') and mol in primary:
+            if mol in kept_primary:
+                out.append(c)
+        else:
+            if (read_ids is None or c['id'] in read_ids) and (read_scope is None or read_matches_compiled_scope(c, read_scope)):
+                out.append(c)
+    return out

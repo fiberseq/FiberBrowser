@@ -53,6 +53,18 @@ def ma_head_strand_index(head: str) -> int:
 # Python's int() also takes digit groups joined by single underscores (1_000).
 _MA_INT = r"\d+(?:_\d+)*"
 _MA_BODY_RE = re.compile(rf"(?:\s*\+?{_MA_INT}\s*-\s*[+-]?{_MA_INT}\s*)?(?:,(?:\s*\+?{_MA_INT}\s*-\s*[+-]?{_MA_INT}\s*)?)*")
+_MA_DIGITS = str.maketrans("", "", "0123456789")
+
+
+def _ma_body_is_spec(body: str) -> bool:
+    """Fast-path exact spec check for plain decimal ``start-length`` comma-separated bodies,
+    falling back to ``_MA_BODY_RE.fullmatch`` for whitespace, signs, underscores, or empty tokens."""
+    if not body:
+        return True
+    if body[0] != "-" and body[-1] != "-" and ",-" not in body and "-," not in body:
+        if body.translate(_MA_DIGITS) == "-," * body.count(",") + "-":
+            return True
+    return _MA_BODY_RE.fullmatch(body) is not None
 
 
 def ma_tag_is_spec(ma: str) -> bool:
@@ -69,20 +81,31 @@ def ma_tag_is_spec(ma: str) -> bool:
         if not section:
             continue
         head, colon, body = section.partition(":")
-        if not colon or ma_head_strand_index(head) < 0 or not _MA_BODY_RE.fullmatch(body):
+        if not colon or ma_head_strand_index(head) < 0 or not _ma_body_is_spec(body):
             return False
     return True
 
 
 def _ma_has_call_group(ma: str) -> bool:
     """Whether a spec MA/Ma value (``ma_tag_is_spec``) holds a non-empty nuc/msp/tf group."""
-    if not ma_tag_is_spec(ma):
+    pieces = str(ma).split(";")
+    try:
+        int(pieces[0])
+    except ValueError:
         return False
-    for section in ma.split(";")[1:]:
-        head, _colon, body = section.partition(":")
-        if head[:ma_head_strand_index(head)] in _CALL_GROUPS and body.strip(","):
-            return True
-    return False
+    has_call = False
+    for section in pieces[1:]:
+        if not section:
+            continue
+        head, colon, body = section.partition(":")
+        if not colon:
+            return False
+        strand_idx = ma_head_strand_index(head)
+        if strand_idx < 0 or not _ma_body_is_spec(body):
+            return False
+        if not has_call and head[:strand_idx] in _CALL_GROUPS and body.strip(","):
+            has_call = True
+    return has_call
 
 
 def read_has_footprint_calls(read) -> bool:

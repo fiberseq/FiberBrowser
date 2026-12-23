@@ -118,7 +118,7 @@ def _loader_gap_rejected(path, chrom, start, end, threshold, records, quality, h
     return frozenset(out)
 
 
-def _screen_applies(path, chrom, records) -> bool:
+def _screen_applies(path, chrom, records, header=None) -> bool:
     """Whether the screen may stand in for the loader: a local file on a linear contig, outside a sampled or
     partitioned decode (whose record choices the loader makes as it walks every record)."""
     from services.packed_reads import decode_partition
@@ -126,6 +126,14 @@ def _screen_applies(path, chrom, records) -> bool:
     from utils.validation import is_url
     if is_url(str(path)) or active_sampler() is not None or decode_partition.get() is not None:
         return False
+    if header is None and records:
+        header = getattr(records[0], "header", None)
+    if header is not None:
+        from services.circular_genome import header_circular_contigs
+        from utils.chrom import resolve_reference_name
+        refs = getattr(header, "references", None)
+        actual = resolve_reference_name(chrom, refs, {}) if refs else chrom
+        return not (actual is not None and actual in header_circular_contigs(header))
     from services.compact_read_loader import _bam_wrap_length_for
     return not _bam_wrap_length_for(path, chrom, False, None, None)
 
@@ -141,7 +149,7 @@ class GapJudge:
         self.threshold = int(threshold or 0)
         self.quality = max(0, int(min_fp_quality or 0))
         try:
-            self.screen = GapScreen(header) if _screen_applies(path, chrom, None) else None
+            self.screen = GapScreen(header) if _screen_applies(path, chrom, None, header=header) else None
         except Exception:
             self.screen = None      # the loader's verdicts over each pass, as before
 

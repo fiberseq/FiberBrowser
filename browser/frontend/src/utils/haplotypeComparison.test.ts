@@ -110,7 +110,7 @@ describe('comparison clustering scope (Codex round 1 #12: only the reads each pa
       jupyterReadFilter: { ds: ['a', 'b', 'c'] },
     };
     const scope = comparisonPanelScope(s, { k: new Set(['b']) }, 'k', 'ds');
-    expect(scope).toEqual({ read_ids: ['a', 'b'], exclude_read_ids: ['b'] });
+    expect(scope).toEqual({ read_ids: ['a', 'b'], exact_read_ids: true, exclude_read_ids: ['b'] });
     expect(comparisonPanelScope({ filteredReadIds: {}, clusterFocus: {}, clusterAssignments: {}, jupyterReadFilter: {} }, {}, 'k', 'ds')).toEqual({});
     // A tighter filter is another scope: a cached result on the old one is computed again.
     expect(scopeDigest(scope)).not.toBe(scopeDigest({ read_ids: ['a'], exclude_read_ids: ['b'] }));

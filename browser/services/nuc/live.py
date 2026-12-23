@@ -308,6 +308,7 @@ class Rec(NamedTuple):
     molecule: Optional[str] = None   # a lifted row's provenance-qualified molecule key (live_lift.molecule)
     blocks: Tuple[Tuple[int, int], ...] = ()   # the record's aligned reference blocks (deletions and skips excluded)
     without_calls: bool = False     # independent of whether analysis has run
+    placements: Tuple[str, ...] = ()   # exact lift-cohort:v1 row identities in view (Round 39 M5)
 
 
 class _Geometry(NamedTuple):

@@ -84,9 +84,13 @@ export interface SavedCluster {
     order?: number[];
     /** The fit its numbers come from (stores/sharedClusterOrder.ts); older saves: none. */
     labelSpace?: string;
+    /** Preparation / displayed-only provenance for this panel when saved (older saves: none). */
+    preparationSample?: import('./index').ClusterPreparationSample;
   }>;
   /** Each dataset's fit (keyed as `assignments`); older saves: none (one shared space on restore). */
   labelSpaces?: Record<string, string>;
+  /** Preparation / displayed-only provenance keyed as `assignments` (older saves: none). */
+  preparationSamples?: Record<string, import('./index').ClusterPreparationSample>;
   /** A run over panels at several loci: each panel's own matched peaks (as clusterWindowPeaks). */
   windowPeaks?: ClusterWindowPeaks | null;
   /**

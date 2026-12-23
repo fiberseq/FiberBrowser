@@ -83,4 +83,25 @@ describe('loading feedback guard: requests and workers go through the activity t
     }
     expect(offenders).toEqual([]);
   }, 20_000);
+
+  it('critical user-awaited endpoints are not silenced by QUIET_PATHS and consensus exports use tracked download', async () => {
+    const { isQuietRequest } = await import('./trackedFetch');
+    expect(isQuietRequest('/api/status')).toBe(false);
+    expect(isQuietRequest('/api/pipeline/jobs', { method: 'POST' })).toBe(false);
+    expect(isQuietRequest('/api/pipeline/jobs/j1/cancel', { method: 'POST' })).toBe(false);
+    expect(isQuietRequest('/api/pipeline/jobs/j1/retry', { method: 'POST' })).toBe(false);
+    expect(isQuietRequest('/api/activity')).toBe(true);
+
+    // No component may trigger a raw anchor download directly from consensusExportUrl (bypassing trackedFetch).
+    const rawExportHits: string[] = [];
+    for (const path of sourceFiles(SOURCE_ROOT)) {
+      const rel = relative(SOURCE_ROOT, path);
+      if (rel === 'api/consensusWorkflow.ts') continue;
+      const src = readFileSync(path, 'utf8');
+      if (/\ba\.href\s*=\s*consensusExportUrl\s*\(/.test(src)) {
+        rawExportHits.push(rel);
+      }
+    }
+    expect(rawExportHits).toEqual([]);
+  });
 });

@@ -143,6 +143,7 @@ def analyze_footprints_payload(
         spanning=spanning,
         dataset_ids=request.dataset_ids,
         read_ids_by_dataset=request.read_ids_by_dataset,
+        notebook_scope=True,
         strand_by_dataset=getattr(request, "strand_by_dataset", None),
         max_reads=request.max_reads,
         sample_seed=request.sample_seed,
@@ -542,6 +543,47 @@ def analyze_footprints_payload(
         }
 
     # --- Step 3: Overlap stats ---
+    raw_read_scopes = getattr(request, "read_scopes_by_dataset", None) or {}
+    validated_read_scopes: dict[str, dict] = {}
+    if raw_read_scopes:
+        from services.query_params import resolve_dataset_id
+        from services.read_selection import validate_scope_dict
+        for _ds_k, _sc_v in raw_read_scopes.items():
+            if isinstance(_sc_v, dict):
+                _resolved_k = resolve_dataset_id(state, str(_ds_k)) or str(_ds_k)
+                validated_read_scopes[_resolved_k] = validate_scope_dict(_sc_v)
+
+    def _build_ds_working_set(ds_id: str, **ws_kwargs):
+        ds_scope = validated_read_scopes.get(ds_id)
+        nb_ids = query.notebook_read_ids_for_dataset(ds_id)
+        if ds_scope is None and nb_ids is None:
+            return query.build_working_set(state, ds_id, **ws_kwargs)
+        from services.read_selection import compile_scope_predicate, read_matches_compiled_scope, validate_scope_dict, with_graph_record_keys
+        from services.working_sets import excluding_read_ids, preserving_structured_read_scope
+        eff_raw = dict(ds_scope) if ds_scope is not None else {}
+        explicit_rids = query._explicit_read_ids_for_dataset(ds_id)
+        if explicit_rids is not None:
+            if ds_scope is None:
+                eff_raw["read_ids"] = list(explicit_rids)
+            else:
+                eff_fg = list(eff_raw.get("filter_groups") or ())
+                eff_fg.append([str(x) for x in explicit_rids if x])
+                eff_raw["filter_groups"] = eff_fg
+        if nb_ids is not None:
+            eff_fg = list(eff_raw.get("filter_groups") or ())
+            eff_fg.append([str(x) for x in nb_ids if x])
+            eff_raw["filter_groups"] = eff_fg
+        eff_scope = validate_scope_dict(eff_raw)
+        compiled = compile_scope_predicate(eff_scope)
+        excl = eff_scope.get("exclude_read_ids")
+        excl_drop = with_graph_record_keys(list(excl)) if excl else None
+        with excluding_read_ids(excl_drop), preserving_structured_read_scope(eff_scope):
+            ws = query.build_working_set(
+                state, ds_id, read_ids=None, exact_read_ids=False, ignore_query_read_ids=True, **ws_kwargs,
+            )
+        ws.reads = [r for r in ws.reads if read_matches_compiled_scope(r, compiled)]
+        return ws
+
     ws_cache = {}
     table_cache = {}
     overlap_stats = {}
@@ -549,7 +591,7 @@ def analyze_footprints_payload(
         for ds_id in dataset_ids:
             try:
                 phase_t0 = time.perf_counter()
-                ws = query.build_working_set(state, ds_id)
+                ws = _build_ds_working_set(ds_id)
                 ws = _cap_working_set(ds_id, ws, f"overlap:{region_start}:{region_end}")
                 timings["overlap_working_set"] = timings.get("overlap_working_set", 0) + round(time.perf_counter() - phase_t0, 4)
                 ws_cache[ds_id] = ws
@@ -584,8 +626,7 @@ def analyze_footprints_payload(
                 profile_start = max(0, region_start - profile_window)
                 profile_end = region_end + profile_window
                 phase_t0 = time.perf_counter()
-                ws = query.build_working_set(
-                    state,
+                ws = _build_ds_working_set(
                     ds_id,
                     start=profile_start,
                     end=profile_end,
@@ -698,7 +739,7 @@ def analyze_footprints_payload(
                 ws = ws_cache.get(ds_id)
                 if ws is None:
                     phase_t0 = time.perf_counter()
-                    ws = query.build_working_set(state, ds_id)
+                    ws = _build_ds_working_set(ds_id)
                     ws = _cap_working_set(ds_id, ws, f"coocc:{region_start}:{region_end}")
                     timings["coocc_working_set"] = timings.get("coocc_working_set", 0) + round(time.perf_counter() - phase_t0, 4)
                 table = table_cache.get(ds_id)

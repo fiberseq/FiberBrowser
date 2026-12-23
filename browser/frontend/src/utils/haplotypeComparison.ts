@@ -1,4 +1,4 @@
-import { panelDisplayScope, type DisplayScopeState, type HiddenReads, type PanelScope } from './panelDisplayScope';
+import { panelDisplayScope, scopeDigestOf, type DisplayScopeState, type HiddenReads, type PanelScope } from './panelDisplayScope';
 import type { PanelConfig, PeakMode } from '../types';
 import type { MatchedClusterResponse } from '../api/clustering';
 import { sameChrom } from './chromAliases';
@@ -137,11 +137,6 @@ export function comparisonPanelScope(s: DisplayScopeState, hidden: HiddenReads, 
 }
 
 /** A short digest of a panel scope (results computed on other reads are stale). */
-export function scopeDigest(scope: { read_ids?: string[]; exclude_read_ids?: string[] }): string {
-  let h = 2166136261;
-  const add = (str: string) => { for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } };
-  for (const id of [...(scope.read_ids ?? ['*'])].sort()) add(id + '\n');
-  add('|');
-  for (const id of scope.exclude_read_ids ?? []) add(id + '\n');
-  return `${scope.read_ids?.length ?? 'all'}:${scope.exclude_read_ids?.length ?? 0}:${(h >>> 0).toString(16)}`;
+export function scopeDigest(scope: PanelScope): string {
+  return scopeDigestOf(scope);
 }

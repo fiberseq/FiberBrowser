@@ -333,5 +333,6 @@ async def jupyter_clear_footprint_colors(group: str = Query(None),
 # ── Clear All ───────────────────────────────────────────────────────────────
 
 @router.delete("/api/jupyter/clear")
-async def jupyter_clear_all(jupyter_state=Depends(get_jupyter_state)):
-    return clear_all_jupyter_state(jupyter_state)
+async def jupyter_clear_all(jupyter_state=Depends(get_jupyter_state),
+                            state=Depends(get_state)):
+    return clear_all_jupyter_state(jupyter_state, state=state)

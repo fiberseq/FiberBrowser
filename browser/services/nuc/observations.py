@@ -31,12 +31,55 @@ import json
 import math
 import threading
 from collections import OrderedDict
+from contextvars import ContextVar
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .inputs import NucSource, nuc_source, real
 from .live import Rec
 from .sizebytes import nucsz_bytes
 from .store import STORE, RecordOutputs
+
+_NB_FILTERS_OVERRIDE: ContextVar[Optional[dict]] = ContextVar('_nuc_nb_filters_override', default=None)
+_MG_OVERRIDE: ContextVar[Optional[dict]] = ContextVar('_nuc_mg_override', default=None)
+
+
+def _snapshot_molecule_groups(dataset) -> tuple:
+    """Canonical immutable snapshot of a native dataset's declared molecule_groups & joint_dedup."""
+    from collections.abc import Mapping
+    if dataset is None:
+        return ((), 'off')
+    raw_mg = getattr(dataset, 'molecule_groups', None)
+    if isinstance(raw_mg, Mapping):
+        pairs = tuple(sorted((str(k), str(v)) for k, v in raw_mg.items()))
+    elif isinstance(raw_mg, (list, tuple)) and all(isinstance(x, (list, tuple)) and len(x) == 2 for x in raw_mg):
+        pairs = tuple(sorted((str(k), str(v)) for k, v in raw_mg))
+    else:
+        pairs = ()
+    jd = str(getattr(dataset, 'joint_dedup', 'off') or 'off')
+    return (pairs, jd)
+
+
+def _lib_groups_for_dataset(ds_obj, mg_pairs=None) -> dict[str, str]:
+    """Map resolved BAM path -> declared library label when >=2 distinct native libraries exist."""
+    from collections.abc import Mapping
+    from pathlib import Path
+    if ds_obj is None:
+        return {}
+    if mg_pairs is None:
+        raw_mg = getattr(ds_obj, 'molecule_groups', None)
+        if isinstance(raw_mg, Mapping):
+            lib_labels = dict(raw_mg)
+        elif isinstance(raw_mg, (list, tuple)) and all(isinstance(x, (list, tuple)) and len(x) == 2 for x in raw_mg):
+            lib_labels = dict(raw_mg)
+        else:
+            lib_labels = {}
+    else:
+        lib_labels = dict(mg_pairs)
+    if not lib_labels:
+        return {}
+    cand = {str(Path(p).expanduser().resolve()): lib_labels.get(p) or f'{ds_obj.id}#{i}'
+            for i, p in enumerate(ds_obj.paths)}
+    return cand if len(set(cand.values())) >= 2 else {}
 
 COARSE = ('cant_tell', 'short', 'mono', 'long', 'multi2', 'multi3', 'edge_truncated')
 SEG_STATES = {1: 'regular', 2: 'disordered', 3: 'low_information', 4: 'undetermined'}
@@ -52,34 +95,75 @@ class ObservationError(ValueError):
 
 
 class _ReadIds:
-    """What a read-id list names (QNAMEs, record keys, row identities)."""
+    """What a read-id list names (QNAMEs, qualified alignment-record IDs, record keys, row identities)."""
 
     def __init__(self, ids):
-        self.qnames, self.records, self.molecules = set(), set(), set()
+        self.qnames, self.analysis_ids, self.records, self.molecules = set(), set(), set(), set()
+        self.placements, self.placement_records = set(), set()
         for raw in ids or ():
             s = str(raw)
-            for prefix in ('lift-record:v1 ', 'lift-cohort:v1 '):
-                if s.startswith(prefix):
-                    try:
-                        parts = json.loads(s[len(prefix):])
-                    except ValueError:
-                        parts = None
-                    if isinstance(parts, list) and len(parts) >= 3 and isinstance(parts[1], str):
-                        if isinstance(parts[2], str):
-                            self.records.add((parts[0], parts[1], parts[2]))
-                        else:
-                            self.molecules.add((parts[0], parts[1]))     # a folded molecule: its records
-                    break
-            else:
-                self.qnames.add(s)
+            if s.startswith('alignment-record:'):
+                self.analysis_ids.add(s)
+                continue
+            if s.startswith('lift-record:v1 '):
+                try:
+                    parts = json.loads(s[len('lift-record:v1 '):])
+                except ValueError:
+                    parts = None
+                if isinstance(parts, list) and len(parts) >= 3 and isinstance(parts[1], str):
+                    if isinstance(parts[2], str):
+                        self.records.add((parts[0], parts[1], parts[2]))
+                    else:
+                        self.molecules.add((parts[0], parts[1]))
+                continue
+            if s.startswith('lift-cohort:v1 '):
+                try:
+                    parts = json.loads(s[len('lift-cohort:v1 '):])
+                except ValueError:
+                    parts = None
+                if isinstance(parts, list) and len(parts) >= 3 and isinstance(parts[1], str):
+                    if not isinstance(parts[2], str):
+                        self.molecules.add((parts[0], parts[1]))
+                    elif s.endswith(',"primary"]'):
+                        self.records.add((parts[0], parts[1], parts[2]))
+                    else:
+                        self.placements.add(s)
+                        self.placement_records.add((parts[0], parts[1], parts[2]))
+                continue
+            self.qnames.add(s)
 
-    def match(self, rec: Rec) -> bool:
+    def match(self, rec: Rec, *, analysis_id: Optional[str] = None) -> bool:
         if rec.qname in self.qnames:
             return True
+        if analysis_id and analysis_id in self.analysis_ids:
+            return True
+        if rec.placements:
+            if any(p in self.placements for p in rec.placements):
+                return True
+            if rec.molecule is not None:
+                return (rec.molecule, rec.qname, f'{rec.sha}:{rec.occ}') in self.records or \
+                    (rec.molecule, rec.qname) in self.molecules
+            return False
         if rec.molecule is not None:
-            return (rec.molecule, rec.qname, f'{rec.sha}:{rec.occ}') in self.records or \
+            key = (rec.molecule, rec.qname, f'{rec.sha}:{rec.occ}')
+            return key in self.records or key in self.placement_records or \
                 (rec.molecule, rec.qname) in self.molecules
         return False
+
+    def filter_placements(self, rec: Rec, *, analysis_id: Optional[str] = None) -> Optional[Rec]:
+        """Filter ``rec`` and, for multi-placement lifted records, retain only the placements
+        matching this restriction (Round 43 M4)."""
+        if not rec.placements:
+            return rec if self.match(rec, analysis_id=analysis_id) else None
+        if rec.qname in self.qnames or (analysis_id and analysis_id in self.analysis_ids):
+            return rec
+        if rec.molecule is not None and (
+            (rec.molecule, rec.qname, f'{rec.sha}:{rec.occ}') in self.records
+            or (rec.molecule, rec.qname) in self.molecules
+        ):
+            return rec
+        kept = tuple(p for p in rec.placements if p in self.placements)
+        return rec._replace(placements=kept) if kept else None
 
 
 def resolve(state, obs: dict, policy: dict, *, molecular_windows: bool = True) -> Tuple[NucSource, List[Rec], List[Tuple[str, int, int]]]:
@@ -121,10 +205,73 @@ def resolve(state, obs: dict, policy: dict, *, molecular_windows: bool = True) -
             windows = source_windows(state, source, chrom, start, end, obs.get('liftHap'))
             recs = _lifted_records(state, source, chrom, start, end, obs.get('liftHap'), windows, policy)
     strand = obs.get('strand')
+    raw_scope = obs.get('readScope')
     ids = obs.get('readIds')
+    nb_override = _NB_FILTERS_OVERRIDE.get()
+    if nb_override is None:
+        from services.analysis_query import notebook_read_filters
+        nb_map = notebook_read_filters()
+    else:
+        nb_map = nb_override
+    nb_ids = nb_map.get(source.browser_id)
+    lib_groups: dict[str, str] = {}
+    if isinstance(raw_scope, dict) or nb_ids is not None or ids is not None:
+        ds_obj = state.datasets.get(source.browser_id)
+        mg_ovr = _MG_OVERRIDE.get()
+        mg_pairs = mg_ovr[source.browser_id][0] if (mg_ovr is not None and source.browser_id in mg_ovr) else None
+        lib_groups = _lib_groups_for_dataset(ds_obj, mg_pairs=mg_pairs)
+
+    def _native_analysis_id(r: Rec) -> Optional[str]:
+        if r.molecule is not None or not lib_groups or not r.sha:
+            return None
+        lib = lib_groups.get(real(r.path))
+        if lib is None:
+            return None
+        from services.differences.calls import MoleculeId
+        from services.differences.identity import content_id
+        mol = MoleculeId('declared_source_library', lib, r.qname)
+        return content_id('alignment-record:v1', [mol.key, r.sha, r.occ])
+
+    if isinstance(raw_scope, dict) or nb_ids is not None:
+        from services.read_selection import compile_scope_predicate, read_matches_compiled_scope, validate_scope_dict
+
+        eff_raw = dict(raw_scope) if isinstance(raw_scope, dict) else {}
+        if nb_ids is not None:
+            eff_fg = list(eff_raw.get('filter_groups') or ())
+            eff_fg.append([str(x) for x in nb_ids if x])
+            eff_raw['filter_groups'] = eff_fg
+        validated_scope = validate_scope_dict(eff_raw)
+        compiled_scope = compile_scope_predicate(validated_scope)
+        ds_lifted = (getattr(state, 'datasets', None) or {}).get(source.browser_id)
+        fold_mol = bool(getattr(getattr(getattr(ds_lifted, 'live_lift', None), 'settings', None), 'fold_molecule', False))
+        filtered_recs = []
+        for r in recs:
+            if r.placements:
+                kept_p = tuple(
+                    aid for aid in r.placements
+                    if read_matches_compiled_scope({'id': r.qname, 'analysis_id': aid}, compiled_scope)
+                )
+                if kept_p:
+                    filtered_recs.append(r._replace(placements=kept_p))
+            elif r.molecule is not None:
+                rec_part = None if fold_mol else f'{r.sha}:{r.occ}'
+                cand_row = {'id': r.qname,
+                            'analysis_id': f'lift-record:v1 {json.dumps([r.molecule, r.qname, rec_part], separators=(",", ":"))}'}
+                if read_matches_compiled_scope(cand_row, compiled_scope):
+                    filtered_recs.append(r)
+            else:
+                aid = _native_analysis_id(r)
+                cand_row = {'id': r.qname, 'analysis_id': aid} if aid else {'id': r.qname}
+                if read_matches_compiled_scope(cand_row, compiled_scope):
+                    filtered_recs.append(r)
+        recs = filtered_recs
+    # Independently apply obs['readIds'] even when readScope or notebook filters are present so
+    # per-cluster regularity series narrow rather than pooling the parent scope (Round 38 H11),
+    # honoring qualified native alignment-record:v1 identities too (Round 39 H13) and preserving
+    # only placements satisfying the complete restriction (Round 43 M4).
     if ids is not None:
         named = _ReadIds(ids)
-        recs = [r for r in recs if named.match(r)]
+        recs = [kept for r in recs if (kept := named.filter_placements(r, analysis_id=_native_analysis_id(r))) is not None]
     if strand in ('CT', 'GA'):
         # A DAF strand panel shows the reads whose st:Z call is that strand (the server's strand filter).
         recs = [r for r in recs if r.strand == strand]
@@ -183,6 +330,7 @@ def _lifted_records(state, source: NucSource, chrom: str, start: int, end: int, 
     policy = {**(policy or {}), 'filters': {k: v for k, v in filters.items() if k != 'max_terminal_gap'}}
     from .scalars import WITHOUT_CALLS_KEY
     lifted: Dict[Tuple[str, str, int], Tuple[str, Optional[str], Optional[str], bool]] = {}
+    placements_by_key: Dict[Tuple[str, str, int], set[str]] = {}
     for row in rows:
         ll = row.get('live_lift') or {}
         if hap and hap not in (ll.get('hap'), ll.get('hap_label')):
@@ -195,9 +343,18 @@ def _lifted_records(state, source: NucSource, chrom: str, start: int, end: int, 
         if not 0 <= lib < len(source.paths):
             continue
         st = row.get('strand')
-        lifted.setdefault((source.paths[lib], sha, int(occ)),
+        k = (source.paths[lib], sha, int(occ))
+        lifted.setdefault(k,
                           (str(row.get('id') or ''), st if st in ('CT', 'GA') else None, ll.get('molecule'),
                            bool(row.get(WITHOUT_CALLS_KEY))))
+        aid = row.get('analysis_id')
+        if aid:
+            placements_by_key.setdefault(k, set()).add(str(aid))
+        folded = ll.get('folded') if isinstance(ll, dict) else None
+        if isinstance(folded, dict):
+            for faid in folded.get('analysis_ids') or ():
+                if faid:
+                    placements_by_key.setdefault(k, set()).add(str(faid))
     by_key = {(r.path, r.sha, r.occ): r for r in view_records(source, windows, policy)} if windows else {}
     # Every record in the windows, whatever the read policy: a lifted row whose record is there but not in by_key
     # was rejected by the policy and is not reconstructed from geometry (Codex r1 H9); only a row whose record the
@@ -217,7 +374,8 @@ def _lifted_records(state, source: NucSource, chrom: str, start: int, end: int, 
             continue
         wins = r.molwins if r is not None else tuple((-1, -1) for _w in windows)
         out.append(Rec(*key, qname, strand, bool(r.supplementary) if r is not None else False, wins, molecule,
-                       r.blocks if r is not None else (), without_calls or (r.without_calls if r is not None else False)))
+                       r.blocks if r is not None else (), without_calls or (r.without_calls if r is not None else False),
+                       tuple(sorted(placements_by_key.get(key) or ()))))
     return out
 
 
@@ -397,8 +555,13 @@ def _not_analysed(state, source, obs: dict, cfg, policy: Optional[dict] = None):
     resolved cohort counts them) are counted on the helper process (``counts['records']``, all of them ``missing``);
     a view whose records all fail the filters is not "not analysed" (it is resolved: nothing to analyse). None:
     resolve the records."""
+    from services.analysis_query import notebook_read_filters
+    nb_map = _NB_FILTERS_OVERRIDE.get()
+    if nb_map is None:
+        nb_map = notebook_read_filters()
     if source.kind != 'native' or (obs.get('kind') or 'linear') != 'linear' or obs.get('readIds') is not None \
-            or obs.get('strand') in ('CT', 'GA'):
+            or obs.get('readScope') is not None or obs.get('strand') in ('CT', 'GA') \
+            or source.browser_id in nb_map:
         return None          # (a strand panel's count would include the other strand: Codex r7 M1)
     chrom, start, end = str(obs.get('chrom') or ''), int(obs.get('start') or 0), int(obs.get('end') or 0)
     if not chrom or end <= start:
@@ -465,10 +628,24 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
     spanning = bool(spanning) or request_spanning()
     # Reuse the summary's exact record membership and molecular windows for subsequent value clicks.
     # Only fully live cohorts are retained: loaded scans/annotated rows retain their normal lookup path.
+    from services.analysis_query import notebook_read_filters
     source = nuc_source(state, str(obs.get('datasetId') or ''))
+    ds_obj = state.datasets[source.browser_id]
     cfg = active_config(state, source.browser_id)
+    # Respect an outer atomic snapshot (e.g., regularity_analysis) so multi-observation requests
+    # never suffer ABA notebook-filter or provenance drift (Round 40 H1 & H7).
+    outer_nb = _NB_FILTERS_OVERRIDE.get()
+    nb_snap = outer_nb if outer_nb is not None else notebook_read_filters()
+    outer_mg = _MG_OVERRIDE.get()
+    if outer_mg is not None and source.browser_id in outer_mg:
+        prov_snap = outer_mg[source.browser_id]
+    else:
+        prov_snap = _snapshot_molecule_groups(ds_obj)
+    nb_entry = nb_snap.get(source.browser_id)
+    nb_key = None if nb_entry is None else tuple(sorted(str(x) for x in nb_entry))
+    lift_snap = lift_identity(ds_obj)
     key = (source, config_identity(cfg), STORE.token(source.paths), file_identity(source.paths),
-           lift_identity(state.datasets[source.browser_id]),
+           lift_snap, prov_snap, nb_key,
            json.dumps([obs, policy, molecular_windows, spanning], sort_keys=True, separators=(',', ':')))
     with _COHORT_LOCK:
         cache = state.__dict__.setdefault('_nuc_cohorts', OrderedDict())
@@ -476,12 +653,18 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
         if cached is not None:
             cache.move_to_end(key)
             return cached
-    # (The quick count of overlapping records cannot represent a Spanning-reads-only cohort: Codex r6 H4.)
-    fast = _not_analysed(state, source, obs, cfg, policy) if quick and not spanning else None
-    if fast is not None:
-        return fast
-    source, recs, windows = resolve(state, obs, policy) if molecular_windows else \
-        resolve(state, obs, policy, molecular_windows=False)
+    # (The quick count of overlapping records cannot represent a Spanning-reads-only cohort or notebook filter: Codex r6 H4 / Round 39 H8.)
+    nb_tok = _NB_FILTERS_OVERRIDE.set(nb_snap)
+    mg_tok = _MG_OVERRIDE.set({**(outer_mg or {}), source.browser_id: prov_snap})
+    try:
+        fast = _not_analysed(state, source, obs, cfg, policy) if quick and not spanning and nb_entry is None else None
+        if fast is not None:
+            return fast
+        source, recs, windows = resolve(state, obs, policy) if molecular_windows else \
+            resolve(state, obs, policy, molecular_windows=False)
+    finally:
+        _MG_OVERRIDE.reset(mg_tok)
+        _NB_FILTERS_OVERRIDE.reset(nb_tok)
     cfg = active_config(state, source.browser_id)
     if spanning and len({w[0] for w in windows or ()}) == 1:
         # Spanning reads only, before anything is counted or reduced to one record per molecule (Codex r1 H6): a
@@ -520,9 +703,10 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
             loaded = loaded_rows(state, source, windows, absent, policy, declined)
         except Exception:   # noqa: BLE001 - loaded rows are an addition; live rows still summarise
             loaded = {}
-    # One record per physical molecule (mol:v1), a primary record first. The molecule's other records with outputs
-    # are kept as its aliases (``counts['aliases']``: (path, sha, occ) of the kept record -> [Rec]): per-record
-    # states (geometry carriage) reach every read of the molecule, as the scan propagates them.
+    # One record per physical molecule (mol:v1), a primary record first. Preserve declared source
+    # library identity for multi-library native datasets and qualified lifted molecule keys so
+    # independent libraries sharing a QNAME never merge during aggregation (Round 40 H4).
+    lib_groups_agg = _lib_groups_for_dataset(ds_obj, mg_pairs=prov_snap[0])
     by_molecule: Dict[str, Tuple[Rec, RecordOutputs]] = {}
     aliases: Dict[Tuple[str, str, int], List[Rec]] = {}
     missing = undecodable = 0
@@ -534,7 +718,14 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
             else:
                 missing += 1
             continue
-        kept = by_molecule.setdefault(_molecule_key(r.qname), (r, row))
+        if r.molecule is not None:
+            mol_k = str(r.molecule)
+        elif lib_groups_agg:
+            lib = lib_groups_agg.get(real(r.path))
+            mol_k = f'{lib}\x1f{_molecule_key(r.qname)}' if lib is not None else _molecule_key(r.qname)
+        else:
+            mol_k = _molecule_key(r.qname)
+        kept = by_molecule.setdefault(mol_k, (r, row))
         if kept[0] is not r:
             aliases.setdefault((kept[0].path, kept[0].sha, kept[0].occ), []).append(r)
     result = source, recs, windows, cfg, list(by_molecule.values()), dict(
@@ -542,8 +733,12 @@ def observation_cohort(state, obs: dict, policy: dict, *, molecular_windows: boo
         loadedDeclined=_declined_note(declined))
     if cfg is not None and not loaded and not missing and len(recs) <= MAX_COHORT_RECORDS:
         with _COHORT_LOCK:
-            # Do not publish a cohort assembled while a job changed its outputs.
-            if key[2] == STORE.token(source.paths):
+            # Do not publish a cohort assembled while a job, native provenance, or live-lift map changed (Round 40 H7 / Round 43 H12).
+            if (
+                key[2] == STORE.token(source.paths)
+                and _snapshot_molecule_groups(state.datasets.get(source.browser_id)) == prov_snap
+                and lift_identity(state.datasets.get(source.browser_id)) == lift_snap
+            ):
                 cache[key] = result
                 cache.move_to_end(key)
                 while len(cache) > MAX_COHORTS or sum(len(v[1]) for v in cache.values()) > MAX_COHORT_RECORDS:

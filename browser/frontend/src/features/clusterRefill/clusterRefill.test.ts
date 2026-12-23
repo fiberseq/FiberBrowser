@@ -142,4 +142,74 @@ describe('cluster refill', () => {
     expect(fitAssignments({ ds: written, other: { q: 1 } }, info)).toEqual({ ds: { a: 0, b: 1 }, other: { q: 1 } });
     expect(fitAssignments({ ds: { x: 2 } }, info)).toEqual({ ds: { x: 2 } });   // rewritten since: kept as it is
   });
+
+  it('forwards unexpanded ordinary read_ids in sendRefillPass and preserves filter_groups in dynamicReassignWindows (Round 28 M3 + M5)', async () => {
+    const { sendRefillPass } = await import('./useClusterRefill');
+    const { dynamicReassignWindows } = await import('../../utils/clusterTargets');
+    const calls: Array<Record<string, unknown>> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      calls.push(init?.body ? JSON.parse(String(init.body)) : {});
+      return new Response(JSON.stringify({ results: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+    try {
+      const s = state({ clusterFocus: { ds: new Set([0]) }, filteredReadIds: { ds: new Set(['r_1_2']) } });
+      const jobs = refillJobs(s);
+      expect(jobs).toHaveLength(1);
+      await sendRefillPass(s, jobs[0], new AbortController().signal, false);
+      const vp = (calls[0]?.viewports as Array<Record<string, unknown>>)?.[0];
+      // Single-level unexpanded filter_group preserves original r_1_2 so backend/frontend apply
+      // single-level non-sibling matching without double-stripping or widening (Round 34 H5).
+      expect(vp?.filter_groups).toEqual([['r_1_2']]);
+      expect(vp?.read_ids).toBeUndefined();
+      expect(vp?.fitted_read_ids).toEqual(['a', 'b']);
+
+      // Empty read_ids stays [] (never dropped to unrestricted).
+      calls.length = 0;
+      const sEmpty = state({ clusterFocus: { ds: new Set([0]) }, filteredReadIds: { ds: new Set<string>() } });
+      const emptyJobs = refillJobs(sEmpty);
+      await sendRefillPass(sEmpty, emptyJobs[0], new AbortController().signal, false);
+      const vpEmpty = (calls[0]?.viewports as Array<Record<string, unknown>>)?.[0];
+      expect(vpEmpty?.read_ids).toEqual([]);
+
+      // Round 28 M3: dynamicReassignWindows forwards conjunctive filter_groups (and omits read_ids:[])
+      // for mixed qualified + QNAME filters when the matching read is absent from activeReadKeys.
+      const qualR = 'alignment-record:v1:abc123';
+      const dynWins = dynamicReassignWindows({
+        chrom: 'chrS', start: 50000, end: 56000,
+        datasets: [{ id: 'ds', name: 'ds' } as never],
+        selectedDatasets: new Set(),
+        panels: [{ id: 'p1', contentType: 'dataset', datasetId: 'ds', stateKey: 'ds', collapsed: false, subTracks: [] } as never],
+        filteredReadIds: { ds: new Set([qualR]) },
+        jupyterReadFilter: { ds: ['r_1'] },
+        activeReadKeys: {},
+        clusterAssignments: { ds: { a: 0 } },
+        clusterFocus: {},
+      } as never, {}, ['ds'], new Set(['ds']));
+      expect(dynWins).toHaveLength(1);
+      expect(dynWins[0].filter_groups).toEqual([[qualR], ['r_1']]);
+      expect(dynWins[0].read_ids).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('ignores stale server responses without wiping live assignments or refill jobs (Round 33 H2)', async () => {
+    const { applyRefillResult } = await import('./useClusterRefill');
+    const { useBrowserStore } = await import('../../stores/browserStore');
+    const before = useBrowserStore.getState();
+    try {
+      const s = state({ clusterFocus: { ds: new Set([0]) }, clusterAssignments: { ds: { a: 0, b: 1 } } });
+      useBrowserStore.setState(s as never);
+      const jobs = refillJobs(useBrowserStore.getState());
+      expect(jobs).toHaveLength(1);
+      const applied = applyRefillResult(jobs[0], { results: {}, stale: true });
+      expect(applied).toBe(false);
+      expect(useBrowserStore.getState().clusterAssignments.ds).toEqual({ a: 0, b: 1 });
+      expect(useBrowserStore.getState().clusterRefillInfo.ds).toBeUndefined();
+      expect(refillJobs(useBrowserStore.getState())).toHaveLength(1);
+    } finally {
+      useBrowserStore.setState(before, true);
+    }
+  });
 });

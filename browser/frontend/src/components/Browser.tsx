@@ -1,7 +1,14 @@
 import { idSetHas, recordKey } from '../utils/recordKeys';
-import { startupDatasetsGuard } from '../utils/startupDatasets';
+import {
+  autoJumpAllowed,
+  beginStartupHydration,
+  endStartupHydration,
+  startupDatasetsGuard,
+  urlChoseViewport,
+  viewportMoveGeneration,
+} from '../utils/startupDatasets';
 import { adoptLinearSources } from '../features/graphPanel/linearSources';
-import { activeProgressiveRun, beginProgressiveAnalysis, cancelProgressiveAnalysis, warmRun, displayedScope, needsDisplayPreview } from '../utils/progressiveAnalysis';
+import { activeProgressiveRun, analysisInputsStillCurrent, beginProgressiveAnalysis, cancelProgressiveAnalysis, isClusteringBusy, setClusteringBusy, useAnalysisProgress, warmRun, displayedScope, needsDisplayPreview } from '../utils/progressiveAnalysis';
 import { AnalysisProgressLine } from './controls/AnalysisProgressLine';
 import { useLiveJobs } from '../stores/liveJobsStore';
 import { scanEquivalentRegions, scanUnsharedRegions } from '../utils/equivalentScanning';
@@ -41,7 +48,9 @@ import { getTracks, getTrackData, type TrackListEntry } from '../api/tracks';
 import { fetchApiResponse } from '../api/sharedFetch';
 import { useDafcStore } from '../stores/dafcStore';
 import { scanPeaks } from '../api/peaks';
-import { clusterAllReads, assignToClusters } from '../api/clustering';
+import { clusterAllReads, commitStagedClusterFits, checkCommittedStagedFits, finalizeCommittedStagedFits, rollbackCommittedStagedFits, assignToClusters, publishAcceptedDynamicAssignments } from '../api/clustering';
+import { displayDisablesSampling, dynamicFitCohortKey } from '../utils/dynamicClusterCohort';
+import { matchesExactId, panelDisplayScope, scopeDigestOf } from '../utils/panelDisplayScope';
 import { CANONICAL_CLUSTER_METHODS, carryPreviewClusterState, matchRefinedLabels, refitTakesPreviewNumbers, relabelClusterResponse } from '../utils/clusterLabelMatch';
 import { adoptClusterFit } from '../utils/adoptClusterFit';
 import { fitSignature, modelAfterMatch, referenceForRun } from '../utils/referenceFitMatch';
@@ -51,6 +60,7 @@ import { performanceSamplingNote } from '../utils/performanceProfile';
 import { mergeClusterOrder, oneLabelSpace, pooledClusterOrderInformative as pooledOrderInformative, pooledClusterOrders } from '../utils/clusterOrder';
 import { dominantLabelSpace, labelSpaceOf, modelReassignmentKeys, newLabelSpace, sharedSortOrders } from '../stores/sharedClusterOrder';
 import { clusterReferenceScope, clusterRunLabel, restoredClusteringState, savedClusterStateForPanels } from '../stores/clusterSlice';
+import { fitIdentity, fittedOnlyAssignments } from '../features/clusterRefill/clusterRefill';
 import { panelGenomeLabel, usePanelGenomeStore } from '../stores/panelGenomeStore';
 import { getDatasets } from '../api/datasets';
 import { getStatus } from '../api/status';
@@ -74,7 +84,7 @@ import { MetaLocusDialog } from '../features/metaLocus/MetaLocusDialog';
 import { MetaLocusControls, MetaLocusProgressStrip } from '../features/metaLocus/MetaLocusBar';
 import { SessionExpiredBanner } from './controls/SessionExpiredBanner';
 import { isMetaChrom } from '../features/metaLocus/metaChrom';
-import { useClusterRefill } from '../features/clusterRefill/useClusterRefill';
+import { refillRequestKey, useClusterRefill } from '../features/clusterRefill/useClusterRefill';
 import { refillPendingKeys, sortWaitInvalidated, waitForRefill } from '../features/clusterRefill/awaitRefill';
 import { watchRefillLandings } from '../features/clusterRefill/sortWarm';
 import type { HiddenReads } from '../utils/panelDisplayScope';
@@ -134,6 +144,10 @@ import { isSandboxPage, isWorkspacePage } from '../utils/sandbox';
 import { qualityGatesPayload } from '../utils/ruleMatching';
 import { nucConditionsPayload, ruleTermPayload, type RuleTermPayload } from '../actions/ruleTermPayload';
 import { useActivityFlag, useActivityMirrors } from '../hooks/useActivityMirrors';
+import { useServerActivity } from '../hooks/useServerActivity';
+import { useStartupStore } from '../stores/startupStore';
+import { StartupOverlay } from './StartupOverlay';
+import { formatRequestError } from '../utils/networkError';
 import { trackActivity } from '../stores/activityStore';
 
 const DEBUG = FRONTEND_DIAGNOSTICS;
@@ -267,6 +281,7 @@ export function Browser() {
   /** The panels a clustering run fits (their loading feedback); none known: the toolbar only. */
   const [clusteringScope, setClusteringScope] = useState<string[]>([]);
   useEffect(() => { if (!clustering) setClusteringScope([]); }, [clustering]);
+  useEffect(() => { setClusteringBusy(clustering); return () => setClusteringBusy(false); }, [clustering]);
   // (Its request is listed too, under the same name: the toolbar shows one "Clustering…" per name.)
   useActivityFlag('clustering', clustering, { label: 'Clustering…', scope: clusteringScope, rank: 2 });
 
@@ -327,9 +342,11 @@ export function Browser() {
     };
   }, [chrom, start, end, panels]);
 
+  const startupRetryToken = useStartupStore(s => s.retryToken);
+
   // Quality filters affect working-set construction and every downstream
   // analysis, so sync them even when the settings/editor panel is closed.
-  const initialQualityFilterSync = useQualityFilterSync(activeQualityFilters, !isRenderMode);
+  const initialQualityFilterSync = useQualityFilterSync(activeQualityFilters, !isRenderMode, startupRetryToken);
 
   // Legacy layer inference affects broad/working-set cache construction and
   // therefore every analysis that consumes compact reads. Read-end footprints
@@ -340,9 +357,11 @@ export function Browser() {
   useReadEndFootprintsSync(hideShortEndFootprints, !isRenderMode);
   useReadSettingsWatch(!isRenderMode);
 
-  // Fetch available tracks, datasets, and config on mount
+  // Fetch available tracks, datasets, and config on mount (and on startup retry)
   useEffect(() => {
     if (isRenderMode) return;
+    let cancelled = false;
+    useStartupStore.getState().beginHydration();
     // Idempotent default metaprofile seed — runs once per session-restore.
     // No-op when the seeded composite already exists in the cart.
     useBrowserStore.getState().seedDefaultMetaprofile();
@@ -369,11 +388,33 @@ export function Browser() {
       useBrowserStore.getState().triggerRefresh();
     }).catch(() => {});
     getTracks().then(res => setTrackList(res.tracks)).catch(() => {});
-    const initialDatasets = getDatasets();
     // A session opened (even an empty one), or a dataset added or closed, while these startup requests are out
     // replaces the store's datasets first; the startup list, fetched before it, must not overwrite them.
     const startupDatasets = startupDatasetsGuard();
-    const initialStatus = getStatus(!initialPositionSet.current && !linkChoseViewport()).then(res => {
+    const startViewportGen = viewportMoveGeneration();
+    // Keep tab-heartbeat dataset adoption deferred until initial datasets + initial_position settle so
+    // datasets are never mounted prematurely onto the empty default locus. Bounded by per-attempt abort
+    // deadlines AND an overall hydration timeout so an unresponsive server can never hang startup.
+    const STARTUP_STATUS_TIMEOUT_MS = 10_000;
+    const RETRY_STATUS_TIMEOUT_MS = 5_000;
+    const STARTUP_HYDRATION_TIMEOUT_MS = 25_000;
+    const startupController = new AbortController();
+    beginStartupHydration();
+    let hydrationDone = false;
+    let statusTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
+    const finishHydration = () => {
+      if (statusTimer !== undefined) { clearTimeout(statusTimer); statusTimer = undefined; }
+      if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
+      if (hydrationTimer !== undefined) { clearTimeout(hydrationTimer); hydrationTimer = undefined; }
+      if (hydrationDone) return;
+      hydrationDone = true;
+      endStartupHydration();
+    };
+
+    const applyStatusResponse = (res: Awaited<ReturnType<typeof getStatus>>, allowJump: boolean) => {
+      if (cancelled) return;
       if (res.config?.prefetch_multiplier) {
         useBrowserStore.getState().setPrefetchMultiplier(res.config.prefetch_multiplier);
       }
@@ -395,10 +436,11 @@ export function Browser() {
         useBrowserStore.getState().triggerRefresh();
       }
       const currentView = useBrowserStore.getState();
-      if (!initialPositionSet.current && `${currentView.chrom}:${currentView.start}-${currentView.end}` !== openingViewport.current) {
-        initialPositionSet.current = true; // navigation or a session restore won the startup race
+      if (!initialPositionSet.current && (`${currentView.chrom}:${currentView.start}-${currentView.end}` !== openingViewport.current || !autoJumpAllowed(startViewportGen))) {
+        initialPositionSet.current = true; // navigation, URL coords, or a session restore won the startup race
       }
-      if (res.initial_position && !initialPositionSet.current && !linkChoseViewport()) {
+      if (allowJump && res.initial_position && startupDatasets.stillApplies()
+          && !initialPositionSet.current && autoJumpAllowed(startViewportGen)) {
         initialPositionSet.current = true;
         // Skip the server-driven initial position in render mode — the
         // headless worker has already called setState({chrom, start, end})
@@ -416,18 +458,108 @@ export function Browser() {
       if (res.public_mode) {
         useBrowserStore.getState().setPublicMode(true);
       }
-    }).catch(() => {});
+    };
+
+    const initialDatasets = getDatasets({ signal: startupController.signal }).then(res => {
+      if (!cancelled) {
+        useStartupStore.getState().noteStartupDatasets(res.datasets.map(d => d.label || d.id));
+      }
+      return res;
+    });
+
+    let statusFailed = false;
+    let statusError: unknown = null;
+    const statusController = new AbortController();
+    let statusTimedOut = false;
+    const onStartupAbort = () => statusController.abort();
+    startupController.signal.addEventListener('abort', onStartupAbort, { once: true });
+    statusTimer = setTimeout(() => {
+      statusTimedOut = true;
+      statusFailed = true;
+      statusError = new Error('Timed out waiting for the FiberBrowser server status.');
+      statusController.abort();
+    }, STARTUP_STATUS_TIMEOUT_MS);
+
+    const needInitialPosition = !initialPositionSet.current && !linkChoseViewport() && !urlChoseViewport();
+    const initialStatus = getStatus(needInitialPosition, { signal: statusController.signal }).then(res => {
+      if (cancelled || statusTimedOut || statusController.signal.aborted) return;
+      applyStatusResponse(res, true);
+    }).catch(err => {
+      statusFailed = true;
+      if (!statusTimedOut) statusError = err;
+    }).finally(() => {
+      if (statusTimer !== undefined) { clearTimeout(statusTimer); statusTimer = undefined; }
+      startupController.signal.removeEventListener('abort', onStartupAbort);
+    });
+
+    const overallTimeout = new Promise<never>((_, reject) => {
+      hydrationTimer = setTimeout(() => {
+        startupController.abort();
+        reject(new Error('Timed out connecting to the FiberBrowser server.'));
+      }, STARTUP_HYDRATION_TIMEOUT_MS);
+    });
+
     // Settle reference, position and quality gates before the first reads;
     // the initial quality confirmation must not restart an already loading view.
-    Promise.all([initialDatasets, initialStatus, initialQualityFilterSync]).then(([res]) => {
+    Promise.race([
+      Promise.all([initialDatasets, initialStatus, initialQualityFilterSync]),
+      overallTimeout,
+    ]).then(async ([res]) => {
+      if (cancelled) return;
+      if (hydrationTimer !== undefined) { clearTimeout(hydrationTimer); hydrationTimer = undefined; }
+      if (statusError && res.datasets.length === 0) {
+        if (!statusTimedOut && statusError instanceof DOMException && statusError.name === 'AbortError') {
+          useStartupStore.getState().finishHydration();
+          return;
+        }
+        useStartupStore.getState().setStartupError(formatRequestError(statusError, 'Could not connect to the FiberBrowser server.'));
+        return;
+      }
       // A replacement that won the startup race (utils/startupDatasets: dataset generation) keeps its datasets; a
       // metadata refresh that only re-mapped the still-empty list (e.g. the hub refreshing layers) does not count.
+      if (!startupDatasets.stillApplies()) {
+        useStartupStore.getState().finishHydration();
+        return;
+      }
+      if (statusFailed && res.datasets.length > 0 && startupDatasets.stillApplies()) {
+        const retryController = new AbortController();
+        let retryTimedOut = false;
+        const onRetryAbort = () => retryController.abort();
+        startupController.signal.addEventListener('abort', onRetryAbort, { once: true });
+        retryTimer = setTimeout(() => {
+          retryTimedOut = true;
+          retryController.abort();
+        }, RETRY_STATUS_TIMEOUT_MS);
+        try {
+          const wantPos = !initialPositionSet.current && !linkChoseViewport() && !urlChoseViewport()
+            && autoJumpAllowed(startViewportGen) && !window.__FIBERBROWSER_RENDER_MODE;
+          const retryRes = await getStatus(wantPos, { signal: retryController.signal }).catch(() => null);
+          if (cancelled) return;
+          if (!retryTimedOut && !retryController.signal.aborted && retryRes && startupDatasets.stillApplies()) {
+            applyStatusResponse(retryRes, wantPos);
+          }
+        } finally {
+          if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
+          startupController.signal.removeEventListener('abort', onRetryAbort);
+        }
+      }
+      if (cancelled) return;
+      useStartupStore.getState().finishHydration();
       if (!startupDatasets.stillApplies()) return;
       useBrowserStore.getState().setDatasets(res.datasets);
       useBrowserStore.getState().initModTypeDefaults();
-    }).catch(() => {});
+    }).catch(err => {
+      startupController.abort();
+      if (cancelled) return;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        useStartupStore.getState().finishHydration();
+        return;
+      }
+      useStartupStore.getState().setStartupError(formatRequestError(err, 'Could not connect to the FiberBrowser server.'));
+    }).finally(finishHydration);
 
-  }, [isRenderMode, initialPositionSet, suppressViewportSnapshotKey, initialQualityFilterSync]);
+    return () => { cancelled = true; startupController.abort(); finishHydration(); };
+  }, [isRenderMode, initialPositionSet, suppressViewportSnapshotKey, initialQualityFilterSync, startupRetryToken]);
 
   // Re-fetch tracks/chroms/status when refreshGeneration is bumped (replaces window.refreshBrowserTracks)
   // IMPORTANT: This effect must NOT navigate the viewport. Dataset/track additions trigger
@@ -445,11 +577,13 @@ export function Browser() {
   useEffect(() => {
     if (isRenderMode) return;
     if (refreshGeneration === 0) return; // skip initial mount
+    const refreshViewportGen = viewportMoveGeneration();
+    const refreshDatasets = startupDatasetsGuard();
     getTracks().then(res => setTrackList(res.tracks)).catch(() => {});
     getChromosomes().then(res => {
       useBrowserStore.getState().setChroms(res.chroms);
     }).catch(() => {});
-    getStatus(!initialPositionSet.current && !linkChoseViewport()).then(res => {
+    getStatus(!initialPositionSet.current && !linkChoseViewport() && !urlChoseViewport()).then(res => {
       syncPrimerConfigFromStorage(res.primer_config).catch(() => {});
       if (res.has_fasta) {
         useBrowserStore.getState().setHasFasta(true);
@@ -465,10 +599,11 @@ export function Browser() {
       // Only set initial position on first load (before user has navigated).
       // Skip in render mode — see comment above.
       const st = useBrowserStore.getState();
-      if (!initialPositionSet.current && `${st.chrom}:${st.start}-${st.end}` !== openingViewport.current) {
+      if (!initialPositionSet.current && (`${st.chrom}:${st.start}-${st.end}` !== openingViewport.current || !autoJumpAllowed(refreshViewportGen))) {
         initialPositionSet.current = true;  // the user has moved the view since it opened
       }
-      if (res.initial_position && !initialPositionSet.current && !window.__FIBERBROWSER_RENDER_MODE && !linkChoseViewport()) {
+      if (res.initial_position && !initialPositionSet.current && !window.__FIBERBROWSER_RENDER_MODE
+          && autoJumpAllowed(refreshViewportGen) && refreshDatasets.stillApplies()) {
         initialPositionSet.current = true;
         const targetKey = `${res.initial_position.chrom}:${res.initial_position.start}-${res.initial_position.end}`;
         const current = useBrowserStore.getState();
@@ -481,12 +616,84 @@ export function Browser() {
 
   // Hidden clusters fill the display from the whole working set (features/clusterRefill).
   useClusterRefill();
-  // Loading feedback (components/ActivityFeedback.tsx): the stores' running states as activities.
+  // Loading feedback (components/ActivityFeedback.tsx): the stores' running states + server activities.
   useActivityMirrors();
+  useServerActivity();
 
-  // Dynamic re-clustering when the viewport changes. Combinatorial uses binary
-  // patterns; other methods (kmeans, etc.) use per-cluster centroids.
-  const lastDynamicClusterRef = useRef<{ chrom: string; start: number; end: number } | null>(null);
+  // Dynamic re-clustering when the viewport (or display cohort settings) changes. Combinatorial
+  // uses binary patterns; other methods (kmeans, etc.) use per-cluster centroids.
+  const lastDynamicClusterRef = useRef<{ chrom: string; start: number; end: number; cohortKey: string } | null>(null);
+  // Fit-time per-dataset cohort keys and fitted window state keys for the current root fit
+  // (never overwritten by pans to other viewports, so returning to the saved viewport after
+  // changing display mode or selecting an unclustered copy panel still reassigns).
+  const fitViewportCohortKeysRef = useRef<Record<string, string> | null>(null);
+  const fitViewportWindowKeysRef = useRef<Set<string> | null>(null);
+  const fitViewportWindowDigestsRef = useRef<Record<string, string> | null>(null);
+  const clusterBusy = useAnalysisProgress(p => p.activeKind === 'cluster' || p.clusteringBusy);
+  const dynamicPinnedReadIds = useReadActionsStore(s => s.pinnedReadIds);
+  const dynamicExcludedReadIds = useReadActionsStore(s => s.excludedReadIds);
+  const dynamicFitKeysDigest = useBrowserStore(s => {
+    const ids = getTargetDatasetIds(s.selectedDatasets, s.panels, s.datasets);
+    return JSON.stringify(ids.map(id => [id, dynamicFitCohortKey(s, id, dynamicPinnedReadIds)]));
+  });
+  const eligibleDynamicWindowsFor = useCallback((
+    s: ReturnType<typeof useBrowserStore.getState>,
+    excluded: ReturnType<typeof useReadActionsStore.getState>['excludedReadIds'],
+  ) => {
+    const targetIds = getTargetDatasetIds(s.selectedDatasets, s.panels, s.datasets);
+    const targetKeyMap = getStateKeyMap(s.selectedDatasets, s.panels, s.datasets);
+    const modelSpace = s.clusterModelLabelSpace ?? dominantLabelSpace(s, Object.values(targetKeyMap).flat());
+    const keyMap = modelReassignmentKeys(targetKeyMap, s, modelSpace);
+    const eligibleDsIds = targetIds.filter(id => keyMap[id]?.length);
+    const allowedKeys = new Set(Object.values(keyMap).flat());
+    return dynamicReassignWindows(s, excluded, eligibleDsIds, allowedKeys)
+      .filter(w => refillRequestKey(s, w.result_key, excluded) == null);
+  }, []);
+  const dynamicWindowDigestFor = useCallback((
+    s: ReturnType<typeof useBrowserStore.getState>,
+    excluded: ReturnType<typeof useReadActionsStore.getState>['excludedReadIds'],
+  ) => (
+    eligibleDynamicWindowsFor(s, excluded)
+      .map(w => `${w.result_key}@${w.chrom}:${w.start}-${w.end}#${scopeDigestOf({ read_ids: w.read_ids, exclude_read_ids: w.exclude_read_ids, filter_groups: w.filter_groups })}`)
+      .sort()
+      .join(',')
+  ), [eligibleDynamicWindowsFor]);
+  // Track each eligible dynamic window's state key, viewport, and read-scope digest so switching
+  // between copies of a dataset or clearing an exclusion/filter invalidates completion.
+  const dynamicTargetWindowKeys = useBrowserStore(s => dynamicWindowDigestFor(s, dynamicExcludedReadIds));
+  const dynamicRefillOwnedKey = useBrowserStore(s =>
+    s.panels
+      .filter(p => p.contentType === 'dataset' && Boolean(p.stateKey ?? p.datasetId))
+      .map(p => (p.stateKey ?? p.datasetId)!)
+      .filter(k => refillRequestKey(s, k, dynamicExcludedReadIds) != null)
+      .sort()
+      .join(','),
+  );
+  // Reflect settled display sampling levels for this viewport so reassignment upgrades to
+  // full_working_set_datasets whenever the display track loaded unsampled (e.g. uncapped
+  // backgroundReadCap or warm unsampled cache on another layer).
+  const dynamicDisplaySamplingKey = useBrowserStore(s =>
+    s.panels
+      .filter(p => p.contentType === 'dataset' && Boolean(p.stateKey ?? p.datasetId))
+      .map(p => {
+        const k = (p.stateKey ?? p.datasetId)!;
+        const st = s.readTrackStatus?.[k];
+        if (!st || st.loading || st.stale || st.fetchFailed || st.zoomedOut || st.chrom !== chrom || st.start !== start || st.end !== end) {
+          return `${k}:pending`;
+        }
+        return `${k}:${st.samplingLevel === 0 ? 'full' : (st.samplingLevel ?? 'unknown')}`;
+      })
+      .sort()
+      .join(','),
+  );
+  const dynamicModelKey = useBrowserStore(s => {
+    const modelObj = Object.keys(s.clusterPatterns ?? {}).length > 0 ? s.clusterPatterns : s.clusterCentroids;
+    return `${s.clusterModelLabelSpace ?? ''}|${s.clusterModelSignature ?? ''}|${fitIdentity(modelObj)}`;
+  });
+  const dynamicCohortKey = useMemo(
+    () => JSON.stringify([dynamicFitKeysDigest, dynamicTargetWindowKeys, dynamicRefillOwnedKey, dynamicDisplaySamplingKey, analysisSampleSeed || '', dynamicModelKey]),
+    [dynamicFitKeysDigest, dynamicTargetWindowKeys, dynamicRefillOwnedKey, dynamicDisplaySamplingKey, analysisSampleSeed, dynamicModelKey],
+  );
   const activeClusterBranchDynamicKey = useMemo(
     () => clusterBranchDynamicScopeKey(activeClusterBranch),
     [activeClusterBranch],
@@ -502,19 +709,107 @@ export function Browser() {
       return;
     }
 
-    // Right after a restore, the saved clusters are for this exact view.
+    if (clustering || clusterBusy) {
+      if (DEBUG) console.log(`[DynamicCluster Effect] Skipped: clustering run in progress`);
+      return;
+    }
+
+    const captureCurrentFitKeys = () => {
+      const sNow = useBrowserStore.getState();
+      const pinsNow = useReadActionsStore.getState().pinnedReadIds;
+      const idsNow = getTargetDatasetIds(sNow.selectedDatasets, sNow.panels, sNow.datasets);
+      return Object.fromEntries(idsNow.map(id => [id, dynamicFitCohortKey(sNow, id, pinsNow)]));
+    };
+    const captureCurrentWindowDigests = () => {
+      const sNow = useBrowserStore.getState();
+      const exclNow = useReadActionsStore.getState().excludedReadIds;
+      return Object.fromEntries(
+        eligibleDynamicWindowsFor(sNow, exclNow).map(w => [
+          w.result_key,
+          `${w.chrom}:${w.start}-${w.end}#${scopeDigestOf({ read_ids: w.read_ids, exact_read_ids: w.exact_read_ids, exclude_read_ids: w.exclude_read_ids, filter_groups: w.filter_groups })}`,
+        ]),
+      );
+    };
+    const captureCurrentWindowKeys = () => new Set(Object.keys(captureCurrentWindowDigests()));
+
+    // Right after a restore or browser-action fit, the saved clusters are for this exact view.
     const restoredView = useBrowserStore.getState().restoredClusterViewport;
     if (restoredView) {
       useBrowserStore.setState({ restoredClusterViewport: null } as any);
       if (restoredView.chrom === chrom && restoredView.start === start && restoredView.end === end) {
-        lastDynamicClusterRef.current = { chrom, start, end };
+        fitViewportCohortKeysRef.current = captureCurrentFitKeys();
+        const digests = captureCurrentWindowDigests();
+        fitViewportWindowDigestsRef.current = digests;
+        fitViewportWindowKeysRef.current = new Set(Object.keys(digests));
+        lastDynamicClusterRef.current = { chrom, start, end, cohortKey: dynamicCohortKey };
         return;
       }
     }
 
-    if (isClusterBranchAtViewport(activeClusterBranch, chrom, start, end)) {
+    const atSavedBranchViewport = isClusterBranchAtViewport(activeClusterBranch, chrom, start, end);
+    const sAtCheck = useBrowserStore.getState();
+    const currentKeysByDs = captureCurrentFitKeys();
+    const currentWindowDigests = captureCurrentWindowDigests();
+    const currentWindowKeySet = new Set(Object.keys(currentWindowDigests));
+    const changedRootDatasets = new Set<string>();
+    const newlyEligibleRootWindows = new Set<string>();
+    if (atSavedBranchViewport && !activeClusterBranch?.parentId) {
+      const targetIdsAtCheck = getTargetDatasetIds(sAtCheck.selectedDatasets, sAtCheck.panels, sAtCheck.datasets);
+      const targetKeyMapAtCheck = getStateKeyMap(sAtCheck.selectedDatasets, sAtCheck.panels, sAtCheck.datasets);
+      for (const dsId of targetIdsAtCheck) {
+        const curKey = currentKeysByDs[dsId];
+        const sks = targetKeyMapAtCheck[dsId] ?? [dsId];
+        let matchedPrepKey = false;
+        for (const sk of sks) {
+          const prep = sAtCheck.clusterPreparationSamples?.[sk];
+          if (prep && prep.method === 'displayed_only_v1' && prep.chrom === chrom && prep.start === start && prep.end === end && prep.fit_cohort_key) {
+            matchedPrepKey = true;
+            if (prep.fit_cohort_key !== curKey || (prep.sample_seed && prep.sample_seed !== (analysisSampleSeed || ''))) {
+              changedRootDatasets.add(dsId);
+            }
+          }
+        }
+        if (!matchedPrepKey) {
+          const baseline = fitViewportCohortKeysRef.current?.[dsId];
+          if (baseline != null && baseline !== curKey) changedRootDatasets.add(dsId);
+        }
+      }
+      if (fitViewportCohortKeysRef.current == null) {
+        fitViewportCohortKeysRef.current = currentKeysByDs;
+      }
+      if (fitViewportWindowKeysRef.current == null) {
+        fitViewportWindowKeysRef.current = currentWindowKeySet;
+        fitViewportWindowDigestsRef.current = currentWindowDigests;
+      } else {
+        for (const wk of currentWindowKeySet) {
+          if (
+            !fitViewportWindowKeysRef.current.has(wk)
+            || (fitViewportWindowDigestsRef.current != null && fitViewportWindowDigestsRef.current[wk] !== currentWindowDigests[wk])
+          ) {
+            newlyEligibleRootWindows.add(wk);
+          }
+        }
+      }
+    }
+    const rootCohortChanged = changedRootDatasets.size > 0 || newlyEligibleRootWindows.size > 0;
+    if (atSavedBranchViewport && !rootCohortChanged) {
       if (DEBUG) console.log('[DynamicCluster Effect] Skipped: preserving active cluster branch snapshot at its saved viewport');
-      lastDynamicClusterRef.current = { chrom, start, end };
+      // Strip any transient dynamic-pan projections when returning to the unchanged saved fit viewport (Round 18 H1).
+      const stRet = useBrowserStore.getState();
+      const dynMap = stRet.clusterDynamicAdded ?? {};
+      for (const [sk, dynEntries] of Object.entries(dynMap)) {
+        if (!dynEntries || Object.keys(dynEntries).length === 0) continue;
+        const live = stRet.clusterAssignments[sk];
+        if (!live) continue;
+        if (refillRequestKey(stRet, sk, useReadActionsStore.getState().excludedReadIds) != null) continue;
+        const clean = fittedOnlyAssignments(live, dynEntries);
+        stRet.setClusterAssignments(sk, clean, {
+          mirror: false,
+          preservePreparation: true,
+          ...(stRet.clusterLabelSpace?.[sk] ? { labelSpace: stRet.clusterLabelSpace[sk] } : {}),
+        });
+      }
+      lastDynamicClusterRef.current = { chrom, start, end, cohortKey: dynamicCohortKey };
       return;
     }
 
@@ -537,8 +832,14 @@ export function Browser() {
     }
 
     const lastCluster = lastDynamicClusterRef.current;
-    if (lastCluster && lastCluster.chrom === chrom && lastCluster.start === start && lastCluster.end === end) {
-      if (DEBUG) console.log(`[DynamicCluster Effect] Skipped: same viewport`);
+    if (
+      lastCluster
+      && lastCluster.chrom === chrom
+      && lastCluster.start === start
+      && lastCluster.end === end
+      && lastCluster.cohortKey === dynamicCohortKey
+    ) {
+      if (DEBUG) console.log(`[DynamicCluster Effect] Skipped: same viewport and cohort`);
       return;
     }
 
@@ -546,7 +847,8 @@ export function Browser() {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(async () => {
-      lastDynamicClusterRef.current = { chrom, start, end };
+      if (controller.signal.aborted || isClusteringBusy()) return;
+      const runIdAtStart = clusterRunRef.current;
 
       const targetIds = getTargetDatasetIds(selectedDatasets, panels, datasets);
       const targetKeyMap = getStateKeyMap(selectedDatasets, panels, datasets);
@@ -554,18 +856,25 @@ export function Browser() {
       // numbered keeps its labels (its numbers name other patterns). (A model restored without one recorded: the
       // space most of its panels are in.)
       const atStart = useBrowserStore.getState();
+      const fitSignatureAtStart = atStart.clusterModelSignature;
       const modelSpace = atStart.clusterModelLabelSpace ?? dominantLabelSpace(atStart, Object.values(targetKeyMap).flat());
       const keyMap = modelReassignmentKeys(targetKeyMap, atStart, modelSpace);
       const datasetIds = targetIds.filter(id => keyMap[id]?.length);
       if (datasetIds.length === 0) return;
       // One window per panel the model numbered, with the reads it shows (Codex round 3 #5): its read filter, split,
       // notebook filter and branch, less the reads hidden in it; a copy another fit numbered gets nothing.
+      // Exclude panels currently eligible for focused-cluster refill: refill owns those panels with its distance cutoff.
       const allowedKeys = new Set(Object.values(keyMap).flat());
-      const dynamicWindows = dynamicReassignWindows(useBrowserStore.getState(), useReadActionsStore.getState().excludedReadIds,
-        datasetIds, allowedKeys);
-      // No eligible window (a linked peer or folded panel the windows leave out): nothing to reassign; an empty window
+      const excludedAtStart = useReadActionsStore.getState().excludedReadIds;
+      const dynamicWindows = dynamicReassignWindows(atStart, excludedAtStart, datasetIds, allowedKeys)
+        .filter(w => refillRequestKey(atStart, w.result_key, excludedAtStart) == null)
+        // At the saved root fit viewport, only reassign datasets whose display cohort changed
+        // OR newly eligible model-compatible copy windows, preserving already-fitted windows.
+        .filter(w => !rootCohortChanged || changedRootDatasets.has(w.dataset_id) || newlyEligibleRootWindows.has(w.result_key));
+      // No eligible window (a linked peer, folded panel, or focused-refill panel): nothing to reassign; an empty window
       // list would be a dataset-wide request without the panels' scopes (Codex round 4 #6).
       if (dynamicWindows.length === 0) return;
+      const activeDatasetIds = Array.from(new Set(dynamicWindows.map(w => w.dataset_id)));
 
       if (DEBUG) {
         console.log(`[DynamicCluster] Assigning reads to ${Object.keys(clusterPatterns).length} clusters`);
@@ -581,12 +890,30 @@ export function Browser() {
         }));
 
         const useCentroids = Object.keys(clusterPatterns).length === 0 && Object.keys(clusterCentroids).length > 0;
-        // Loading feedback on the panels it reassigns (the request alone would say only "Assigning reads…").
+        const dynamicFullWorkingSet = displayDisablesSampling(atStart);
+        const dynamicFullDatasets = activeDatasetIds.filter(id => {
+          if (atStart.loadAllReads?.[id]) return true;
+          // If the display track settled unsampled (samplingLevel === 0) for this viewport
+          // (e.g. uncapped backgroundReadCap or a warm unsampled cache), match it in reassignment.
+          return dynamicWindows.some(w => {
+            if (w.dataset_id !== id) return false;
+            const st = atStart.readTrackStatus?.[w.result_key];
+            return Boolean(
+              st && !st.loading && !st.stale && !st.fetchFailed && !st.zoomedOut
+              && st.chrom === w.chrom && st.start === w.start && st.end === w.end
+              && st.samplingLevel === 0,
+            );
+          });
+        });
+        const activePins = useReadActionsStore.getState().pinnedReadIds;
+        // Compute with publish:false so an in-flight pan reassignment that gets superseded by
+        // focused-cluster refill ("Hide others") never mutates server cluster_assignments;
+        // accepted per-panel results are published below after the current-panel refill check.
         const res = await trackActivity('Reassigning reads to clusters…', () => assignToClusters(
           chrom, start, end,
           peakRegionsWithMode,
           clusterPatterns,
-          datasetIds,
+          activeDatasetIds,
           spanningOnly,
           subnucleosomalThreshold,
           accessibilityThreshold,
@@ -599,6 +926,10 @@ export function Browser() {
             labelSpace: modelSpace,
             signal: controller.signal,
             overlapMode: dynamicOverlapMode,
+            publish: false,
+            fullWorkingSet: dynamicFullWorkingSet,
+            ...(dynamicFullDatasets.length > 0 ? { fullWorkingSetDatasets: dynamicFullDatasets } : {}),
+            ...(activePins.length > 0 ? { pinIds: activePins } : {}),
             ...(useCentroids ? {
               centroids: clusterCentroids,
               peakWidths: clusterPeakWidths,
@@ -608,31 +939,105 @@ export function Browser() {
           }
         ), { scope: dynamicWindows.map(w => w.result_key) });
 
-        for (const [datasetId, result] of Object.entries(res.results)) {
-          if (DEBUG) console.log(`[DynamicCluster] Result for ${datasetId}:`, {
+        // Never merge stale reassignment into a newer clustering run or in-flight fit (Round 33 H2).
+        if (
+          res?.stale
+          || controller.signal.aborted
+          || isClusteringBusy()
+          || clusterRunRef.current !== runIdAtStart
+          || useBrowserStore.getState().clusterModelSignature !== fitSignatureAtStart
+        ) {
+          return;
+        }
+
+        const nowAfter = useBrowserStore.getState();
+        const excludedAfter = useReadActionsStore.getState().excludedReadIds;
+        const windowDatasetByKey = new Map(dynamicWindows.map(w => [w.result_key, w.dataset_id]));
+        const acceptedForServer: Record<string, Record<string, number>> = {};
+        const acceptedTokens: Record<string, string> = {};
+        const pendingApplies: Array<{
+          actualDatasetId: string;
+          sk: string;
+          result: (typeof res.results)[string];
+          assignments: Record<string, number>;
+        }> = [];
+        for (const [resultKey, result] of Object.entries(res.results)) {
+          const actualDatasetId = (result as { dataset_id?: string }).dataset_id
+            ?? windowDatasetByKey.get(resultKey)
+            ?? panels.find(p => (p.stateKey ?? p.datasetId) === resultKey)?.datasetId
+            ?? resultKey;
+          if (DEBUG) console.log(`[DynamicCluster] Result for ${resultKey} (${actualDatasetId}):`, {
             assignmentCount: Object.keys(result.assignments || {}).length,
             clusterCounts: result.cluster_counts,
           });
-          for (const sk of dynamicResultKeys(datasetId, keyMap, allowedKeys)) {
-            // Dynamic (navigation-driven) reassignment is a partial viewport
-            // projection. Merge it into live state for a stable cohort, but
-            // never mirror it into the saved tree node.
-            useBrowserStore.getState().setClusterAssignments(
-              sk,
-              result.assignments || {},
-              { mirror: false, merge: true, ...(modelSpace ? { labelSpace: modelSpace } : {}) },
-            );
-            if (result.record_sources) adoptLinearSources(sk, datasets.find(d => d.id === datasetId)?.id
-              ?? panels.find(p => (p.stateKey ?? p.datasetId) === sk)?.datasetId ?? datasetId, result.record_sources, true);
-            if (result.cluster_counts) {
-              const counts = result.cluster_counts as Record<number, number>;
-              const order = mergeClusterOrder(
-                useBrowserStore.getState().clusterOrder[sk],
-                Object.entries(counts).map(([id, n]) => [parseInt(id), n] as [number, number]),
-              );
-              if (order) useBrowserStore.getState().setClusterOrder(sk, order, { mirror: false });
+          for (const sk of dynamicResultKeys(resultKey, keyMap, allowedKeys)) {
+            // If focused-cluster refill became active for this panel meanwhile, let refill own it
+            // so ordinary reassignment (no max_distance) never overwrites refill's distance cutoff.
+            if (refillRequestKey(nowAfter, sk, excludedAfter) != null) continue;
+            const assignments = result.assignments || {};
+            pendingApplies.push({ actualDatasetId, sk, result, assignments });
+            if (sk === actualDatasetId && Object.keys(assignments).length > 0 && result.publish_token) {
+              acceptedForServer[actualDatasetId] = assignments;
+              acceptedTokens[actualDatasetId] = result.publish_token;
             }
           }
+        }
+        let pubRes: { ok: boolean; publishedDatasets: string[]; localOnlyDatasets: string[]; rejectedDatasets: string[]; aborted?: boolean } = {
+          ok: true,
+          publishedDatasets: [],
+          localOnlyDatasets: [],
+          rejectedDatasets: [],
+        };
+        if (Object.keys(acceptedForServer).length > 0) {
+          pubRes = await publishAcceptedDynamicAssignments(
+            chrom,
+            start,
+            end,
+            acceptedForServer,
+            modelSpace,
+            acceptedTokens,
+            { signal: controller.signal },
+          );
+          if (
+            controller.signal.aborted
+            || isClusteringBusy()
+            || clusterRunRef.current !== runIdAtStart
+            || useBrowserStore.getState().clusterModelSignature !== fitSignatureAtStart
+          ) {
+            return;
+          }
+        }
+        const rejectedDatasetSet = new Set(pubRes.rejectedDatasets);
+        const acceptedDatasetSet = new Set([...pubRes.publishedDatasets, ...pubRes.localOnlyDatasets]);
+        const nowFinal = useBrowserStore.getState();
+        const excludedFinal = useReadActionsStore.getState().excludedReadIds;
+        for (const { actualDatasetId, sk, result, assignments } of pendingApplies) {
+          if (rejectedDatasetSet.has(actualDatasetId)) continue;
+          if (acceptedForServer[actualDatasetId] && !acceptedDatasetSet.has(actualDatasetId)) continue;
+          if (refillRequestKey(nowFinal, sk, excludedFinal) != null) continue;
+          // Dynamic (navigation-driven) reassignment is a partial viewport
+          // projection. Merge it into live state for a stable cohort, but
+          // never mirror it into the saved tree node or erase fit provenance.
+          useBrowserStore.getState().setClusterAssignments(
+            sk,
+            assignments,
+            { mirror: false, merge: true, transientDynamic: true, ...(modelSpace ? { labelSpace: modelSpace } : {}) },
+          );
+          if (result.record_sources) adoptLinearSources(sk, datasets.find(d => d.id === actualDatasetId)?.id
+            ?? panels.find(p => (p.stateKey ?? p.datasetId) === sk)?.datasetId ?? actualDatasetId, result.record_sources, true);
+          if (result.cluster_counts) {
+            const counts = result.cluster_counts as Record<number, number>;
+            const order = mergeClusterOrder(
+              useBrowserStore.getState().clusterOrder[sk],
+              Object.entries(counts).map(([id, n]) => [parseInt(id), n] as [number, number]),
+            );
+            if (order) useBrowserStore.getState().setClusterOrder(sk, order, { mirror: false });
+          }
+        }
+        if (pubRes.ok) {
+          lastDynamicClusterRef.current = { chrom, start, end, cohortKey: dynamicCohortKey };
+        } else {
+          lastDynamicClusterRef.current = null;
         }
 
         if (DEBUG) console.log('[DynamicCluster] Complete:', Object.fromEntries(
@@ -648,7 +1053,7 @@ export function Browser() {
     }, 300);
 
     return () => { clearTimeout(timeoutId); controller.abort(); };
-  }, [chrom, start, end, dynamicClustering, clusterPatterns, clusterCentroids, clusterPeakWidths, clusterMetricCohort, dynamicOverlapMode, clusterPeakRegions, clusterFeatureRules, activeClusterBranchDynamicKey, datasets, selectedDatasets, panels, spanningOnly, subnucleosomalThreshold, accessibilityThreshold, analysisSampleSeed]);
+  }, [chrom, start, end, dynamicCohortKey, dynamicClustering, clustering, clusterBusy, clusterPatterns, clusterCentroids, clusterPeakWidths, clusterMetricCohort, dynamicOverlapMode, clusterPeakRegions, clusterFeatureRules, activeClusterBranchDynamicKey, datasets, selectedDatasets, panels, spanningOnly, subnucleosomalThreshold, accessibilityThreshold, analysisSampleSeed]);
 
   // Helper: collect read IDs for scanning
   const collectScanReadIds = useCallback(() => {
@@ -774,6 +1179,9 @@ export function Browser() {
           analysisSampleSeed,
           scanDatasetIds,
           signal ? { signal } : undefined,
+          undefined,
+          undefined,
+          Object.keys(readIdsByDataset).length > 0,
         );
         logPerfTiming('peak.scan', nowMs() - scanStarted, {
           ruleId: rule.id,
@@ -814,6 +1222,8 @@ export function Browser() {
               signal ? { signal } : undefined,
               // A panel on another assembly is scanned on its reference.
               w.genome ?? null,
+              undefined,
+              true,
             );
             for (const p of other.peaks as Array<{ start: number; end: number; layer?: number; score?: number; threshold?: number }>) {
               // Where it overlaps the main view, the main scan's peaks stand;
@@ -1286,11 +1696,12 @@ export function Browser() {
     }
     const extensionRun = clusterBasisRunner(basis.kind);
     if (extensionRun) {
-      ++clusterRunRef.current;
+      const runId = ++clusterRunRef.current;
+      setClusteringBusy(true);
       setClustering(true);
       try { await extensionRun(useBrowserStore.getState(), basis, report); }
       catch (error) { report('error', error instanceof Error ? error.message : String(error)); }
-      finally { setClustering(false); }
+      finally { if (runId === clusterRunRef.current) { setClusteringBusy(false); setClustering(false); } }
       return;
     }
     if (basis.kind === 'matched') { report('error', 'This build cannot cluster linked regions.'); return; }
@@ -1299,6 +1710,7 @@ export function Browser() {
     // groups, names and colours are those of "Group reads by variant" / "Split by combination pattern".
     if (basis.kind === 'combinatorial') {
       const runId = ++clusterRunRef.current;
+      setClusteringBusy(true);
       setClustering(true);
       try {
         const error = await clusterSelectedFeatures();
@@ -1307,7 +1719,7 @@ export function Browser() {
           else report('done', `${clusterRunHeadline(targetPlan).replace(/^Group reads/, 'Grouped the reads')}.`);
         }
       } finally {
-        if (runId === clusterRunRef.current) setClustering(false);
+        if (runId === clusterRunRef.current) { setClusteringBusy(false); setClustering(false); }
       }
       return;
     }
@@ -1494,7 +1906,7 @@ export function Browser() {
     // Windows at other loci always go explicitly: each is read at its own
     // peaks, coordinates and genomic context.
     const useExistingChromPath=basis.scope !== 'whole-view'&&!runGenome&&!atOtherLoci&&filteredToNothing.length===0&&clusterWindows.length>0&&windowChroms.includes(chrom)
-      &&clusterWindows.every(view=>view.start===start&&view.end===end&&!view.read_ids&&!('strand' in view)&&!view.lift_hap)
+      &&clusterWindows.every(view=>view.result_key===view.dataset_id&&view.start===start&&view.end===end&&!view.read_ids&&!view.exact_read_ids&&!view.filter_groups&&!('strand' in view)&&!view.lift_hap)
       &&datasetIds.every(id=>windowChroms.every(c=>clusterWindows.some(view=>view.dataset_id===id&&view.chrom===c)))
       // (A panel's hidden reads under its own key: its window must go, so they stay out of its fit.)
       &&datasetPathKeepsHiddenReads(clusterWindows,useReadActionsStore.getState().excludedReadIds);
@@ -1519,23 +1931,187 @@ export function Browser() {
     // panel moved elsewhere meanwhile (Each panel navigates: the main locus
     // doesn't move) must not get the old locus's clusters.
     const runViews = captureRunViews(useBrowserStore.getState(), clusterWindows.map(view => view.result_key));
-    const original = useBrowserStore.getState();
-    const previewWindows = clusterWindows.map(view => ({ ...view,
-      read_ids: displayedScope(original.activeReadIds[view.result_key], view.read_ids
-        ?? (hasExplicitFilter ? readIdsMap[view.dataset_id] : undefined)),
-    }));
-    const preview = original.clusterPreparationCount != null && needsDisplayPreview(previewWindows.map((view, i) => ({
-      shown: view.read_ids, full: clusterWindows[i].read_ids ?? (hasExplicitFilter ? readIdsMap[view.dataset_id] : undefined),
+    let original = useBrowserStore.getState();
+    const sourcesAtStart: Record<string, Record<string, number> | undefined> = Object.fromEntries(
+      clusterWindows.map(v => [v.result_key, original.clusterAssignments[v.result_key]]),
+    );
+    const modelSigAtStart = original.clusterModelSignature;
+    let pinsAtStart = useReadActionsStore.getState().pinnedReadIds;
+    let excludedAtStart = useReadActionsStore.getState().excludedReadIds;
+    let fitCohortKeysAtStart: Record<string, string> = Object.fromEntries(
+      clusterWindows.map(v => [v.dataset_id, dynamicFitCohortKey(original, v.dataset_id, pinsAtStart)]),
+    );
+    // When explicit viewports are sent (!useExistingChromPath), the backend scopes each panel solely by
+    // view.read_ids (ignoring dataset-level readIdsMap); only the single-chrom legacy path uses readIdsMap.
+    const windowFullScope = (view: (typeof clusterWindows)[number]) =>
+      view.read_ids ?? (useExistingChromPath && hasExplicitFilter ? readIdsMap[view.dataset_id] : undefined);
+    const buildPreviewSnapshot = (st: ReturnType<typeof useBrowserStore.getState>, excl: typeof excludedAtStart) => {
+      const pWindows = clusterWindows.map(view => ({ ...view,
+        read_ids: displayedScope(
+          st.activeReadIds[view.result_key],
+          windowFullScope(view),
+          st.activeReadKeys?.[view.result_key],
+          Boolean(view.exact_read_ids),
+        ),
+        exact_read_ids: true,
+      }));
+      const pMeta = clusterWindows.map((v, idx) => {
+        const panelObj = st.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === v.result_key);
+        return {
+          resultKey: v.result_key,
+          datasetId: v.dataset_id,
+          panelId: panelObj?.id ?? null,
+          strand: panelObj?.strand ?? null,
+          liftHap: panelObj?.liftHap ?? panelObj?.readSubset?.rule.liftHap ?? null,
+          chrom: v.chrom,
+          start: v.start,
+          end: v.end,
+          peaks: (windowPeaks?.[v.result_key] ?? requestPeaks),
+          scopeDigest: scopeDigestOf(panelDisplayScope(st, excl, v.result_key)),
+          fullScope: windowFullScope(v),
+          exactScope: Boolean(v.exact_read_ids),
+          displayedIds: pWindows[idx].read_ids,
+        };
+      });
+      const pDescriptors = pWindows.map((view, i) => {
+        const status = st.readTrackStatus?.[view.result_key];
+        const isOrdinaryDatasetPanel = st.panels.some(
+          p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === view.result_key,
+        );
+        const statusValid = Boolean(
+          status
+          && !status.stale
+          && !status.fetchFailed
+          && !status.zoomedOut
+          && status.chrom === view.chrom
+          && status.start === view.start
+          && status.end === view.end,
+        );
+        const loadedEmpty = Boolean(statusValid && !status!.loading && status!.displayed === 0 && status!.working === 0);
+        return {
+          shown: view.read_ids,
+          full: windowFullScope(clusterWindows[i]),
+          status,
+          isOrdinaryDatasetPanel,
+          statusValid,
+          loadedEmpty,
+        };
+      });
+      const ready = pDescriptors.length > 0
+        && pDescriptors.every(d => (
+          d.isOrdinaryDatasetPanel
+            ? (d.statusValid && !d.status!.loading)
+            : (!d.status || (d.statusValid && !d.status.loading))
+        ));
+      const failedOrZoomedOut = pDescriptors.some(d => Boolean(d.status && (d.status.fetchFailed || d.status.zoomedOut)));
+      return { pWindows, pMeta, pDescriptors, ready, failedOrZoomedOut };
+    };
+    let snap = buildPreviewSnapshot(original, excludedAtStart);
+    // Child subcluster branches fit their full selected subcluster scope (branches do not run refill);
+    // root clustering in "Displayed reads" mode (clusterPreparationCount === 0) requires finished,
+    // current panel displays and never silently falls through to a full-dataset decode. When a panel
+    // is still finishing a fresh pan/reload, wait briefly for it to settle before fitting.
+    let displayedOnly = false;
+    if (original.clusterPreparationCount === 0 && !subclusterRun) {
+      if (!snap.ready && !snap.failedOrZoomedOut) {
+        setClusteringScope(clusterWindows.map(view => view.result_key));
+        setClusteringBusy(true);
+        setClustering(true);
+        const waitResult = await new Promise<'ready' | 'changed' | 'failed' | 'timeout'>(resolve => {
+          let settled = false;
+          let unsub: (() => void) | null = null;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          const finish = (outcome: 'ready' | 'changed' | 'failed' | 'timeout') => {
+            if (settled) return;
+            settled = true;
+            if (timer !== null) clearTimeout(timer);
+            unsub?.();
+            resolve(outcome);
+          };
+          const check = () => {
+            const st = useBrowserStore.getState();
+            if (runId !== clusterRunRef.current || st.activeClusterTreeNodeId !== startBranch || st.chrom !== chrom || !runViewsStillCurrent(runViews, st)) {
+              finish('changed');
+              return;
+            }
+            const cur = buildPreviewSnapshot(st, useReadActionsStore.getState().excludedReadIds);
+            if (cur.failedOrZoomedOut) {
+              finish('failed');
+              return;
+            }
+            if (cur.ready) {
+              finish('ready');
+            }
+          };
+          unsub = useBrowserStore.subscribe(check);
+          timer = setTimeout(() => finish('timeout'), 15_000);
+          check();
+        });
+        if (runId !== clusterRunRef.current) return;
+        if (waitResult === 'changed') {
+          setClusteringBusy(false);
+          setClustering(false);
+          report('error', 'The view or branch changed while waiting for reads to load. Cluster again here.');
+          return;
+        }
+        original = useBrowserStore.getState();
+        pinsAtStart = useReadActionsStore.getState().pinnedReadIds;
+        excludedAtStart = useReadActionsStore.getState().excludedReadIds;
+        fitCohortKeysAtStart = Object.fromEntries(
+          clusterWindows.map(v => [v.dataset_id, dynamicFitCohortKey(original, v.dataset_id, pinsAtStart)]),
+        );
+        snap = buildPreviewSnapshot(original, excludedAtStart);
+        if (waitResult !== 'ready' || !snap.ready) {
+          setClusteringBusy(false);
+          setClustering(false);
+          report('error', 'Reads are still loading. Wait for the panels to finish loading to cluster displayed reads, or choose "Full run only".');
+          return;
+        }
+      } else if (!snap.ready) {
+        report('error', 'Reads are still loading. Wait for the panels to finish loading to cluster displayed reads, or choose "Full run only".');
+        return;
+      }
+      if (snap.pDescriptors.every(d => d.shown.length === 0)) {
+        setClusteringBusy(false);
+        setClustering(false);
+        report('error', 'No displayed reads are available to cluster at this view.');
+        return;
+      }
+      displayedOnly = true;
+    }
+    const previewWindows = snap.pWindows;
+    const initialPanelMeta = snap.pMeta;
+    const previewDescriptors = snap.pDescriptors;
+    const hasLoadedEmpty = previewDescriptors.some(d => d.loadedEmpty);
+    const preview = original.clusterPreparationCount != null && original.clusterPreparationCount > 0 && needsDisplayPreview(previewDescriptors.map(d => ({
+      shown: d.shown,
+      full: d.full,
+      // Always reject stale/wrong-viewport/failed/zoomed-out tracks; when a loaded-empty sibling
+      // participates, also require every non-empty sibling to have finished loading so obsolete IDs
+      // from a same-locus refetch cannot trigger a preview.
+      ready: d.status ? (d.statusValid && (!hasLoadedEmpty || !d.status.loading)) : undefined,
+      loadedEmpty: d.loadedEmpty,
     })));
-    const progressive = beginProgressiveAnalysis('cluster', clusterWindows.map(view => view.result_key));
+    const progressive = beginProgressiveAnalysis('cluster', clusterWindows.map(view => view.result_key), {
+      displayedOnly,
+    });
+    const toolbarStagedRunId = `toolbar:${runId}:${typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
     let previewApplied = false;
     /** The preview's assignments: the refit's clusters take their numbers (utils/clusterLabelMatch). */
     let previewAssignments: Record<string, Record<string, number>> | null = null;
+    let expectedBaseline = original;
+    let expectedSources: Record<string, Record<string, number> | undefined> = { ...sourcesAtStart };
+    let expectedModelSig = modelSigAtStart;
+    let expectedScopeDigests: Record<string, string> = Object.fromEntries(
+      initialPanelMeta.map(meta => [meta.resultKey, meta.scopeDigest]),
+    );
     setClusteringScope(clusterWindows.map(view => view.result_key));
+    setClusteringBusy(true);
     setClustering(true);
     try {
       for (const isPreview of preview ? [true, false] : [false]) {
       if (!progressive.current()) return;
+      const sendExplicitDisplayWindows = isPreview || displayedOnly;
       const fitted = await clusterAllReads(
         requestLocus.chrom, requestLocus.start, requestLocus.end,
         requestPeaks as typeof peakRegions,
@@ -1547,13 +2123,23 @@ export function Browser() {
         analysisSampleCount ?? undefined,
         subnucleosomalThreshold,
         accessibilityThreshold,
-        extraChroms,
+        sendExplicitDisplayWindows ? undefined : extraChroms,
         analysisSampleSeed,
         clusterFeatureRules,
-        isPreview ? previewWindows : useExistingChromPath?undefined:clusterWindows,
+        sendExplicitDisplayWindows ? previewWindows : useExistingChromPath?undefined:clusterWindows,
         { resolution: original.clusterResolution, panelGenome: runGenome, signal: progressive.signal,
-          labelSpace: runLabelSpace, reference: runReference },
+          labelSpace: runLabelSpace, reference: runReference,
+          publish: false, stagedRunId: toolbarStagedRunId },
       );
+      const revokeUncommittedStage = () => {
+        if (fitted.staged_fit_id) {
+          void rollbackCommittedStagedFits(requestLocus.chrom, requestLocus.start, requestLocus.end, [fitted.staged_fit_id]);
+        }
+      };
+      if (fitted.stale) {
+        report('error', 'Server dataset or clustering state changed while clustering ran, so its results were not applied. Cluster again here.');
+        return;
+      }
       // Matched to the reference by the server (its numbers, stored under its fit): the run joins the reference's
       // space, and no other numbering decision (preview numbers, preview carry-over) is applied after it.
       const matchedSpace = fitted.matched_label_space ?? null;
@@ -1561,9 +2147,19 @@ export function Browser() {
       // A refit after a preview keeps the preview's cluster numbers (colours, labels, profiles stay with their
       // molecules) when the numbers mean nothing; combinatorial labels are patterns and k-means numbers are
       // canonical (largest first), so both keep the server's numbers (a full-only run gives the same ones).
-      const res: typeof fitted = !matchedSpace && !isPreview && previewAssignments && refitTakesPreviewNumbers(clusterMethod, fitted)
-        ? relabelClusterResponse(fitted, matchRefinedLabels(previewAssignments,
-          Object.fromEntries(Object.entries(fitted.results).map(([k, r]) => [k, r.assignments ?? {}]))))
+      // Compute any non-identity preview-matching permutation BEFORE server commit and send it with
+      // commitStagedClusterFits so server and client store identical cluster numbers (Round 36 H2).
+      const refineLabelMap = !matchedSpace && !isPreview && previewAssignments && refitTakesPreviewNumbers(clusterMethod, fitted)
+        ? matchRefinedLabels(
+            previewAssignments,
+            Object.fromEntries(Object.entries(fitted.results).map(([k, r]) => [k, r.assignments ?? {}])),
+          )
+        : null;
+      const commitLabelMap = refineLabelMap && [...refineLabelMap].some(([a, b]) => a !== b)
+        ? Object.fromEntries(refineLabelMap)
+        : undefined;
+      const res: typeof fitted = refineLabelMap
+        ? relabelClusterResponse(fitted, refineLabelMap)
         : fitted;
 
       if (DEBUG && res.timings) {
@@ -1571,13 +2167,163 @@ export function Browser() {
       }
 
       const now = useBrowserStore.getState();
-      if (runId !== clusterRunRef.current || !progressive.current()) return;  // a newer run replaces this one
+      if (runId !== clusterRunRef.current || !progressive.current()) {
+        revokeUncommittedStage();
+        return;  // a newer run replaces this one
+      }
       if (now.activeClusterTreeNodeId !== startBranch || now.chrom !== chrom || !runViewsStillCurrent(runViews, now)) {
+        revokeUncommittedStage();
         report('error','Clustering finished after the branch, chromosome or a clustered panel\'s locus changed, so its results were not applied. Cluster again here.');
         return;
       }
+      const panelsCompatibleAt = (
+        st: ReturnType<typeof useBrowserStore.getState>,
+        checkUnmovedDisplayed: boolean,
+      ) => {
+        const curExcluded = useReadActionsStore.getState().excludedReadIds;
+        return initialPanelMeta.every(meta => {
+          const panelObj = st.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === meta.resultKey);
+          const hasPanels = st.panels.some(p => p.contentType === 'dataset' && p.datasetId === meta.datasetId);
+          const stillShown = Boolean(panelObj) || (meta.resultKey === meta.datasetId && !hasPanels);
+          if (!stillShown) return false;
+          if (panelObj && (
+            panelObj.datasetId !== meta.datasetId
+            || (meta.panelId && panelObj.id !== meta.panelId)
+            || (panelObj.strand ?? null) !== meta.strand
+            || (panelObj.liftHap ?? panelObj.readSubset?.rule.liftHap ?? null) !== meta.liftHap
+          )) {
+            return false;
+          }
+          if (scopeDigestOf(panelDisplayScope(st, curExcluded, meta.resultKey)) !== expectedScopeDigests[meta.resultKey]) {
+            return false;
+          }
+          if (checkUnmovedDisplayed) {
+            const locus = panelObj?.viewportOverride ?? { chrom: st.chrom, start: st.start, end: st.end };
+            const panelMoved = locus.chrom !== meta.chrom || locus.start !== meta.start || locus.end !== meta.end;
+            if (!panelMoved) {
+              const curDisplayed = displayedScope(st.activeReadIds?.[meta.resultKey], meta.fullScope, st.activeReadKeys?.[meta.resultKey], meta.exactScope);
+              if (curDisplayed.length !== meta.displayedIds.length || curDisplayed.some((id, idx) => id !== meta.displayedIds[idx])) {
+                return false;
+              }
+            }
+          }
+          return true;
+        });
+      };
+      const localEditsCleanAt = (st: ReturnType<typeof useBrowserStore.getState>) => (
+        clusterWindows.every(v => st.clusterAssignments[v.result_key] === expectedSources[v.result_key])
+        && st.clusterModelSignature === expectedModelSig
+      );
+      let reconciledCommittedFit = false;
+      const requireStagedCommit = displayedOnly && !isPreview;
+      if (requireStagedCommit) {
+        const latestPins = useReadActionsStore.getState().pinnedReadIds;
+        const cohortChangedDuringFit = (now.analysisSampleSeed || '') !== (analysisSampleSeed || '')
+          || !analysisInputsStillCurrent(expectedBaseline, now)
+          || !panelsCompatibleAt(now, false)
+          || clusterWindows.some(
+            v => dynamicFitCohortKey(now, v.dataset_id, latestPins) !== fitCohortKeysAtStart[v.dataset_id],
+          );
+        if (cohortChangedDuringFit) {
+          revokeUncommittedStage();
+          report('error', 'Display cohort settings changed while displayed-only clustering was running, so its results were not applied. Cluster again here.');
+          return;
+        }
+        if (!fitted.staged_fit_id) {
+          report('error', 'Displayed-only clustering could not be staged on the server, so its results were not applied. Cluster again here.');
+          return;
+        }
+      } else {
+        if (!analysisInputsStillCurrent(expectedBaseline, now) || !localEditsCleanAt(now) || !panelsCompatibleAt(now, false)) {
+          revokeUncommittedStage();
+          report('error', 'Clustering settings, panel scope, or assignments changed while clustering ran, so its results were not applied. Cluster again here.');
+          return;
+        }
+      }
+      if (fitted.staged_fit_id) {
+        let committed = false;
+        let commitIndeterminate = false;
+        try {
+          committed = await commitStagedClusterFits(
+            requestLocus.chrom,
+            requestLocus.start,
+            requestLocus.end,
+            [fitted.staged_fit_id],
+            { signal: progressive.signal, ...(commitLabelMap ? { labelMap: commitLabelMap } : {}) },
+          );
+        } catch (err) {
+          commitIndeterminate = true;
+          if (!progressive.signal.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
+            committed = false;
+          }
+        }
+        if (commitIndeterminate || !committed) {
+          // Non-mutating receipt lookup followed by atomic server revocation/rollback whenever the
+          // commit is not confirmed current: a non-mutating neverCommitted lookup alone cannot rule
+          // out an in-flight delayed commit consuming the handle after cancellation (Round 27 H2).
+          const receipt = await checkCommittedStagedFits(requestLocus.chrom, requestLocus.start, requestLocus.end, [fitted.staged_fit_id]);
+          if (receipt.ok && receipt.committed) {
+            committed = true;
+            reconciledCommittedFit = true;
+          } else if (receipt.ok && receipt.found && (receipt.rolledBack || receipt.revoked)) {
+            if (progressive.signal.aborted) return;
+            report('error', 'Clustering could not be committed because the server dataset state changed while it ran. Cluster again here.');
+            return;
+          } else {
+            const rb = await rollbackCommittedStagedFits(requestLocus.chrom, requestLocus.start, requestLocus.end, [fitted.staged_fit_id]);
+            if (!rb.resolved) {
+              report('error', 'Clustering commit was interrupted and server state could not be verified or rolled back; refresh or cluster again to resync.');
+              return;
+            }
+            if (progressive.signal.aborted) return;
+            report('error', 'Clustering could not be committed because the workspace changed while it ran; staged state was rolled back.');
+            return;
+          }
+        }
+        if (!committed) {
+          report('error', 'Clustering could not be committed because the server dataset state changed while it ran. Cluster again here.');
+          return;
+        }
+        const postCommit = useBrowserStore.getState();
+        // Full post-commit revalidation (Round 20 H3 / Round 35 H2): verify dataset, strand,
+        // scope, read policy, sampling cohort, and local assignment ownership across ALL toolbar
+        // clustering phases; allow coordinate moves only for displayed-only fits whose affected
+        // panels still overlap their fitted peaks.
+        const noLocalAssignmentEdits = localEditsCleanAt(postCommit);
+        const postPins = useReadActionsStore.getState().pinnedReadIds;
+        const cohortStillCompatible = analysisInputsStillCurrent(expectedBaseline, postCommit)
+          && (!requireStagedCommit || clusterWindows.every(v => dynamicFitCohortKey(postCommit, v.dataset_id, postPins) === fitCohortKeysAtStart[v.dataset_id]));
+        const panelsStillCompatible = panelsCompatibleAt(postCommit, false);
+        const exactView = postCommit.chrom === chrom && runViewsStillCurrent(runViews, postCommit);
+        const allPanelsOverlapPeaks = initialPanelMeta.every(meta => {
+          const panelObj = postCommit.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === meta.resultKey);
+          const locus = panelObj?.viewportOverride ?? { chrom: postCommit.chrom, start: postCommit.start, end: postCommit.end };
+          return locus.chrom === meta.chrom && meta.peaks.some(p => p.start < locus.end && p.end > locus.start);
+        });
+        const overlappingPan = requireStagedCommit
+          && runViewsStillCurrent(runViews, postCommit, 'panOrZoom')
+          && allPanelsOverlapPeaks;
+        if (
+          runId !== clusterRunRef.current
+          || (!progressive.current() && exactView)
+          || postCommit.activeClusterTreeNodeId !== startBranch
+          || !noLocalAssignmentEdits
+          || !cohortStillCompatible
+          || !panelsStillCompatible
+          || !(exactView || overlappingPan)
+        ) {
+          const rb = await rollbackCommittedStagedFits(requestLocus.chrom, requestLocus.start, requestLocus.end, [fitted.staged_fit_id]);
+          if (!rb.resolved) {
+            report('error', 'Clustering was cancelled locally, but server rollback could not be confirmed; refresh or cluster again to resync server state.');
+            return;
+          }
+          report('error', 'View or clustering state changed while committing clustering, so its results were not applied. Cluster again here.');
+          return;
+        }
+        if (!exactView || !progressive.current()) reconciledCommittedFit = true;
+      }
 
-      if (!progressive.commit(() => {
+      const applyClusterCommit = () => {
       seedHistoryBaseline(useBrowserStore.getState(), 'Before clustering', 'clustering');
 
       // Flatten backend results to stateKey -> { readId -> cluster }.
@@ -1585,20 +2331,49 @@ export function Browser() {
       const preparationSamples = { ...now.clusterPreparationSamples };
       useBrowserStore.setState(s => ({ panels: s.panels.map(p => clusterWindows.some(w => w.result_key === (p.stateKey ?? p.datasetId)) ? { ...p, liftGroupByHaplotype: false } : p) }));
       for (const [resultKey, result] of Object.entries(res.results)) {
-        const keys=!isPreview&&useExistingChromPath?clusterWindows.filter(view=>(view.chrom===chrom?view.dataset_id:`${view.dataset_id}_${view.chrom}`)===resultKey).map(view=>view.result_key):[resultKey];
+        const keys=!sendExplicitDisplayWindows&&useExistingChromPath?clusterWindows.filter(view=>(view.chrom===chrom?view.dataset_id:`${view.dataset_id}_${view.chrom}`)===resultKey).map(view=>view.result_key):[resultKey];
         for (const key of keys.length ? keys : [resultKey]) {
-          resultsByKey[key] = result.assignments || {};
+          let panelAssignments = result.assignments || {};
+          // Defensively intersect subcluster results with the exact parent scope (placement-aware
+          // via matchesExactId so lifted record keys match cleanly; Round 34 M1 / Round 35 M1).
+          if (subclusterRun) {
+            const cw = clusterWindows.find(w => w.result_key === key);
+            const parentIds = cw ? windowFullScope(cw) : undefined;
+            if (parentIds && cw?.exact_read_ids) {
+              const allowed = new Set(parentIds);
+              panelAssignments = Object.fromEntries(
+                Object.entries(panelAssignments).filter(([id]) => matchesExactId(allowed, id)),
+              );
+            }
+          }
+          // Independently enforce displayed-cohort intersection on displayed-only runs so
+          // sibling/undisplayed reads cannot leak into panel assignments (Round 37 H7).
+          if (displayedOnly && !isPreview) {
+            const dispWin = previewWindows.find(view => view.result_key === key);
+            if (dispWin?.read_ids) {
+              const dispAllowed = new Set(dispWin.read_ids);
+              panelAssignments = Object.fromEntries(
+                Object.entries(panelAssignments).filter(([id]) => matchesExactId(dispAllowed, id)),
+              );
+            }
+          }
+          resultsByKey[key] = panelAssignments;
           const inherited = original.clusterPreparationSamples[key];
-          if (isPreview) {
+          if (isPreview || displayedOnly) {
             const view = previewWindows.find(view => view.result_key === key)!;
             preparationSamples[key] = { dataset_id: view.dataset_id, result_key: key,
-              chrom: view.chrom, start: view.start, end: view.end, method: 'displayed_reads_v1',
+              chrom: view.chrom, start: view.start, end: view.end,
+              method: isPreview ? 'displayed_reads_v1' : 'displayed_only_v1',
               sample_seed: analysisSampleSeed, target_names: view.read_ids.length,
               selected_names: view.read_ids.length, total_alignments: view.read_ids.length,
-              prepared_reads: view.read_ids.length, used: Object.keys(result.assignments || {}).length,
-              fingerprint: `display:${runId}:${key}` };
+              prepared_reads: view.read_ids.length, used: Object.keys(panelAssignments).length,
+              fingerprint: `display:${runId}:${key}`,
+              ...(!isPreview ? {
+                fit_cohort_key: fitCohortKeysAtStart[view.dataset_id],
+                fitted_read_ids: Object.keys(panelAssignments),
+              } : {}) };
           } else if (result.preparation_sampling) preparationSamples[key] = result.preparation_sampling;
-          else if ((subclusterRun || hasExplicitFilter) && inherited) {
+          else if ((subclusterRun || hasExplicitFilter) && inherited && inherited.method !== 'displayed_only_v1') {
             preparationSamples[key] = { ...inherited, used: Object.keys(result.assignments || {}).length };
           }
           else delete preparationSamples[key];
@@ -1670,11 +2445,12 @@ export function Browser() {
           const completed = subclusterRun && previewApplied
             ? { ...Object.fromEntries(Object.keys(now.clusterAssignments[sk] ?? {}).map(id => [id, UNASSIGNED_CLUSTER_ID])), ...assigns }
             : assigns;
-          useBrowserStore.getState().setClusterAssignments(sk, completed, { labelSpace: runLabelSpace });
+          useBrowserStore.getState().setClusterAssignments(sk, completed, { labelSpace: runLabelSpace, preservePreparation: true });
           if (subclusterRun && previewApplied) useBrowserStore.setState(current => ({
             clusterFocus: { ...current.clusterFocus, [sk]: new Set(Object.values(assigns).filter(id => id !== UNASSIGNED_CLUSTER_ID)) },
           }));
         }
+        useBrowserStore.setState({ clusterPreparationSamples: preparationSamples });
       }
 
       // Dynamic-clustering definition mirrors onto the now-active node (the new
@@ -1684,7 +2460,56 @@ export function Browser() {
       // (Matched: the reference's centroids stay the model, the clusters this fit added join it.)
       const model = matchedSpace && runReference ? { ...res, cluster_centroids: modelAfterMatch(runReference.centroids, res.cluster_centroids) } : res;
       if (adoptClusterFit(model, clusterMethod, runPeakRegions, runLabelSpace, runSignature,
-        matchedSpace ? clusterWindows.map(view => view.result_key) : undefined)) lastDynamicClusterRef.current = { chrom, start, end };
+        matchedSpace ? clusterWindows.map(view => view.result_key) : undefined)) {
+        fitViewportCohortKeysRef.current = { ...fitCohortKeysAtStart };
+        fitViewportWindowKeysRef.current = new Set(clusterWindows.map(view => view.result_key));
+        const latestState = useBrowserStore.getState();
+        const latestExcluded = useReadActionsStore.getState().excludedReadIds;
+        fitViewportWindowDigestsRef.current = Object.fromEntries(
+          eligibleDynamicWindowsFor(latestState, latestExcluded).map(w => [
+            w.result_key,
+            `${w.chrom}:${w.start}-${w.end}#${scopeDigestOf({ read_ids: w.read_ids, exact_read_ids: w.exact_read_ids, exclude_read_ids: w.exclude_read_ids, filter_groups: w.filter_groups })}`,
+          ]),
+        );
+        const latestPins = useReadActionsStore.getState().pinnedReadIds;
+        const latestTargetIds = getTargetDatasetIds(latestState.selectedDatasets, latestState.panels, latestState.datasets);
+        const latestWindowKeys = dynamicWindowDigestFor(latestState, latestExcluded);
+        const latestFitDigest = JSON.stringify(latestTargetIds.map(id => [id, dynamicFitCohortKey(latestState, id, latestPins)]));
+        const latestRefillOwned = latestState.panels
+          .filter(p => p.contentType === 'dataset' && Boolean(p.stateKey ?? p.datasetId))
+          .map(p => (p.stateKey ?? p.datasetId)!)
+          .filter(k => refillRequestKey(latestState, k, latestExcluded) != null)
+          .sort()
+          .join(',');
+        const latestDisplaySampling = latestState.panels
+          .filter(p => p.contentType === 'dataset' && Boolean(p.stateKey ?? p.datasetId))
+          .map(p => {
+            const k = (p.stateKey ?? p.datasetId)!;
+            const st = latestState.readTrackStatus?.[k];
+            if (!st || st.loading || st.stale || st.fetchFailed || st.zoomedOut || st.chrom !== chrom || st.start !== start || st.end !== end) {
+              return `${k}:pending`;
+            }
+            return `${k}:${st.samplingLevel === 0 ? 'full' : (st.samplingLevel ?? 'unknown')}`;
+          })
+          .sort()
+          .join(',');
+        const latestModelObj = Object.keys(latestState.clusterPatterns ?? {}).length > 0
+          ? latestState.clusterPatterns
+          : latestState.clusterCentroids;
+        const latestModelKey = `${latestState.clusterModelLabelSpace ?? ''}|${latestState.clusterModelSignature ?? ''}|${fitIdentity(latestModelObj)}`;
+        const pannedSinceFit = latestState.chrom !== chrom || latestState.start !== start || latestState.end !== end;
+        if (pannedSinceFit) {
+          useBrowserStore.setState({ restoredClusterViewport: null } as any);
+          lastDynamicClusterRef.current = null;
+        } else {
+          lastDynamicClusterRef.current = {
+            chrom,
+            start,
+            end,
+            cohortKey: JSON.stringify([latestFitDigest, latestWindowKeys, latestRefillOwned, latestDisplaySampling, latestState.analysisSampleSeed || '', latestModelKey]),
+          };
+        }
+      }
 
       // With each window's view (locus and reference), so its charts use them only there.
       useBrowserStore.getState().setClusterWindowPeaks(windowPeaks ? {
@@ -1701,8 +2526,8 @@ export function Browser() {
         useBrowserStore.getState().setDynamicClustering(false);
       }
 
-      // A preview remains fixed while the original full scope is refined.
-      if (Object.keys(resultsByKey).some(key => preparationSamples[key])) {
+      // A preview remains fixed while the original full scope is refined (displayed-only fits keep dynamic panning ON).
+      if (Object.keys(resultsByKey).some(key => preparationSamples[key] && preparationSamples[key].method !== 'displayed_only_v1')) {
         useBrowserStore.getState().setDynamicClustering(false);
       }
 
@@ -1710,16 +2535,17 @@ export function Browser() {
       // subcluster runs already created their node atomically above.
       if (!subclusterRun || previewApplied) {
         const afterClusterState = useBrowserStore.getState();
+        const fitViewport = { chrom, start, end };
         if (afterClusterState.activeClusterTreeNodeId) {
-          afterClusterState.syncActiveClusterTreeNode();
+          afterClusterState.syncActiveClusterTreeNode({ viewport: fitViewport });
         } else {
-          afterClusterState.captureActiveClusterTreeNode({ name: 'All reads' });
+          afterClusterState.captureActiveClusterTreeNode({ name: 'All reads', viewport: fitViewport });
         }
       }
 
       for (const [resultKey, result] of Object.entries(res.results)) {
         if (!result.record_sources) continue;
-        const keys = !isPreview && useExistingChromPath ? clusterWindows.filter(view =>
+        const keys = !sendExplicitDisplayWindows && useExistingChromPath ? clusterWindows.filter(view =>
           (view.chrom === chrom ? view.dataset_id : `${view.dataset_id}_${view.chrom}`) === resultKey).map(view => view.result_key) : [resultKey];
         for (const key of keys.length ? keys : [resultKey]) {
           const dsid = clusterWindows.find(w => w.result_key === key)?.dataset_id;
@@ -1732,11 +2558,36 @@ export function Browser() {
       ));
 
       useBrowserStore.getState().pushSnapshot(`${isPreview ? 'Preview: ' : ''}${clusterRunLabel(clusterMethod, clusterK, original.clusterResolution)}`);
-      })) return;
-      startBranch = useBrowserStore.getState().activeClusterTreeNodeId;
+      };
+      if (reconciledCommittedFit) {
+        applyClusterCommit();
+        lastDynamicClusterRef.current = null;
+      } else if (!progressive.commit(applyClusterCommit)) {
+        if (fitted.staged_fit_id) {
+          const rb = await rollbackCommittedStagedFits(requestLocus.chrom, requestLocus.start, requestLocus.end, [fitted.staged_fit_id]);
+          if (!rb.resolved) {
+            report('error', 'Clustering was cancelled locally, but server rollback could not be confirmed; refresh or cluster again to resync server state.');
+          }
+        }
+        return;
+      }
+      if (fitted.staged_fit_id) {
+        void finalizeCommittedStagedFits(requestLocus.chrom, requestLocus.start, requestLocus.end, [fitted.staged_fit_id]);
+      }
+      const afterPhase = useBrowserStore.getState();
+      startBranch = afterPhase.activeClusterTreeNodeId;
       if (isPreview) {
         previewAssignments = Object.fromEntries(Object.entries(res.results).map(([k, r]) => [k, r.assignments ?? {}]));
         previewApplied = true;
+        expectedBaseline = afterPhase;
+        expectedSources = Object.fromEntries(
+          clusterWindows.map(v => [v.result_key, afterPhase.clusterAssignments[v.result_key]]),
+        );
+        expectedModelSig = afterPhase.clusterModelSignature;
+        const afterPreviewExcluded = useReadActionsStore.getState().excludedReadIds;
+        expectedScopeDigests = Object.fromEntries(
+          initialPanelMeta.map(meta => [meta.resultKey, scopeDigestOf(panelDisplayScope(afterPhase, afterPreviewExcluded, meta.resultKey))]),
+        );
         setClustering(false);
         progressive.refine();
         // Give the preview a paint before starting the full request.
@@ -1750,9 +2601,9 @@ export function Browser() {
       if (runId === clusterRunRef.current) report('error', err instanceof Error ? err.message : String(err));
     } finally {
       progressive.dispose();
-      if (runId === clusterRunRef.current) setClustering(false);
+      if (runId === clusterRunRef.current) { setClusteringBusy(false); setClustering(false); }
     }
-  }, [chrom, start, end, datasets, selectedDatasets, panels, getSelectedPeakRegions, clusterK, clusterMethod, subnucleosomalThreshold, accessibilityThreshold, spanningOnly, analysisSampleCount, analysisSampleSeed, clusterFeatureRules]);
+  }, [chrom, start, end, dynamicCohortKey, datasets, selectedDatasets, panels, getSelectedPeakRegions, clusterK, clusterMethod, subnucleosomalThreshold, accessibilityThreshold, spanningOnly, analysisSampleCount, analysisSampleSeed, clusterFeatureRules]);
 
   // Run-cluster bridge: the Copilot apply_cluster_rule action switches the
   // cluster mode then fires fiberhmm:run-cluster to actually run clustering —
@@ -1981,7 +2832,7 @@ export function Browser() {
           }
           if (isPreview) {
             const full = { ...sortReadIds };
-            for (const id of roundIds) sortReadIds[id] = displayedScope(initial.activeReadIds[round[id]], sortReadIds[id]);
+            for (const id of roundIds) sortReadIds[id] = displayedScope(initial.activeReadIds[round[id]], sortReadIds[id], initial.activeReadKeys?.[round[id]]);
             // The display already holds the round's whole scope (e.g. a split panel's frozen reads): only the full
             // request, not the same reads sorted twice.
             if (roundIds.every(id => full[id] !== undefined && new Set(full[id]).size === sortReadIds[id].length)) continue;
@@ -2386,7 +3237,7 @@ export function Browser() {
     if (!hasLoaded) return;
 
     // Remap datasetId → stateKey(s) (each panel's own result where saved) and apply
-    const { assignments: newAssignments, order: newOrder, labelSpace: newLabelSpaces } = savedClusterStateForPanels(saved, state);
+    const { assignments: newAssignments, order: newOrder, labelSpace: newLabelSpaces, preparationSamples: restoredPrepSamples, appliedKeys } = savedClusterStateForPanels(saved, state);
 
     const customRuleId = state.getCustomRuleId();
     const restoredCustomPeaks = saved.customPeaks.map((p, i) => ({
@@ -2398,7 +3249,7 @@ export function Browser() {
     state.setPeaksByRule(customRuleId, restoredCustomPeaks);
 
     useBrowserStore.setState({
-      ...restoredClusteringState(saved, useBrowserStore.getState(), newAssignments),
+      ...restoredClusteringState(saved, useBrowserStore.getState(), newAssignments, restoredPrepSamples, appliedKeys),
       clusterAssignments: newAssignments,
       clusterOrder: newOrder,
       clusterLabelSpace: newLabelSpaces,
@@ -2545,6 +3396,7 @@ export function Browser() {
             onScanPeaks={handleScanPeaks}
             scanning={scanning}
           />
+          {!isRenderMode && <StartupOverlay />}
           {/* A workspace over the reads (Plots: P, the Feature hub: H; Esc back): the reads stay mounted underneath, scroll and all. */}
           {plotsView && !isRenderMode && (
             <Suspense fallback={<div className="absolute inset-0 z-[40] bg-surface-sunken dark:bg-dark-bg" data-testid="plots-loading" />}>

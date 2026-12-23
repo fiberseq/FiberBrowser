@@ -749,6 +749,15 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
             ref_sources[ds_id] = R.reference_source(computed)
     t_ref = time.time()
 
+    # Capture ONE immutable notebook-filter and native-provenance snapshot for the entire
+    # Geometry request so cache keys, observations, states, and labels stay consistent (Round 41 H2).
+    from services.analysis_query import notebook_read_filters
+    from .observations import _MG_OVERRIDE, _NB_FILTERS_OVERRIDE, _snapshot_molecule_groups
+    nb_snap = {k: list(v) for k, v in notebook_read_filters().items()}
+    nb_sig = {d: (None if d not in nb_snap else sorted(str(x) for x in nb_snap[d])) for d in sources}
+    prov_snap = {d: _snapshot_molecule_groups(state.datasets.get(d)) for d in sources}
+    lift_snap = {d: lift_identity(state.datasets.get(d)) for d in sources}
+
     def key_now() -> str:
         # built after the references (computing one moves the file's revision): the key a repeat request builds
         return json.dumps([observations, patch.to_dict(), gp.to_dict(), view, ref_override, cohort_kind,
@@ -756,8 +765,9 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
                            refs, [list(map(str, t)) for t in STORE.token(paths)],
                            {d: [R.content_revision(p, regs[d]) for p in s.paths] for d, s in sources.items()},
                            {d: config_identity(active_config(state, d)) for d in sources},
-                           {d: lift_identity(state.datasets.get(d)) for d in sources},
-                           R.bound_scans_identity(state, sources)], sort_keys=True, default=str)
+                           {d: lift_snap[d] for d in sources},
+                           {d: prov_snap[d] for d in sources},
+                           R.bound_scans_identity(state, sources), nb_sig], sort_keys=True, default=str)
     key = key_now()
     with _LOCK:
         hit = _RESPONSES.get(key)
@@ -778,35 +788,41 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
     # window (the hull of the part's observation windows), so a record seen by two observations gets one layout
     # whatever their order, and every geometry of the part is measured on it.
     plans = []
-    for obs in observations:
-        R._check(cancel)
-        oid = str(obs.get('obsId'))
-        ds_id = str(obs.get('datasetId') or '')
-        obs_index[oid] = []
-        if ds_id not in sources or refs.get(ds_id) is None:
-            why = (ref_sources.get(ds_id) or {}).get('reason')
-            errors[oid] = f'No usable regularity reference: {why}' if why else \
-                'No regularity reference yet: run Analyse first'
-            continue
-        try:
-            source, recs, wins, cfg, cohort, counts = observation_cohort(state, obs, policy, quick=True)
-        except (ObservationError, ValueError) as error:
-            errors[oid] = str(error)
-            continue
-        # Geometry support counts molecules by their primary record, as fiberhmm-scan does (it skips supplementary
-        # records): a molecule seen here only through a supplementary record is not in the geometry cohort.
-        cohort = [(r, row) for r, row in cohort if not getattr(r, 'supplementary', False)]
-        if spanning:
-            cohort = [(r, row) for r, row in cohort if R._spanning(r, wins, row.chrom)]
-        win = window_hull(wins)
-        target, frame = view_frame(state, source, obs)
-        if frame is not None:
-            win = target            # a lifted linear view: records projected into the target view
-        if win is None:
-            continue
-        part = (win[0], None if frame is not None else frame_of(state, ds_id))
-        windows.append((part, win[1], win[2]))
-        plans.append((oid, ds_id, cfg, cohort, frame, part, (counts or {}).get('aliases') or {}))
+    nb_tok = _NB_FILTERS_OVERRIDE.set(nb_snap)
+    mg_tok = _MG_OVERRIDE.set(prov_snap)
+    try:
+        for obs in observations:
+            R._check(cancel)
+            oid = str(obs.get('obsId'))
+            ds_id = str(obs.get('datasetId') or '')
+            obs_index[oid] = []
+            if ds_id not in sources or refs.get(ds_id) is None:
+                why = (ref_sources.get(ds_id) or {}).get('reason')
+                errors[oid] = f'No usable regularity reference: {why}' if why else \
+                    'No regularity reference yet: run Analyse first'
+                continue
+            try:
+                source, recs, wins, cfg, cohort, counts = observation_cohort(state, obs, policy, quick=True)
+            except (ObservationError, ValueError) as error:
+                errors[oid] = str(error)
+                continue
+            # Geometry support counts molecules by their primary record, as fiberhmm-scan does (it skips supplementary
+            # records): a molecule seen here only through a supplementary record is not in the geometry cohort.
+            cohort = [(r, row) for r, row in cohort if not getattr(r, 'supplementary', False)]
+            if spanning:
+                cohort = [(r, row) for r, row in cohort if R._spanning(r, wins, row.chrom)]
+            win = window_hull(wins)
+            target, frame = view_frame(state, source, obs)
+            if frame is not None:
+                win = target            # a lifted linear view: records projected into the target view
+            if win is None:
+                continue
+            part = (win[0], None if frame is not None else frame_of(state, ds_id))
+            windows.append((part, win[1], win[2]))
+            plans.append((oid, ds_id, cfg, cohort, frame, part, (counts or {}).get('aliases') or {}))
+    finally:
+        _MG_OVERRIDE.reset(mg_tok)
+        _NB_FILTERS_OVERRIDE.reset(nb_tok)
     hull: Dict[tuple, Tuple[int, int]] = {}
     for part, a, b in windows:
         h = hull.get(part)
@@ -915,8 +931,14 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
                                                                     lay_chrom, scores, states, metas, obs_index)
     out['profiles'] = _profiles(Gv, lays_v, scores_v, states_v, observations, obs_v, win, view, R, CARRIES) if win else {}
     out['patchStats'] = _patch_stats(lays, observations, obs_index, patch.kinds)
-    out['assignments'] = _assignments(G, metas, states, CARRIES, PARTIAL, alias_keys(state, metas), patch.kinds)
-    record_states = _record_states(state, G, metas, states)
+    # Keep the captured provenance snapshot bound through alias_keys and _record_states so
+    # mid-flight provenance toggles can never produce mismatched aliases or poison the cache (Round 42 H6).
+    mg_tok2 = _MG_OVERRIDE.set(prov_snap)
+    try:
+        out['assignments'] = _assignments(G, metas, states, CARRIES, PARTIAL, alias_keys(state, metas), patch.kinds)
+        record_states = _record_states(state, G, metas, states)
+    finally:
+        _MG_OVERRIDE.reset(mg_tok2)
     t_out = time.time()
     R._check(cancel)
     if win:
@@ -936,11 +958,17 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
                                      request_scope=request_scope, cancel=cancel, _key_out=_key_out, cohort=cohort_kind,
                                      adopt=adopt, _attempt=_attempt + 1)
         raise ValueError('The open scans changed during the analysis; ask again')
-    updated = finish(stored_labels)
+    prov_after = {d: _snapshot_molecule_groups(state.datasets.get(d)) for d in sources}
+    lift_after = {d: lift_identity(state.datasets.get(d)) for d in sources}
+    unchanged = (
+        R.bound_scans_identity(state, sources) == scans_before
+        and prov_after == prov_snap
+        and lift_after == lift_snap
+    )
+    updated = finish(stored_labels) if unchanged else []
     done_key = key_now()
     if _key_out is not None:
         _key_out.append(done_key)
-    unchanged = R.bound_scans_identity(state, sources) == scans_before   # never cached under another scan set's key
     with _LOCK:
         if unchanged:
             _RESPONSES[done_key] = out
@@ -950,6 +978,23 @@ def geometry_analysis(state, observations: Sequence[dict], *, patch_params: Opti
             while len(cache) > MAX_RESPONSES:
                 cache.popitem(last=False)
     return {**out, 'updatedDatasets': sorted(set(updated)), 'cached': False}
+
+
+def invalidate_geometry_cache(dataset_id: Optional[str] = None) -> None:
+    """Clear cached geometry responses, states, and labels on dataset/provenance invalidation (Round 41 H2)."""
+    with _LOCK:
+        if dataset_id is None:
+            _RESPONSES.clear()
+            _STATES.clear()
+            _LABELS.clear()
+            _RESOLVED.clear()
+        else:
+            marker = f'"datasetId": "{dataset_id}"'
+            marker_compact = f'"datasetId":"{dataset_id}"'
+            for cache in (_RESPONSES, _STATES, _LABELS):
+                for k in [k for k in cache if marker in k or marker_compact in k]:
+                    cache.pop(k, None)
+            _RESOLVED.clear()
 
 
 def _take_labels_on_regroup(state, sources, scope, gp) -> None:
@@ -1155,13 +1200,28 @@ def hit_ids(G) -> List[str]:
 
 
 def alias_keys(state, metas) -> List[List[Tuple[str, str]]]:
-    """Per layout, the (dataset, read key) of each of its aliases: the read name, or the record key for live-lift
-    datasets (``services.scan.states._Keyer``; what their rows' ``analysis_id`` names)."""
+    """Per layout, the (dataset, read key) of each of its aliases: the read name, the declared-library
+    ``alignment-record:v1`` identity for multi-library native datasets (Round 41 H3), or the record key
+    for live-lift datasets (``services.scan.states._Keyer``; what their rows' ``analysis_id`` names)."""
+    from .observations import _MG_OVERRIDE, _lib_groups_for_dataset
     keyers: Dict[str, object] = {}
+    native_libs: Dict[str, dict[str, str]] = {}
 
     def key_of(m):
         ds = (getattr(state, 'datasets', None) or {}).get(m['ds'])
         if getattr(ds, 'data_type', None) != 'bam_livelift':
+            if m['ds'] not in native_libs:
+                mg_ovr = _MG_OVERRIDE.get()
+                mg_pairs = mg_ovr[m['ds']][0] if (mg_ovr is not None and m['ds'] in mg_ovr) else None
+                native_libs[m['ds']] = _lib_groups_for_dataset(ds, mg_pairs=mg_pairs)
+            lib_map = native_libs[m['ds']]
+            if lib_map and m.get('path') and m.get('key'):
+                lib = lib_map.get(real(m['path']))
+                if lib is not None:
+                    from services.differences.calls import MoleculeId
+                    from services.differences.identity import content_id
+                    mol = MoleculeId('declared_source_library', lib, m['qname'])
+                    return content_id('alignment-record:v1', [mol.key, m['key'][0], int(m['key'][1])])
             return m['qname']
         if m['ds'] not in keyers:
             from services.scan.states import _Keyer

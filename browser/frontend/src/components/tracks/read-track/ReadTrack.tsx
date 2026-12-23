@@ -17,6 +17,52 @@ import { useLiftCorrespondence } from '../../../features/liveLift/useLiftCorresp
 import { isBamBacked } from '../../../utils/datasetKinds';
 import { markReadViewDrawn } from '../../../utils/viewIdle';
 import { SplitAwayBanner } from './SplitAwayBanner';
+import { usePanelActivity } from '../../../hooks/useActivities';
+import { activityDisplayText, useActivityStore } from '../../../stores/activityStore';
+
+function ReadTrackLoadingCard({ stateKey, datasetId, fallbackLabel }: { stateKey: string; datasetId: string; fallbackLabel: string }) {
+  const panelAct = usePanelActivity(stateKey);
+  const serverActivities = useActivityStore(s => s.serverActivities);
+  const [startedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const text = panelAct
+    ? activityDisplayText(panelAct, serverActivities, now)
+    : (now - startedAt >= 10_000
+      ? `Still working (server busy: ${serverActivities[0]?.label ?? fallbackLabel})`
+      : fallbackLabel);
+  const pct = panelAct?.progress?.total && panelAct.progress.total > 0
+    ? Math.max(2, Math.min(100, Math.round((panelAct.progress.done / panelAct.progress.total) * 100)))
+    : null;
+  const elapsedSec = Math.max(0, Math.floor((now - (panelAct?.startedAt ?? startedAt)) / 1000));
+  const elapsedLabel = elapsedSec < 60 ? `${elapsedSec} s` : `${Math.floor(elapsedSec / 60)} min ${elapsedSec % 60} s`;
+  return (
+    <div className="absolute inset-0 z-20 flex items-center justify-center p-2 pointer-events-none" data-render-hide="true" data-testid={`read-track-loading-overlay-${datasetId}`}>
+      <div className="w-full max-w-xs rounded-lg border border-gray-200 bg-white/95 px-4 py-3 shadow-sm backdrop-blur-sm dark:border-white/10 dark:bg-gray-800/95">
+        <div className="flex items-center justify-between gap-2 text-xs font-medium text-gray-700 dark:text-gray-200">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className={`h-2 w-2 shrink-0 animate-pulse rounded-full motion-reduce:animate-none ${panelAct?.waitingOnLock ? 'bg-amber-500' : 'bg-blue-500'}`} aria-hidden="true" />
+            <span className="truncate">{text}</span>
+          </span>
+          {elapsedSec >= 1 && <span className="shrink-0 tabular-nums text-[11px] text-gray-400">{elapsedLabel}</span>}
+        </div>
+        <div className="relative mt-2 h-1 w-full overflow-hidden rounded-full bg-blue-500/15">
+          {pct != null ? (
+            <div
+              className="h-full rounded-full bg-blue-500 transition-[width] duration-200"
+              style={{ width: `${pct}%` }}
+            />
+          ) : (
+            <div className="fb-busy-bar !h-full" aria-hidden="true" />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useState, useContext } from 'react';
 import { PanelDisplayContext, usePanelActive } from '../../../hooks/usePanelDisplayStore';
 import { useLiftHoverRows } from '../../../features/liveLift/linking/hover';
@@ -68,7 +114,7 @@ import { usePanOffsetTransform } from '../../../hooks/usePanOffsetTransform';
 import { installTrackSelectionGuard } from '../../../utils/pointerDrag';
 import { layerQualitiesNeeded, qualityLayerKey } from './layerQualityNeeds';
 import { computeReadTrackLayout } from './layout';
-import { clusterAssignmentForRead, clusteredReadIdSet } from './readFilter';
+import { clusterAssignmentForRead, clusteredReadIdSet, readIdKeys } from './readFilter';
 import { logPerfTiming, nowMs } from '../../../utils/perfDebug';
 import { isLayerCacheEnabled } from '../../../utils/layerCache';
 import { branchScopesPanel, readIdSetForClusterRenderScope } from '../../../utils/readScopes';
@@ -82,7 +128,7 @@ import { ZOOMED_OUT_BANNER_HEIGHT, ZoomedOutCard } from './ZoomedOutCard';
 import { windowAtLimit } from '../../../utils/readLimit';
 import { revealSetting } from '../../../utils/revealSetting';
 import { READ_LIMIT_SETTINGS } from '../../controls/sidebar/view/ReadDisplayLimits';
-import { splitReadFilter, useSplitPanelStore } from '../../../stores/splitPanelStore';
+import { NO_READS as SPLIT_NO_READS, splitReadFilter, useSplitPanelStore } from '../../../stores/splitPanelStore';
 import { clusterViewPayloadLayers } from '../../../utils/clusterViewChannels';
 
 /** The pool of a panel whose view has no profile reads (Quantify a window then reads no value there). */
@@ -202,7 +248,7 @@ export function ReadTrack({
     readRowHeight: storeReadRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth,
     readScrollOffsets,
     footprintGroups, selectedFamilyGroupId, compositeTracks,
-    svDisplayEnabled, svMinLen, svMinSupport,
+    svDisplayEnabled, svMinLen, svMinSupport, svMinVaf,
   } = useBrowserStore(useShallow(s => ({
     enabledModTypes: s.enabledModTypes, fillSmallGaps: s.fillSmallGaps,
     fillGapSize: s.fillGapSize, hideTerminalGaps: s.hideTerminalGaps,
@@ -230,7 +276,7 @@ export function ReadTrack({
     footprintGroups: s.footprintGroups,
     selectedFamilyGroupId: s.selectedFamilyGroupId,
     compositeTracks: s.compositeTracks,
-    svDisplayEnabled: s.svDisplayEnabled, svMinLen: s.svMinLen, svMinSupport: s.svMinSupport,
+    svDisplayEnabled: s.svDisplayEnabled, svMinLen: s.svMinLen, svMinSupport: s.svMinSupport, svMinVaf: s.svMinVaf,
   })));
 
   // The coverage histogram and the SV summary are rows of their own above a
@@ -365,8 +411,11 @@ export function ReadTrack({
   // A panel's own notebook order (its state key: a toolbar sort clears that one), else its dataset's.
   const myJupyterOrder = jupyterReadOrder[stateKey] ?? jupyterReadOrder[datasetId] ?? EMPTY_STRING_ARRAY;
   const myReadStateDetails = readStateDetails[stateKey] ?? null;
-  const myJupyterFilter = jupyterReadFilter[datasetId] || null;
-  const hasJupyterFilter = myJupyterFilter && myJupyterFilter.length > 0;
+  const myJupyterFilter = Object.prototype.hasOwnProperty.call(jupyterReadFilter, datasetId)
+    && Array.isArray(jupyterReadFilter[datasetId])
+    ? jupyterReadFilter[datasetId]
+    : null;
+  const hasJupyterFilter = myJupyterFilter !== null;
   const jupyterFilterSet = useMemo(() =>
     hasJupyterFilter ? new Set(myJupyterFilter) : null, [hasJupyterFilter, myJupyterFilter]);
 
@@ -384,9 +433,37 @@ export function ReadTrack({
   // A split panel on its own contig (an insert-expanded Carriers panel) stays there; it says when its split went away.
   const splitPinned = useBrowserStore(s => splitPinnedAway(splitPanel?.readSubset, splitPanel, s.panels, { chrom: s.chrom, start: s.start, end: s.end }));
   const showSplitAwayBanner = Boolean(splitPanel && ((splitReads && splitIsAway && !splitAllHere) || splitPinned));
-  const subsetFilter = useMemo(() => (splitAllHere ? filteredReadIds[stateKey] : splitReadFilter(splitReads, filteredReadIds[stateKey], splitPanel?.readSubset?.rule)),
-    [splitAllHere, splitReads, filteredReadIds, stateKey, splitPanel?.readSubset?.rule]);
+  const { subsetFilter, splitFilteredReadIds } = useMemo(() => {
+    const panelFilter = filteredReadIds[stateKey];
+    if (splitAllHere || !splitReads || splitPanel?.readSubset?.rule?.liftHap) {
+      return { subsetFilter: panelFilter, splitFilteredReadIds: null as Set<string> | null };
+    }
+    const splitSet = splitReads.state === 'loading' || splitReads.state === 'error' || splitReads.ids.size === 0
+      ? new Set([SPLIT_NO_READS])
+      : splitReads.ids;
+    if (panelFilter) {
+      const needsSeparateGroup = (s: Set<string>) => {
+        for (const v of s) {
+          const t = String(v);
+          if (t.startsWith('alignment-record:') || t.startsWith('lift-cohort:v1 ') || t.startsWith('lift-record:v1 ')) return true;
+          if (/_\d+$/.test(t)) return true;
+        }
+        return false;
+      };
+      if (needsSeparateGroup(splitSet) || needsSeparateGroup(panelFilter)) {
+        // Keep split membership and panel filter separate so mixed qualified + QNAME filters
+        // and numeric-suffix ordinary filters (e.g. split `r` + panel `r_1_2` matching `r_1`)
+        // are evaluated independently against each row's full identity keys (Round 21 M4 / Round 34 M8).
+        return { subsetFilter: panelFilter, splitFilteredReadIds: splitSet };
+      }
+    }
+    return {
+      subsetFilter: splitReadFilter(splitReads, panelFilter, splitPanel?.readSubset?.rule),
+      splitFilteredReadIds: null as Set<string> | null,
+    };
+  }, [splitAllHere, splitReads, filteredReadIds, stateKey, splitPanel?.readSubset?.rule]);
   const myFilteredReadIds = overrideFilteredIds ?? subsetFilter;
+  const effectiveSplitFilteredReadIds = overrideFilteredIds ? null : splitFilteredReadIds;
 
   const hasCluster = Object.keys(myClusterAssignments).length > 0;
   // No filter is null; an applied filter that matched nothing (an empty set)
@@ -617,7 +694,7 @@ export function ReadTrack({
   // --- Data fetching hook ---
   const {
     reads, totalReads, totalOverlappingReads, totalSpanningReads, loading, hasMethylationData,
-    workingReads, hiddenByMinFootprints, workingSampling, inScopeBeforeFilters, firstPaint, readScoped, warning, fetchFailed,
+    workingReads, hiddenByMinFootprints, workingSampling, inScopeBeforeFilters, firstPaint, readScoped, warning, fetchFailed, fetchError, fullSetFailed,
     displayReads: payloadDisplayReads, profileReads, displaySampleCount, fetchSequenceRef, currentDataSequenceRef, dataPolicyRef, dataSequence,
     coverageData, coverageMax, coverageReads, coverageLiveLift, dataViewportKey, serverMetaprofile, fulfilledReadFetchCount,
     overlayMarks, svSummary: payloadSvSummary, svSummaryPending,
@@ -638,7 +715,7 @@ export function ReadTrack({
     legacyLayerInference, legacyNucMinSize,
     hasPushedReads, jupyterPushedReads, overrideFilteredIds,
     linkedSessionId, linkedRegion, linkedSortBy, panelLabel,
-    hasClusterFocus, myClusterFocus, hasFilter, myFilteredReadIds,
+    hasClusterFocus, myClusterFocus, hasFilter, myFilteredReadIds, splitFilteredReadIds: effectiveSplitFilteredReadIds,
     myClusterAssignments, myClusterOrder, myReadSortOrder, hasCluster,
     myJupyterOrder, hasJupyterFilter: !!hasJupyterFilter, jupyterFilterSet,
     linkedFilteredIds, excludeIds: effectiveExcludeIds,
@@ -660,8 +737,8 @@ export function ReadTrack({
   // no band when nothing in view passes it.
   const svVisibleSummary = useMemo(
     () => (svShown && dataViewportKey === makeDataViewportKey(chrom, start, end, datasetId, linkedSessionId, linkedRegion, readStrand, liftHap)
-      ? visibleSvSummary(svSummary, svMinLen, svMinSupport) : null),
-    [svShown, svSummary, svMinLen, svMinSupport, dataViewportKey, chrom, start, end, datasetId, linkedSessionId, linkedRegion, readStrand, liftHap],
+      ? visibleSvSummary(svSummary, svMinLen, svMinSupport, svMinVaf) : null),
+    [svShown, svSummary, svMinLen, svMinSupport, svMinVaf, dataViewportKey, chrom, start, end, datasetId, linkedSessionId, linkedRegion, readStrand, liftHap],
   );
   // A first paint has no SV summary yet (it is computed over every read): the band keeps its place, empty, so the rows
   // do not move when the full set lands.
@@ -884,11 +961,25 @@ export function ReadTrack({
   useEffect(() => {
     if (loading || isDataViewportStale || currentDataSequenceRef.current === 0) return;
     const ids = Array.from(new Set(displayReads.map(r => r.analysis_id ?? r.id)));
-    const idsKey = ids.join('\0');
+    const aliasKeys: Record<string, string[]> = Object.create(null);
+    for (const r of displayReads) {
+      const primary = r.analysis_id ?? r.id;
+      const keys = readIdKeys(r);
+      if (keys.length > 1 || (keys.length === 1 && keys[0] !== primary)) {
+        const existing = Object.prototype.hasOwnProperty.call(aliasKeys, primary) ? aliasKeys[primary] : undefined;
+        if (!existing) aliasKeys[primary] = [...keys];
+        else {
+          for (const k of keys) if (!existing.includes(k)) existing.push(k);
+        }
+      }
+    }
+    const idsKey = ids.map(id => (
+      Object.prototype.hasOwnProperty.call(aliasKeys, id) ? `${id}\x01${aliasKeys[id].join('\x02')}` : id
+    )).join('\0');
     // Republish when the store lost them (Reset view clears activeReadIds; Codex r6 H7).
     if (idsKey !== prevActiveIdsKeyRef.current || !Array.isArray(useBrowserStore.getState().activeReadIds?.[stateKey])) {
       prevActiveIdsKeyRef.current = idsKey;
-      setActiveReadIds(stateKey, ids);
+      setActiveReadIds(stateKey, ids, aliasKeys);
       scheduleBrowserReadOrderSync(datasetId, ids);
     }
   }, [displayReads, datasetId, stateKey, setActiveReadIds, currentDataSequenceRef, loading, isDataViewportStale, activeIdsPublished]);
@@ -1310,9 +1401,12 @@ export function ReadTrack({
       overlapping: totalOverlappingReads,
       spanning: totalSpanningReads,
       strand: readStrand ?? null,
+      samplingLevel: (!loading && !fetchFailed && !zoomedOutPastReads && !isDataViewportStale)
+        ? (workingSampling?.level ?? 0)
+        : null,
     });
   }, [stateKey, datasetId, chrom, start, end, loading, fetchFailed, warning, zoomedOutPastReads, isDataViewportStale,
-      displayReads.length, workingReads, totalReads, totalOverlappingReads, totalSpanningReads, readStrand]);
+      displayReads.length, workingReads, totalReads, totalOverlappingReads, totalSpanningReads, readStrand, workingSampling?.level]);
   useEffect(() => () => useBrowserStore.getState().setReadTrackStatus(stateKey, null), [stateKey]);
 
   // The rows drawn from these reads (SV summary, coverage): what they show, kept
@@ -1458,7 +1552,10 @@ export function ReadTrack({
 
   // Zoomed out past the read window no reads are fetched (the panel draws coverage): its own card says so.
   const showZoomedOutCard = zoomedOutBannerShown;
-  const showEmptyCard = !loading && !zoomedOutPastReads && displayReads.length === 0 && !showSpanNudge && !showFilterNudge && !showMinFootprintsNudge && !showAggressiveFilterNudge
+  const initialLoadPending = !zoomedOutPastReads && !fetchFailed && !hasPushedReads && displayReads.length === 0
+    && Boolean(chrom && end > start) && panelActive
+    && (loading || fulfilledReadFetchCount === 0);
+  const showEmptyCard = !loading && !fetchFailed && !initialLoadPending && !zoomedOutPastReads && displayReads.length === 0 && !showSpanNudge && !showFilterNudge && !showMinFootprintsNudge && !showAggressiveFilterNudge
     && !showSplitAwayBanner;
   // On the wrong reference the reads' locus means nothing: say so instead (services/genome_check.py).
   const genomeProblem = useGenomeCheckStore(s => blockingProblemFor(s.check, datasetId));
@@ -1730,6 +1827,51 @@ export function ReadTrack({
       )}
       {showSplitAwayBanner && splitPanel && <SplitAwayBanner panel={splitPanel} pinned={splitPinned} />}
       <MetaReadsPending chrom={chrom} />
+      {initialLoadPending && !exportInProgress && !(typeof window !== 'undefined' && (window as unknown as { __FIBERBROWSER_RENDER_MODE?: unknown }).__FIBERBROWSER_RENDER_MODE) && (
+        <ReadTrackLoadingCard
+          stateKey={stateKey}
+          datasetId={datasetId}
+          fallbackLabel={`Loading ${currentDataset?.label || datasetLabel || 'reads'}…`}
+        />
+      )}
+      {fullSetFailed && !loading && !fetchFailed && !exportInProgress && (
+        <div className="pointer-events-none absolute bottom-1.5 right-2 z-20" data-render-hide="true">
+          <div
+            data-testid={`read-track-fullset-error-${datasetId}`}
+            className="pointer-events-auto flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50/95 px-2.5 py-1 text-[11px] text-amber-900 shadow-sm dark:border-amber-600/70 dark:bg-amber-950/90 dark:text-amber-100"
+          >
+            <span>Showing partial reads — full load failed.</span>
+            <button
+              type="button"
+              data-testid={`read-track-retry-full-${datasetId}`}
+              onClick={() => useBrowserStore.getState().triggerRefresh()}
+              className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-700"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+      {fetchFailed && !loading && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center p-2 pointer-events-none" data-render-hide="true">
+          <div className="max-w-md rounded-lg border border-rose-200 bg-white/95 px-4 py-3 shadow-sm backdrop-blur-sm pointer-events-auto dark:border-rose-700/60 dark:bg-gray-800/95" data-testid={`read-track-error-card-${datasetId}`}>
+            <div className="text-xs font-medium text-rose-800 dark:text-rose-200">
+              Could not load reads for {currentDataset?.label || datasetLabel || datasetId}
+            </div>
+            <div className="mt-1 text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+              {fetchError || warning || 'Could not reach the server. Check that FiberBrowser is running and try again.'}
+            </div>
+            <button
+              type="button"
+              data-testid={`read-track-retry-${datasetId}`}
+              onClick={() => useBrowserStore.getState().triggerRefresh()}
+              className="mt-2.5 rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white shadow-sm hover:bg-blue-700"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
       {showEmptyCard && !metaPending && (
         <div className={`absolute inset-0 z-20 flex justify-center p-1 pointer-events-none ${height >= 220 ? 'items-center' : 'items-start pt-2'}`} data-render-hide="true">
           {/* In a short track the card scrolls rather than being cut top and bottom (M14). */}

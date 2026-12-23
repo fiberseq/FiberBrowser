@@ -1,6 +1,6 @@
 import { useCanvasRenderVersion } from '../../utils/canvasUtils';
 import { referenceCanvasX } from '../../features/differences/referenceCanvas';
-import { clusterWindows } from '../../utils/clusterTargets';
+import { clusterWindows, windowReadIds, windowScope } from '../../utils/clusterTargets';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import { logicalOffset } from '../../utils/scaledCoordinates';
 import { setupHighDpiCanvas } from '../../utils/canvasUtils';
@@ -101,9 +101,26 @@ export function CoAccTrack({ width, height, sidebarWidth = 0, panelId }: CoAccTr
     const panel = s.panels.find(p => p.id === panelId && p.datasetId);
     if (!panel) return 'null';
     const w = clusterWindows({ ...s, panels: [panel], selectedDatasets: new Set() }, [panel.datasetId!])[0];
-    return JSON.stringify({ datasetId: panel.datasetId, readIds: w?.read_ids });
+    const sc = windowScope(w);
+    const structured = (sc.exactReadIds || sc.filterGroups?.length)
+      ? {
+        ...(sc.readIds !== undefined ? { read_ids: sc.readIds } : {}),
+        ...(sc.exactReadIds ? { exact_read_ids: true } : {}),
+        ...(sc.filterGroups?.length ? { filter_groups: sc.filterGroups } : {}),
+      }
+      : undefined;
+    return JSON.stringify({
+      datasetId: panel.datasetId,
+      // When a complete structured readScope is present, omit the approximate flat readIds list
+      // so cross-namespace intersections are evaluated authoritatively by the backend (Round 40 M5).
+      ...(structured ? { readScope: structured } : { readIds: windowReadIds(w) }),
+    });
   });
-  const ownScope = useMemo(() => JSON.parse(ownScopeKey) as { datasetId: string; readIds?: string[] } | null, [ownScopeKey]);
+  const ownScope = useMemo(() => JSON.parse(ownScopeKey) as {
+    datasetId: string;
+    readIds?: string[];
+    readScope?: { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] };
+  } | null, [ownScopeKey]);
   const requestDatasetIds = ownScope ? [ownScope.datasetId] : targetDatasetIds.length > 0 ? targetDatasetIds : datasets.map(d => d.id);
   const requestDatasetIdsKey = requestDatasetIds.join('\u0001');
   const effectiveReadIdsByStateKey = useMemo(
@@ -124,6 +141,10 @@ export function CoAccTrack({ width, height, sidebarWidth = 0, panelId }: CoAccTr
     }
     return Object.keys(scoped).length > 0 ? scoped : undefined;
   }, [ownScope, effectiveReadIdsByStateKey, requestDatasetIdsKey, stateKeyMap]);
+  const effectiveReadScopesByDataset = useMemo(
+    () => (ownScope?.readScope ? { [ownScope.datasetId]: ownScope.readScope } : undefined),
+    [ownScope],
+  );
 
   // ── Heatmap mode ──
   const stripUrl = useMemo(() => {
@@ -139,13 +160,14 @@ export function CoAccTrack({ width, height, sidebarWidth = 0, panelId }: CoAccTr
       colormap: coaccColormap,
       minCoverage: coaccMinCoverage,
       readIdsByDataset: effectiveReadIdsByDataset,
+      readScopesByDataset: effectiveReadScopesByDataset,
       signalType: coaccSignalType,
       layer: coaccLayer,
       sampleSeed: analysisSampleSeed,
     }) + `&settings=${encodeURIComponent(analysisKey)}`;
   }, [genome, coaccTrackMode, chrom, start, end, safeTrackWidth, height, coaccBinSize,
       requestDatasetIdsKey, coaccNormalization, coaccScaling, coaccColormap, coaccMinCoverage,
-      effectiveReadIdsByDataset, coaccSignalType, coaccLayer, analysisSampleSeed, hasDatasets, regionWidth, analysisKey]);
+      effectiveReadIdsByDataset, effectiveReadScopesByDataset, coaccSignalType, coaccLayer, analysisSampleSeed, hasDatasets, regionWidth, analysisKey]);
 
   // ── Arc mode data ──
   const [arcs, setArcs] = useState<CoaccArc[]>([]);
@@ -237,6 +259,7 @@ export function CoAccTrack({ width, height, sidebarWidth = 0, panelId }: CoAccTr
             maxArcs: coaccArcMaxArcs,
             minDistance: coaccArcMinDistance,
             readIdsByDataset: effectiveReadIdsByDataset,
+            readScopesByDataset: effectiveReadScopesByDataset,
             signalType: coaccSignalType,
             layer: coaccLayer,
             sampleSeed: analysisSampleSeed,
@@ -255,6 +278,7 @@ export function CoAccTrack({ width, height, sidebarWidth = 0, panelId }: CoAccTr
             normalization: coaccNormalization,
             minCoverage: coaccMinCoverage,
             readIdsByDataset: effectiveReadIdsByDataset,
+            readScopesByDataset: effectiveReadScopesByDataset,
             signalType: coaccSignalType,
             layer: coaccLayer,
             sampleSeed: analysisSampleSeed,
@@ -279,7 +303,7 @@ export function CoAccTrack({ width, height, sidebarWidth = 0, panelId }: CoAccTr
     }, 300);
   }, [genome, chrom, start, end, regionWidth, hasDatasets, safeTrackWidth, height, coaccTrackMode, coaccBinSize,
       coaccNormalization, coaccMinCoverage, coaccArcThreshold, coaccArcMaxArcs,
-      coaccArcMinDistance, coaccV4cViewpoint, requestDatasetIdsKey, effectiveReadIdsByDataset, coaccSignalType, coaccLayer, analysisSampleSeed,
+      coaccArcMinDistance, coaccV4cViewpoint, requestDatasetIdsKey, effectiveReadIdsByDataset, effectiveReadScopesByDataset, coaccSignalType, coaccLayer, analysisSampleSeed,
       analysisKey, finishLoading, resetTrackRequestState, scheduleLoadingIndicator, clearCanvas]);
 
   useEffect(() => {

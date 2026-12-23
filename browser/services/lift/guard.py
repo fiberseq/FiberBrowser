@@ -28,7 +28,7 @@ LIFT_ALLOWED: frozenset = frozenset({
     (_GET, "/api/reads/compact"), (_GET, "/api/reads/compact_all"), (_GET, "/api/coverage"),
     (_GET, "/api/reads/locate"), (_POST, "/api/reads/locate"),
     # Prepared-cohort clustering only. All other analysis routes stay closed.
-    (_POST, "/api/cluster_all"), (_POST, "/api/cluster_matched_views"),
+    (_POST, "/api/cluster_all"), (_POST, "/api/cluster_all/staged"), (_POST, "/api/cluster_matched_views"),
     (_POST, "/api/cluster_projection"), (_POST, "/api/cluster_molecules"), (_POST, "/api/assign_to_clusters"),
     (_POST, "/api/dissolve_cluster"), (_POST, "/api/auto_cull_clusters"),
     # Toolbar Sort/Filter and Read Stats on the analysis cohort (graph features; capability "sort", "filter",
@@ -136,7 +136,7 @@ def install_live_lift_guard(app, get_state: Callable) -> None:
     @app.middleware("http")
     async def live_lift_guard(request, call_next):
         path = request.url.path
-        if not path.startswith("/api/") or path.startswith(LIFT_PREFIX):
+        if not path.startswith("/api/") or path.startswith(LIFT_PREFIX) or path in ("/api/activity", "/api/tabs/heartbeat"):
             return await call_next(request)
         try:
             state = get_state(request)

@@ -10,6 +10,8 @@ import type { CompactRead, SvCluster, SvEvent, SvSummary } from './types';
 
 export const SV_MIN_LEN_DEFAULT = 50;
 export const SV_MIN_SUPPORT_DEFAULT = 3;
+/** Minimum allele fraction (0..1) for SV summary glyphs; 1% suppresses 1/49k sequencing noise on deep loci. */
+export const SV_MIN_VAF_DEFAULT = 0.01;
 export const SV_MIN_LEN_LOWEST = 10;
 export const SV_MIN_LEN_HIGHEST = 1_000_000;
 /** Allele split: reads must reach this far past both breakpoints to be informative. */
@@ -39,6 +41,11 @@ export function clampMinSvLen(value: unknown): number {
 export function clampMinSvSupport(value: unknown): number {
   const n = Math.round(Number(value));
   return Number.isFinite(n) ? Math.max(1, Math.min(1_000_000, n)) : SV_MIN_SUPPORT_DEFAULT;
+}
+
+export function clampMinSvVaf(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : SV_MIN_VAF_DEFAULT;
 }
 
 function sizeText(len: number): string {
@@ -222,26 +229,51 @@ export function readCarriesCluster(read: Pick<CompactRead, 'sv' | 'sv_evidence' 
   return level === 'confirmed' || level === 'putative';
 }
 
-/** Ids of the reads (among `reads`) that carry a cluster's event. */
+/** Ids of the reads (among `reads`) that carry a cluster's event. Preserves qualified row identities
+ * (`analysis_id`) so independent declared-library reads sharing a QNAME never collapse (Round 43 M5). */
 export function supportingReadIds(reads: CompactRead[], cluster: SvCluster, chrom?: string,
   level: 'carriers' | 'confirmed' | 'putative' | 'conflicting' | 'ambiguous' = 'carriers', targets: Pick<SvCluster, 't' | 'ref' | 'len' | 'uncertainty'>[] = [], conflictOptions?: SvConflictOptions): string[] {
   const levels = new Map<string, 'confirmed' | 'putative' | 'conflicting' | 'ambiguous'>();
   const rank = { confirmed: 0, putative: 1, conflicting: 2, ambiguous: 3 };
+  const rowKeyOf = (r: CompactRead) => r.analysis_id ?? r.id;
   const bundles = new Map<string, CompactRead[]>();
-  for (const read of reads) bundles.set(read.id, [...(bundles.get(read.id) ?? []), read]);
   for (const read of reads) {
-    const segments = bundles.get(read.id)!.flatMap(r => r.sv_segments ?? []);
+    const rk = rowKeyOf(read);
+    bundles.set(rk, [...(bundles.get(rk) ?? []), read]);
+  }
+  for (const read of reads) {
+    const rk = rowKeyOf(read);
+    const segments = bundles.get(rk)!.flatMap(r => r.sv_segments ?? []);
     const evidence = svEvidenceLevel({ ...read, sv_segments: segments }, cluster, chrom, targets, conflictOptions);
-    if (evidence && (!levels.has(read.id) || rank[evidence] < rank[levels.get(read.id)!])) levels.set(read.id, evidence);
+    if (evidence && (!levels.has(rk) || rank[evidence] < rank[levels.get(rk)!])) levels.set(rk, evidence);
   }
   return [...levels].filter(([, value]) => level === 'carriers' ? value === 'confirmed' || value === 'putative' : value === level).map(([id]) => id);
 }
 
-/** Size and independent-read support gates for summary glyphs and their hit targets. */
-export function visibleSvSummary(summary: SvSummary | null | undefined, minLen: number, minSupport = SV_MIN_SUPPORT_DEFAULT): SvSummary | null {
+/** Size, independent-read support, and allele-fraction gates for summary glyphs and their hit targets. */
+export function visibleSvSummary(
+  summary: SvSummary | null | undefined,
+  minLen: number,
+  minSupport = SV_MIN_SUPPORT_DEFAULT,
+  minVaf = SV_MIN_VAF_DEFAULT,
+): SvSummary | null {
   if (!summary) return null;
-  const clusters = summary.clusters.filter(c => c.len >= minLen && c.support + (c.putative ?? 0) >= minSupport);
-  const clips = summary.clips.filter(c => c.n >= minSupport);
+  const nReads = summary.n_reads ?? 0;
+  const clusters = summary.clusters.filter(c => {
+    const putative = c.putative ?? 0;
+    const carriers = c.support + putative;
+    if (c.len < minLen || carriers < minSupport) return false;
+    if (minVaf > 0) {
+      const denom = c.informative > 0 ? c.informative + putative : nReads;
+      if (denom > 0 && carriers / denom < minVaf) return false;
+    }
+    return true;
+  });
+  const clips = summary.clips.filter(c => {
+    if (c.n < minSupport) return false;
+    if (minVaf > 0 && nReads > 0 && c.n / nReads < minVaf) return false;
+    return true;
+  });
   if (clusters.length === 0 && clips.length === 0) return null;
   return { ...summary, clusters, clips };
 }

@@ -21,17 +21,26 @@ export function clusterAssignmentForRead(
   assignments: Record<string, number>,
   read: string | ReadWithId,
 ): number | undefined {
+  const ownOf = (key: string): number | undefined => (
+    Object.prototype.hasOwnProperty.call(assignments, key) ? assignments[key] : undefined
+  );
   const readId = typeof read === 'string' ? read : read.analysis_id ?? read.id;
-  const own = assignments[readId] ?? assignments[stripSegmentSuffix(readId)]
-    ?? (typeof read !== 'string' && !read.live_lift ? assignments[read.id] : undefined);
+  const own = ownOf(readId) ?? ownOf(stripSegmentSuffix(readId))
+    ?? (typeof read !== 'string' && !read.live_lift ? ownOf(read.id) : undefined);
   if (own !== undefined || typeof read === 'string') return own;
   // A display row with folded supplementaries (supplementary_display='fold') is coloured by its primary member's
   // cluster (its own analysis_id), else by the first member that has one.
-  for (const id of foldedIds(read)) if (assignments[id] !== undefined) return assignments[id];
+  for (const id of foldedIds(read)) {
+    const v = ownOf(id);
+    if (v !== undefined) return v;
+  }
   // A graph run writes its labels under record keys (DESIGN_GRAPH_PRIMARY §3.1): a linear row of the same record
   // (its own chain placement and row index) reads its record's label.
   const rk = recordKey(read.analysis_id);
-  if (rk && assignments[rk] !== undefined) return assignments[rk];
+  if (rk) {
+    const v = ownOf(rk);
+    if (v !== undefined) return v;
+  }
   return undefined;
 }
 
@@ -51,20 +60,30 @@ export function clusteredReadIdSet(
   return ids.length > 0 ? new Set(ids) : null;
 }
 
+const isQualOrLiftId = (id: string): boolean =>
+  id.startsWith('alignment-record:') || id.startsWith('lift-cohort:v1 ') || id.startsWith('lift-record:v1 ');
+
 export function filterReadsByReadIdSet<T extends ReadWithId>(
   reads: T[],
   readIds?: Set<string> | null,
 ): T[] {
   if (!readIds || readIds.size === 0) return reads;
 
-  const expandedIds = new Set<string>();
+  // Single-level symmetric non-sibling ordinary matching (Round 34 H5):
+  // matches exact identity, base(rowKey) in readIds (`r` -> `r_1`), or rowKey in baseAliases
+  // (`r_1` -> `r`, `r_1_2` -> `r_1`), without cross-matching siblings (`read_0014` never matches `read_0015`).
+  const baseAliases = new Set<string>();
   for (const id of readIds) {
-    expandedIds.add(id);
-    expandedIds.add(stripSegmentSuffix(id));
+    if (!isQualOrLiftId(id)) {
+      baseAliases.add(stripSegmentSuffix(id));
+    }
   }
 
   return reads.filter(read => (
-    readIdKeys(read).some(id => expandedIds.has(id) || expandedIds.has(stripSegmentSuffix(id)))
+    readIdKeys(read).some(id => (
+      readIds.has(id)
+      || (!isQualOrLiftId(id) && (baseAliases.has(id) || readIds.has(stripSegmentSuffix(id))))
+    ))
   ));
 }
 

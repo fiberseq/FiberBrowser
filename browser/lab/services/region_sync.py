@@ -1056,10 +1056,22 @@ def compare_pair(a, b, wa, wb, metrics, th):
     return out, log
 
 
-def _window_key(w):
+def _window_key(w, *, nb_filters=None):
+    import json
+    from services.analysis_query import notebook_read_filters
     ids = w.get('readIds')
+    fg = w.get('filterGroups')
+    excl = w.get('excludeReadIds')
+    union = w.get('unionScopes')
+    nb_map = notebook_read_filters() if nb_filters is None else nb_filters
+    nb_ids = nb_map.get(w['datasetId'])
     return (w['datasetId'], w.get('genome'), w['chrom'], w['start'], w['end'], w.get('readStrand'),
-            None if ids is None else hash(tuple(sorted(ids))))
+            None if ids is None else hash(tuple(sorted(ids))),
+            bool(w.get('exactReadIds', False)),
+            None if fg is None else hash(tuple(tuple(sorted(g)) for g in fg)),
+            None if excl is None else hash(tuple(sorted(excl))),
+            None if union is None else json.dumps(union, sort_keys=True),
+            None if nb_ids is None else tuple(sorted(nb_ids)))
 
 
 def fetch_sequence(view, chrom, start, end, circular_size):
@@ -1107,26 +1119,61 @@ def load_window(state, w, need_sequence):
         loading = read_load_token(view, ref or w['chrom'])
     except Exception:  # pragma: no cover - a state without read-loading settings
         loading = None
+    from services.analysis_query import notebook_read_filters
     from services.dataset_generation import dataset_generation
     def population():
         return dataset_generation(state, w['datasetId']), int(getattr(view, 'max_working_reads', 0) or 0)
     population_key = population()
-    key = (*_window_key(w), circular, loading, population_key,
+    nb_snap = notebook_read_filters()
+    key = (*_window_key(w, nb_filters=nb_snap), circular, loading, population_key,
            id((getattr(state, 'datasets', None) or {}).get(w['datasetId'])))
     if key in cache and (cache[key]['sequence'] is not None or not need_sequence):
         cache.move_to_end(key)
         return cache[key], True
+    w_fg = w.get('filterGroups')
+    w_exact = bool(w.get('exactReadIds', False))
+    w_excl = w.get('excludeReadIds')
+    w_union = w.get('unionScopes')
+    w_structured_pre = w_fg is not None or w_exact or w_excl is not None or w_union is not None or (w['datasetId'] in nb_snap)
     query = AnalysisReadQuery.from_request(view, chrom=w['chrom'], start=w['start'], end=w['end'],
-                dataset_id=w['datasetId'], read_ids=w.get('readIds'), strand_by_dataset={w['datasetId']: w.get('readStrand')})
+                dataset_id=w['datasetId'], read_ids=None if w_structured_pre else w.get('readIds'), notebook_scope=True,
+                notebook_filters_override=nb_snap,
+                strand_by_dataset={w['datasetId']: w.get('readStrand')})
     if query.dataset_ids != [w['datasetId']]:
         raise ValueError(f"Dataset {w['datasetId']} is no longer loaded. Reopen it and search again.")
+    _nb_fn = getattr(query, 'notebook_read_ids_for_dataset', None)
+    nb_ids = _nb_fn(w['datasetId']) if callable(_nb_fn) else None
+    w_structured = w_structured_pre or nb_ids is not None
     # Interval geometry and the nucleosome layer are all the profiles need; skipping
     # deamination parsing is most of the load time.
-    ws = query.build_working_set(view, w['datasetId'], include_methylation=bool(w.get('readStrand')),
-                                 requested_layers=('nuc',), include_layer_qualities=False, broad_prefetch_multiplier=1)
-    signals, coverage = profiles(ws.reads, width, sample_seed=f"region-sync:{w['datasetId']}")
+    if w_structured:
+        from services.read_selection import compile_scope_predicate, read_matches_compiled_scope, validate_scope_dict, with_graph_record_keys
+        from services.working_sets import excluding_read_ids, preserving_structured_read_scope
+        eff_fg = list(w_fg) if w_fg is not None else None
+        if nb_ids is not None:
+            eff_fg = [*(eff_fg or ()), [str(x) for x in nb_ids if x]]
+        scope_d = validate_scope_dict({
+            'read_ids': w.get('readIds'),
+            'exact_read_ids': w_exact,
+            'filter_groups': eff_fg,
+            'exclude_read_ids': w_excl,
+            'union_scopes': w_union,
+        })
+        compiled_sc = compile_scope_predicate(scope_d)
+        excl_drop = with_graph_record_keys(list(w_excl)) if w_excl else None
+        with excluding_read_ids(excl_drop), preserving_structured_read_scope(scope_d):
+            ws = query.build_working_set(view, w['datasetId'], read_ids=None, exact_read_ids=False, ignore_query_read_ids=True,
+                                         include_methylation=bool(w.get('readStrand')),
+                                         requested_layers=('nuc',), include_layer_qualities=False, broad_prefetch_multiplier=1)
+        ws_reads = [r for r in ws.reads if read_matches_compiled_scope(r, compiled_sc)]
+    else:
+        ws = query.build_working_set(view, w['datasetId'], read_ids=w.get('readIds'),
+                                     include_methylation=bool(w.get('readStrand')),
+                                     requested_layers=('nuc',), include_layer_qualities=False, broad_prefetch_multiplier=1)
+        ws_reads = ws.reads
+    signals, coverage = profiles(ws_reads, width, sample_seed=f"region-sync:{w['datasetId']}")
     sequence = fetch_sequence(view, w['chrom'], w['start'], w['end'], circular) if need_sequence else None
-    data = dict(signals=signals, coverage=coverage, sequence=sequence, reads=len(ws.reads),
+    data = dict(signals=signals, coverage=coverage, sequence=sequence, reads=len(ws_reads),
                 circular=circular, whole=bool(circular) and width == circular)
     if population() == population_key:
         cache[key] = data
@@ -1285,12 +1332,43 @@ def cluster_check(state, request):
         key = w.get('key') or w['panelId']
         index = frame_index(w, length)
         view = genome_view(state, w.get('genome'))
+        w_fg = w.get('filterGroups')
+        w_exact = bool(w.get('exactReadIds', False))
+        w_excl = w.get('excludeReadIds')
+        w_union = w.get('unionScopes')
         query = AnalysisReadQuery.from_request(view, chrom=w['chrom'], start=w['start'], end=w['end'], dataset_id=w['datasetId'],
-                                               read_ids=w.get('readIds'), strand_by_dataset={w['datasetId']: w.get('readStrand')})
-        ws = query.build_working_set(view, w['datasetId'], include_methylation=bool(w.get('readStrand')),
-                                     requested_layers=('nuc',), include_layer_qualities=False)
+                                               read_ids=None, notebook_scope=True,
+                                               strand_by_dataset={w['datasetId']: w.get('readStrand')})
+        _nb_fn = getattr(query, 'notebook_read_ids_for_dataset', None)
+        nb_ids = _nb_fn(w['datasetId']) if callable(_nb_fn) else None
+        w_structured = w_fg is not None or w_exact or w_excl is not None or w_union is not None or nb_ids is not None
+        if w_structured:
+            from services.read_selection import compile_scope_predicate, read_matches_compiled_scope, validate_scope_dict, with_graph_record_keys
+            from services.working_sets import excluding_read_ids, preserving_structured_read_scope
+            eff_fg = list(w_fg) if w_fg is not None else None
+            if nb_ids is not None:
+                eff_fg = [*(eff_fg or ()), [str(x) for x in nb_ids if x]]
+            scope_d = validate_scope_dict({
+                'read_ids': w.get('readIds'),
+                'exact_read_ids': w_exact,
+                'filter_groups': eff_fg,
+                'exclude_read_ids': w_excl,
+                'union_scopes': w_union,
+            })
+            compiled_sc = compile_scope_predicate(scope_d)
+            excl_drop = with_graph_record_keys(list(w_excl)) if w_excl else None
+            with excluding_read_ids(excl_drop), preserving_structured_read_scope(scope_d):
+                ws = query.build_working_set(view, w['datasetId'], read_ids=None, exact_read_ids=False, ignore_query_read_ids=True,
+                                             include_methylation=bool(w.get('readStrand')),
+                                             requested_layers=('nuc',), include_layer_qualities=False)
+            ws_reads = [r for r in ws.reads if read_matches_compiled_scope(r, compiled_sc)]
+        else:
+            ws = query.build_working_set(view, w['datasetId'], read_ids=w.get('readIds'),
+                                         include_methylation=bool(w.get('readStrand')),
+                                         requested_layers=('nuc',), include_layer_qualities=False)
+            ws_reads = ws.reads
         kept = []
-        for read in ws.reads:
+        for read in ws_reads:
             vector, cover = _read_vector(read, index, n)
             if cover >= min_cover:
                 kept.append((read, vector))

@@ -253,3 +253,39 @@ def test_live_lift_is_on_by_default_except_lab_and_public(monkeypatch):
             monkeypatch.delenv("FIBERBROWSER_LIVE_LIFT")
         finally:
             setter(False)
+
+
+def test_live_lift_idempotent_provenance_preserves_cluster_and_rollback(lift_env):
+    """Round 32 M7: re-submitting identical live-lift provenance must not wipe active fits or staged rollback."""
+    client, state, manifest, bam = lift_env
+    did = _add(client, manifest, bam)["dataset"]["id"]
+    prov = {"molecule_groups": [[bam, "lib1"]], "joint_dedup": "off"}
+    assert client.post(f"/api/lift/provenance/{did}", json=prov).status_code == 200
+    query = dict(chrom=TARGET, start=3500, end=3900, min_footprints=0)
+    peaks = [dict(start=3600, end=3700, mode="accessibility")]
+    r_stage = client.post(
+        "/api/cluster_all",
+        params=query,
+        json={"dataset_ids": [did], "peak_regions": peaks, "method": "combinatorial", "k": 2, "publish": False, "staged_run_id": "r32-m7"},
+    )
+    assert r_stage.status_code == 200, r_stage.text
+    staged_id = r_stage.json()["staged_fit_id"]
+    assert client.post("/api/cluster_all", params=query, json={"commit_staged_fits": [staged_id]}).json()["committed"] is True
+    ds = state.datasets[did]
+    fit_before = (dict(ds.cluster_assignments), ds.cluster_fit_id, ds.cluster_fit_revision)
+    assert fit_before[0]
+    # Re-submitting identical provenance is a no-op: active fit and staged rollback remain intact.
+    assert client.post(f"/api/lift/provenance/{did}", json=prov).status_code == 200
+    assert (dict(ds.cluster_assignments), ds.cluster_fit_id, ds.cluster_fit_revision) == fit_before
+    rb = client.post("/api/cluster_all", params=query, json={"rollback_staged_fits": [staged_id]})
+    assert rb.status_code == 200 and rb.json()["rolled_back"] is True
+    assert not ds.cluster_assignments
+    # Changing provenance actually clears any newly committed fit.
+    r_stage2 = client.post(
+        "/api/cluster_all",
+        params=query,
+        json={"dataset_ids": [did], "peak_regions": peaks, "method": "combinatorial", "k": 2, "publish": True},
+    )
+    assert r_stage2.status_code == 200 and ds.cluster_assignments
+    assert client.post(f"/api/lift/provenance/{did}", json={"molecule_groups": [[bam, "lib2"]], "joint_dedup": "off"}).status_code == 200
+    assert not ds.cluster_assignments

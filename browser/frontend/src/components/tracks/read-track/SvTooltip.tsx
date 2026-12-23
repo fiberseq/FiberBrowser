@@ -11,7 +11,13 @@ export function SvTooltip({ hover, width, height, datasetId, chrom }: {
   hover: SvHover; width: number; height: number; datasetId: string; chrom: string;
 }) {
   const insertion = hover.kind === 'event' && hover.event.t === 'I' && !hover.read.live_lift
-    ? { datasetId, chrom, readId: hover.read.id, event: hover.event }
+    ? {
+      datasetId,
+      chrom,
+      readId: hover.read.id,
+      analysisId: (hover.event as { source_analysis_id?: string }).source_analysis_id ?? hover.read.analysis_id,
+      event: hover.event,
+    }
     : null;
   const bases = useInsertedBases(insertion, 30);
   const style = {

@@ -25,6 +25,9 @@ export interface StatusResponse {
   genome_mismatch?: { dataset_ids: string[]; message: string | null } | null;
 }
 
-export async function getStatus(initialPosition = true): Promise<StatusResponse> {
-  return fetchJson(`${API_BASE}/status${initialPosition ? '' : '?initial_position=false'}`);
+export async function getStatus(initialPosition = true, options?: { signal?: AbortSignal }): Promise<StatusResponse> {
+  return fetchJson(
+    `${API_BASE}/status${initialPosition ? '' : '?initial_position=false'}`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
 }

@@ -243,8 +243,9 @@ class PackedReads(Sequence):
 
     def selected(self, ids, *, aliases=False):
         """Expand selected frames only, keeping every physical duplicate in order."""
-        from services.read_selection import read_matches_id_filter, read_id_keys
+        from services.read_selection import base_read_id, ordinary_filter_aliases, read_id_keys
         wanted = set(ids)
+        raw_aliases = ordinary_filter_aliases(wanted) if aliases else set()
         index = getattr(self, '_display_index', None)
         qnames = getattr(self, '_qnames', None)
         if index is not None:
@@ -259,7 +260,10 @@ class PackedReads(Sequence):
         for i, keys in enumerate(identities):
             if not i & 255:
                 checkpoint()
-            if any(read_matches_id_filter(key, wanted) for key in keys) if aliases else bool(keys & wanted):
+            if (
+                any(key in wanted or key in raw_aliases or base_read_id(key) in wanted for key in keys)
+                if aliases else bool(keys & wanted)
+            ):
                 indices.append(i)
         return self.take(indices).values()
 
@@ -354,10 +358,28 @@ class ReadDisplayIndex:
     def __init__(self, reads):
         segments, bounds, metadata, group_segments = [], [], [], []
         group_names: dict[str, int] = {}
+        split_off_anchor = []
+        has_nested_primary = False
         empty = (np.iinfo(np.int64).max, np.iinfo(np.int64).min)
         for index, read in enumerate(reads):
             if not index & 255:
                 checkpoint()
+            raw_primary = read.get('intervals') or []
+            if not has_nested_primary and len(raw_primary) > 1:
+                if type(raw_primary) is IntColumn and raw_primary.width is not None and raw_primary.width >= 2:
+                    arr = raw_primary.array
+                    pos_ends = arr[arr[:, 1] > arr[:, 0], 1]
+                    if len(pos_ends) > 1 and bool(np.any(pos_ends[1:] < pos_ends[:-1])):
+                        has_nested_primary = True
+                else:
+                    prev_end = None
+                    for iv in raw_primary:
+                        if len(iv) >= 2 and iv[1] > iv[0]:
+                            end_val = int(iv[1])
+                            if prev_end is not None and end_val < prev_end:
+                                has_nested_primary = True
+                                break
+                            prev_end = end_val
             intervals = []
             for name, group in read_geometry_groups(read):
                 own = _positive_spans(group)
@@ -369,28 +391,45 @@ class ReadDisplayIndex:
             merged = _merge_sorted(sorted(intervals))
             segments.extend((index, start, end) for start, end in merged)
             bounds.append((merged[0][0], merged[-1][1]) if merged else empty)
+            sv_alns = read.get('sv_alignments') or ()
+            if len(sv_alns) > 1:
+                rs, re_ = read.get('reference_start'), read.get('reference_end')
+                for aln in sv_alns:
+                    as_, ae_ = aln.get('reference_start'), aln.get('reference_end')
+                    if isinstance(as_, int) and isinstance(ae_, int) and ae_ > as_:
+                        if not (isinstance(rs, int) and isinstance(re_, int) and as_ == rs and ae_ == re_):
+                            split_off_anchor.append((index, as_, ae_))
             metadata.append({key: read[key] for key in
-                ('id', 'analysis_id', 'live_lift', 'reference_start', 'reference_end', 'alignment_spans', 'sv',
-                 'aligned_blocks', 'sv_segments', 'sequence_span', 'sv_alignments', 'supplementary', 'meta',
-                 'source_id') if key in read})
+                ('id', 'analysis_id', 'library_id', 'record_sha256', 'alignment_occurrence',
+                 'live_lift', 'reference_start', 'reference_end', 'alignment_spans', 'sv',
+                 'sv_evidence', 'aligned_blocks', 'sv_segments', 'sequence_span', 'sv_alignments', 'supplementary',
+                 'file_chrom', 'meta', 'source_id') if key in read})
         self.segments = np.asarray(segments, dtype=np.int64).reshape(-1, 3)
         # The same geometry per group (merged within it), for a request showing only some (see overlapping).
         self.group_segments = np.asarray(group_segments, dtype=np.int64).reshape(-1, 4)
         self.group_names = group_names
         self.bounds = np.asarray(bounds, dtype=np.int64).reshape(-1, 2)
         self.metadata = metadata
+        self.has_nested_primary = has_nested_primary
+        self.split_off_anchor = np.asarray(split_off_anchor, dtype=np.int64).reshape(-1, 3)
         from services.byte_cache import retained_size
-        self.retained_bytes = self.segments.nbytes + self.group_segments.nbytes + retained_size(metadata) + 256
+        self.retained_bytes = (
+            self.segments.nbytes + self.group_segments.nbytes + self.split_off_anchor.nbytes
+            + retained_size(metadata) + 256
+        )
 
     @classmethod
     def combine(cls, indexes):
         result = cls.__new__(cls)
-        segments, bounds, metadata, group_segments = [], [], [], []
+        segments, bounds, metadata, group_segments, split_off_anchor = [], [], [], [], []
         group_names: dict[str, int] = {}
         grouped = all(getattr(index, 'group_names', None) is not None for index in indexes)
+        has_nested_primary = False
         offset = 0
         for index in indexes:
             checkpoint()
+            if getattr(index, 'has_nested_primary', False):
+                has_nested_primary = True
             shifted = index.segments.copy()
             shifted[:, 0] += offset
             segments.append(shifted)
@@ -403,6 +442,11 @@ class ReadDisplayIndex:
                         remap[gid] = group_names.setdefault(name, len(group_names))
                     part[:, 3] = remap[part[:, 3]]
                 group_segments.append(part)
+            off = getattr(index, 'split_off_anchor', None)
+            if off is not None and len(off):
+                off_shifted = off.copy()
+                off_shifted[:, 0] += offset
+                split_off_anchor.append(off_shifted)
             bounds.append(index.bounds)
             metadata.extend(index.metadata)
             offset += len(index.bounds)
@@ -412,9 +456,15 @@ class ReadDisplayIndex:
         result.group_names = group_names if grouped else None
         result.bounds = np.concatenate(bounds) if bounds else np.empty((0, 2), dtype=np.int64)
         result.metadata = metadata
+        result.has_nested_primary = has_nested_primary
+        result.split_off_anchor = (
+            np.concatenate(split_off_anchor) if split_off_anchor else np.empty((0, 3), dtype=np.int64)
+        )
         from services.byte_cache import retained_size
-        result.retained_bytes = result.segments.nbytes + retained_size(metadata) + 256 + (
-            result.group_segments.nbytes if grouped else 0)
+        result.retained_bytes = (
+            result.segments.nbytes + result.split_off_anchor.nbytes + retained_size(metadata) + 256
+            + (result.group_segments.nbytes if grouped else 0)
+        )
         return result
 
     def _segments_for(self, include):
@@ -422,12 +472,18 @@ class ReadDisplayIndex:
         names = getattr(self, 'group_names', None)
         if include is None or names is None:
             return self.segments
-        allowed = [gid for name, gid in names.items() if include(name)]
+        allowed = tuple(sorted(gid for name, gid in names.items() if include(name)))
         if len(allowed) == len(names):
             return self.segments
+        cache = self.__dict__.setdefault('_segments_cache', {})
+        cached = cache.get(allowed)
+        if cached is not None:
+            return cached
         rows = self.group_segments[np.isin(self.group_segments[:, 3], allowed)]
         if not len(rows):
-            return np.empty((0, 3), dtype=np.int64)
+            result = np.empty((0, 3), dtype=np.int64)
+            cache[allowed] = result
+            return result
         rows = rows[np.lexsort((rows[:, 1], rows[:, 0]))]
         owner, starts, ends = rows[:, 0], rows[:, 1], rows[:, 2]
         # Merge touching intervals within each read, as the stored merge does: a run continues while its next start
@@ -437,7 +493,26 @@ class ReadDisplayIndex:
         new_run = np.ones(len(rows), dtype=bool)
         new_run[1:] = (starts[1:] + shift[1:]) > reach[:-1]
         first = np.flatnonzero(new_run)
-        return np.stack([owner[first], starts[first], np.maximum.reduceat(ends, first)], axis=1)
+        result = np.stack([owner[first], starts[first], np.maximum.reduceat(ends, first)], axis=1)
+        # Keep the lazy group-subset cache tightly bounded (at most 2 subsets).
+        if len(cache) >= 2:
+            cache.pop(next(iter(cache)), None)
+        cache[allowed] = result
+        return result
+
+    def _primary_rows(self):
+        """Cached primary ('intervals') rows from group_segments."""
+        cached = self.__dict__.get('_primary_rows_cache')
+        if cached is not None:
+            return cached
+        names = getattr(self, 'group_names', None)
+        if names is None or 'intervals' not in names or self.group_segments is None or not len(self.group_segments):
+            rows = np.empty((0, 3), dtype=np.int64)
+        else:
+            prim_gid = names['intervals']
+            rows = self.group_segments[self.group_segments[:, 3] == prim_gid][:, :3]
+        self._primary_rows_cache = rows
+        return rows
 
     def overlapping(self, start, end, include=None):
         """Reads with geometry in [start, end), with that geometry's extent (``include``: the groups that count)."""
@@ -451,6 +526,40 @@ class ReadDisplayIndex:
         for index, left, right in zip(owners, starts, ends):
             index = int(index)
             yield index, self.metadata[index], int(left), int(right)
+
+    def overlapping_bounds(self, start: int, end: int, include=None):
+        """Vectorized overlapping extents for visible groups and primary intervals.
+
+        Returns ``(owners, vis_lo, vis_hi, prim_lo, prim_hi, has_primary)`` arrays
+        in ascending source row-index order so callers can compute exact display
+        sort keys, body overlaps, and spanning counts without decompressing rows.
+        """
+        segments = self._segments_for(include)
+        selected = segments[(segments[:, 1] < end) & (segments[:, 2] > start)]
+        if not len(selected):
+            empty = np.empty(0, dtype=np.int64)
+            return empty, empty, empty, empty, empty, np.empty(0, dtype=bool)
+        owners, first = np.unique(selected[:, 0], return_index=True)
+        vis_lo = np.minimum.reduceat(selected[:, 1], first)
+        vis_hi = np.maximum.reduceat(selected[:, 2], first)
+        prim_lo = vis_lo.copy()
+        prim_hi = vis_hi.copy()
+        has_primary = np.zeros(len(owners), dtype=bool)
+        prim_all = self._primary_rows()
+        if len(prim_all):
+            p_rows = prim_all[(prim_all[:, 1] < end) & (prim_all[:, 2] > start)]
+            if len(p_rows):
+                p_owners, p_first = np.unique(p_rows[:, 0], return_index=True)
+                p_lo = np.minimum.reduceat(p_rows[:, 1], p_first)
+                p_hi = np.maximum.reduceat(p_rows[:, 2], p_first)
+                pos = np.searchsorted(owners, p_owners)
+                valid = (pos < len(owners)) & (owners[np.minimum(pos, len(owners) - 1)] == p_owners)
+                if np.any(valid):
+                    vpos = pos[valid]
+                    prim_lo[vpos] = p_lo[valid]
+                    prim_hi[vpos] = p_hi[valid]
+                    has_primary[vpos] = True
+        return owners, vis_lo, vis_hi, prim_lo, prim_hi, has_primary
 
 
 class PackedReadBuilder:
@@ -517,7 +626,8 @@ def select_read_ids(reads, ids, *, aliases=False):
         return reads
     if isinstance(reads, PackedReads):
         return reads.selected(ids, aliases=aliases)
-    from services.read_selection import read_matches_id_filter, read_id_keys
+    from services.read_selection import ordinary_filter_aliases, read_id_keys, read_matches_ordinary_filter
     wanted = set(ids)
-    return (r for r in reads if (read_matches_id_filter(r, wanted)
+    raw_aliases = ordinary_filter_aliases(wanted) if aliases else None
+    return (r for r in reads if (read_matches_ordinary_filter(r, wanted, raw_aliases)
                                 if aliases else bool(read_id_keys(r) & wanted)))

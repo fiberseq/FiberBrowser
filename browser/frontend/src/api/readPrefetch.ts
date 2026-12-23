@@ -30,7 +30,9 @@ let queue = Promise.resolve();
 
 function scopeOf(params: URLSearchParams): string {
   const key = new URLSearchParams(params);
-  for (const name of ['start', 'end']) key.delete(name);
+  for (const name of ['start', 'end', 'viewport_start', 'viewport_end', 'panel_key', 'spanning', 'coverage_sample']) {
+    key.delete(name);
+  }
   key.sort();
   return `${readRegionGeneration()}:${key}`;
 }
@@ -81,7 +83,9 @@ export function prepareReadNavigation(params: URLSearchParams): void {
   if (!plan) return;
   const next = spanOf(params), width = plan.anchor.end - plan.anchor.start;
   const distance = Math.max(next.start - plan.latest.end, plan.latest.start - next.end, 0);
-  if (plan.scope !== scopeOf(params) || distance > width * serverMultiplier
+  if (plan.scope !== scopeOf(params)
+    || (plan.projectable && !canProjectReadRegion(params))
+    || distance > width * serverMultiplier
     || next.end - next.start > width * 4 || next.end - next.start < width / 4) {
     cancelPlan(key);
   } else {
@@ -140,6 +144,7 @@ function schedule(plan: Plan): void {
       request.set('end', String(span.end));
       request.set('max_reads', plan.projectable ? '0' : '1');
       if (!plan.projectable) {
+        request.set('spanning', 'false');
         request.set('full_working_set', plan.sampleLevel > 0 ? 'false' : 'true');
         request.set('include_metaprofile', 'false');
         request.set('include_sv_summary', 'false');
@@ -193,15 +198,16 @@ export function prefetchReadRegion(params: URLSearchParams, generation: number, 
   const key = planKey(params);
   let plan = plans.get(key);
   const sampleLevel = data.working_sampling?.level ?? 0;
-  if (plan && plan.sampleLevel !== sampleLevel) {
+  const wantsProjectable = canProjectReadRegion(params) && hasReadRegionSpan(params, span.start, span.end);
+  if (plan && (plan.sampleLevel !== sampleLevel || plan.projectable !== wantsProjectable)) {
     cancelPlan(key);
-    warmed.delete(key);
+    if (plan.sampleLevel !== sampleLevel) warmed.delete(key);
     plan = undefined;
   }
   if (!plan) {
     plan = { dataset, key, scope: scopeOf(params), params: new URLSearchParams(params), generation,
       controller: new AbortController(), anchor: span, latest: span,
-      projectable: canProjectReadRegion(params) && hasReadRegionSpan(params, span.start, span.end),
+      projectable: wantsProjectable,
       queued: false, running: false, failures: 0, sampleLevel };
     plans.set(key, plan);
   }

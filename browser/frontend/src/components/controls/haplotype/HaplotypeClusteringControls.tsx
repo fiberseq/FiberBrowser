@@ -190,10 +190,14 @@ export function HaplotypeClusteringControls() {
           peak_regions: features[index].map(({ start, end, mode: featureMode }) => ({ start, end, mode: featureMode as PeakMode })),
           panels: view.panels.map(panel => {
             const scope = panelScopes[panel.stateKey] ?? {};
+            const { read_ids: rawReadIds, filter_groups: filterGroups, exact_read_ids: exactIds, exclude_read_ids: excludeIds } = scope;
             return {
               dataset_id: panel.datasetId,
               result_key: panel.stateKey,
-              ...scope,
+              ...(!(filterGroups?.length && !exactIds) && rawReadIds !== undefined ? { read_ids: rawReadIds } : {}),
+              ...(exactIds ? { exact_read_ids: true } : {}),
+              ...(filterGroups?.length ? { filter_groups: filterGroups } : {}),
+              ...(excludeIds?.length ? { exclude_read_ids: excludeIds } : {}),
               ...(panel.strand ? { strand: panel.strand } : {}),
               ...(panel.liftHap ? { lift_hap: panel.liftHap } : {}),
             };

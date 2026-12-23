@@ -147,7 +147,23 @@ def fitted_metric_cohort(reads, modes, cluster_feature_rules) -> dict:
     return exact_cohort(reads, modes, cluster_feature_rules)
 
 
-def run(state, req, *, sources=None, model=None, row_cache=None, covering_out=None):
+from contextlib import contextmanager as _contextmanager
+from contextvars import ContextVar as _ContextVar
+
+_CORR_NB_OVERRIDE: _ContextVar = _ContextVar("_corr_nb_override", default=None)
+
+
+@_contextmanager
+def using_notebook_filters_override(nb_snapshot):
+    """Bind a request-level notebook-filter snapshot without changing engine() stub signatures."""
+    tok = _CORR_NB_OVERRIDE.set(nb_snapshot)
+    try:
+        yield
+    finally:
+        _CORR_NB_OVERRIDE.reset(tok)
+
+
+def run(state, req, *, sources=None, model=None, row_cache=None, covering_out=None, notebook_filters_override=None):
     """``sources``: graph-source windows by result key (graph primary §2.6; ``services/graph_panel/analysis.py``),
     whose rows are on a package path's own coordinates, not the window's reference. ``model``: assign every
     eligible row with a fitted model (dynamic assignment, §3.5) instead of fitting. ``covering_out``: filled with
@@ -171,8 +187,12 @@ def run(state, req, *, sources=None, model=None, row_cache=None, covering_out=No
     groups, stats, ids, metadata = {}, {}, {}, {}
     pending, loaded = [], []
     feature_spans: list = []   # per loaded window: its feature blocks, relative to its start (folded-molecule arbitration)
+    from services.analysis_query import notebook_read_filters
     from services.lift.capability import require_for_ids
     require_for_ids(base, [v.dataset_id for v in req.viewports], "clustering")
+    # Capture ONE immutable notebook-filter snapshot for all viewports in this correspondence run (Round 41 H9).
+    eff_nb = notebook_filters_override if notebook_filters_override is not None else _CORR_NB_OVERRIDE.get()
+    nb_snapshot = {k: list(v) for k, v in (eff_nb if eff_nb is not None else notebook_read_filters()).items()}
     if sources and rule_modes:
         raise ValueError('Rule terms (gene, region, footprint class) are not available on graph paths yet: '
                          'their call locations are not mapped through graph columns')
@@ -198,25 +218,97 @@ def run(state, req, *, sources=None, model=None, row_cache=None, covering_out=No
             # haplotype rule and strand in its working set, as cluster_all and matched views load them.
             query = AnalysisReadQuery.from_request(wstate, capability='clustering', chrom=v.chrom, start=v.start, end=v.end,
                 dataset_ids=[v.dataset_id], max_reads=req.max_reads, sample_seed=seed,
+                notebook_scope=True,
+                notebook_filters_override=nb_snapshot,
                 include_methylation=cluster_modes_need_methylation(modes) or bool(v.strand),
                 include_layers=cluster_modes_need_layers(modes), requested_layers=layers,
                 # Rule terms and nucleosome modes read the per-item quality bytes (class, state codes).
                 include_layer_qualities=rule_modes or bool(set(layers or ()) & NUC_QUALITY_LAYERS))
-            working = query.build_working_set(wstate, v.dataset_id, read_ids=v.read_ids, broad_prefetch_multiplier=1,
-                                              lift_hap=v.lift_hap, strand=v.strand)
+            from contextlib import nullcontext
+            from services.read_selection import validate_scope_dict, with_graph_record_keys
+            from services.working_sets import excluding_read_ids, preserving_conjunctive_filter_groups, preserving_structured_read_scope
+            v_union = getattr(v, 'union_scopes', None)
+            v_groups = getattr(v, 'filter_groups', None)
+            v_exact = bool(getattr(v, 'exact_read_ids', False))
+            v_read_ids = v.read_ids
+            nb_ids_pre = query.notebook_read_ids_for_dataset(v.dataset_id)
+            eff_groups_pre = list(v_groups) if v_groups is not None else None
+            if nb_ids_pre is not None:
+                eff_groups_pre = [*(eff_groups_pre or ()), [str(x) for x in nb_ids_pre if x]]
+            excl_inline = list(getattr(v, 'exclude_read_ids', None) or ())
+            excl_by_view = list((getattr(req, 'exclude_read_ids_by_view', None) or {}).get(v.result_key) or ())
+            hidden_here_pre = list(dict.fromkeys([*excl_inline, *excl_by_view])) or None
+            hidden_drop_pre = with_graph_record_keys(list(hidden_here_pre)) if hidden_here_pre else None
+            if v_union is not None or (eff_groups_pre is not None and nb_ids_pre is not None):
+                structured_scope = validate_scope_dict({
+                    'union_scopes': v_union,
+                    'read_ids': v_read_ids,
+                    'exact_read_ids': v_exact,
+                    'filter_groups': eff_groups_pre,
+                    'exclude_read_ids': list(hidden_here_pre) if hidden_here_pre else None,
+                })
+                with excluding_read_ids(hidden_drop_pre), preserving_structured_read_scope(structured_scope):
+                    working = query.build_working_set(
+                        wstate, v.dataset_id, read_ids=None, exact_read_ids=False,
+                        broad_prefetch_multiplier=1, lift_hap=v.lift_hap, strand=v.strand,
+                        ignore_query_read_ids=True,
+                    )
+            else:
+                with excluding_read_ids(hidden_drop_pre), (
+                    preserving_conjunctive_filter_groups(eff_groups_pre) if eff_groups_pre is not None else nullcontext()
+                ):
+                    working = query.build_working_set(
+                        wstate, v.dataset_id, read_ids=v_read_ids, exact_read_ids=v_exact,
+                        broad_prefetch_multiplier=1, lift_hap=v.lift_hap, strand=v.strand,
+                    )
             own = working.reads
             chrom = query.chrom
-        if v.read_ids is not None:
-            # Qualified scopes: QNAMEs, cohort identities and record keys all name their rows (read_id_keys).
-            allowed = set(v.read_ids)
-            own = [r for r in own if read_matches_id_filter(r, allowed)]
-        hidden_here = (getattr(req, 'exclude_read_ids_by_view', None) or {}).get(v.result_key)
-        if hidden_here:
-            # Reads the user hid in this window's panel (Hide read) are never clustered (audit 63 B-H10), as
-            # /api/cluster-all leaves them out.
-            from services.read_selection import with_graph_record_keys
-            drop = with_graph_record_keys(list(hidden_here))
-            own = [r for r in own if not read_matches_id_filter(r, drop)]
+        from services.analysis_query import notebook_read_filters
+        from services.read_selection import with_graph_record_keys
+        v_union = getattr(v, 'union_scopes', None)
+        v_groups = getattr(v, 'filter_groups', None)
+        v_exact = bool(getattr(v, 'exact_read_ids', False))
+        v_read_ids = v.read_ids
+        nb_ids_post = (
+            query.notebook_read_ids_for_dataset(v.dataset_id)
+            if query is not None
+            else nb_snapshot.get(v.dataset_id)
+        )
+        eff_groups_post = list(v_groups) if v_groups is not None else None
+        if nb_ids_post is not None:
+            eff_groups_post = [*(eff_groups_post or ()), [str(x) for x in nb_ids_post if x]]
+        excl_inline_post = list(getattr(v, 'exclude_read_ids', None) or ())
+        excl_by_view_post = list((getattr(req, 'exclude_read_ids_by_view', None) or {}).get(v.result_key) or ())
+        hidden_here = list(dict.fromkeys([*excl_inline_post, *excl_by_view_post])) or None
+        if v_union is not None:
+            from services.read_selection import compile_scope_predicate, read_matches_compiled_scope, validate_scope_dict
+            validated_union = validate_scope_dict({
+                'union_scopes': v_union,
+                'read_ids': v_read_ids,
+                'exact_read_ids': v_exact,
+                'filter_groups': eff_groups_post,
+                'exclude_read_ids': list(hidden_here) if hidden_here else None,
+            })
+            compiled_union = compile_scope_predicate(validated_union)
+            own = [r for r in own if read_matches_compiled_scope(r, compiled_union)]
+        else:
+            if eff_groups_post is not None:
+                from services.read_selection import compile_filter_groups, read_matches_compiled_groups
+                compiled_vg = compile_filter_groups(eff_groups_post)
+                own = [r for r in own if read_matches_compiled_groups(r, compiled_vg)]
+            if v_read_ids is not None:
+                # Qualified scopes: QNAMEs, cohort identities and record keys all name their rows (read_id_keys).
+                from services.read_selection import filter_reads_by_ordinary_id_set, read_id_keys
+                allowed = set(with_graph_record_keys(v_read_ids))
+                if v_exact:
+                    own = [r for r in own if bool(read_id_keys(r) & allowed)]
+                else:
+                    own = filter_reads_by_ordinary_id_set(own, allowed)
+            if hidden_here:
+                # Reads the user hid in this window's panel (Hide read) are never clustered (audit 63 B-H10), as
+                # /api/cluster-all leaves them out.
+                drop = with_graph_record_keys(list(hidden_here))
+                own = [r for r in own if not read_matches_id_filter(r, drop)]
         if v.strand:
             from services.read_strand import filter_reads_by_strand, strand_calls
             own = filter_reads_by_strand(own, v.strand, strand_calls(wstate, v.dataset_id))
@@ -376,9 +468,14 @@ def run(state, req, *, sources=None, model=None, row_cache=None, covering_out=No
         cohort = fitted_metric_cohort(reads, modes, req.cluster_feature_rules)
         if cohort:
             fitted['metric_cohort'] = cohort
+    from services.clustering_inputs import encode_prefixed_read_id
     results = {}
     for key, original in ids.items():
-        a = {rid: assignments[f'{key}::{rid}'] for rid in original if f'{key}::{rid}' in assignments}
+        a = {}
+        for rid in original:
+            encoded = encode_prefixed_read_id(key, rid)
+            if encoded in assignments:
+                a[rid] = assignments[encoded]
         results[key] = dict(assignments=a, cluster_counts=dict(Counter(a.values())), **stats[key])
     for to_key, from_key, aid, own in echoes:
         # The left-out row takes the kept row's label under its own identity (its path's row).

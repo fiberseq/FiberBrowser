@@ -131,16 +131,38 @@ describe('setViewport - dynamic clustering', () => {
       clusterPatterns: { 0: [1, 0], 1: [0, 1] },
       clusterPeakRegions: [{ start: 2000, end: 3000 }, { start: 5000, end: 6000 }],
       clusterAssignments: { ds1: { r1: 0 } },
+      clusterFocus: { ds1: new Set([0]) },
       selectedClusters: { ds1: new Set([0]) },
       selectedPeaks: new Set([0, 1]),
     });
-    // Small pan: peaks still visible
+    // Small pan: peaks still visible — dynamic clustering AND hidden-cluster focus stay active.
     store.getState().setViewport('chr1', 1000, 11000);
     const after = store.getState();
     expect(after.dynamicClustering).toBe(true);
     expect(Object.keys(after.clusterPatterns).length).toBe(2);
     expect(Object.keys(after.clusterAssignments).length).toBe(1);
+    expect([...(after.clusterFocus.ds1 ?? [])]).toEqual([0]);
     expect(after.selectedClusters).toEqual({});
+  });
+
+  it('preserves centroid dynamic clustering and focus on a small pan even without selected UI peaks', () => {
+    store.setState({
+      chrom: 'chr1',
+      start: 1000,
+      end: 5000,
+      dynamicClustering: true,
+      clusterPatterns: {},
+      clusterCentroids: { 0: [1, 0], 1: [0, 1] },
+      clusterPeakRegions: [{ start: 2000, end: 2500 }],
+      clusterAssignments: { ds1: { r1: 0, r2: 1 } },
+      clusterFocus: { ds1: new Set([0]) },
+      selectedPeaks: new Set(),
+    });
+    store.getState().setViewport('chr1', 1100, 5100);
+    const after = store.getState();
+    expect(after.dynamicClustering).toBe(true);
+    expect(after.clusterAssignments.ds1).toEqual({ r1: 0, r2: 1 });
+    expect([...(after.clusterFocus.ds1 ?? [])]).toEqual([0]);
   });
 
   it('preserves dynamic clustering when at least one cluster peak remains visible', () => {

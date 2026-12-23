@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
@@ -37,6 +38,13 @@ async def post_sv_split(request: Request, state=Depends(get_state)):
             return await run_background(request, ('sv-allele-enrichment', id(body)), function, *args, **kwargs)
         return await run_background(request, ('sv-geometry-scan', id(body)), function, *args, wait_for_reads=False, **kwargs)
     try:
+        from services.variants_endpoint import VariantsRequestError, _scoped_state
+        scope_keys = ("read_ids", "exact_read_ids", "exclude_read_ids", "filter_groups", "exclude_filter_groups")
+        if any(body.get(k) is not None for k in scope_keys):
+            try:
+                state = _scoped_state(state, body)
+            except VariantsRequestError as exc:
+                raise SvRequestError(str(exc), exc.status) from None
         payload = await compute(
             sv_split_payload, state,
             dataset_id=str(body.get("dataset_id") or ""),
@@ -68,13 +76,14 @@ async def post_sv_split(request: Request, state=Depends(get_state)):
 async def get_sv_insert_seq(
     dataset_id: str = Query(...), chrom: str = Query(...), ref: int = Query(...),
     read_id: str = Query(...), q: int = Query(...), length: int = Query(..., alias="len"),
+    analysis_id: Optional[str] = Query(None),
     state=Depends(get_state),
 ):
     """The inserted bases of one read's insertion (SEQ frame)."""
     try:
         payload = await asyncio.to_thread(
             sv_insert_seq_payload, state, dataset_id=dataset_id, chrom=chrom, ref=ref,
-            read_id=read_id, q=q, length=length)
+            read_id=read_id, q=q, length=length, analysis_id=analysis_id)
     except SvRequestError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
     return ORJSONResponse(payload)

@@ -34,6 +34,12 @@ from typing import Any, Callable, Hashable, Optional
 
 # Longest a background job waits for read loads to finish before it starts anyway.
 READ_PRIORITY_MAX_WAIT_S = 30.0
+_low_priority_work: contextvars.ContextVar[bool] = contextvars.ContextVar("low_priority_work", default=False)
+
+
+def is_low_priority_work() -> bool:
+    """True while running inside a low-priority background job (e.g. post-first-paint full-set fills)."""
+    return _low_priority_work.get()
 
 
 class Cancelled(BaseException):
@@ -109,11 +115,20 @@ def is_interactive_read() -> bool:
 
 
 @contextmanager
-def interactive_read():
-    """Mark a read load in flight: background jobs wait for it (``yield_to_reads``)."""
+def interactive_read(*, block_background: bool = True):
+    """Mark a display read load in flight.
+
+    ``block_background=True`` (default, foreground loads / first paint): increments
+    ``_reads_in_flight`` so background analyses wait in ``yield_to_reads`` until the
+    view paints. ``block_background=False`` (post-first-paint background full-set fill):
+    still marks this thread as interactive (preserving ``prefetch_multiplier=1`` and
+    interactive memory caps) without starving user-triggered analyses like peak scans
+    or clustering behind a long full-set decode.
+    """
     global _reads_in_flight
-    with _reads_cond:
-        _reads_in_flight += 1
+    if block_background:
+        with _reads_cond:
+            _reads_in_flight += 1
     previous = is_interactive_read()
     _local.interactive = True
     try:
@@ -121,11 +136,12 @@ def interactive_read():
         yield
     finally:
         _local.interactive = previous
-        with _reads_cond:
-            _reads_in_flight -= 1
-            if _reads_in_flight <= 0:
-                _reads_in_flight = 0
-                _reads_cond.notify_all()
+        if block_background:
+            with _reads_cond:
+                _reads_in_flight -= 1
+                if _reads_in_flight <= 0:
+                    _reads_in_flight = 0
+                    _reads_cond.notify_all()
 
 
 def reads_in_flight() -> int:
@@ -137,13 +153,16 @@ def yield_to_reads(max_wait_s: float = READ_PRIORITY_MAX_WAIT_S) -> None:
     """Wait while reads are loading (at most ``max_wait_s``), stopping if cancelled."""
     deadline = time.monotonic() + max(0.0, max_wait_s)
     with _reads_cond:
-        while _reads_in_flight > 0:
-            if is_cancelled():
-                raise Cancelled()
-            left = deadline - time.monotonic()
-            if left <= 0:
-                break
-            _reads_cond.wait(min(0.1, left))
+        if _reads_in_flight > 0:
+            from services.server_activity import waiting_on_lock
+            with waiting_on_lock("Waiting for reads to finish…"):
+                while _reads_in_flight > 0:
+                    if is_cancelled():
+                        raise Cancelled()
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    _reads_cond.wait(min(0.1, left))
     checkpoint()
 
 
@@ -204,23 +223,30 @@ def _worker_count() -> int:
 
 
 _executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_low_priority_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_low_priority_executor_workers: int = 0
 _executor_lock = threading.Lock()
 _runtime_workers = None
 _numeric_threads = 1
 _numeric_limit = None
 _slots = threading.Condition()
 _active_jobs = 0
+_active_low_priority_jobs = 0
 
 
 def configure_workers(workers, numeric_threads):
     """New jobs use the new limits; existing jobs can finish without interruption."""
-    global _runtime_workers, _numeric_threads, _executor, _numeric_limit
+    global _runtime_workers, _numeric_threads, _executor, _low_priority_executor, _low_priority_executor_workers, _numeric_limit
     with _executor_lock:
         changed = _runtime_workers != workers
         _runtime_workers, _numeric_threads = workers, numeric_threads
         if changed and _executor is not None:
             _executor.shutdown(wait=False)
             _executor = None
+        if changed and _low_priority_executor is not None:
+            _low_priority_executor.shutdown(wait=False)
+            _low_priority_executor = None
+            _low_priority_executor_workers = 0
     with _slots:
         _slots.notify_all()
     try:
@@ -231,19 +257,34 @@ def configure_workers(workers, numeric_threads):
 
 
 @contextmanager
-def worker_slot():
-    global _active_jobs
+def worker_slot(*, low_priority: bool = False):
+    global _active_jobs, _active_low_priority_jobs
     with _slots:
-        while _active_jobs >= _effective_workers():
-            checkpoint()
-            _slots.wait(0.05)
+        def _can_enter() -> bool:
+            limit = _effective_workers()
+            low_cap = max(1, limit - 1) if limit >= 2 else 1
+            return _active_jobs < limit and (not low_priority or _active_low_priority_jobs < low_cap)
+
+        if not _can_enter():
+            from services.server_activity import waiting_on_lock
+            with waiting_on_lock("Waiting for another job…"):
+                while not _can_enter():
+                    checkpoint()
+                    _slots.wait(0.05)
         _active_jobs += 1
+        if low_priority:
+            _active_low_priority_jobs += 1
+    low_tok = _low_priority_work.set(True) if low_priority else None
     try:
         configure_worker_threads()
         yield
     finally:
+        if low_tok is not None:
+            _low_priority_work.reset(low_tok)
         with _slots:
             _active_jobs -= 1
+            if low_priority:
+                _active_low_priority_jobs -= 1
             _slots.notify_all()
 
 
@@ -277,13 +318,53 @@ def _pool() -> concurrent.futures.ThreadPoolExecutor:
         return _executor
 
 
-class _Flight:
-    __slots__ = ("future", "cancel", "waiters")
+def _low_priority_pool() -> concurrent.futures.ThreadPoolExecutor:
+    """Dedicated executor for low-priority background work (post-first-paint full-set fills).
 
-    def __init__(self):
+    Runs at most ``max(1, _effective_workers() - 1)`` threads so background full-set loads
+    never exhaust the main analysis pool's threads while ``worker_slot(low_priority=True)``
+    still enforces the overall ``_effective_workers()`` concurrency budget.
+    """
+    global _low_priority_executor, _low_priority_executor_workers
+    want = max(1, _effective_workers() - 1)
+    with _executor_lock:
+        if _low_priority_executor is None or _low_priority_executor_workers != want:
+            if _low_priority_executor is not None:
+                _low_priority_executor.shutdown(wait=False)
+            _low_priority_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=want, thread_name_prefix="fiberbrowser-fullset")
+            _low_priority_executor_workers = want
+        return _low_priority_executor
+
+
+def _submit_to_pool(low_priority: bool, fn, *args):
+    """Select (or lazily construct) the target executor and submit under ``_executor_lock`` so a
+    concurrent ``configure_workers()`` call cannot shut down the executor between selection and submit."""
+    global _executor, _low_priority_executor, _low_priority_executor_workers
+    with _executor_lock:
+        if low_priority:
+            want = max(1, _effective_workers() - 1)
+            if _low_priority_executor is None or _low_priority_executor_workers != want:
+                if _low_priority_executor is not None:
+                    _low_priority_executor.shutdown(wait=False)
+                _low_priority_executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=want, thread_name_prefix="fiberbrowser-fullset")
+                _low_priority_executor_workers = want
+            return _low_priority_executor.submit(fn, *args)
+        if _executor is None:
+            _executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=_effective_workers(), thread_name_prefix="fiberbrowser-background")
+        return _executor.submit(fn, *args)
+
+
+class _Flight:
+    __slots__ = ("future", "cancel", "waiters", "activity_handle")
+
+    def __init__(self, activity_handle=None):
         self.future: concurrent.futures.Future = concurrent.futures.Future()
         self.cancel = threading.Event()
         self.waiters = 0
+        self.activity_handle = activity_handle
 
 
 _flights: dict = {}
@@ -293,17 +374,21 @@ _flights_lock = threading.Lock()
 stats = {"started": 0, "shared": 0, "cached": 0, "cancelled": 0, "skipped": 0}
 
 
-def _run(flight: _Flight, key, fn: Callable, args, kwargs, cache: Optional[ResultCache], wait_for_reads: bool):
+def _run(flight: _Flight, key, fn: Callable, args, kwargs, cache: Optional[ResultCache], wait_for_reads: bool,
+         low_priority: bool = False):
+    from services.server_activity import adopt_activity
     if not flight.future.set_running_or_notify_cancel():
+        if flight.activity_handle is not None:
+            flight.activity_handle.end()
         return
     try:
-        with cancel_scope(flight.cancel):
+        with adopt_activity(flight.activity_handle), cancel_scope(flight.cancel):
             if flight.cancel.is_set():
                 stats["skipped"] += 1
                 raise Cancelled()
             if wait_for_reads:
                 yield_to_reads()
-            with worker_slot():
+            with worker_slot(low_priority=low_priority):
                 result = fn(*args, **kwargs)
             # Cancelled while it ran, but it ran to the end: the result is still good.
     except BaseException as error:  # noqa: BLE001 - handed to every waiter
@@ -340,19 +425,46 @@ def in_flight(key) -> bool:
         return key in _flights
 
 
-def _join(key, fn, args, kwargs, cache, wait_for_reads, hold: bool = False):
+def _join(key, fn, args, kwargs, cache, wait_for_reads, hold: bool = False, low_priority: bool = False,
+          activity: Optional[dict] = None):
     """The flight of ``key`` (joined, or started). ``hold``: also register a Hold for it under the same lock
     (returns (flight, hold)), so a job that finishes at once is still held."""
     with _flights_lock:
         flight = _flights.get(key)
         if flight is None or flight.cancel.is_set():
-            flight = _Flight()
+            handle = None
+            if activity is not None:
+                from services.server_activity import get_registry
+                handle = get_registry().begin(**activity)
+            flight = _Flight(activity_handle=handle)
             _flights[key] = flight
             stats["started"] += 1
             # In the request's context (as asyncio.to_thread did): its sandbox, workspace, lab user and
             # remote-access scope (services/runtime.py, services/remote_access.py) hold in the job too.
             # A request that joins a flight shares the first one's result (same key: same data and settings).
-            _pool().submit(contextvars.copy_context().run, _run, flight, key, fn, args, kwargs, cache, wait_for_reads)
+            try:
+                _submit_to_pool(
+                    low_priority,
+                    contextvars.copy_context().run,
+                    _run,
+                    flight,
+                    key,
+                    fn,
+                    args,
+                    kwargs,
+                    cache,
+                    wait_for_reads,
+                    low_priority,
+                )
+            except BaseException as exc:
+                flight.cancel.set()
+                if _flights.get(key) is flight:
+                    del _flights[key]
+                if handle is not None:
+                    handle.end()
+                if not flight.future.done():
+                    flight.future.set_exception(exc)
+                raise
         else:
             stats["shared"] += 1
         flight.waiters += 1
@@ -368,6 +480,8 @@ def _leave(key, flight: _Flight) -> None:
         flight.waiters -= 1
         if flight.waiters <= 0 and not flight.future.done():
             flight.cancel.set()
+            if flight.future.cancel() and flight.activity_handle is not None:
+                flight.activity_handle.end()
             if _flights.get(key) is flight:
                 del _flights[key]  # a new request for it starts afresh
 
@@ -425,14 +539,16 @@ class Hold:
 _holds: dict = {}
 
 
-def start_held(key: Hashable, fn: Callable, *args, wait_for_reads: bool = True, **kwargs) -> Hold:
+def start_held(key: Hashable, fn: Callable, *args, wait_for_reads: bool = True, low_priority: bool = False,
+               activity: Optional[dict] = None, **kwargs) -> Hold:
     """Start ``fn(*args, **kwargs)`` on the background pool before any client asks for it
     (a view's full set while its first paint is decoded). The returned hold keeps it
     going; a ``run_background`` call with the same ``key`` joins it and releases the hold.
     Release it when no client will come (the request that started it was cancelled, or
     a short grace after it answered): with no waiter left the job is cancelled."""
     key = _job_key(key)
-    _flight, hold = _join(key, fn, args, kwargs, None, wait_for_reads, hold=True)
+    _flight, hold = _join(key, fn, args, kwargs, None, wait_for_reads, hold=True,
+                          low_priority=low_priority, activity=activity)
     return hold
 
 
@@ -489,7 +605,8 @@ def _adopt_holds(key) -> None:
 
 async def run_background(request, key: Hashable, fn: Callable, *args,
                          cache: Optional[ResultCache] = None, wait_for_reads: bool = True,
-                         linger_s: float = 0.0, **kwargs):
+                         linger_s: float = 0.0, low_priority: bool = False,
+                         activity: Optional[dict] = None, **kwargs):
     """``fn(*args, **kwargs)`` on the background pool, shared by identical ``key`` s.
 
     Returns its result, or raises ``Cancelled`` when this client went away
@@ -497,7 +614,9 @@ async def run_background(request, key: Hashable, fn: Callable, *args,
     a finished result is reused for the same key. A job started with
     ``start_held`` is joined, and its hold released. ``linger_s``: when this
     client goes, the job keeps running that long for a client asking again
-    (a panel that re-renders and re-asks at once).
+    (a panel that re-renders and re-asks at once). ``activity``: optional
+    ``ServerActivityRegistry.begin`` kwargs registered before read-priority
+    and worker-pool waits so queued jobs are visible immediately.
     """
     key = _job_key(key)
     if cache is not None:
@@ -505,7 +624,7 @@ async def run_background(request, key: Hashable, fn: Callable, *args,
         if hit is not _MISS:
             stats["cached"] += 1
             return hit
-    flight = _join(key, fn, args, kwargs, cache, wait_for_reads)
+    flight = _join(key, fn, args, kwargs, cache, wait_for_reads, low_priority=low_priority, activity=activity)
     _adopt_holds(key)
     work = asyncio.wrap_future(flight.future)
     watcher = asyncio.ensure_future(_client_gone(request)) if request is not None else None
@@ -596,8 +715,14 @@ def dataset_identity(state, dataset_ids) -> tuple:
     for dataset_id in dataset_ids or ():
         dataset = state.get_dataset(dataset_id) if hasattr(state, "get_dataset") else None
         paths = list(getattr(dataset, "paths", None) or ([getattr(dataset, "path", None)] if getattr(dataset, "path", None) else []))
+        from collections.abc import Mapping as _Mapping
         from services.lift.reads import lift_identity
+        mg_raw = getattr(dataset, "molecule_groups", None) or ()
+        if isinstance(mg_raw, _Mapping):
+            mg_id = tuple(sorted((str(k), str(v)) for k, v in mg_raw.items()))
+        else:
+            mg_id = tuple(tuple(p) if isinstance(p, (list, tuple)) else (str(p),) for p in mg_raw)
         out.append((str(dataset_id), dataset_generation(state, dataset_id), file_identity(paths),
-                    *lift_identity(dataset), tuple(tuple(p) for p in getattr(dataset, "molecule_groups", [])),
+                    *lift_identity(dataset), mg_id,
                     getattr(dataset, "joint_dedup", "off")))
     return tuple(out)

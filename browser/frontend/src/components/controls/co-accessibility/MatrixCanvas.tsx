@@ -7,6 +7,7 @@ import { ChartMaximizeButton } from '../../charts/ChartMaximizeButton';
 import { ChartSaveButton } from '../../charts/ChartSaveButton';
 import { AnalysisStatus } from '../shared';
 import { useAnalysisSettingsKey } from '../../../hooks/useAnalysisSettingsKey';
+import { beginActivity, type ActivityHandle } from '../../../stores/activityStore';
 
 export type MatrixRequestState =
   | { phase: 'success' }
@@ -132,7 +133,12 @@ export function MatrixCanvas({
     onRequestStateRef.current = onRequestState;
   }, [onRequestState]);
 
+  const imageActivityRef = useRef<ActivityHandle | null>(null);
   const clearPendingLoadArtifacts = useCallback(() => {
+    if (imageActivityRef.current) {
+      imageActivityRef.current.end();
+      imageActivityRef.current = null;
+    }
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -278,7 +284,14 @@ export function MatrixCanvas({
         if (imageUrl) {
           const img = new Image();
           imageRef.current = img;
+          const imgAct = beginActivity({ label: 'Loading co-accessibility matrix…', path: '/api/coacc/matrix/image' });
+          imageActivityRef.current = imgAct;
+          const endImgAct = () => {
+            imgAct.end();
+            if (imageActivityRef.current === imgAct) imageActivityRef.current = null;
+          };
           imageTimeoutRef.current = setTimeout(() => {
+            endImgAct();
             if (requestSeqRef.current !== requestSeq) return;
             imageTimeoutRef.current = null;
             if (imageRef.current === img) {
@@ -293,6 +306,7 @@ export function MatrixCanvas({
             requestSeqRef.current += 1;
           }, 60000);
           const clearImageTimeout = () => {
+            endImgAct();
             if (imageTimeoutRef.current) {
               clearTimeout(imageTimeoutRef.current);
               imageTimeoutRef.current = null;

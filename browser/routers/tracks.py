@@ -94,15 +94,29 @@ async def export_track(
     UI sends to the browser canvas, so `Cart → Export` and direct API calls
     return the same numbers.
     """
-    result = build_single_track_export_payload(
-        state,
-        track_idx=track_idx,
-        chrom=chrom,
-        start=start,
-        end=end,
-        bins=bins,
-        format=format,
-    )
+    from services.server_activity import track_activity
+
+    # Snapshot the selected track dict on the event loop before offloading to a worker so
+    # concurrent reorder/removal requests cannot mismatch data and headers.
+    tracks_list = getattr(state, "orthogonal_tracks", []) or []
+    if track_idx < 0 or track_idx >= len(tracks_list):
+        return JSONResponse({"error": "Track not found"}, status_code=404)
+    snapshotted_track = dict(tracks_list[track_idx])
+
+    def _run():
+        with track_activity("export", "Exporting track…", state=state, phase="writing track data"):
+            return build_single_track_export_payload(
+                state,
+                track_idx=track_idx,
+                chrom=chrom,
+                start=start,
+                end=end,
+                bins=bins,
+                format=format,
+                track_snapshot=snapshotted_track,
+            )
+
+    result = await asyncio.to_thread(_run)
     if "error" in result:
         return JSONResponse({"error": result["error"]}, status_code=result["status_code"])
 
@@ -118,7 +132,21 @@ async def export_tracks_multi(body: TracksExportBody, state=Depends(get_state)):
     """Export multiple tracks in a single TSV — bin column joined across all
     given track indices. Emits `chrom\\tstart\\tend\\t<label1>\\t<label2>...`.
     """
-    result = build_multi_track_export_payload(state, body)
+    from services.server_activity import track_activity
+
+    # Snapshot all requested track dicts on the event loop before offloading so concurrent
+    # reorder/removal cannot mislabel exported columns.
+    tracks_list = getattr(state, "orthogonal_tracks", []) or []
+    snapshotted_tracks = [
+        dict(tracks_list[idx]) if (0 <= idx < len(tracks_list)) else None
+        for idx in body.track_indices
+    ]
+
+    def _run():
+        with track_activity("export", "Exporting tracks…", state=state, phase="writing track table"):
+            return build_multi_track_export_payload(state, body, track_snapshots=snapshotted_tracks)
+
+    result = await asyncio.to_thread(_run)
     if "error" in result:
         return JSONResponse({"error": result["error"]}, status_code=result["status_code"])
 
@@ -159,8 +187,13 @@ async def load_gtf_endpoint(path: str = Query(...),
 
     try:
         from services.gene_annotations import load_gtf
+        from services.server_activity import track_activity
 
-        gtf_data = await asyncio.to_thread(load_gtf, path)   # parsed outside the reference lock
+        def _load():
+            with track_activity("gtf_load", "Loading gene annotations…", state=state, phase="parsing GTF"):
+                return load_gtf(path)
+
+        gtf_data = await asyncio.to_thread(_load)   # parsed outside the reference lock
 
         def publish():
             from services.genome_loading import reference_lock

@@ -1,4 +1,5 @@
 import { serializeSplitReads } from './splitPanelStore';
+import { useReadActionsStore } from './readActionsStore';
 import { clampRefillDistance, DEFAULT_CLUSTER_REFILL_MAX_DISTANCE, fitAssignments } from '../features/clusterRefill/clusterRefill';
 import { normalizeClusterViewSettings, type ClusterViewSettings } from '../utils/clusterViewSettings';
 import { dualWriteFrontend, restoreHubOnly } from '../features/hub/migration';
@@ -8,7 +9,7 @@ import { normalizeSignalFilters } from '../utils/signalFilters';
 import { normalizeSvCarrierEvidence, normalizeClusterGroupLabels, normalizeSvSplits } from './svSlice';
 import { restoreDifferencesSession, restoreHistoricalMembership, legacySplitDefinitions, type DifferencesSession } from '../features/differences/session';
 import '../features/differences/persistence';
-import { clampMinSvLen, SV_MIN_LEN_DEFAULT, clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT } from '../components/tracks/read-track/svDrawing';
+import { clampMinSvLen, SV_MIN_LEN_DEFAULT, clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT, clampMinSvVaf, SV_MIN_VAF_DEFAULT } from '../components/tracks/read-track/svDrawing';
 import { normalizeFeatureRefs } from './featureStore';
 import { normalizePinnedMotifs } from '../utils/pinnedMotifs';
 import { clampMotifP, normalizeCustomMotifs, normalizeScoreMode } from '../utils/motifSettings';
@@ -23,7 +24,7 @@ import { migrateSitePanels } from './siteLock';
 import { migratePanelTracks } from './utils';
 import { canonicalPanelType, migratePanelAliases } from '../plugins/registry';
 import { applyCoaccSettings, serializeCoaccSettings, type SerializedCoaccSettings } from './coaccStore';
-import { applyExcludedReads, serializeExcludedReads } from './readActionsStore';
+import { applyExcludedReads, applyPinnedReads, serializeExcludedReads } from './readActionsStore';
 import { migrateColormap, normalizeAnalysisFilterRules, normalizeAnalysisSortRules, normalizeClusterFeatureRules, normalizeFootprintGroups, normalizeTranscriptionStateFilters } from './utils';
 import { normalizeAnnotationLayer, normalizeLayerToggleMap } from '../utils/layerAliases';
 import { getBrowserPerformanceProfile } from '../utils/performanceProfile';
@@ -252,6 +253,8 @@ export interface SerializedDataset {
   layer_type?: string | null;
   available_layers?: Record<string, boolean>;
   derived_layers?: Record<string, unknown>;
+  /** Whether the dataset carries FiberHMM signal-tag metadata (for signalFilters policy key). */
+  signal_tags?: boolean;
   /** A dataset closed while it had a reference of its own (services/panel_genomes.py): given back on reopen. */
   reference?: ClosedDatasetReference;
   /** A live-lift dataset's map, haplotypes and settings: reopened through the lift route, never as a plain BAM. */
@@ -316,6 +319,7 @@ export interface SerializedState {
   svDisplayEnabled?: boolean;
   svMinLen?: number;
   svMinSupport?: number;
+  svMinVaf?: number;
   svConflictOptions?: SvConflictOptions;
   /** Retired (fb-n11-tracks): the SV summary is a track row; a true here restores it at its smallest height. */
   svTrackCollapsed?: boolean;
@@ -360,6 +364,8 @@ export interface SerializedState {
   readFilterSources?: Record<string, ReadFilterSource | null>;
   /** Reads hidden with "Exclude selected", per state key (stores/readActionsStore.ts); absent in older snapshots. */
   excludedReadIds?: Record<string, string[]>;
+  pinnedReadIds?: string[];
+  browserPerformanceTier?: 'low' | 'standard' | 'high';
   clusterFocus: Record<string, number[] | null>; // Set → array
   readStateDetails: Record<string, Record<string, unknown>>;
   transcriptionStateFilters: {
@@ -387,6 +393,7 @@ export interface SerializedState {
   spanningOnly: boolean;
   downsampleCount: number | null;
   readDisplayMode?: 'sample' | 'all';
+  loadAllReads?: Record<string, boolean>;
   allReadsDisplayCap?: number;
   backgroundReadCap?: number | null;
   clusterPreparationCount?: number | null;
@@ -612,6 +619,7 @@ export function serializeDataset(d: any): SerializedDataset {
     layer_type: d.layer_type ?? null,
     available_layers: d.available_layers ?? {},
     derived_layers: d.derived_layers ?? {},
+    signal_tags: d.signal_tags === true,
     ...(d.live_lift ? { live_lift: { manifest: d.live_lift.manifest, haplotypes: d.live_lift.haplotypes,
       settings: d.live_lift.settings } } : {}),
   };
@@ -642,7 +650,7 @@ const DATASET_ID_FIELDS = new Set(['datasetId', 'sourceDatasetId', 'datasetIds',
 const DATASET_KEYED_RECORDS = new Set([
   'selectedClusters', 'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'readSortOrder', 'filteredReadIds',
   'readFilterSources', 'clusterFocus', 'readStateDetails', 'readScrollOffsets', 'selectedReadIds',
-  'excludedReadIds', 'svSplits', 'clusterGroupLabels', 'svCarrierEvidence',
+  'excludedReadIds', 'svSplits', 'clusterGroupLabels', 'svCarrierEvidence', 'loadAllReads',
 ]);
 // The same, inside each cluster-tree branch (ClusterTreeNode).
 const CLUSTER_TREE_NODE_KEYED_RECORDS = ['assignments', 'order', 'labelSpaces', 'focus', 'readScope', 'groupLabels', 'graphProvenance', 'graphLabelsReplaced'];
@@ -722,6 +730,18 @@ export function remapDatasetIds<T>(value: T, idMap: Record<string, string>): T {
   const mapKeys = (x: unknown): unknown => (x && typeof x === 'object' && !Array.isArray(x)
     ? Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([k, y]) => [mapId(k), y]))
     : x);
+  const mapPrepEntry = (entry: unknown): unknown => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    const obj = entry as Record<string, unknown>;
+    return {
+      ...obj,
+      ...(typeof obj.dataset_id === 'string' ? { dataset_id: mapId(obj.dataset_id) } : {}),
+      ...(typeof obj.result_key === 'string' ? { result_key: mapId(obj.result_key) } : {}),
+    };
+  };
+  const mapPrepSamples = (x: unknown): unknown => (x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([k, y]) => [mapId(k), mapPrepEntry(y)]))
+    : x);
   // A run's per-window peaks and views, keyed by each window's state key.
   const mapWindowPeaks = (x: unknown): unknown => {
     const w = walk(x) as Record<string, unknown>;
@@ -741,9 +761,12 @@ export function remapDatasetIds<T>(value: T, idMap: Record<string, string>): T {
   // A cluster-tree branch keeps its results per state key as well.
   const mapTreeNode = (node: unknown): unknown => {
     if (!node || typeof node !== 'object' || Array.isArray(node)) return node;
+    const rawNode = node as Record<string, unknown>;
     // (An unkeyed provenance is keyed first, so its destinations are renamed too.)
     const out = walk(keyedGraphProvenance(node)) as Record<string, unknown>;
     for (const field of CLUSTER_TREE_NODE_KEYED_RECORDS) if (field in out) out[field] = mapKeys(out[field]);
+    // Remap preparationSamples directly from rawNode so dataset_id is mapped exactly once (simultaneous swaps).
+    if ('preparationSamples' in rawNode) out.preparationSamples = mapPrepSamples(rawNode.preparationSamples);
     if (out.windowPeaks && typeof out.windowPeaks === 'object') out.windowPeaks = mapWindowPeaks(out.windowPeaks);
     return out;
   };
@@ -755,6 +778,7 @@ export function remapDatasetIds<T>(value: T, idMap: Record<string, string>): T {
     // are not the reopened dataset's locator. Keep them for deliberate relink.
     if (field === 'differencesSession') out[field] = x;
     else if (field === 'datasets') out[field] = mapDatasets(x);
+    else if (field === 'clusterPreparationSamples') out[field] = mapPrepSamples(x);
     else if (DATASET_KEYED_RECORDS.has(field)) out[field] = mapKeys(x);
     else if (field === 'clusterWindowPeaks' && x && typeof x === 'object' && !Array.isArray(x)) {
       out[field] = mapWindowPeaks(x);
@@ -766,8 +790,20 @@ export function remapDatasetIds<T>(value: T, idMap: Record<string, string>): T {
       // A saved clustering keeps its results by dataset id, and each window's peaks by state key.
       out[field] = x.map(saved => {
         if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return saved;
+        const rawSaved = saved as Record<string, unknown>;
         const w = walk(saved) as Record<string, unknown>;
         for (const f of ['assignments', 'order', 'labelSpaces']) if (f in w) w[f] = mapKeys(w[f]);
+        // Remap preparation metadata directly from rawSaved so simultaneous swaps never double-remap dataset_id.
+        if ('preparationSamples' in rawSaved) w.preparationSamples = mapPrepSamples(rawSaved.preparationSamples);
+        if (Array.isArray(w.panelResults) && Array.isArray(rawSaved.panelResults)) {
+          w.panelResults = w.panelResults.map((pr, idx) => {
+            const rawPr = rawSaved.panelResults && (rawSaved.panelResults as unknown[])[idx];
+            if (pr && typeof pr === 'object' && !Array.isArray(pr) && rawPr && typeof rawPr === 'object' && !Array.isArray(rawPr) && 'preparationSample' in (rawPr as Record<string, unknown>)) {
+              return { ...(pr as Record<string, unknown>), preparationSample: mapPrepEntry((rawPr as Record<string, unknown>).preparationSample) };
+            }
+            return pr;
+          });
+        }
         if (w.windowPeaks && typeof w.windowPeaks === 'object') w.windowPeaks = mapWindowPeaks(w.windowPeaks);
         // ...and the merges behind it (fb-n6-integ; walk renamed its stateKeys already).
         if (w.mergeLog && typeof w.mergeLog === 'object' && !Array.isArray(w.mergeLog)) w.mergeLog = mapMergeLogKeys(w.mergeLog as Record<string, unknown>);
@@ -861,8 +897,8 @@ export function serializeState(state: BrowserState): SerializedState {
     clusterFeatureRules: normalizeClusterFeatureRules(state.clusterFeatureRules),
     analysisSortRules: normalizeAnalysisSortRules(state.analysisSortRules),
     analysisFilterRules: normalizeAnalysisFilterRules(state.analysisFilterRules),
-    // A cluster refill's labels are live state: the session and snapshots keep the fit's (a reload refills again).
-    clusterAssignments: fitAssignments(state.clusterAssignments, state.clusterRefillInfo),
+    // A cluster refill's labels and dynamic pan projections are live state: sessions and snapshots keep the fit's.
+    clusterAssignments: fitAssignments(state.clusterAssignments, state.clusterRefillInfo, state.clusterDynamicAdded),
     svSplits: state.svSplits ?? {},
     differencesSession: state.differencesSession,
     svCarrierEvidence: state.svCarrierEvidence ?? {},
@@ -902,6 +938,8 @@ export function serializeState(state: BrowserState): SerializedState {
     ) as Record<string, string[] | null>,
     readFilterSources: state.readFilterSources,
     excludedReadIds: serializeExcludedReads(),
+    pinnedReadIds: [...useReadActionsStore.getState().pinnedReadIds],
+    browserPerformanceTier: getBrowserPerformanceProfile().tier,
     clusterFocus: serializeSetRecord(
       state.clusterFocus as Record<string, Set<number> | null>,
     ) as Record<string, number[] | null>,
@@ -931,6 +969,7 @@ export function serializeState(state: BrowserState): SerializedState {
     spanningOnly: state.spanningOnly,
     downsampleCount: state.downsampleCount,
     readDisplayMode: state.readDisplayMode,
+    loadAllReads: { ...(state.loadAllReads ?? {}) },
     allReadsDisplayCap: state.allReadsDisplayCap,
     backgroundReadCap: state.backgroundReadCap,
     clusterPreparationCount: state.clusterPreparationCount,
@@ -962,6 +1001,7 @@ export function serializeState(state: BrowserState): SerializedState {
     svDisplayEnabled: state.svDisplayEnabled,
     svMinLen: state.svMinLen,
     svMinSupport: state.svMinSupport,
+    svMinVaf: state.svMinVaf,
     svConflictOptions: state.svConflictOptions,
     darkMode: state.darkMode,
     peakSettings: { ...state.peakSettings },
@@ -1055,6 +1095,7 @@ function deserializeState(
   }
   applyCoaccSettings(s.coaccSettings);
   applyExcludedReads(s.excludedReadIds);
+  applyPinnedReads(s.pinnedReadIds);
 
   // Restore filteredReadIds: array → Set
   const filteredReadIds: Record<string, Set<string> | null> = {};
@@ -1141,6 +1182,7 @@ function deserializeState(
     analysisSortRules: normalizeAnalysisSortRules(s.analysisSortRules),
     analysisFilterRules: normalizeAnalysisFilterRules(s.analysisFilterRules),
     clusterAssignments: s.clusterAssignments,
+    clusterDynamicAdded: {},
     svSplits,
     differencesSession: differences,
     svCarrierEvidence: normalizeSvCarrierEvidence(s.svCarrierEvidence),
@@ -1199,8 +1241,11 @@ function deserializeState(
     spanningOnly: s.spanningOnly,
     downsampleCount: s.downsampleCount,
     readDisplayMode: s.readDisplayMode === 'all' ? 'all' : 'sample',
+    loadAllReads: s.loadAllReads && typeof s.loadAllReads === 'object' ? { ...s.loadAllReads } : {},
     allReadsDisplayCap: s.allReadsDisplayCap ?? performanceProfile.defaultAllReadsDisplayCap,
-    backgroundReadCap: s.backgroundReadCap ?? performanceProfile.defaultBackgroundReadCap,
+    backgroundReadCap: Object.prototype.hasOwnProperty.call(s, 'backgroundReadCap')
+      ? (s.backgroundReadCap ?? null)
+      : performanceProfile.defaultBackgroundReadCap,
     clusterPreparationCount: s.clusterPreparationCount ?? null,
     clusterPreparationSamples: s.clusterPreparationSamples ?? {},
     analysisSampleCount: s.analysisSampleCount ?? null,
@@ -1236,6 +1281,7 @@ function deserializeState(
     svMinLen: clampMinSvLen(s.svMinLen ?? SV_MIN_LEN_DEFAULT),
     svConflictOptions: normalizeSvConflictOptions(s.svConflictOptions),
     svMinSupport: clampMinSvSupport(s.svMinSupport ?? SV_MIN_SUPPORT_DEFAULT),
+    svMinVaf: clampMinSvVaf(s.svMinVaf ?? SV_MIN_VAF_DEFAULT),
     // Theme and UI size are preferences, not steps: undo/redo keep the current ones.
     ...(!currentState && s.darkMode !== undefined ? { darkMode: s.darkMode } : {}),
     peakSettings: s.peakSettings,

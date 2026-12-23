@@ -59,7 +59,7 @@ describe('SV settings', () => {
     expect(words('view.cigar-deletions')).toContain('show small indels');
     expect(words('view.sv-display')).toContain('sv track');
     expect(allSettings().filter(s => s.id.startsWith('view.sv-')).map(s => s.id).sort()).toEqual([
-      'view.sv-conflicts', 'view.sv-display', 'view.sv-min-size', 'view.sv-min-support',
+      'view.sv-conflicts', 'view.sv-display', 'view.sv-min-size', 'view.sv-min-support', 'view.sv-min-vaf',
     ]);
     expect(words('view.sv-min-support')).toContain('minimum carriers');
   });

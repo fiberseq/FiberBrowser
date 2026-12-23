@@ -14,22 +14,49 @@ _cancel = None
 _pools = threading.Condition()
 _pool_workers = 0
 _exclusive = False
+_foreground_waiters = 0
+
+
+def _can_admit(workers, capacity, *, low_priority: bool) -> bool:
+    if low_priority and _foreground_waiters > 0:
+        return False
+    if capacity is None:
+        return not _exclusive and _pool_workers == 0
+    return not _exclusive and (_pool_workers == 0 or _pool_workers + workers <= capacity)
 
 
 def _enter_pool(workers, capacity):
-    global _pool_workers, _exclusive
-    from services.background_work import checkpoint
-    while True:
-        with _pools:
+    global _pool_workers, _exclusive, _foreground_waiters
+    from services.background_work import checkpoint, is_low_priority_work
+    low_priority = is_low_priority_work()
+    with _pools:
+        if _can_admit(workers, capacity, low_priority=low_priority):
             if capacity is None:
-                if not _exclusive and _pool_workers == 0:
-                    _exclusive = True
-                    return
-            elif not _exclusive and (_pool_workers == 0 or _pool_workers + workers <= capacity):
+                _exclusive = True
+            else:
                 _pool_workers += workers
-                return
-            _pools.wait(0.05)
-        checkpoint()
+            return
+    from services.server_activity import waiting_on_lock
+    with waiting_on_lock("Waiting for another job…"):
+        if not low_priority:
+            with _pools:
+                _foreground_waiters += 1
+        try:
+            while True:
+                with _pools:
+                    if _can_admit(workers, capacity, low_priority=low_priority):
+                        if capacity is None:
+                            _exclusive = True
+                        else:
+                            _pool_workers += workers
+                        return
+                    _pools.wait(0.05)
+                checkpoint()
+        finally:
+            if not low_priority:
+                with _pools:
+                    _foreground_waiters -= 1
+                    _pools.notify_all()
 
 
 def _leave_pool(workers, capacity):
@@ -125,18 +152,18 @@ def decode_bam_partition(path, chrom, start, end, options, partition):
         packed_display.reset(indexed)
 
 
-def parallel_bam_reads(path, chrom, start, end, options, workers, *, capacity=None):
+def parallel_bam_reads(path, chrom, start, end, options, workers, *, capacity=None, estimated_total=None):
     """Stream bounded batches; name partitions preserve duplicate occurrences.
     ``capacity``: run alongside other pools that name it, within that many workers in all."""
     return _parallel_jobs([(path, chrom, start, end, options, (i, workers), 0)
-                           for i in range(workers)], workers, capacity=capacity)
+                           for i in range(workers)], workers, capacity=capacity, estimated_total=estimated_total)
 
 
-def parallel_bam_files(paths, chrom, start, end, options, workers, *, retain_packed=False):
+def parallel_bam_files(paths, chrom, start, end, options, workers, *, retain_packed=False, estimated_total=None):
     """Decode pooled files together, retaining file order and physical duplicates."""
     return _parallel_jobs([(path, chrom, start, end, opt, (0, 1), index)
                            for index, (path, opt) in enumerate(zip(paths, options))],
-                          min(workers, len(paths)), retain_packed=retain_packed)
+                          min(workers, len(paths)), retain_packed=retain_packed, estimated_total=estimated_total)
 
 
 def _gap_rule(options) -> dict:
@@ -160,12 +187,17 @@ def _finished_display_block(part, finish):
     return _encode_block(reads), ReadDisplayIndex(reads), retained_size(reads)
 
 
-def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
+def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None, estimated_total=None):
     from services.background_work import checkpoint
     from services.packed_reads import _iter_block
     from services.read_stream import decoded_read_sink
     from services.read_binary import binary_read_context
     from services.signal_evidence import active_signal_filters
+    from services.server_activity import current_activity
+    _act = current_activity()
+    _est_total = int(estimated_total) if (estimated_total is not None and int(estimated_total) > 0) else None
+    if _act is not None and _est_total is not None:
+        _act.set_progress(0, _est_total, unit="reads", phase="decoding reads", force=True)
     stream = decoded_read_sink.get()
     retain_packed = retain_packed and stream is None
     shared = {'_binary_transport': binary_read_context.get(), '_signal_filters': active_signal_filters()}
@@ -202,9 +234,20 @@ def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
                     expected = sum(count for count, _ in completed)
                     if received == expected:
                         checkpoint()
-                        for _, windows in completed:
-                            for window in windows:
-                                window.publish()
+                        is_partitioned_single_file = len(jobs) > 1 and all(
+                            j[5] is not None and j[5][1] == len(jobs) for j in jobs
+                        )
+                        if is_partitioned_single_file:
+                            if all(len(windows) == 1 for _, windows in completed):
+                                signal_parts = [windows[0] for _, windows in completed]
+                                from services.signal_windows import SignalWindow
+                                merged = SignalWindow.combine(signal_parts)
+                                if merged is not None:
+                                    merged.publish()
+                        else:
+                            for _, windows in completed:
+                                for window in windows:
+                                    window.publish()
                         break
                 continue
             finish = finishers.get(source)
@@ -213,6 +256,9 @@ def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
                     block = _finished_display_block(block, finish)
                 parts[source].append(block)
                 received += len(block[1].bounds)
+                if _act is not None:
+                    _act.set_progress(received, _est_total if (_est_total and received <= _est_total) else None,
+                                      unit="reads", phase="decoding reads")
                 continue
             for read in _iter_block(block):
                 if finish is not None:
@@ -222,6 +268,9 @@ def _parallel_jobs(jobs, workers, *, retain_packed=False, capacity=None):
                 if stream is not None:
                     stream.append(read)
                 received += 1
+            if _act is not None:
+                _act.set_progress(received, _est_total if (_est_total and received <= _est_total) else None,
+                                  unit="reads", phase="decoding reads")
         if retain_packed:
             from services.packed_reads import PackedReads
             return PackedReads.from_display_blocks(part for source in parts for part in source)

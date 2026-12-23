@@ -32,8 +32,19 @@ async def export_session(req: SessionExportRequest,
     Frontend POSTs its UI state; backend merges with server-side state.
     Returns a complete session JSON for download.
     """
+    from contextlib import nullcontext
+    from fastapi import HTTPException
+    from services.genome_loading import reference_lock, state_lock
+    from services.server_activity import track_activity, unwrap_owner_state
     try:
-        export = build_session_export_for_request(state, req, dafc_state=dafc_state)
+        def _export():
+            ws = unwrap_owner_state(state) or state
+            ctx_lock = reference_lock(state) if ws is not state else nullcontext()
+            with track_activity("export", "Exporting session…", state=ws, phase="packaging session"):
+                # Acquire workspace state lock (level 1) before any panel context lock (level 2).
+                with state_lock(ws), ctx_lock:
+                    return build_session_export_for_request(state, req, dafc_state=dafc_state)
+        export = await asyncio.to_thread(_export)
         return JSONResponse(
             content=export["session"],
             headers={
@@ -41,6 +52,8 @@ async def export_session(req: SessionExportRequest,
             }
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         traceback.print_exc()

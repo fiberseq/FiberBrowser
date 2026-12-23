@@ -10,7 +10,7 @@ import {
   type PanelView,
 } from '../../../utils/panelScope';
 import { mainGenomeKey } from '../../../utils/regionNavigation';
-import { REFILL_MERGE_REFUSAL, refillHoldsAssignments, type ClusterRefillInfo } from '../../../features/clusterRefill/clusterRefill';
+import { REFILL_MERGE_REFUSAL, fitAssignments, refillHoldsAssignments, type ClusterRefillInfo } from '../../../features/clusterRefill/clusterRefill';
 import { clusterOperationRounds, roundStillCurrent, type ClusterOperationRound } from './clusterOperationRounds';
 import type { FirePeak, PeakMode } from '../../../types';
 import type { ClusterWindowPeaks } from '../../../types/clustering';
@@ -217,10 +217,15 @@ export function clusterMergeInputs(
   // Every merge and Delete (buttons and Copilot) is refused while a refill pass's labels are live: they would be
   // merged and stored as the fit's (3.1.4 merge Codex #4; the manual merge's guard, final audit #3).
   const refused = refillHoldsAssignments(s as unknown as Parameters<typeof refillHoldsAssignments>[0]) ? REFILL_MERGE_REFUSAL : null;
+  const fitted = fitAssignments(
+    s.clusterAssignments as Record<string, Record<string, number>>,
+    (s as unknown as { clusterRefillInfo?: Record<string, ClusterRefillInfo> }).clusterRefillInfo,
+    (s as unknown as { clusterDynamicAdded?: Record<string, Record<string, number>> }).clusterDynamicAdded,
+  );
   return {
     ...scope,
     peakRegions: clusterMergePeaks(s, scope.keys, scope.view),
-    rounds: refused ? [] : clusterOperationRounds(scope.keys, stateKeyToDs, s.clusterAssignments),
+    rounds: refused ? [] : clusterOperationRounds(scope.keys, stateKeyToDs, s.clusterAssignments, fitted),
     refused,
   };
 }

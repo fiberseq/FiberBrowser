@@ -113,7 +113,7 @@ export async function conditionHolds(id: string, s: BrowserState = useBrowserSto
     case 'has_reference': return !computeCopilotDiagnostics(s).some(d => d.code === 'no_reference');
     case 'has_gtf':
       if ((s.genes?.length ?? 0) > 0) return true;
-      try { return Boolean((await getStatus()).has_gtf); } catch { return false; }
+      try { return Boolean((await getStatus(false)).has_gtf); } catch { return false; }
     case 'has_peaks': return peakCount(s) > 0;
     case 'has_selected_peak': return s.selectedPeaks.size > 0;
     case 'has_clusters': return anyNonEmpty(s.clusterAssignments, nonEmptyObject);

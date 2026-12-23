@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
+import { useReadActionsStore } from '../../stores/readActionsStore';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { useFrozenWhileInactive } from '../../hooks/usePanelDisplayStore';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
@@ -90,9 +91,10 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
   // The observations: planned again whenever panels, the view, datasets, filters or cluster selections change.
   const deps = useBrowserStore(useShallow(s => [s.panels, s.datasets, s.chrom, s.start, s.end, s.filteredReadIds, s.clusterFocus,
     s.selectedClusters, s.clusterAssignments, s.selectedDatasets]));
-  // Split panels' own reads resolve in their own store (clusterWindows reads it).
+  // Split panels' own reads and menu-hidden reads resolve in their own stores (clusterWindows reads them).
   const splitReads = useSplitPanelStore(s => s.reads);
-  const observations = useFrozenWhileInactive(useMemo(() => nucObservations(useBrowserStore.getState(), dark), [...deps, splitReads, dark]));  // eslint-disable-line react-hooks/exhaustive-deps
+  const excludedReads = useReadActionsStore(s => s.excludedReadIds);
+  const observations = useFrozenWhileInactive(useMemo(() => nucObservations(useBrowserStore.getState(), dark), [...deps, splitReads, excludedReads, dark]));  // eslint-disable-line react-hooks/exhaustive-deps
   // Columns hidden under Settings (Columns), with a one-line way back.
   const hidden = new Set(settings.hidden ?? []);
   const shown = observations.filter(o => !hidden.has(o.obsId));

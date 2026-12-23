@@ -6,6 +6,8 @@ import { registerClusterBasisRunner } from './clusterRunExtensions';
 import { captureRunViews, runViewsStillCurrent } from './panelRunScope';
 import { fetchJson } from '../api/sharedFetch';
 import { excludedReadIdsFor } from '../api/clustering';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { panelDisplayScope, scopeDigestOf } from './panelDisplayScope';
 import { useRunResultStore } from '../stores/runResultStore';
 import { seedHistoryBaseline } from '../stores/historySlice';
 import { getDatasetDisplayLabel } from './datasetLabels';
@@ -36,8 +38,17 @@ export async function executeRegionWindows(s: BrowserState, basis: ClusterBasis,
   const originalPeaks = s.peaksByRule;
   const runNumber = useRunResultStore.getState().runs.cluster;
   const views = captureRunViews(s, windows.map(w => w.stateKey));
+  // Snapshot notebook read filter, panel hidden reads, and full display-scope digests before the
+  // request so delayed equivalent-region clustering never overwrites a newer notebook or panel
+  // scope (Round 37 M4).
+  const jupyterAtStart = JSON.stringify(s.jupyterReadFilter ?? {});
+  const hiddenMapAtStart = useReadActionsStore.getState().excludedReadIds;
+  const uniqueStateKeys = [...new Set(windows.map(w => w.stateKey))];
+  const scopeDigestsAtStart = Object.fromEntries(
+    uniqueStateKeys.map(sk => [sk, scopeDigestOf(panelDisplayScope(s, hiddenMapAtStart, sk))]),
+  );
   // (A window's result key can name a region copy of its panel: its panel's hidden reads, by the panel's state key.)
-  const hiddenByPanel = excludedReadIdsFor([...new Set(windows.map(w => w.stateKey))]);
+  const hiddenByPanel = excludedReadIdsFor(uniqueStateKeys);
   const hiddenEntries = windows.flatMap(w => hiddenByPanel?.[w.stateKey] ? [[w.result_key, hiddenByPanel[w.stateKey]] as const] : []);
   const hiddenByView = hiddenEntries.length ? Object.fromEntries(hiddenEntries) : undefined;
   const response = await fetchJson<Response>('/api/cluster-regions', {
@@ -56,10 +67,15 @@ export async function executeRegionWindows(s: BrowserState, basis: ClusterBasis,
   const now = useBrowserStore.getState();
   const current = clusterBasis(now).regions;
   if (runNumber !== useRunResultStore.getState().runs.cluster) return;
-  // A read hidden while the request ran would be in its assignments (Codex r8 M8).
-  const hiddenNow = excludedReadIdsFor([...new Set(windows.map(w => w.stateKey))]);
+  // A read hidden or notebook/panel scope changed while the request ran would invalidate assignments (Codex r8 M8 / Round 37 M4).
+  const hiddenNow = excludedReadIdsFor(uniqueStateKeys);
   const hiddenChanged = JSON.stringify(hiddenNow ?? null) !== JSON.stringify(hiddenByPanel ?? null);
-  if (hiddenChanged || windows.some(w => !sortStateStillCurrent(s, now, w.stateKey)) || now.activeClusterTreeNodeId !== s.activeClusterTreeNodeId || !runViewsStillCurrent(views, now) || (basis.kind === 'ordered' ? now.peaksByRule !== originalPeaks : JSON.stringify(current) !== digest))
+  const jupyterChanged = JSON.stringify(now.jupyterReadFilter ?? {}) !== jupyterAtStart;
+  const hiddenMapNow = useReadActionsStore.getState().excludedReadIds;
+  const scopeChanged = uniqueStateKeys.some(
+    sk => scopeDigestOf(panelDisplayScope(now, hiddenMapNow, sk)) !== scopeDigestsAtStart[sk],
+  );
+  if (hiddenChanged || jupyterChanged || scopeChanged || windows.some(w => !sortStateStillCurrent(s, now, w.stateKey)) || now.activeClusterTreeNodeId !== s.activeClusterTreeNodeId || !runViewsStillCurrent(views, now) || (basis.kind === 'ordered' ? now.peaksByRule !== originalPeaks : JSON.stringify(current) !== digest))
     throw new Error('The regions, filters, branch or panel views changed while clustering. Cluster again here.');
   seedHistoryBaseline(now, 'Before clustering', 'clustering');
   const assignments = Object.fromEntries(Object.entries(response.results).map(([key, value]) => [key, value.assignments]));

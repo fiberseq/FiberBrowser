@@ -90,11 +90,13 @@ def export_read_subset_bam(payload: dict, state=Depends(get_state)):  # sync: BA
     if not isinstance(read_ids, list):
         return JSONResponse({"success": False, "error": "read_ids must be a list"}, status_code=400)
     from services.plasmid_reconcile import contig_links
+    from services.server_activity import track_activity
     fd, out_path = tempfile.mkstemp(prefix="fiberbrowser-subset-", suffix=".bam")
     os.close(fd)
     try:
-        result = write_read_subset_bam(state, dataset_id, chrom, start, end, read_ids, out_path,
-                                       contig_links=contig_links(state, dataset_id=dataset_id))
+        with track_activity("export", "Exporting BAM…", state=state, dataset=dataset_id, phase="writing BAM", total=len(read_ids), unit="reads"):
+            result = write_read_subset_bam(state, dataset_id, chrom, start, end, read_ids, out_path,
+                                           contig_links=contig_links(state, dataset_id=dataset_id))
     except SubsetError as exc:
         os.unlink(out_path)
         return JSONResponse({"success": False, "error": str(exc)}, status_code=400)

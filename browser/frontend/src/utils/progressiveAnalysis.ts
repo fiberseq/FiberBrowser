@@ -1,15 +1,29 @@
-import { idSetHas, qnameOfId, recordKey } from './recordKeys';
 import { create } from 'zustand';
 import { useBrowserStore, type BrowserState } from '../stores/browserStore';
+import { matchesExactId, shownBy } from './panelDisplayScope';
 import { captureRunViews, runViewsStillCurrent } from './panelRunScope';
 import { sortStateStillCurrent } from './sortScope';
 import { readPolicyKeyOf } from './readPolicyKey';
+import { dynamicFitCohortKey } from './dynamicClusterCohort';
 import { useReadActionsStore } from '../stores/readActionsStore';
 import { useSplitPanelStore } from '../stores/splitPanelStore';
 
 type Kind = 'cluster' | 'sort';
 type Progress = { kind: Kind; text: string; refining: boolean };
-export const useAnalysisProgress = create<{ progress: Progress | null }>(() => ({ progress: null }));
+export const useAnalysisProgress = create<{
+  progress: Progress | null;
+  activeKind: Kind | null;
+  clusteringBusy: boolean;
+}>(() => ({ progress: null, activeKind: null, clusteringBusy: false }));
+export function setClusteringBusy(busy: boolean): void {
+  if (useAnalysisProgress.getState().clusteringBusy !== busy) {
+    useAnalysisProgress.setState({ clusteringBusy: busy });
+  }
+}
+export function isClusteringBusy(): boolean {
+  const s = useAnalysisProgress.getState();
+  return s.clusteringBusy || s.activeKind === 'cluster';
+}
 let active: { cancel: () => void } | null = null;
 export function cancelProgressiveAnalysis() { active?.cancel(); }
 /** The preview/refinement run now in progress (identity; null: none). */
@@ -32,18 +46,52 @@ export function stoppedText(kind: Kind, refining: boolean, reason?: 'locus' | 'c
   return refining ? 'Full refinement stopped; the previous result was a preview.' : 'Run stopped before completion.';
 }
 
-/** Intersect the display with an optional full scope; an empty display stays empty. */
-export function displayedScope(ids: string[] | undefined, full?: string[]): string[] {
+/** Intersect the display with an optional full scope; an empty display stays empty.
+ * When `exact` is true (focused/branched/subcluster parent scope), preserve exact identity
+ * without suffix stripping so sibling reads (e.g. `r`, `r_2` alongside `r_1`) are never admitted
+ * into progressive previews (Round 34 M1). */
+export function displayedScope(
+  ids: string[] | undefined,
+  full?: string[],
+  aliasKeys?: Record<string, string[]>,
+  exact = false,
+): string[] {
   const allowed = full === undefined ? null : new Set(full);
-  // By identity: a graph row's shown id names its record, which a scope may hold as a record key (a graph run's
-  // labels) or a QNAME (graph features review).
-  return [...new Set(ids ?? [])].filter(id => !allowed || idSetHas(allowed, [id, qnameOfId(id)], recordKey(id)));
+  // By identity: use single-level non-sibling ordinary matching (shownBy) when not exact so
+  // numeric siblings (e.g. r_2 under filter r_1) are never frozen as exact displayed reads
+  // (Round 36 H6), and matchesExactId when exact (focused/branched/subcluster parent scope).
+  return [...new Set(ids ?? [])].filter(id => {
+    if (!allowed) return true;
+    const extra = aliasKeys && Object.prototype.hasOwnProperty.call(aliasKeys, id) ? aliasKeys[id] : undefined;
+    if (exact) {
+      // Exact mode: match the row identity itself (matchesExactId already matches record keys
+      // and graph-primary keys in both directions), and only check non-lift-record aliases
+      // directly in allowed so sibling linear placements sharing a lift-record:v1 alias never
+      // cross-match each other (Round 37 H7 / Round 38 M11).
+      return matchesExactId(allowed, id)
+        || Boolean(Array.isArray(extra) && extra.some(k => !k.startsWith('lift-record:v1 ') && allowed.has(k)));
+    }
+    // Ordinary mode: likewise skip derived lift-record:v1 aliases in extra so an ordinary
+    // restriction naming one linear placement (chain0) never cross-matches sibling chain1 via
+    // their shared record key, while still matching when allowed explicitly contains the record
+    // key or graph primary (Round 38 M11).
+    return shownBy(allowed, id)
+      || Boolean(Array.isArray(extra) && extra.some(k => !k.startsWith('lift-record:v1 ') && shownBy(allowed, k)));
+  });
 }
 
-/** Wait for every target's display; skip a duplicate fit when its full scope is already drawn. */
-export function needsDisplayPreview(windows: Array<{ shown: string[]; full?: string[] }>): boolean {
-  return windows.length > 0 && windows.every(view => view.shown.length > 0)
-    && windows.some(view => view.full === undefined || new Set(view.full).size > new Set(view.shown).size);
+/** Wait for every target's display (a panel that finished loading with 0 reads at this view counts as ready;
+ *  any mounted panel still loading, stale, or failed blocks preview); skip a duplicate fit when every non-empty
+ *  panel's full scope is already drawn. */
+export function needsDisplayPreview(
+  windows: Array<{ shown: string[]; full?: string[]; loadedEmpty?: boolean; ready?: boolean }>,
+): boolean {
+  return windows.length > 0
+    && windows.every(view => view.ready !== false)
+    && windows.some(view => view.shown.length > 0)
+    && windows.every(view => view.shown.length > 0 || Boolean(view.loadedEmpty))
+    && windows.some(view => view.shown.length > 0
+      && (view.full === undefined || new Set(view.full).size > new Set(view.shown).size));
 }
 
 /** Fields of a dataset the server refreshes as its outputs change (nucleosome layers, regularity tiles, patches, the
@@ -85,32 +133,97 @@ export function warmRun(signal: AbortSignal) {
   };
 }
 
-export function beginProgressiveAnalysis(kind: Kind, keys: string[]) {
+/** The complete list of clustering/analysis input fields shared between live progressive
+ * cancellation and post-commit reconciliation (Round 22 H2). */
+export const ANALYSIS_INPUT_GLOBAL_KEYS: ReadonlyArray<keyof BrowserState> = [
+  'activeClusterTreeNodeId', 'spanningOnly',
+  'minFootprints', 'analysisSampleCount', 'analysisSampleSeed', 'clusterK', 'clusterMethod',
+  'clusterResolution', 'clusterFeatureRules', 'subnucleosomalThreshold', 'accessibilityThreshold',
+  'selectedPeaks', 'peakModes', 'peaksByRule', 'selectedGenes', 'selectedFeatures', 'clusterPeakMode',
+  'selectedDatasets', 'datasets', 'clusterGroupLabels', 'clusterTreeNodes', 'clusterPreparationCount',
+];
+
+/** Value equality for analysis/clustering input fields so compatible navigation that
+ * replaces empty collections (e.g. ``selectedGenes``, ``clusterTreeNodes``,
+ * ``clusterGroupLabels``) with fresh empty references does not falsely discard a committed fit (Round 23 M1). */
+function sameAnalysisInputValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false;
+    for (const v of a) if (!b.has(v)) return false;
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameAnalysisInputValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, k)) return false;
+    if (!sameAnalysisInputValue(objA[k], objB[k])) return false;
+  }
+  return true;
+}
+
+/** Whether every clustering/analysis input and read policy matches ``expected`` (compatible
+ * navigation/view changes are validated separately via runViewsStillCurrent). */
+export function analysisInputsStillCurrent(expected: BrowserState, now: BrowserState): boolean {
+  if (readPolicyKeyOf(now as never) !== readPolicyKeyOf(expected as never)) return false;
+  return ANALYSIS_INPUT_GLOBAL_KEYS.every(key =>
+    key === 'datasets'
+      ? sameDatasetIntent(now.datasets, expected.datasets)
+      : sameAnalysisInputValue(now[key], expected[key]),
+  );
+}
+
+export function beginProgressiveAnalysis(
+  kind: Kind,
+  keys: string[],
+  options?: { displayedOnly?: boolean; displayedScopeForKey?: (st: BrowserState, key: string) => string[] },
+) {
   cancelProgressiveAnalysis();
   const controller = new AbortController();
   let expected = useBrowserStore.getState();
   const views = captureRunViews(expected, keys);
+  const trackDisplayedCohort = Boolean(options?.displayedOnly);
+  const displayedScopeForKey = options?.displayedScopeForKey;
   let applying = false;
   let refining = false;
-  const globals: Array<keyof BrowserState> = ['activeClusterTreeNodeId', 'spanningOnly',
-    'minFootprints', 'analysisSampleCount', 'analysisSampleSeed', 'clusterK', 'clusterMethod',
-    'clusterResolution', 'clusterFeatureRules', 'subnucleosomalThreshold', 'accessibilityThreshold',
-    'selectedPeaks', 'peakModes', 'peaksByRule', 'selectedGenes', 'selectedFeatures', 'clusterPeakMode', 'selectedDatasets', 'datasets',
-    'clusterGroupLabels', 'clusterTreeNodes', 'clusterPreparationCount'];
+  const globals = ANALYSIS_INPUT_GLOBAL_KEYS;
   // One run over all its views: any of them moving stops it (3.0.0 audit MED-1).
   const viewsCurrent = (now: BrowserState) => runViewsStillCurrent(views, now);
   // The run's population (Codex round 3 #19): the read policy (fix/fb-314's one key: Min footprints, Max gap, the
   // quality and signal filters) and each panel's display scope inputs kept outside the browser store (hidden reads,
-  // split membership) or keyed by dataset (a notebook read filter).
+  // split membership) or keyed by dataset (a notebook read filter). Displayed-only runs also track the full
+  // per-dataset display cohort key (caps, backgroundReadCap, pins, CIGAR/SV/gap toggles) and the panel's live
+  // alias-aware displayed membership so resizing or changing any display input immediately aborts staging/commit.
   const population = () => {
-    const hidden = useReadActionsStore.getState().excludedReadIds;
+    const readActions = useReadActionsStore.getState();
+    const hidden = readActions.excludedReadIds;
+    const pins = readActions.pinnedReadIds;
     const split = useSplitPanelStore.getState().reads;
     const st = useBrowserStore.getState();
     return { policy: readPolicyKeyOf(st as never), inputs: keys.map(key => {
       const ds = st.panels.find(p => (p.stateKey ?? p.datasetId) === key)?.datasetId ?? key;
       // (A notebook filter by content: a resent identical list is the same population; Codex round 4 #22.)
       const notebook = st.jupyterReadFilter?.[ds];
-      return [hidden[key], split[key], notebook ? notebook.join('\u0000') : notebook] as unknown[];
+      const displayedMembership = trackDisplayedCohort && displayedScopeForKey
+        ? displayedScopeForKey(st, key).join('\u0000')
+        : null;
+      return [
+        hidden[key],
+        split[key],
+        notebook ? notebook.join('\u0000') : notebook,
+        ...(trackDisplayedCohort ? [dynamicFitCohortKey(st, ds, pins), displayedMembership] : []),
+      ] as unknown[];
     }) };
   };
   let expectedPopulation = population();
@@ -133,7 +246,7 @@ export function beginProgressiveAnalysis(kind: Kind, keys: string[]) {
       unsubscribe();
       if (active === run) {
         active = null;
-        useAnalysisProgress.setState({ progress: { kind, refining: false, text: stoppedText(kind, refining, reason) } });
+        useAnalysisProgress.setState({ activeKind: null, progress: { kind, refining: false, text: stoppedText(kind, refining, reason) } });
       }
     },
     commit: (apply: () => void) => {
@@ -144,20 +257,23 @@ export function beginProgressiveAnalysis(kind: Kind, keys: string[]) {
     },
     refine: () => {
       refining = true;
-      if (run.current()) useAnalysisProgress.setState({ progress: { kind,
+      if (run.current()) useAnalysisProgress.setState({ activeKind: kind, progress: { kind,
         text: 'Preview shown · refining the full active subset…', refining: true } });
     },
-    complete: () => { if (run.current()) useAnalysisProgress.setState({ progress: null }); },
+    complete: () => { if (run.current()) useAnalysisProgress.setState({ activeKind: null, progress: null }); },
     dispose: () => {
       unsubscribe();
       if (active === run) {
         if (useAnalysisProgress.getState().progress?.refining) run.cancel();
-        else active = null;
+        else {
+          active = null;
+          useAnalysisProgress.setState({ activeKind: null });
+        }
       }
     },
   };
   active = run;
-  useAnalysisProgress.setState({ progress: null });
+  useAnalysisProgress.setState({ activeKind: kind, progress: null });
   // A panel it ran for moved (or the main locus did): said so, the run's results belong to the old locus.
   const onChange = () => {
     const now = useBrowserStore.getState();

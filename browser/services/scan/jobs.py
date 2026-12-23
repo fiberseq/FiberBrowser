@@ -159,6 +159,16 @@ def submit(state, request: dict, *, runner=None) -> dict:
                 jobs.pop(old['job_id'], None)
 
     def worker():
+        from services.server_activity import track_activity
+        ds_ids = [d['browser_id'] for d in plan.get('datasets') or () if d.get('browser_id')]
+        with track_activity("hub_scan", "Scanning features…", state=state, datasets=ds_ids, phase="queued") as _act:
+            job['_activity_handle'] = _act
+            try:
+                _worker_body()
+            finally:
+                job.pop('_activity_handle', None)
+
+    def _worker_body():
         from fiberhmm.scan import run_units as fh_run_units
         from .registry import open_scan
         run = runner or fh_run_units

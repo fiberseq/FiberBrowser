@@ -312,8 +312,8 @@ export function formatClusterAssignmentsForState(state: BrowserState): string {
   const views = clusteredViews(state);
   const first = views[0] ?? { chrom: state.chrom, start: state.start, end: state.end, genomeKey: mainGenomeKey(state) };
   return formatClusterAssignmentsTsv({
-    // The fit's labels, as a session keeps them (a live refill pass's are not the fit: 3.1.4 merge Codex #10).
-    clusterAssignments: fitAssignments(state.clusterAssignments, state.clusterRefillInfo),
+    // The fit's labels, as a session keeps them (a live refill pass's or transient dynamic pan's are not the fit).
+    clusterAssignments: fitAssignments(state.clusterAssignments, state.clusterRefillInfo, state.clusterDynamicAdded),
     clusterPatterns: state.clusterPatterns,
     datasets: state.datasets,
     panels: state.panels,

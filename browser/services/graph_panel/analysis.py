@@ -222,6 +222,23 @@ def parse(state, reg, body: dict) -> dict:
         read_ids = o.get("read_ids")
         if read_ids is not None and (not isinstance(read_ids, list) or not all(isinstance(x, str) for x in read_ids)):
             raise GraphRunError("read_ids must list ids")
+        exact_read_ids = o.get("exact_read_ids", False)
+        if not isinstance(exact_read_ids, bool):
+            raise GraphRunError("exact_read_ids must be a boolean")
+        filter_groups = o.get("filter_groups")
+        if filter_groups is not None:
+            if not isinstance(filter_groups, list) or not all(
+                isinstance(g, list) and all(isinstance(x, str) for x in g) for g in filter_groups
+            ):
+                raise GraphRunError("filter_groups must list id lists")
+        union_scopes_raw = o.get("union_scopes")
+        union_scopes = None
+        if union_scopes_raw is not None:
+            from services.read_selection import validate_scope_dict
+            try:
+                union_scopes = validate_scope_dict({"union_scopes": union_scopes_raw})["union_scopes"]
+            except ValueError as exc:
+                raise GraphRunError(str(exc)) from None
         strand = o.get("strand")
         if strand not in (None, "CT", "GA"):
             raise GraphRunError("strand must be CT or GA")
@@ -237,7 +254,9 @@ def parse(state, reg, body: dict) -> dict:
             if binding not in {m.get("source") for m in reg.maps if m.get("target") == target}:
                 raise GraphRunError(f"{binding!r} is not compared with the target {target!r} in this package")
             out_obs.append({"id": o["id"], "dataset_id": ds, "kind": "graph", "binding": binding,
-                            "contig": paths[binding], "read_ids": read_ids, "strand": strand, "exclude_read_ids": hidden})
+                            "contig": paths[binding], "read_ids": read_ids, "exact_read_ids": exact_read_ids,
+                            "filter_groups": filter_groups, "union_scopes": union_scopes,
+                            "strand": strand, "exclude_read_ids": hidden})
         elif kind == "linear":
             chrom = str(o.get("chrom") or "")
             if chrom != (tb.get("path") or {}).get("contig"):
@@ -245,7 +264,8 @@ def parse(state, reg, body: dict) -> dict:
                                     f"{(tb.get('path') or {}).get('contig')}, not {chrom!r}")
             out_obs.append({"id": o["id"], "dataset_id": ds, "kind": "linear", "binding": None, "chrom": chrom,
                             "genome": o.get("genome"), "lift_hap": o.get("lift_hap"), "read_ids": read_ids,
-                            "strand": strand, "exclude_read_ids": hidden})
+                            "exact_read_ids": exact_read_ids, "filter_groups": filter_groups,
+                            "union_scopes": union_scopes, "strand": strand, "exclude_read_ids": hidden})
         else:
             raise GraphRunError("observation kind must be graph or linear")
     ids = [o["id"] for o in out_obs]
@@ -345,8 +365,20 @@ def _windows(spec, features, oids, read_ids=None):
         lo = min(b["genomic"][0] for b in blocks)
         hi = max(b["genomic"][1] for b in blocks)
         start, end = max(0, lo - WINDOW_PAD_BP), hi + WINDOW_PAD_BP
-        ids = read_ids.get(oid) if read_ids is not None else o.get("read_ids")
+        if read_ids is not None:
+            # Explicit refinement parent membership is ALWAYS exact and already passed stage 1
+            # observation predicates (Round 35 H4: prevents ordinary alias expansion across parents).
+            ids = read_ids.get(oid)
+            exact = True
+            fg = None
+            us = None
+        else:
+            ids = o.get("read_ids")
+            exact = bool(o.get("exact_read_ids", False))
+            fg = o.get("filter_groups")
+            us = o.get("union_scopes")
         common = dict(dataset_id=o["dataset_id"], result_key=oid, start=start, end=end, read_ids=ids,
+                      exact_read_ids=exact, filter_groups=fg, union_scopes=us,
                       strand=o.get("strand"), wraps_origin=False,
                       blocks=[FrameBlock(feature=b["feature"], frame=b["frame"], genomic=b["genomic"],
                                          reverse=b["reverse"]) for b in blocks])
@@ -462,7 +494,7 @@ def _echoes(out) -> dict:
             for oid, res in out["results"].items() for aid, src in (res.get("echoed") or {}).items()}
 
 
-def _refine(state, spec, plan, labels, settings, observed, cache, sets_from, echoes, fitted=None):
+def _refine(state, spec, plan, labels, settings, observed, cache, sets_from, echoes, fitted=None, *, nb_snapshot=None):
     """Stage 2 (§2.6 refineWithinCarriers): for each carrier set in order, each current cluster's carriers are
     subclustered on the set's features (fit), or assigned with that (set, parent)'s model (``fitted``: the run's
     stages). Echoed rows (a folded molecule fitted on another path) never enter; non-carriers keep their labels.
@@ -501,15 +533,17 @@ def _refine(state, spec, plan, labels, settings, observed, cache, sets_from, ech
                 continue
             req2 = _request(spec, cs["features"], views2, settings)
             try:
-                out2 = engine(state, req2, sources=sources2, row_cache=cache,
-                              **({"model": st.get("model") or {}} if st is not None else {}))
+                from services.correspondence_clustering import using_notebook_filters_override
+                with using_notebook_filters_override(nb_snapshot):
+                    out2 = engine(state, req2, sources=sources2, row_cache=cache,
+                                  **({"model": st.get("model") or {}} if st is not None else {}))
             except ValueError as exc:
                 if fitted is not None:
                     raise GraphRunError(str(exc), "stale_model", 409) from None
                 refinements.append({"set": z, "parent": parent, "skipped": str(exc)})
                 continue
             subs = {(oid, aid): int(sub) for oid, res in out2["results"].items() for aid, sub in res["assignments"].items()
-                    if aid in labels.get(oid, {}) and int(sub) >= 0}
+                    if labels.get(oid, {}).get(aid) == parent and int(sub) >= 0}
             model = out2.get("model") or {}
             if fitted is None and (len(subs) < 2 or not model.get("peak_widths")
                                    or not (model.get("centroids") or model.get("cluster_patterns"))):
@@ -547,13 +581,38 @@ def _refine(state, spec, plan, labels, settings, observed, cache, sets_from, ech
 NOT_CARRIER = -2
 
 
-def _not_carrier_labels(state, spec, regions, oid: str, cache: dict, labelled: frozenset = frozenset()) -> dict:
+def _filter_observation_rows(state, ob: dict, rows: list[dict], *, nb_snapshot=None) -> list[dict]:
+    """Apply an observation's complete read scope (``read_ids``, ``exact_read_ids``,
+    ``filter_groups``, ``union_scopes``, ``exclude_read_ids``), active server-side notebook
+    filter (Round 37 H5 / Round 41 H9), and strand filter identically to correspondence fitting (Round 35 H3 & M4)."""
+    from services.analysis_query import notebook_read_filters
+    from services.read_selection import compile_scope_predicate, read_matches_compiled_scope
+    from services.read_strand import filter_reads_by_strand, strand_calls
+    nb_map = nb_snapshot if nb_snapshot is not None else notebook_read_filters()
+    nb_ids = nb_map.get(ob["dataset_id"])
+    eff_fg = list(ob["filter_groups"]) if ob.get("filter_groups") is not None else None
+    if nb_ids is not None:
+        eff_fg = [*(eff_fg or ()), [str(x) for x in nb_ids if x]]
+    scope_dict = {
+        "read_ids": ob.get("read_ids"),
+        "exact_read_ids": bool(ob.get("exact_read_ids", False)),
+        "filter_groups": eff_fg,
+        "union_scopes": ob.get("union_scopes"),
+        "exclude_read_ids": ob.get("exclude_read_ids"),
+    }
+    if any(scope_dict[k] is not None for k in ("read_ids", "filter_groups", "union_scopes", "exclude_read_ids")):
+        compiled = compile_scope_predicate(scope_dict)
+        rows = [r for r in rows if read_matches_compiled_scope(r, compiled)]
+    if ob.get("strand"):
+        rows = filter_reads_by_strand(rows, ob["strand"], strand_calls(state, ob["dataset_id"]))
+    return rows
+
+
+def _not_carrier_labels(state, spec, regions, oid: str, cache: dict, labelled: frozenset = frozenset(), *, nb_snapshot=None) -> dict:
     """A non-carrier's rows at the regions, labelled "not a carrier" (-2; DESIGN_GRAPH_PRIMARY §2.6 item 4; graph
     features): a run with no shared feature fits its carriers only, and the other observations' rows that cover the
     regions where their own path runs (the target walk they carry there) are shown as not carrying the regions'
     sequence, not as unlabelled. Their read scope and strand apply, as a fit's would."""
-    from services.read_selection import read_matches_id_filter, with_graph_record_keys
-    from services.read_strand import filter_reads_by_strand, strand_calls
     ob = next(o for o in spec["observations"] if o["id"] == oid)
     out: Optional[dict] = None
     for rc in regions:
@@ -566,20 +625,51 @@ def _not_carrier_labels(state, spec, regions, oid: str, cache: dict, labelled: f
             rows, _desc = graph_window_rows(state, GraphSource(ob["dataset_id"], ob["binding"], ob["contig"]),
                                             min(gs), max(gs) + 1, cache)
         else:
+            from contextlib import nullcontext
             from services.analysis_query import AnalysisReadQuery
+            from services.working_sets import (
+                excluding_read_ids,
+                preserving_conjunctive_filter_groups,
+                preserving_structured_read_scope,
+            )
+            from services.read_selection import with_graph_record_keys
             query = AnalysisReadQuery.from_request(
                 state, chrom=ob["chrom"], start=rc.start, end=rc.end, dataset_ids=[ob["dataset_id"]], capability="clustering",
+                notebook_scope=True,
+                notebook_filters_override=nb_snapshot,
                 include_methylation=bool(ob.get("strand")), include_layers=False,
                 **({"lift_hap_by_dataset": {ob["dataset_id"]: ob["lift_hap"]}} if ob.get("lift_hap") else {}))
-            rows = query.build_working_set(state, ob["dataset_id"]).reads
-        if ob.get("read_ids") is not None:
-            wanted = with_graph_record_keys(ob["read_ids"])
-            rows = [r for r in rows if read_matches_id_filter(r, wanted)]
-        if ob.get("exclude_read_ids"):
-            gone = with_graph_record_keys(ob["exclude_read_ids"])
-            rows = [r for r in rows if not read_matches_id_filter(r, gone)]
-        if ob.get("strand"):
-            rows = filter_reads_by_strand(rows, ob["strand"], strand_calls(state, ob["dataset_id"]))
+            ob_union = ob.get("union_scopes")
+            ob_fg = ob.get("filter_groups")
+            ob_exact = bool(ob.get("exact_read_ids", False))
+            ob_rids = ob.get("read_ids")
+            nb_ids = query.notebook_read_ids_for_dataset(ob["dataset_id"])
+            eff_ob_fg = list(ob_fg) if ob_fg is not None else None
+            if nb_ids is not None:
+                eff_ob_fg = [*(eff_ob_fg or ()), [str(x) for x in nb_ids if x]]
+            ob_excl = with_graph_record_keys(list(ob["exclude_read_ids"])) if ob.get("exclude_read_ids") else None
+            if ob_union is not None or (eff_ob_fg is not None and nb_ids is not None):
+                ob_scope_dict = {
+                    "union_scopes": ob_union,
+                    "read_ids": ob_rids,
+                    "exact_read_ids": ob_exact,
+                    "filter_groups": eff_ob_fg,
+                    "exclude_read_ids": list(ob["exclude_read_ids"]) if ob.get("exclude_read_ids") else None,
+                }
+                with excluding_read_ids(ob_excl), preserving_structured_read_scope(ob_scope_dict):
+                    rows = query.build_working_set(
+                        state, ob["dataset_id"], read_ids=None, exact_read_ids=False, strand=ob.get("strand"),
+                        ignore_query_read_ids=True,
+                    ).reads
+            else:
+                with (
+                    excluding_read_ids(ob_excl),
+                    preserving_conjunctive_filter_groups(eff_ob_fg) if eff_ob_fg is not None else nullcontext(),
+                ):
+                    rows = query.build_working_set(
+                        state, ob["dataset_id"], read_ids=ob_rids, exact_read_ids=ob_exact, strand=ob.get("strand"),
+                    ).reads
+        rows = _filter_observation_rows(state, ob, rows, nb_snapshot=nb_snapshot)
         from services.lift.cohort import record_key
         from services.read_selection import read_body_spans
         gs = [g for g, _rev in carried.values()] if ob["kind"] == "graph" else [rc.start + u for u in carried]
@@ -622,7 +712,7 @@ def _unfitted_sequence(regions, plan, oid: str) -> Optional[str]:
 JUNCTION_PAD_BP = 2_000
 
 
-def _absent_path_labels(state, spec, tiles, regions, oid: str, cache: dict, labelled: frozenset = frozenset()) -> dict:
+def _absent_path_labels(state, spec, tiles, regions, oid: str, cache: dict, labelled: frozenset = frozenset(), *, nb_snapshot=None) -> dict:
     """A path proven to lack every region of the run (a deletion: the plan's 'absent', nothing unresolved or
     repeated) is not a carrier of their sequence (§2.6 "windows with no blocks"; graph features audit): its reads that
     span the deletion's junction on its own path are labelled -2. The junction is the nearest target base it carries
@@ -678,11 +768,7 @@ def _absent_path_labels(state, spec, tiles, regions, oid: str, cache: dict, labe
             return {}
         lo, hi = min(g0, g1), max(g0, g1)
         rows, _desc = graph_window_rows(state, GraphSource(ob["dataset_id"], ob["binding"], ob["contig"]), lo, hi + 1, cache)
-        if ob.get("read_ids") is not None:
-            wanted = with_graph_record_keys(ob["read_ids"])
-            rows = [x for x in rows if read_matches_id_filter(x, wanted)]
-        if ob.get("strand"):
-            rows = filter_reads_by_strand(rows, ob["strand"], strand_calls(state, ob["dataset_id"]))
+        rows = _filter_observation_rows(state, ob, rows, nb_snapshot=nb_snapshot)
         mine = {}
         for x in rows:
             rid = x.get("analysis_id") or x["id"]
@@ -709,8 +795,12 @@ def _first_stage(plan):
 def run(state, reg, body: dict, tiles: dict, spec: Optional[dict] = None) -> dict:
     """Fit a graph run (stage 1, then refinements within carriers) and return per-observation labels, the staged
     model and the columns report."""
+    from services.analysis_query import notebook_read_filters
     from services.correspondence_clustering import run as engine
     t0 = time.perf_counter()
+    # Snapshot server-side notebook read filters once at entry so stage 1, refinements, and
+    # non-carrier/absent-path helpers all evaluate one consistent cohort (Round 41 H9).
+    nb_snapshot = {str(k): list(v) for k, v in notebook_read_filters().items()}
     spec = spec or parse(state, reg, body)
     settings = _settings_of(body)
     regions, plan = build_geometry(spec, tiles)
@@ -721,7 +811,9 @@ def run(state, reg, body: dict, tiles: dict, spec: Optional[dict] = None) -> dic
     views, sources = _windows(spec, first, oids)
     req = _request(spec, first, views, settings)
     covering: dict = {}
-    out1 = engine(state, req, sources=sources, row_cache=cache, covering_out=covering)
+    from services.correspondence_clustering import using_notebook_filters_override
+    with using_notebook_filters_override(nb_snapshot):
+        out1 = engine(state, req, sources=sources, row_cache=cache, covering_out=covering)
     stage1 = {oid: {aid: str(label) for aid, label in res["assignments"].items()} for oid, res in out1["results"].items()}
     labels = copy.deepcopy(stage1)
     model1 = out1.get("model")
@@ -731,7 +823,8 @@ def run(state, reg, body: dict, tiles: dict, spec: Optional[dict] = None) -> dic
                **({"set": 0} if sets_from else {})}]
     refinements, seen = [], set()
     if plan.carrier_sets and spec["options"]["carrier_features"] == "refine":
-        more, refinements, seen = _refine(state, spec, plan, labels, settings, observed, cache, sets_from, _echoes(out1))
+        more, refinements, seen = _refine(state, spec, plan, labels, settings, observed, cache, sets_from, _echoes(out1),
+                                          nb_snapshot=nb_snapshot)
         stages.extend(more)
     stages[0]["run"] = _run_digest(spec, plan, stages[1:])
     # Integer ids: stage-1 labels keep theirs; refined labels follow in order, named C<parent>.<j>.
@@ -773,13 +866,13 @@ def run(state, reg, body: dict, tiles: dict, spec: Optional[dict] = None) -> dic
                                                   "its regions alone to cluster it" if later
                                              else unfitted or "no reads cover the regions")
             absent = (oid in plan.left_out and plan.left_out[oid].startswith("no columns")
-                      and _absent_path_labels(state, spec, tiles, regions, oid, cache, labelled))
+                      and _absent_path_labels(state, spec, tiles, regions, oid, cache, labelled, nb_snapshot=nb_snapshot))
             if absent:
                 results[oid] = {"assignments": absent, "left_out": "not a carrier of the regions' sequence (it lacks it)",
                                 "not_carrier": True, "cluster_counts": {NOT_CARRIER: len(absent)}}
                 continue
             if not_carrier:
-                marked = _not_carrier_labels(state, spec, regions, oid, cache, labelled)
+                marked = _not_carrier_labels(state, spec, regions, oid, cache, labelled, nb_snapshot=nb_snapshot)
                 results[oid] = {"assignments": marked, "left_out": why, "not_carrier": True,
                                 "cluster_counts": {NOT_CARRIER: len(marked)} if marked else {}}
             else:
@@ -807,7 +900,9 @@ def assign(state, reg, body: dict, tiles: dict, spec: Optional[dict] = None) -> 
     """Dynamic assignment with a run's staged model (§3.5): the persisted geometry (rebuilt from the tiles and
     checked against each stage's digest), the run's settings snapshot, stage 1 on the shared features, then each
     refinement on its carrier set's features for the carriers of its parent cluster only."""
+    from services.analysis_query import notebook_read_filters
     from services.correspondence_clustering import run as engine
+    nb_snapshot = {str(k): list(v) for k, v in notebook_read_filters().items()}
     spec = spec or parse(state, reg, body)
     run_def = body.get("run")
     if not isinstance(run_def, dict) or not isinstance(run_def.get("stages"), list) or not run_def["stages"]:
@@ -831,18 +926,20 @@ def assign(state, reg, body: dict, tiles: dict, spec: Optional[dict] = None) -> 
     if "run" in s1 and s1.get("run") != _run_digest(spec, plan, [st for st in run_def["stages"][1:] if isinstance(st, dict)]):
         raise GraphRunError("settings or geometry changed: cluster again", "stale_model", 409)
     views, sources = _windows(spec, first, oids)
-    out1 = engine(state, _request(spec, first, views, settings), sources=sources, row_cache=cache,
-                  model=s1.get("model") or {})
+    from services.correspondence_clustering import using_notebook_filters_override
+    with using_notebook_filters_override(nb_snapshot):
+        out1 = engine(state, _request(spec, first, views, settings), sources=sources, row_cache=cache,
+                      model=s1.get("model") or {})
     labels = {oid: {aid: str(label) for aid, label in res["assignments"].items()} for oid, res in out1["results"].items()}
     _refine(state, spec, plan, labels, settings, observed, cache, sets_from, _echoes(out1),
-            fitted=[st for st in run_def["stages"][1:] if isinstance(st, dict)])
+            fitted=[st for st in run_def["stages"][1:] if isinstance(st, dict)], nb_snapshot=nb_snapshot)
     table = {str(k): int(v) for k, v in (run_def.get("label_ids") or {}).items()}
     from services.lift.cohort import record_key
     labelled = frozenset((record_key(x) or x) for per in labels.values() for x in per)
     results = {}
     for o in spec["observations"]:
         if o["id"] in plan.left_out and plan.left_out[o["id"]].startswith("no columns"):
-            absent = _absent_path_labels(state, spec, tiles, regions, o["id"], cache, labelled)
+            absent = _absent_path_labels(state, spec, tiles, regions, o["id"], cache, labelled, nb_snapshot=nb_snapshot)
             if absent:
                 results[o["id"]] = {"assignments": absent, "not_carrier": True}
                 continue
@@ -850,7 +947,7 @@ def assign(state, reg, body: dict, tiles: dict, spec: Optional[dict] = None) -> 
                 and not any(o["id"] in cs["carriers"] for cs in plan.carrier_sets)
                 and not _unfitted_sequence(regions, plan, o["id"])):
             # Not a carrier (no shared feature): its rows at the regions, as the fit labelled them.
-            results[o["id"]] = {"assignments": _not_carrier_labels(state, spec, regions, o["id"], cache, labelled), "not_carrier": True}
+            results[o["id"]] = {"assignments": _not_carrier_labels(state, spec, regions, o["id"], cache, labelled, nb_snapshot=nb_snapshot), "not_carrier": True}
             continue
         per = labels.get(o["id"], {})
         # A refined label the fit never produced cannot be named: the read keeps its parent cluster.

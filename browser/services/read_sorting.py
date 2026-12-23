@@ -79,6 +79,7 @@ def sort_similarity_for_dataset(
     spanning: bool,
     sample_seed: str = DEFAULT_SAMPLE_SEED,
     read_ids: Optional[Sequence[str]] = None,
+    notebook_read_ids: Optional[Sequence[str]] = None,
     cluster_assignments_override: Optional[dict] = None,
     peak_regions_override: Optional[list] = None,
     lift_hap: Optional[str] = None,
@@ -93,20 +94,104 @@ def sort_similarity_for_dataset(
     # falls back to the dataset's stored clustering.
     cluster_assignments = (cluster_assignments_override if cluster_assignments_override is not None
                            else dataset.cluster_assignments)
-    if read_ids is not None:
-        # By identity: a scope of cohort identities also names their records (a graph run's labels are record keys;
-        # Codex review, group E).
+    # When opaque native alignment-record:v1 assignments are filtered by ordinary QNAMEs
+    # (e.g., notebook read filters), resolve each alignment-record to its underlying row QNAME
+    # from the dataset's working set so eligible qualified records are not dropped (Round 41 M3).
+    qname_by_aid: dict[str, str] = {}
+    has_opaque_assign = any(str(k).startswith("alignment-record:") for k in (cluster_assignments or ()))
+    has_ord_scope = any(
+        not str(x).startswith(("alignment-record:", "lift-cohort:v1 ", "lift-record:v1 "))
+        for seq in (read_ids, notebook_read_ids) if seq is not None for x in seq
+    )
+    if has_opaque_assign and has_ord_scope:
+        from contextlib import nullcontext
+        from services.analysis_query import AnalysisReadQuery
+        from services.cluster_sample import using_assigned_cluster_reads
+        from services.working_sets import preserving_conjunctive_filter_groups
+        # Apply the ordinary scope BEFORE any working-set cap so eligible qualified reads outside
+        # an unrestricted sample cap are still resolved (Round 42 M4).
+        nb_groups = [[str(x) for x in notebook_read_ids if str(x)]] if notebook_read_ids is not None else None
+        ws_scope_ids = list(read_ids) if read_ids is not None else (list(notebook_read_ids) if notebook_read_ids is not None else None)
+        q_lookup = AnalysisReadQuery.from_request(
+            state,
+            chrom=chrom,
+            start=start,
+            end=end,
+            spanning=spanning,
+            dataset_id=ds_id,
+            sample_seed=sample_seed,
+            include_methylation=False,
+            include_layers=False,
+            lift_hap_by_dataset=({ds_id: lift_hap} if lift_hap else None),
+        )
+        with using_assigned_cluster_reads(), (
+            preserving_conjunctive_filter_groups(nb_groups) if (read_ids is not None and nb_groups is not None) else nullcontext()
+        ):
+            ws_lookup = q_lookup.build_working_set(state, ds_id, read_ids=ws_scope_ids)
+        for r in (ws_lookup.reads or ()):
+            aid = r.get("analysis_id")
+            if aid:
+                qname_by_aid[str(aid)] = str(r.get("id") or "")
+
+    def _filter_assignments_scope(
+        assigns: dict,
+        scope_ids: Sequence[str],
+        record_placements: dict[str, Optional[set[str]]],
+    ) -> dict:
         from services.lift.cohort import record_key
-        from services.read_selection import read_id_keys
-        wanted = {str(read_id) for read_id in read_ids}
-        wanted |= {rk for read_id in list(wanted) if (rk := record_key(read_id))}
-        # A label's key matches by itself, its record key or its QNAME (a QNAME scope, a graph row's identity against
-        # linear labels; agy review, group E).
-        cluster_assignments = {
-            read_id: cluster
-            for read_id, cluster in cluster_assignments.items()
-            if read_id in wanted or (read_id_keys(read_id) & wanted) or _qname(read_id) in wanted
-        }
+        from services.read_selection import (
+            ordinary_filter_aliases,
+            read_matches_ordinary_filter,
+            with_graph_record_keys,
+        )
+        raw_wanted = {str(read_id) for read_id in scope_ids if str(read_id)}
+        if not raw_wanted:
+            return {}
+        # Expand record keys ONLY for graph "primary" identities (with_graph_record_keys),
+        # keeping linear lift-cohort placements (chain0 vs chain1) strictly separate (Round 36 M9),
+        # while tracking exact linear placement intersections across multiple scopes so disjoint
+        # linear restrictions on the same graph record (e.g., chain0 & chain1) drop it (Round 43 M2).
+        wanted = set(with_graph_record_keys(raw_wanted))
+        placements_by_record: dict[str, set[str]] = {}
+        for rid in raw_wanted:
+            rk = record_key(rid)
+            if rk:
+                placements_by_record.setdefault(rk, set()).add(rid)
+        aliases = ordinary_filter_aliases(wanted)
+        out = {}
+        for read_id, cluster in assigns.items():
+            rid_s = str(read_id)
+            resolved_qn = qname_by_aid.get(rid_s) or _qname(rid_s)
+            if rid_s.startswith("lift-record:v1 "):
+                broad_match = rid_s in wanted or resolved_qn in wanted
+                narrow_set = placements_by_record.get(rid_s)
+                if not broad_match and not narrow_set:
+                    continue
+                prev = record_placements.get(rid_s)
+                if broad_match:
+                    # Broad scope preserves whatever placement restriction prior scopes already imposed.
+                    pass
+                else:
+                    next_set = set(narrow_set) if prev is None else (prev & narrow_set)
+                    if not next_set:
+                        continue
+                    record_placements[rid_s] = next_set
+                out[read_id] = cluster
+            elif rid_s.startswith("lift-cohort:v1 "):
+                rk = record_key(rid_s)
+                if rid_s in wanted or (rk and rk in wanted) or resolved_qn in wanted:
+                    out[read_id] = cluster
+            elif (
+                read_matches_ordinary_filter(rid_s, wanted, aliases)
+                or read_matches_ordinary_filter(resolved_qn, wanted, aliases)
+            ):
+                out[read_id] = cluster
+        return out
+    record_placements: dict[str, Optional[set[str]]] = {}
+    if read_ids is not None:
+        cluster_assignments = _filter_assignments_scope(cluster_assignments, read_ids, record_placements)
+    if notebook_read_ids is not None:
+        cluster_assignments = _filter_assignments_scope(cluster_assignments, notebook_read_ids, record_placements)
     element_info = dataset.cluster_element_info
     # Stored patterns describe the dataset's latest clustering. An override for
     # another branch (or a copy clustered on its own) can reuse the same cluster
@@ -166,15 +251,21 @@ def sort_similarity_for_dataset(
 
             chrom_t = state.translate_chrom(chrom)
             # A lifted dataset's rows in its analysis cohort, keyed as its clustering is (cohort identities).
+            from contextlib import nullcontext
             from services.lift.cohort import using_lift_cohort
-            with using_lift_cohort("analysis", lift_hap):
+            from services.working_sets import preserving_conjunctive_filter_groups
+            nb_groups = [[str(x) for x in notebook_read_ids if str(x)]] if notebook_read_ids is not None else None
+            ws_read_ids = read_ids if read_ids is not None else (list(notebook_read_ids) if notebook_read_ids is not None else None)
+            with using_lift_cohort("analysis", lift_hap), (
+                preserving_conjunctive_filter_groups(nb_groups) if (read_ids is not None and nb_groups is not None) else nullcontext()
+            ):
                 working_set = state.build_working_set(
                     ds_id,
                     chrom_t,
                     start,
                     end,
                     spanning,
-                    read_ids=read_ids,
+                    read_ids=ws_read_ids,
                     sample_seed=sample_seed,
                 )
             if working_set.reads:

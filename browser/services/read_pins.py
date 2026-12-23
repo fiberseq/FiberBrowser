@@ -14,6 +14,7 @@ through the layers between the route and the sampler.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 from contextvars import ContextVar
 from typing import Callable, Iterable, Iterator, Optional, Sequence, TypeVar
@@ -26,9 +27,23 @@ T = TypeVar("T")
 
 
 def parse_pin_ids(value: Optional[str]) -> frozenset:
-    """``pin_ids`` query value (comma separated) -> at most MAX_PINS ids."""
-    if not value or not isinstance(value, str):
+    """``pin_ids`` query value (comma separated, or JSON string array when pins contain commas) -> at most MAX_PINS ids."""
+    if not value:
         return frozenset()
+    if isinstance(value, (list, tuple, set, frozenset)):
+        ids = [str(part).strip() for part in value if str(part).strip()]
+        return frozenset(ids[:MAX_PINS])
+    if not isinstance(value, str):
+        return frozenset()
+    stripped = value.strip()
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                ids = [str(part).strip() for part in parsed if isinstance(part, str) and part.strip()]
+                return frozenset(ids[:MAX_PINS])
+        except ValueError:
+            pass
     ids = [part.strip() for part in value.split(",") if part.strip()]
     return frozenset(ids[:MAX_PINS])
 

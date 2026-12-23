@@ -205,3 +205,92 @@ it('reuses a region whose uncalled reads Min footprints hid, counting the sub-vi
   expect(lookupReadRegion(params(20, 70))!.signal_counts?.total).toBe(1);
   expect(lookupReadRegion(params(60, 100))!.signal_counts?.uncalled_hidden).toBe(1);
 });
+
+it('ignores viewport_start, viewport_end, and panel_key when matching cached spans across pans/zooms', async () => {
+  const { hasReadRegionSpan } = await import('./loadedReadRegion');
+  clearLoadedReadRegions();
+  const original = data();
+  readAlignmentBounds.set(original.reads[0], [0, 100]);
+  readRegionProjectionSafe.add(original);
+  const initial = params(0, 100);
+  initial.set('viewport_start', '0');
+  initial.set('viewport_end', '100');
+  initial.set('panel_key', 'panel-a');
+  rememberReadRegion(initial, original, 100, readRegionGeneration());
+
+  const panned = params(20, 70);
+  panned.set('viewport_start', '20');
+  panned.set('viewport_end', '70');
+  panned.set('panel_key', 'panel-b');
+  expect(hasReadRegionSpan(panned, 20, 70)).toBe(true);
+  const hit = lookupReadRegion(panned);
+  expect(hit).toBeDefined();
+  expect(hit!.reads).toHaveLength(1);
+  expect(hit!.reads[0].methyl).toEqual([10]);
+
+  // Real scope changes must still miss.
+  const filtered = new URLSearchParams(panned);
+  filtered.set('min_footprints', '5');
+  expect(lookupReadRegion(filtered)).toBeUndefined();
+  const refreshed = new URLSearchParams(panned);
+  refreshed.set('refresh_generation', '2');
+  expect(lookupReadRegion(refreshed)).toBeUndefined();
+  clearLoadedReadRegions();
+});
+
+it('declines unsafe contained projection for methylation, legacy metaprofiles, sv_hidden_reads, and uncalled counts without extents', async () => {
+  const { canProjectReadRegion } = await import('./loadedReadRegion');
+  clearLoadedReadRegions();
+
+  // HIGH #5: include_methylation=true must not reuse contained client projection.
+  const methParams = params(20, 70);
+  methParams.set('include_methylation', 'true');
+  expect(canProjectReadRegion(methParams)).toBe(false);
+
+  // Direct projectLoadedReads recomputes generic methyl from methyl_m5c if methyl_m6a crops out.
+  const mRead = data();
+  mRead.reads[0].methyl = [5];
+  mRead.reads[0].methyl_m6a = [5];
+  mRead.reads[0].methyl_m5c = [35];
+  delete mRead.reads[0].deam;
+  readAlignmentBounds.set(mRead.reads[0], [0, 100]);
+  const mProj = projectLoadedReads(mRead, 10, 50, 0)!;
+  expect(mProj.reads[0].methyl_m6a).toEqual([]);
+  expect(mProj.reads[0].methyl_m5c).toEqual([25]);
+  expect(mProj.reads[0].methyl).toEqual([25]);
+  expect(mProj.has_methylation).toBe(true);
+
+  // MED #13: uncapped legacy server metaprofile (no metaprofile_layers) or mark layers cannot be client-projected;
+  // explicit interval-only metaprofile_layers CAN be recomputed; direct projectLoadedReads strips stale parent profile.
+  const legacyMeta = params(20, 70);
+  legacyMeta.set('include_metaprofile', 'true');
+  legacyMeta.set('profile_max_reads', '0');
+  expect(canProjectReadRegion(legacyMeta)).toBe(false);
+  legacyMeta.set('metaprofile_layers', 'm6a');
+  expect(canProjectReadRegion(legacyMeta)).toBe(false);
+  legacyMeta.set('metaprofile_layers', 'nuc,tf');
+  expect(canProjectReadRegion(legacyMeta)).toBe(true);
+
+  const withProfile = { ...data(), metaprofile: { nucleosome_profile: [1, 0], subnuc_profile: [0, 1] }, metaprofile_read_count: 1 };
+  readAlignmentBounds.set(withProfile.reads[0], [0, 100]);
+  const projNoProfile = projectLoadedReads(withProfile, 20, 50, 0)!;
+  expect(projNoProfile.metaprofile).toBeUndefined();
+  expect(projNoProfile.metaprofile_read_count).toBeUndefined();
+
+  // MED #14: signal_counts with uncalled > 0 and no uncalled_extents (hide_uncalled=false) must not project.
+  const uncalledNoExtents = {
+    ...data(),
+    signal_counts: {
+      total: 21, kept: 21, hidden: 0, background: 0, detectable: 0, unclassified: 0,
+      unscored: 0, unknown: 21, structure_scored: 0, uncalled: 20, uncalled_hidden: 0,
+      min_footprints: 0, min_footprints_hidden: 0,
+    },
+  };
+  readAlignmentBounds.set(uncalledNoExtents.reads[0], [0, 100]);
+  expect(projectLoadedReads(uncalledNoExtents, 20, 50, 0)).toBeUndefined();
+
+  // MED #15: sv_hidden_reads must decline contained client projection so hidden reads never re-enter clip piles.
+  const hiddenSv = params(20, 70);
+  hiddenSv.set('sv_hidden_reads', 'read_hidden');
+  expect(canProjectReadRegion(hiddenSv)).toBe(false);
+});

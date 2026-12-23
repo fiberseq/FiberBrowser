@@ -111,22 +111,44 @@ def insertion_span(cigartuples, reference_start: int, q: int, length: int) -> tu
 
 def resolve_cluster(records: Iterable, *, pos: int, tolerance: int, len_min: int,
                     len_max: Optional[int], reference=None, include_duplicates: bool = False,
-                    include_qcfail: bool = False) -> Optional[dict]:
+                    include_qcfail: bool = False, molecule_groups=None, dataset_id: Optional[str] = None,
+                    paths: Optional[list[str]] = None) -> Optional[dict]:
     """The insertion cluster at a clicked position (sv_events clustering, as
     the SV summary does): of the clusters within ``tolerance`` of ``pos`` and
     in the length range, the one with most carriers, nearest on ties."""
+    import hashlib
     floor = normalize_min_sv_len(min(DEFAULT_MIN_LEN, int(len_min)))
     from services.sv_alleles import reference_session
     reference = reference_session(reference)  # one resolved FASTA handle for every record
     compact = []
+    occ_by_path: dict[str, dict[str, int]] = {}
     for item in records:
         read = item[0]
+        src_path = item[2] if len(item) > 2 else None
         if (getattr(read, "is_duplicate", False) and not include_duplicates
                 or getattr(read, "is_qcfail", False) and not include_qcfail):
             continue
         events = extract_sv_events(read, sv_extraction_floor(floor), reference=reference)
         if events:
-            compact.append({"id": read.query_name, "sv": events})
+            entry = {"id": read.query_name, "sv": events}
+            if src_path is not None:
+                serialize = getattr(read, "to_string", None)
+                sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest() if callable(serialize) else None
+                occ = 0
+                if sha is not None:
+                    p_occ = occ_by_path.setdefault(src_path, {})
+                    occ = p_occ.get(sha, 0)
+                    p_occ[sha] = occ + 1
+                entry = {**entry, "_path": src_path, **({"_sha": sha, "_occ": occ} if sha is not None else {})}
+            compact.append(entry)
+    if molecule_groups and compact:
+        from types import SimpleNamespace
+        from services.sv_endpoint import _attach_qualified_sv_identities
+        all_paths = list(paths) if paths is not None else list(dict.fromkeys(
+            e["_path"] for e in compact if e.get("_path")
+        ))
+        ds_stub = SimpleNamespace(id=dataset_id or "dataset", paths=all_paths, molecule_groups=molecule_groups)
+        compact = _attach_qualified_sv_identities(compact, ds_stub, molecule_groups_override=molecule_groups)
     clusters, _clips = cluster_sv_events(compact, pos - tolerance, pos + tolerance + 1, floor)
     best = None
     for c in clusters:
@@ -591,7 +613,8 @@ def classify_site(bam_paths, chrom, *, pos: int, tolerance: int = DEFAULT_TOLERA
                   len_min: int = DEFAULT_MIN_LEN, len_max: Optional[int] = None,
                   ref: Optional[int] = None, length: Optional[int] = None, margin: int = SV_SPAN_MARGIN,
                   include_duplicates: bool = False, include_qcfail: bool = False, bam_handle_getter=None, chrom_map=None,
-                  contig_links=None, reference=None, conflict_options=None) -> dict:
+                  contig_links=None, reference=None, conflict_options=None,
+                  molecule_groups=None, dataset_id: Optional[str] = None) -> dict:
     """The insertion at a site and its reads: ``{success, ref, length, margin, carriers:
     [(plan, record, path, handle)], reference: [(record, path, handle)], excluded}``.
 
@@ -611,6 +634,7 @@ def classify_site(bam_paths, chrom, *, pos: int, tolerance: int = DEFAULT_TOLERA
             _site_records(bam_paths, chrom, pos - tolerance - 1, pos + tolerance + 1, **records),
             pos=int(pos), tolerance=int(tolerance), len_min=int(len_min), len_max=len_max, reference=reference,
             include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+            molecule_groups=molecule_groups, dataset_id=dataset_id, paths=list(bam_paths),
         )
         if cluster is None:
             return {"success": False, "error": (
@@ -627,6 +651,7 @@ def classify_site(bam_paths, chrom, *, pos: int, tolerance: int = DEFAULT_TOLERA
     by_name = classify_records(
         _site_records(bam_paths, chrom, min(ref - reach, pos - tolerance - 1), max(ref + reach, pos + tolerance + 1), **records),
         t="I", ref=ref, length=length, margin=margin, include_duplicates=include_duplicates, include_qcfail=include_qcfail, reference=reference, conflict_options=conflict_options,
+        molecule_groups=molecule_groups, dataset_id=dataset_id, paths=list(bam_paths),
     )
 
     carriers_all = []
@@ -634,8 +659,9 @@ def classify_site(bam_paths, chrom, *, pos: int, tolerance: int = DEFAULT_TOLERA
     excluded = {"other_insert": 0, "not_informative": 0}
     for name, entry in by_name.items():
         read, _file_chrom, path, bam = entry["record"]
-        if (entry['evidence'] or {}).get('level') is not None:
-            plan = {**_carrier_plan(read, entry["evidence"], length), 'evidence_level': entry['evidence']['level'], 'evidence_reason': entry['evidence'].get('reason'),
+        ev = entry.get("evidence") or {}
+        if ev.get("level") is not None and ev.get("kind") in ("cigar", "sa", "clip"):
+            plan = {**_carrier_plan(read, ev, length), 'evidence_level': ev['level'], 'evidence_reason': ev.get('reason'),
                     'evidence_bundle': [call['read'] for call in entry['evidence_bundle']]}
             carriers_all.append((plan, read, path, bam))
         elif entry["allele"] == 1:
@@ -674,6 +700,8 @@ def build_lens(
     daf: bool = False,
     reference=None,
     conflict_options=None,
+    molecule_groups=None,
+    dataset_id: Optional[str] = None,
 ) -> dict:
     """The lens payload for one insertion across ``bam_paths``.
 
@@ -696,7 +724,8 @@ def build_lens(
     records = dict(bam_handle_getter=bam_handle_getter, chrom_map=chrom_map, contig_links=contig_links)
 
     site = classify_site(bam_paths, chrom, pos=pos, tolerance=tolerance, len_min=len_min, len_max=len_max,
-                         ref=ref, length=length, margin=margin, include_duplicates=include_duplicates, include_qcfail=include_qcfail, reference=reference, conflict_options=conflict_options, **records)
+                         ref=ref, length=length, margin=margin, include_duplicates=include_duplicates, include_qcfail=include_qcfail, reference=reference, conflict_options=conflict_options,
+                         molecule_groups=molecule_groups, dataset_id=dataset_id, **records)
     if not site["success"]:
         return site
     ref, length, margin = site["ref"], site["length"], site["margin"]
@@ -908,6 +937,8 @@ def find_clusters(
     tile_cache=None,
     reference=None,
     conflict_options=None,
+    molecule_groups=None,
+    dataset_id: Optional[str] = None,
 ) -> list[dict]:
     """Insertions (>= ``min_len``) in ``[start, end)`` as the SV summary
     clusters them, with their clipped carriers counted (``clip_support``).
@@ -927,6 +958,11 @@ def find_clusters(
         compact = [item for _key, item in _sv_reads(bam_paths, chrom, start, end, floor, bam_handle_getter=bam_handle_getter,
                                                    chrom_map=chrom_map, contig_links=contig_links,
                                                    include_duplicates=include_duplicates, include_qcfail=include_qcfail, reference=reference)]
+    if molecule_groups and compact:
+        from types import SimpleNamespace
+        from services.sv_endpoint import _attach_qualified_sv_identities
+        ds_stub = SimpleNamespace(id=dataset_id or "dataset", paths=list(bam_paths), molecule_groups=molecule_groups)
+        compact = _attach_qualified_sv_identities(compact, ds_stub, molecule_groups_override=molecule_groups)
     summary = sv_summary_for_reads(compact, start, end, floor, chrom=chrom, conflict_options=conflict_options) or {"clusters": []}
     out = []
     for c in summary["clusters"]:
@@ -945,7 +981,9 @@ def _sv_reads(bam_paths, chrom, start, end, floor, *, bam_handle_getter, chrom_m
     reference = reference_session(reference)  # one resolved FASTA handle for every record
     # Identical records (same file, name, extent, strand) are told apart by
     # their order: every fetch covering them sees them in the same order.
+    import hashlib
     occurrences: dict = {}
+    sha_occ_by_path: dict[str, dict[str, int]] = {}
     seen = 0
     for read, _chrom, path, _bam in _site_records(bam_paths, chrom, start, end, bam_handle_getter=bam_handle_getter,
                                                   chrom_map=chrom_map, contig_links=contig_links, include_duplicates=include_duplicates,
@@ -958,7 +996,15 @@ def _sv_reads(bam_paths, chrom, start, end, floor, *, bam_handle_getter, chrom_m
         if getattr(read, "is_qcfail", False) and not include_qcfail:
             continue
         ref_start, ref_end = int(read.reference_start), int(read.reference_end)
+        serialize = getattr(read, "to_string", None)
+        sha = hashlib.sha256(serialize().encode("utf-8")).hexdigest() if callable(serialize) else None
+        sha_occ = 0
+        if sha is not None:
+            p_occ = sha_occ_by_path.setdefault(path, {})
+            sha_occ = p_occ.get(sha, 0)
+            p_occ[sha] = sha_occ + 1
         item = {"id": read.query_name, "reference_start": ref_start, "reference_end": ref_end,
+                "_path": path, **({"_sha": sha, "_occ": sha_occ} if sha is not None else {}),
                 **alignment_evidence(read)}
         events = extract_sv_events(read, sv_extraction_floor(floor), reference=reference)
         if events:
@@ -1114,12 +1160,16 @@ def insertion_clusters_payload(state, *, chrom: str, start: int, end: int,
     if end - start > MAX_CLUSTER_REGION:
         return {"success": False, "error": "Zoom in to 2 Mb or less to list insertions", "clusters": []}
     from services.plasmid_reconcile import contig_links
+    from services.variants_endpoint import _canonical_molecule_groups
+    ds_obj = state.get_dataset(dataset_id) if callable(getattr(state, "get_dataset", None)) else None
+    mg_snapshot = _canonical_molecule_groups(getattr(ds_obj, "molecule_groups", None))
     clusters = find_clusters(
         paths, chrom, start, end, min_len=max(1, int(min_len)), tolerance=max(0, int(tolerance)),
         chrom_map=getattr(state, "chrom_map", None),
         contig_links=contig_links(state, path=paths[0]) if paths else None,
         tile_cache=cluster_tile_cache(),
         reference=getattr(state, 'fasta', None), conflict_options=conflict_options,
+        molecule_groups=mg_snapshot or None, dataset_id=dataset_id,
     )
     return {"success": True, "dataset_id": dataset_id, "chrom": chrom, "clusters": clusters}
 
@@ -1151,7 +1201,10 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
         "hide_terminal_gaps": bool(hide_terminal_gaps),
         "short_terminal_footprint_bp": short_terminal_footprint_bp_for(state),
     }
-    daf = _is_daf_dataset(state.get_dataset(dataset_id))
+    from services.variants_endpoint import _canonical_molecule_groups
+    ds_obj = state.get_dataset(dataset_id)
+    daf = _is_daf_dataset(ds_obj)
+    mg_snapshot = _canonical_molecule_groups(getattr(ds_obj, "molecule_groups", None))
     stamps = tuple((p, *_file_stamp(p)) for p in paths)
     chrom_map = getattr(state, "chrom_map", None)
     links = contig_links(state, path=paths[0]) if paths else None
@@ -1164,6 +1217,7 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
         bool(include_sequences), repr(sorted(loader_kwargs.items())), daf, signal_filter_key(state), read_call_key(),
         _reference_key(getattr(state, 'fasta', None)),
         repr(sorted(normalize_conflict_options(conflict_options).items())),
+        mg_snapshot,
     )
     with _cache_lock:
         cached = _cache.get(key) if cacheable else None
@@ -1181,6 +1235,7 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
         contig_links=links,
         daf=daf,
         reference=getattr(state, 'fasta', None), conflict_options=conflict_options,
+        molecule_groups=mg_snapshot or None, dataset_id=dataset_id,
     )
     payload["dataset_id"] = dataset_id
     if not cacheable or not payload.get("success") or payload.get("consensus_resource"):

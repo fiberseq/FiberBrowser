@@ -1,7 +1,16 @@
 /** Loading feedback hooks (stores/activityStore.ts): what to show now, re-rendering only when the activities a
  * component shows change, or when one of them crosses the 250 ms delay (not on every unrelated request). */
 import { useEffect, useMemo, useState } from 'react';
-import { useActivityStore, candidateActivities, currentActivities, nextReveal, pickPanelActivity, revealed as revealedAt, type Activity, ACTIVITY_DELAY_MS } from '../stores/activityStore';
+import {
+  useActivityStore,
+  candidateActivities,
+  currentActivities,
+  nextReveal,
+  pickPanelActivity,
+  revealed as revealedAt,
+  type Activity,
+  ACTIVITY_DELAY_MS,
+} from '../stores/activityStore';
 
 /** Old enough to show, and still running as published (an activity that ended since the last publication, or
  * whose id a new run of the same state took since, never shows for the old run's age). */
@@ -10,15 +19,55 @@ function revealed(list: Activity[], at: number): Activity[] {
   return revealedAt(list, at).filter(a => live[a.id]?.startedAt === a.startedAt);
 }
 
+type SnapshotTuple = [
+  string,
+  string,
+  number,
+  string[] | null,
+  Activity['progress'] | null,
+  number,
+  string | null,
+  string | null,
+  Activity['source'] | null,
+  string | null,
+  number | null,
+  string[] | null,
+];
+
 /** The fields a view shows (a snapshot that changes only when they do). */
 function snapshot(list: Activity[]): string {
-  return JSON.stringify(list.map(a => [a.id, a.label, a.startedAt, a.scope ?? null, a.progress ?? null, a.rank ?? 0]));
+  return JSON.stringify(list.map((a): SnapshotTuple => [
+    a.id,
+    a.label,
+    a.startedAt,
+    a.scope ?? null,
+    a.progress ?? null,
+    a.rank ?? 0,
+    a.phase ?? null,
+    a.waitingOnLock ?? null,
+    a.source ?? null,
+    a.serverKind ?? null,
+    a.lastProgressAt ?? null,
+    a.datasetIds ?? null,
+  ]));
 }
 
 function parse(json: string): Activity[] {
-  return (JSON.parse(json) as Array<[string, string, number, string[] | null, Activity['progress'] | null, number]>)
-    .map(([id, label, startedAt, scope, progress, rank]) => ({ id, label, startedAt, rank,
-      ...(scope ? { scope } : {}), ...(progress ? { progress } : {}) }));
+  return (JSON.parse(json) as SnapshotTuple[])
+    .map(([id, label, startedAt, scope, progress, rank, phase, waitingOnLock, source, serverKind, lastProgressAt, datasetIds]) => ({
+      id,
+      label,
+      startedAt,
+      rank,
+      ...(scope ? { scope } : {}),
+      ...(progress ? { progress } : {}),
+      ...(phase ? { phase } : {}),
+      ...(waitingOnLock ? { waitingOnLock } : {}),
+      ...(source ? { source } : {}),
+      ...(serverKind ? { serverKind } : {}),
+      ...(lastProgressAt != null ? { lastProgressAt } : {}),
+      ...(datasetIds ? { datasetIds } : {}),
+    }));
 }
 
 /** The listed activities `filter` keeps (any age), re-rendering only when they change. */
@@ -57,9 +106,12 @@ export function useVisibleActivities(): Activity[] {
     .map(a => { if (!('runStart' in a)) return a; const { runStart: _r, ...rest } = a as Activity & { runStart: number }; return rest; });
 }
 
-/** The visible activities whose id starts with `prefix` (e.g. 'm:refill:'). */
-export function useVisibleActivitiesWithId(prefix: string): Activity[] {
-  const list = useCandidates(a => a.id.startsWith(prefix), `id:${prefix}`);
+/** The visible activities whose id starts with `prefix` (e.g. 'm:refill:'), or matching a serverKind. */
+export function useVisibleActivitiesWithId(prefix: string, serverKind?: string): Activity[] {
+  const list = useCandidates(
+    a => a.id.startsWith(prefix) || (!!serverKind && a.serverKind === serverKind),
+    `id:${prefix}:${serverKind ?? ''}`,
+  );
   return revealed(list, useRevealClock(list));
 }
 

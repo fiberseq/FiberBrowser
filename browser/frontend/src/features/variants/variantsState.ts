@@ -168,26 +168,56 @@ interface VariantsStore {
    * other panels (a split panel's scan has no SNP at the SNP it was split by).
    */
   latest: Record<string, string>;
+  /** Per-panel metadata (`target`, `clientKey`) kept independent from the shared server `scan_key`
+   *  object so simultaneously active panels sharing identical SNP data never overwrite each other's
+   *  target/clientKey (Round 41 L1). */
+  panelMeta: Record<string, { target?: SnpScan['target']; clientKey?: string }>;
   /** A scan running for a dataset (its view), for the channel's and panel's status. */
   scanning: Record<string, boolean>;
   hovered: string | null;
-  putScan: (scan: SnpScan) => void;
+  putScan: (scan: SnpScan, originPanelKey?: string) => void;
   setScanning: (datasetId: string, on: boolean) => void;
   setHovered: (id: string | null) => void;
 }
 
 const MAX_SCANS = 8;
 
+const hasPanelScope = (target: SnpScan['target'] | undefined): boolean =>
+  Boolean(target && (target.readIds !== undefined || Boolean(target.filterGroups?.length)));
+
 export const useVariantsStore = create<VariantsStore>(set => ({
   scans: {},
   latest: {},
+  panelMeta: {},
   scanning: {},
   hovered: null,
-  putScan: scan => set(s => {
+  putScan: (scan, originPanelKey) => set(s => {
     const scans = { ...s.scans, [scan.scan_key]: scan };
     const keys = Object.keys(scans);
     if (keys.length > MAX_SCANS) for (const k of keys.slice(0, keys.length - MAX_SCANS)) delete scans[k];
-    return { scans, latest: { ...s.latest, [latestKey(scan.dataset_id, scan.target?.readIds ? scan.target.panelKey : undefined)]: scan.scan_key } };
+    const latest = { ...s.latest };
+    const panelMeta = { ...s.panelMeta };
+    if (hasPanelScope(scan.target)) {
+      const lk = latestKey(scan.dataset_id, scan.target?.panelKey ?? originPanelKey);
+      latest[lk] = scan.scan_key;
+      panelMeta[lk] = {
+        ...(scan.target !== undefined ? { target: scan.target } : {}),
+        ...(scan.clientKey !== undefined ? { clientKey: scan.clientKey } : {}),
+      };
+    } else {
+      latest[scan.dataset_id] = scan.scan_key;
+      panelMeta[scan.dataset_id] = {
+        ...(scan.target !== undefined ? { target: scan.target } : {}),
+        ...(scan.clientKey !== undefined ? { clientKey: scan.clientKey } : {}),
+      };
+      // Clear that panel's stale restricted entry once it scans unrestricted, while leaving
+      // other panels' independent subset/split scans intact (Round 39 M7).
+      const clearedKey = originPanelKey ?? scan.target?.panelKey ?? scan.dataset_id;
+      const clearedLk = latestKey(scan.dataset_id, clearedKey);
+      delete latest[clearedLk];
+      delete panelMeta[clearedLk];
+    }
+    return { scans, latest, panelMeta };
   }),
   setScanning: (datasetId, on) => set(s => ({ scanning: { ...s.scanning, [datasetId]: on } })),
   setHovered: id => set(s => (s.hovered === id ? s : { hovered: id })),
@@ -202,15 +232,22 @@ export function latestKey(datasetId: string, panelKey?: string): string {
  * The scan the channel and the tabs show for a dataset: this session's latest, else the one the panel kept. A
  * channel passes its panel's state key: that panel's own subset scan first, and another panel's subset scan never.
  */
-export function scanFor(datasetId: string | null | undefined, store: Pick<VariantsStore, 'scans' | 'latest'>,
+export function scanFor(datasetId: string | null | undefined, store: Pick<VariantsStore, 'scans' | 'latest'> & { panelMeta?: VariantsStore['panelMeta'] },
   panel: VariantsPanelState | undefined, panelKey?: string): SnpScan | null {
   if (!datasetId) return null;
-  const own = panelKey ? store.latest[latestKey(datasetId, panelKey)] : undefined;
-  if (own && store.scans[own]) return store.scans[own];
+  const ownLk = panelKey ? latestKey(datasetId, panelKey) : undefined;
+  const own = ownLk ? store.latest[ownLk] : undefined;
+  if (own && store.scans[own]) {
+    const meta = ownLk ? store.panelMeta?.[ownLk] : undefined;
+    return meta ? { ...store.scans[own], ...meta } : store.scans[own];
+  }
   const key = store.latest[datasetId];
-  if (key && store.scans[key]) return store.scans[key];
+  if (key && store.scans[key]) {
+    const meta = store.panelMeta?.[datasetId];
+    return meta ? { ...store.scans[key], ...meta } : store.scans[key];
+  }
   const kept = panel?.scan && panel.scan.dataset_id === datasetId ? panel.scan : null;
-  if (kept && panelKey !== undefined && kept.target?.readIds && kept.target.panelKey !== panelKey) return null;
+  if (kept && panelKey !== undefined && hasPanelScope(kept.target) && kept.target?.panelKey !== panelKey) return null;
   return kept;
 }
 

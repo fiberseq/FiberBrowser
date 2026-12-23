@@ -31,7 +31,7 @@ import { getStatus } from '../../api/status';
 import { otherTabLive, startTabHeartbeat, stopTabHeartbeat, watchOtherTabs } from '../../utils/tabPresence';
 import { restoreSavedProjection } from '../../utils/projectionExport';
 import { withoutMissingPackState } from '../../api/sessionPacks';
-import { clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT } from '../tracks/read-track/svDrawing';
+import { clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT, clampMinSvVaf, SV_MIN_VAF_DEFAULT } from '../tracks/read-track/svDrawing';
 import { DEFAULT_MIN_FOOTPRINTS } from '../../stores/uiSlice';
 import { recoverExtensions } from '../../stores/storeExtensions';
 import { restoreGallery } from '../../features/plots/gallery';
@@ -165,16 +165,27 @@ export function matchSavedDataset<D extends { paths?: string[] | null }>(savedPa
 /** Remap keys in a Record using an ID mapping. */
 /** Saved clusterings keyed by the recovered datasets' IDs (panel keys too). */
 export function remapSavedClusters(saved: readonly SavedCluster[], idMap: Record<string, string>): SavedCluster[] {
+  const remapPrep = (prep: NonNullable<SavedCluster['preparationSamples']>[string]) => ({
+    ...prep,
+    ...(prep.dataset_id ? { dataset_id: remapId(prep.dataset_id, idMap) } : {}),
+    ...(prep.result_key ? { result_key: remapId(prep.result_key, idMap) } : {}),
+  });
   return saved.map(entry => ({
     ...entry,
     assignments: remapRecord(entry.assignments ?? {}, idMap),
     order: remapRecord(entry.order ?? {}, idMap),
     ...(entry.labelSpaces ? { labelSpaces: remapRecord(entry.labelSpaces, idMap) } : {}),
+    ...(entry.preparationSamples ? {
+      preparationSamples: Object.fromEntries(
+        Object.entries(remapRecord(entry.preparationSamples, idMap)).map(([k, v]) => [k, remapPrep(v)]),
+      ),
+    } : {}),
     ...(entry.panelResults ? {
       panelResults: entry.panelResults.map(result => ({
         ...result,
         datasetId: remapId(result.datasetId, idMap),
         stateKey: remapId(result.stateKey, idMap),
+        ...(result.preparationSample ? { preparationSample: remapPrep(result.preparationSample) } : {}),
       })),
     } : {}),
   }));
@@ -439,8 +450,9 @@ export async function restoreSnapshot(saved: SerializedState) {
     spanningOnly: r.spanningOnly,
     downsampleCount: r.downsampleCount,
     readDisplayMode: r.readDisplayMode === 'all' ? 'all' : 'sample',
+    loadAllReads: r.loadAllReads && typeof r.loadAllReads === 'object' ? { ...r.loadAllReads } : {},
     allReadsDisplayCap: r.allReadsDisplayCap ?? 10_000,
-    backgroundReadCap: r.backgroundReadCap ?? null,
+    backgroundReadCap: Object.prototype.hasOwnProperty.call(r, 'backgroundReadCap') ? (r.backgroundReadCap ?? null) : null,
     clusterPreparationCount: r.clusterPreparationCount ?? null,
     clusterPreparationSamples: r.clusterPreparationSamples ?? {},
     analysisSampleCount: r.analysisSampleCount ?? null,
@@ -468,6 +480,7 @@ export async function restoreSnapshot(saved: SerializedState) {
     svMinLen: r.svMinLen ?? 50,
     svConflictOptions: normalizeSvConflictOptions(r.svConflictOptions),
     svMinSupport: clampMinSvSupport(r.svMinSupport ?? SV_MIN_SUPPORT_DEFAULT),
+    svMinVaf: clampMinSvVaf(r.svMinVaf ?? SV_MIN_VAF_DEFAULT),
     darkMode: r.darkMode,
     peakSettings: r.peakSettings,
     activeColormap: migrateColormap(r.activeColormap as any),

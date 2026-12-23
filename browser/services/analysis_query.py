@@ -8,6 +8,7 @@ helpers.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import threading
 from typing import Iterable, Mapping, Optional, Sequence
 
 from models.domain import WorkingSet
@@ -56,6 +57,9 @@ class AnalysisReadQuery:
     spanning: bool = False
     sample_seed: str = DEFAULT_SAMPLE_SEED
     read_ids_by_dataset: dict[str, list[str]] = field(default_factory=dict)
+    # Active server-side notebook filters kept separate from requested read_ids so
+    # both restrictions are evaluated independently against full row identities (Round 34 M4/M5).
+    notebook_filter_by_dataset: dict[str, list[str]] = field(default_factory=dict)
     # None: no read scope. An explicit empty list scopes to no reads at all.
     singleton_read_ids: Optional[list[str]] = None
     max_reads: Optional[int] = None
@@ -104,6 +108,7 @@ class AnalysisReadQuery:
         lift_hap_by_dataset: Optional[Mapping[str, str]] = None,
         exclude_read_ids_by_dataset: Optional[Mapping[str, Sequence[str]]] = None,
         notebook_scope: bool = False,
+        notebook_filters_override: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> "AnalysisReadQuery":
         resolved_dataset_ids = resolve_dataset_ids(state, dataset_ids=dataset_ids, dataset_id=dataset_id)
         # Min footprints: the caller's, else the request's (services/signal_evidence.request_min_footprints:
@@ -135,14 +140,24 @@ class AnalysisReadQuery:
         strands = {str(k): s for k, v in (strand_by_dataset or {}).items() if (s := normalize_strand(v))}
         if strands:
             include_methylation = True  # strands come from deamination marks
-        excluded = {str(k): tuple(sorted(str(r) for r in v)) for k, v in (exclude_read_ids_by_dataset or {}).items() if v}
+        excluded_sets: dict[str, set[str]] = {}
+        for raw_k, raw_v in (exclude_read_ids_by_dataset or {}).items():
+            if not raw_v:
+                continue
+            resolved_k = resolve_dataset_id(state, str(raw_k)) or str(raw_k)
+            excluded_sets.setdefault(resolved_k, set()).update(str(r) for r in raw_v)
+        excluded = {k: tuple(sorted(v)) for k, v in excluded_sets.items() if v}
+        notebook_filters: dict[str, list[str]] = {}
         if notebook_scope:
-            # A notebook's read filter (set_read_filter) limits what each dataset's panels show: an analysis a
-            # notebook or the browser runs keeps to it (Codex round 3 #15).
-            singleton = None if read_ids is None else [str(r) for r in read_ids if str(r)]
-            normalized_read_ids = _with_notebook_filter(resolved_dataset_ids, normalized_read_ids, singleton)
-            if singleton is not None and len(resolved_dataset_ids) == 1 and resolved_dataset_ids[0] in normalized_read_ids:
-                read_ids = normalized_read_ids[resolved_dataset_ids[0]]
+            # A notebook's read filter (set_read_filter) limits what each dataset's panels show:
+            # keep it as an independent restriction alongside any requested read_ids rather than
+            # pre-intersecting literal strings before BAM evaluation (Codex round 3 #15 / Round 34 M4).
+            # When an endpoint captured an atomic snapshot under state_lock alongside its publish
+            # token (Round 37 H1), score against that exact snapshot to prevent ABA races.
+            raw_nb = notebook_filters_override if notebook_filters_override is not None else notebook_read_filters()
+            for ds in resolved_dataset_ids:
+                if ds in raw_nb:
+                    notebook_filters[ds] = list(raw_nb[ds])
         return cls(
             chrom=state.translate_chrom(chrom),
             start=int(start),
@@ -153,6 +168,7 @@ class AnalysisReadQuery:
             purpose="display" if capability in ("compact_reads", "compact_all") else "analysis",
             sample_seed=normalize_sample_seed(sample_seed),
             read_ids_by_dataset=normalized_read_ids,
+            notebook_filter_by_dataset=notebook_filters,
             singleton_read_ids=(
                 None if read_ids is None else [str(read_id) for read_id in read_ids if str(read_id)]
             ),
@@ -190,12 +206,21 @@ class AnalysisReadQuery:
             end=self.end if end is None else int(end),
         )
 
-    def read_ids_for_dataset(self, dataset_id: str) -> Optional[list[str]]:
+    def notebook_read_ids_for_dataset(self, dataset_id: str) -> Optional[list[str]]:
+        return self.notebook_filter_by_dataset.get(dataset_id)
+
+    def _explicit_read_ids_for_dataset(self, dataset_id: str) -> Optional[list[str]]:
         if dataset_id in self.read_ids_by_dataset:
             return self.read_ids_by_dataset[dataset_id]
         if len(self.dataset_ids) == 1 and self.singleton_read_ids is not None:
             return self.singleton_read_ids
         return None
+
+    def read_ids_for_dataset(self, dataset_id: str) -> Optional[list[str]]:
+        explicit = self._explicit_read_ids_for_dataset(dataset_id)
+        if explicit is not None:
+            return explicit
+        return self.notebook_filter_by_dataset.get(dataset_id)
 
     def without_excluded(self, dataset_id: str, reads: list[dict]) -> list[dict]:
         """``reads`` without the ones the user hid in the panel (exclude_read_ids_by_dataset)."""
@@ -208,14 +233,20 @@ class AnalysisReadQuery:
 
     def filter_reads_for_dataset(self, dataset_id: str, reads: list[dict], *, fallback_to_all: bool = False) -> list[dict]:
         reads = self.without_excluded(dataset_id, reads)
-        read_ids = self.read_ids_for_dataset(dataset_id)
-        if read_ids is None:
+        explicit = self._explicit_read_ids_for_dataset(dataset_id)
+        nb = self.notebook_filter_by_dataset.get(dataset_id)
+        if explicit is None and nb is None:
             return reads
-        if len(read_ids) == 0:
-            return []
-        from services.read_selection import read_matches_id_filter, with_graph_record_keys
-        requested = with_graph_record_keys(read_ids)
-        filtered = [read for read in reads if read_matches_id_filter(read, requested)]
+        from services.read_selection import filter_reads_by_ordinary_id_set, with_graph_record_keys
+        filtered = reads
+        if explicit is not None:
+            if len(explicit) == 0:
+                return []
+            filtered = filter_reads_by_ordinary_id_set(filtered, with_graph_record_keys(explicit))
+        if nb is not None:
+            if len(nb) == 0:
+                return []
+            filtered = filter_reads_by_ordinary_id_set(filtered, with_graph_record_keys(nb))
         return filtered if filtered or not fallback_to_all else reads
 
     def cap_reads(self, reads: list[dict], *, namespace: str, label: str) -> list[dict]:
@@ -248,15 +279,34 @@ class AnalysisReadQuery:
         force_reload: bool = False,
         lift_hap: Optional[str] = None,
         strand: Optional[str] = None,
+        exact_read_ids: bool = False,
+        allow_sampled_cache: bool = True,
+        ignore_query_read_ids: bool = False,
     ) -> WorkingSet:
+        from contextlib import nullcontext
         from services.lift.cohort import using_lift_cohort
-        with using_lift_cohort(self.purpose, lift_hap or self.lift_hap_by_dataset.get(dataset_id), strand or self.strand_by_dataset.get(dataset_id)):
+        from services.working_sets import conjunctive_filter_groups, preserving_conjunctive_filter_groups, requiring_read_strand
+        eff_strand = strand or self.strand_by_dataset.get(dataset_id)
+        # When both a caller/query read_ids restriction AND an active server-side notebook filter
+        # apply (and the caller has not already folded the notebook filter via ignore_query_read_ids),
+        # enforce the notebook filter as an independent conjunctive group before Low-memory caps (Round 34 M4/M5).
+        nb = self.notebook_filter_by_dataset.get(dataset_id)
+        has_primary_ids = read_ids is not None or (not ignore_query_read_ids and self._explicit_read_ids_for_dataset(dataset_id) is not None)
+        nb_group_ctx = nullcontext()
+        if nb is not None and not ignore_query_read_ids and has_primary_ids:
+            existing_groups = conjunctive_filter_groups.get() or ()
+            nb_group_ctx = preserving_conjunctive_filter_groups([*existing_groups, nb])
+        with using_lift_cohort(self.purpose, lift_hap or self.lift_hap_by_dataset.get(dataset_id), eff_strand), (
+            requiring_read_strand(eff_strand) if eff_strand else nullcontext()
+        ), nb_group_ctx:
             ws = self._build_working_set(state, dataset_id, chrom=chrom, start=start, end=end, spanning=spanning,
                                      read_ids=read_ids, include_methylation=include_methylation,
                                      include_layers=include_layers, requested_layers=requested_layers,
                                      include_layer_qualities=include_layer_qualities, quality_filters=quality_filters,
                                      infer_legacy_layers=infer_legacy_layers, legacy_nuc_min_size=legacy_nuc_min_size,
-                                     broad_prefetch_multiplier=broad_prefetch_multiplier, force_reload=force_reload)
+                                     broad_prefetch_multiplier=broad_prefetch_multiplier, force_reload=force_reload,
+                                     exact_read_ids=exact_read_ids, allow_sampled_cache=allow_sampled_cache,
+                                     ignore_query_read_ids=ignore_query_read_ids)
         if getattr(ws, "lift_cohort", None):
             self.cohort_descriptions[dataset_id] = ws.lift_cohort
         strand = strand or self.strand_by_dataset.get(dataset_id)
@@ -286,6 +336,9 @@ class AnalysisReadQuery:
         legacy_nuc_min_size: Optional[int] = None,
         broad_prefetch_multiplier: Optional[int] = None,
         force_reload: bool = False,
+        exact_read_ids: bool = False,
+        allow_sampled_cache: bool = True,
+        ignore_query_read_ids: bool = False,
     ) -> WorkingSet:
         return state.build_working_set(
             dataset_id,
@@ -295,7 +348,10 @@ class AnalysisReadQuery:
             self.spanning if spanning is None else bool(spanning),
             self.min_footprints,
             hide_uncalled=self.hide_uncalled,
-            read_ids=list(read_ids) if read_ids is not None else self.read_ids_for_dataset(dataset_id),
+            read_ids=(
+                list(read_ids) if read_ids is not None
+                else (None if ignore_query_read_ids else self.read_ids_for_dataset(dataset_id))
+            ),
             include_methylation=self.include_methylation if include_methylation is None else bool(include_methylation),
             include_layers=self.include_layers if include_layers is None else bool(include_layers),
             requested_layers=self.requested_layers if requested_layers is None else requested_layers,
@@ -310,6 +366,8 @@ class AnalysisReadQuery:
             sample_seed=self.sample_seed,
             broad_prefetch_multiplier=broad_prefetch_multiplier,
             force_reload=force_reload,
+            exact_read_ids=exact_read_ids,
+            allow_sampled_cache=allow_sampled_cache,
         )
 
     def iter_working_sets(self, state):
@@ -317,12 +375,22 @@ class AnalysisReadQuery:
             yield dataset_id, self.build_working_set(state, dataset_id)
 
 
+_NOTEBOOK_FILTER_LOCK = threading.RLock()
+
+
+def notebook_filter_lock() -> threading.RLock:
+    """Shared lock serializing server-side notebook filter mutations and multi-dataset snapshots (Round 38 H1)."""
+    return _NOTEBOOK_FILTER_LOCK
+
+
 def notebook_read_filters() -> dict:
-    """The notebook read filters (set_read_filter, by dataset id) the server holds; {} without a Jupyter runtime."""
+    """The notebook read filters (set_read_filter, by dataset id) the server holds; {} without a Jupyter runtime.
+    Preserves active empty lists ``[]`` (which restrict to 0 reads) as distinct from cleared/unset filters (Round 38 H4)."""
     try:
         import state.runtime_state as runtime
-        filters = getattr(runtime.get_jupyter_runtime_state(), "read_filter", None) or {}
-        return {str(k): [str(i) for i in v] for k, v in filters.items() if v}
+        with _NOTEBOOK_FILTER_LOCK:
+            filters = getattr(runtime.get_jupyter_runtime_state(), "read_filter", None) or {}
+            return {str(k): [str(i) for i in v] for k, v in filters.items() if v is not None}
     except Exception:
         return {}
 
@@ -335,8 +403,11 @@ def _with_notebook_filter(dataset_ids, read_ids_by_dataset: dict, singleton) -> 
     from services.read_selection import base_read_id
     out = dict(read_ids_by_dataset)
     for ds in dataset_ids:
-        keep = filters.get(ds)
+        if ds not in filters:
+            continue
+        keep = filters[ds]
         if not keep:
+            out[ds] = []
             continue
         current = out.get(ds)
         if current is None and singleton is not None and len(dataset_ids) == 1:

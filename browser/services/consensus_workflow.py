@@ -644,6 +644,16 @@ def submit(state,request,*,payload_loader=None,analysis_runner=None):
             filters=schema()['display_defaults'])
         jobs[job_id]=job
     def worker():
+        from services.server_activity import track_activity
+        ds_ids = list(request.get('dataset_ids') or ()) if isinstance(request, dict) else []
+        with track_activity("consensus_job", "Finding classes…", state=state, datasets=ds_ids, phase="loading") as _act:
+            job['_activity_handle'] = _act
+            try:
+                _worker_body()
+            finally:
+                job.pop('_activity_handle', None)
+
+    def _worker_body():
         from services.background_work import configure_worker_threads
         configure_worker_threads()
         try:

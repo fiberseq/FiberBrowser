@@ -969,11 +969,12 @@ export function ClusterPanel({
         <select
           aria-label="Clustering working set"
           data-testid="cluster-preparation-select"
-          value={clusterPreparationCount == null ? '' : '10000'}
-          onChange={e => setClusterPreparationCount(e.target.value ? 10000 : null)}
+          value={clusterPreparationCount == null ? '' : clusterPreparationCount === 0 ? '0' : '10000'}
+          onChange={e => setClusterPreparationCount(e.target.value === '' ? null : Number(e.target.value))}
           className="input-tool text-xs py-0.5"
-          title="Show an initial fit of the displayed reads, then refine the full active subset in the background. A new operation cancels the older refinement."
+          title="Displayed reads clusters the visible sample immediately (hide or focus a cluster to fill from all reads on demand). Preview, then full refines the entire locus in the background. Full run only clusters all reads directly."
         >
+          <option value="0">Displayed reads</option>
           <option value="10000">Preview, then full</option>
           <option value="">Full run only</option>
         </select>

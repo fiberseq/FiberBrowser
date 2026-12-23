@@ -96,11 +96,91 @@ def datasets_key(state) -> str:
     return hashlib.sha1(repr(items).encode()).hexdigest()[:12]
 
 
-@router.post("/api/tabs/heartbeat")
-async def tab_heartbeat(request: Request, tab: str = Query(..., max_length=64), state=Depends(get_state)):
-    """An open browser tab checking in; keeps the server alive. ``datasets``: the loaded datasets' key (a page
-    compares it with the last one it saw)."""
+def _cached_datasets_key(state) -> str | None:
+    """Fast-path datasets key when every loaded dataset already has a fresh cached revision
+    (zero disk stat, zero threadpool hop). Returns None if any dataset needs a fresh stat."""
+    import hashlib
     import time
+
+    now = time.monotonic()
+    items = []
+    for d_id, d in list((getattr(state, "datasets", None) or {}).items()):
+        key = (str(getattr(d, "id", "")), id(d), id(getattr(d, "live_lift", None)), tuple(getattr(d, "paths", None) or ()))
+        hit = _REVISIONS.get(key)
+        if not hit or now - hit[0] >= _REVISION_TTL_S:
+            return None
+        items.append((str(d_id), tuple(str(p) for p in (getattr(d, "paths", None) or ())), hit[1]))
+    items.sort()
+    return hashlib.sha1(repr(items).encode()).hexdigest()[:12]
+
+
+_LAST_DATASETS_KEY: dict[int, tuple[object, str]] = {}
+_KEY_REFRESH_INFLIGHT: dict[int, object] = {}
+
+
+def _get_last_datasets_key(skey: int, state) -> str:
+    entry = _LAST_DATASETS_KEY.get(skey)
+    if entry is None:
+        return ""
+    ref, val = entry
+    if ref is not None and ref() is None:
+        _LAST_DATASETS_KEY.pop(skey, None)
+        return ""
+    return val
+
+
+def _set_last_datasets_key(skey: int, state, val: str) -> None:
+    import weakref
+    from services.server_activity import unwrap_owner_state
+    root = unwrap_owner_state(state)
+    ref = None
+    if root is not None:
+        try:
+            ref = weakref.ref(root)
+        except TypeError:
+            ref = None
+    _LAST_DATASETS_KEY[skey] = (ref, val)
+    if len(_LAST_DATASETS_KEY) > 512:
+        dead = [k for k, (r, _) in _LAST_DATASETS_KEY.items() if r is not None and r() is None]
+        for k in dead:
+            _LAST_DATASETS_KEY.pop(k, None)
+        while len(_LAST_DATASETS_KEY) > 512:
+            _LAST_DATASETS_KEY.pop(next(iter(_LAST_DATASETS_KEY)), None)
+
+
+def _schedule_datasets_key_refresh(skey: int, state):
+    """Singleflight off-loop datasets_key refresh per live state token."""
+    import asyncio
+    existing = _KEY_REFRESH_INFLIGHT.get(skey)
+    if existing is not None and not existing.done():
+        return existing
+    loop = asyncio.get_running_loop()
+
+    async def _refresh() -> str:
+        try:
+            val = await asyncio.to_thread(datasets_key, state)
+            if val:
+                _set_last_datasets_key(skey, state, val)
+            return val or ""
+        except Exception:
+            return ""
+        finally:
+            if _KEY_REFRESH_INFLIGHT.get(skey) is task:
+                _KEY_REFRESH_INFLIGHT.pop(skey, None)
+
+    task = loop.create_task(_refresh())
+    _KEY_REFRESH_INFLIGHT[skey] = task
+    return task
+
+
+@router.post("/api/tabs/heartbeat")
+async def tab_heartbeat(request: Request, tab: str = Query(..., max_length=64)):
+    """An open browser tab checking in; keeps the server alive. ``datasets``: the loaded datasets' key (a page
+    compares it with the last one it saw). ``activity``: lock-free snapshot of running server operations, with
+    monotonic ``activity_rev`` and ``activity_server_id`` so out-of-order responses never overwrite newer progress."""
+    import asyncio
+    import time
+    from services.server_activity import activity_response_payload, peek_request_state, state_key_for
 
     refusal = lifecycle_refusal(request)
     if refusal is not None:
@@ -108,9 +188,39 @@ async def tab_heartbeat(request: Request, tab: str = Query(..., max_length=64), 
     if tab in _closed_tabs:  # a report sent just before the page closed
         return {"ok": False}
     _tab_last_seen[tab] = time.monotonic()
-    import asyncio
-    # Off the event loop: a revision stats files (at most every 30 s per dataset).
-    return {"ok": True, "datasets": await asyncio.to_thread(datasets_key, state)}
+    # Resolve existing state lock-free on the event loop (never blocks behind AnyIO workers or creates sessions).
+    state, skey, _ = peek_request_state(request)
+    if state is None:
+        ds_key = ""
+    else:
+        if skey is None:
+            skey = state_key_for(state)
+        ds_key = _cached_datasets_key(state)
+        if ds_key is not None:
+            if skey is not None and ds_key:
+                _set_last_datasets_key(skey, state, ds_key)
+        else:
+            prev_key = _get_last_datasets_key(skey, state) if skey is not None else ""
+            task = _schedule_datasets_key_refresh(skey, state) if skey is not None else None
+            if prev_key:
+                # Stale cache with a known fallback: answer immediately and let the singleflight task refresh.
+                ds_key = prev_key
+            elif task is not None:
+                # First heartbeat for a state: wait briefly so fast local stats answer right away without stalling.
+                try:
+                    ds_key = await asyncio.wait_for(asyncio.shield(task), timeout=0.05)
+                except asyncio.TimeoutError:
+                    ds_key = ""
+            else:
+                ds_key = ""
+    act_payload = activity_response_payload(request)
+    return {
+        "ok": True,
+        "datasets": ds_key,
+        "activity": act_payload["activities"],
+        "activity_rev": act_payload["rev"],
+        "activity_server_id": act_payload["server_id"],
+    }
 
 
 @router.get("/api/shutdown", operation_id="shutdown_get")

@@ -32,6 +32,13 @@ export const SV_SETTINGS = defineSettings({
     location: inSidebar('view.advanced'),
     hiddenReason: () => shownWithBam() ?? (useBrowserStore.getState().svDisplayEnabled ? null : 'shown when SV display is on'),
   },
+  minVaf: {
+    id: 'view.sv-min-vaf',
+    label: 'Min SV allele fraction (%)',
+    keywords: ['structural variants', 'sv vaf', 'allele frequency', 'allele fraction', 'noise floor', 'rare variants'],
+    location: inSidebar('view.advanced'),
+    hiddenReason: () => shownWithBam() ?? (useBrowserStore.getState().svDisplayEnabled ? null : 'shown when SV display is on'),
+  },
   conflicts: {
     id: 'view.sv-conflicts', label: 'SV conflicting clip evidence',
     keywords: ['putative', 'carrier', 'elsewhere', 'SA', 'paralog', 'distance', 'MAPQ', 'overlap'],
@@ -47,18 +54,21 @@ export const SV_SETTINGS = defineSettings({
  * above each panel's reads. The CIGAR toggles below stay for small indels.
  */
 export function SvDisplaySettings() {
-  const { datasets, enabled, setEnabled, minLen, setMinLen, minSupport, setMinSupport } = useBrowserStore(useShallow(s => ({
+  const { datasets, enabled, setEnabled, minLen, setMinLen, minSupport, setMinSupport, minVaf, setMinVaf } = useBrowserStore(useShallow(s => ({
     datasets: s.datasets,
     enabled: s.svDisplayEnabled, setEnabled: s.setSvDisplayEnabled,
     minLen: s.svMinLen, setMinLen: s.setSvMinLen,
     minSupport: s.svMinSupport, setMinSupport: s.setSvMinSupport,
+    minVaf: s.svMinVaf, setMinVaf: s.setSvMinVaf,
   })));
   const [local, setLocal] = useState(String(minLen));
   const [support, setSupport] = useState(String(minSupport));
+  const [vafPct, setVafPct] = useState(String(Math.round(minVaf * 10000) / 100));
   const conflictOptions = useBrowserStore(s => s.svConflictOptions);
   const setConflictOptions = useBrowserStore(s => s.setSvConflictOptions);
   useEffect(() => setLocal(String(minLen)), [minLen]);
   useEffect(() => setSupport(String(minSupport)), [minSupport]);
+  useEffect(() => setVafPct(String(Math.round(minVaf * 10000) / 100)), [minVaf]);
   if (!datasets.some(dataset => dataset.data_type === 'bam')) return null;
   const commit = () => {
     const parsed = parseInt(local, 10);
@@ -70,8 +80,13 @@ export function SvDisplaySettings() {
     setMinSupport(Number.isFinite(parsed) ? parsed : minSupport);
     setSupport(String(useBrowserStore.getState().svMinSupport));
   };
+  const commitVaf = () => {
+    const parsed = parseFloat(vafPct);
+    setMinVaf(Number.isFinite(parsed) ? parsed / 100 : minVaf);
+    setVafPct(String(Math.round(useBrowserStore.getState().svMinVaf * 10000) / 100));
+  };
   return (
-    <div className="pt-1" {...settingGroupAnchor(SV_SETTINGS.enabled, SV_SETTINGS.minLen, SV_SETTINGS.minSupport)} data-testid="sv-display-settings">
+    <div className="pt-1" {...settingGroupAnchor(SV_SETTINGS.enabled, SV_SETTINGS.minLen, SV_SETTINGS.minSupport, SV_SETTINGS.minVaf)} data-testid="sv-display-settings">
       <div className="text-[11px] text-ink-secondary font-medium mb-0.5">Structural variants</div>
       <label
         className="flex items-center gap-1.5 text-[13px] cursor-pointer"
@@ -110,6 +125,16 @@ export function SvDisplaySettings() {
               className="w-16 text-xs border rounded px-1 py-0.5 dark:bg-dark-surface dark:border-white/20 dark:text-gray-200"
               aria-label="Min SV supporting reads" data-testid="sv-min-support"
               title="Show SV summary calls and clip piles supported by at least this many reads in the loaded cohort. Set to 1 to inspect single-read evidence." />
+          </label>
+          <label className="flex items-center gap-1 py-0.5 ml-4 text-[11px] text-gray-500 dark:text-gray-400" {...settingAnchor(SV_SETTINGS.minVaf)}>
+            Min allele fraction:
+            <input type="number" min={0} max={100} step={0.5} value={vafPct}
+              onChange={e => setVafPct(e.target.value)} onBlur={commitVaf}
+              onKeyDown={e => { if (e.key === 'Enter') commitVaf(); }}
+              className="w-16 text-xs border rounded px-1 py-0.5 dark:bg-dark-surface dark:border-white/20 dark:text-gray-200"
+              aria-label="Min SV allele fraction (%)" data-testid="sv-min-vaf"
+              title="Hide rare SV summary calls and clip piles below this percentage of informative reads (e.g. 1% hides 1/49k noise on deep loci). Set to 0 to disable." />
+            <span>%</span>
           </label>
           <details className="ml-4 text-[11px] text-ink-secondary" {...settingAnchor(SV_SETTINGS.conflicts)}>
             <summary>Advanced carrier evidence</summary>

@@ -78,10 +78,11 @@ export function VariantsPanel({ isFullView }: { isFullView?: boolean }) {
   const { target, status, scanNow, cancel, reset, duplicates, scanKey } = useSnpScan({
     datasetId, params: state.params, autoScan: state.autoScan, active: tab === 'snps' || tab === 'combos',
   });
-  const store = useVariantsStore(useShallow(s => ({ scans: s.scans, latest: s.latest })));
+  const store = useVariantsStore(useShallow(s => ({ scans: s.scans, latest: s.latest, panelMeta: s.panelMeta })));
   const scan = useMemo(() => {
-    // (The selected panel's own scan when it shows some of the reads: a split panel's.)
-    const s = status.kind === 'done' ? status.scan : scanFor(datasetId, store, raw, target?.readIds ? target.panelKey : undefined);
+    // (The selected panel's own scan when it shows some of the reads: a split panel's or group-filtered panel's; Round 38 M8.)
+    const hasScopedPanel = Boolean(target && (target.readIds !== undefined || target.filterGroups?.length || target.excludeReadIds?.length));
+    const s = status.kind === 'done' ? status.scan : scanFor(datasetId, store, raw, hasScopedPanel ? target?.panelKey : undefined);
     return s && s.dataset_id === datasetId ? s : null;
   }, [status, datasetId, store, raw, target]);
 

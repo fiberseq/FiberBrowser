@@ -338,6 +338,7 @@ class Dataset:
         # The fit that numbered cluster_assignments (one id per cluster_all call; None: unknown, e.g. a restored
         # session): a render shares one cluster order only across datasets of one fit.
         self.cluster_fit_id = None
+        self.cluster_fit_revision = 0
         self.cluster_refill_added = None   # (the stored map a cluster refill wrote, the labels it added)
         self.cluster_element_info = None
         self.cluster_peak_regions = None
@@ -464,16 +465,22 @@ class Dataset:
         self.consensus_chemistry = value
 
     def to_dict(self):
+        from collections.abc import Mapping as _Mapping
         from services.background_work import file_identity
         from services.lift.reads import lift_identity
         from services.nuc.store import nuc_identity, patch_labels_identity, regularity_identity
         from services.read_group_samples import sample_keys
         import hashlib
+        mg_raw = getattr(self, "molecule_groups", None) or ()
+        if isinstance(mg_raw, _Mapping):
+            mg_ident = tuple(sorted((str(k), str(v)) for k, v in mg_raw.items()))
+        else:
+            mg_ident = tuple(tuple(p) if isinstance(p, (list, tuple)) else (str(p),) for p in mg_raw)
         return {
             # A live-lift dataset's settings are part of what its reads are (lift_key): client caches follow them.
             # So are nucleosome calls computed for its records (services/nuc): their layers join the rows.
             "source_identity": hashlib.sha256(repr((file_identity(self.paths),
-                                                    tuple(tuple(p) for p in getattr(self, "molecule_groups", [])),
+                                                    mg_ident,
                                 getattr(self, "joint_dedup", "off"), *(lift_identity(self)),
                                 *nuc_identity(self, regularity=False))).encode()).hexdigest(),
             # Regularity tiles and patches computed for a view change only rows carrying nucreg or nucpatch: read
@@ -609,28 +616,30 @@ class JupyterState:
         self.custom_motifs: Dict[str, dict] = {}
 
     def clear_all(self):
-        self.custom_reads.clear()
-        self.read_order.clear()
-        self.browser_read_order.clear()
-        self.read_filter.clear()
-        self.highlights.clear()
-        self.markers.clear()
-        self.footprint_colors.clear()
-        self.selected_reads.clear()
-        self.selected_read_ids_by_dataset.clear()
-        self.selection_delivered = False
-        self.peaks.clear()
-        self.pending_peak_import = None
-        self.pending_peak_rules_update = None
-        self.pending_settings_update = None
-        self.pending_settings_updates = []
-        self.notebook_settings = {}
-        self.pending_browser_actions.clear()
-        self.browser_settings.clear()
-        self.custom_motifs.clear()
-        self.target_region = None
-        self.refresh_requested = False
-        self.version += 1
+        from services.analysis_query import notebook_filter_lock
+        with notebook_filter_lock():
+            self.custom_reads.clear()
+            self.read_order.clear()
+            self.browser_read_order.clear()
+            self.read_filter.clear()
+            self.highlights.clear()
+            self.markers.clear()
+            self.footprint_colors.clear()
+            self.selected_reads.clear()
+            self.selected_read_ids_by_dataset.clear()
+            self.selection_delivered = False
+            self.peaks.clear()
+            self.pending_peak_import = None
+            self.pending_peak_rules_update = None
+            self.pending_settings_update = None
+            self.pending_settings_updates = []
+            self.notebook_settings = {}
+            self.pending_browser_actions.clear()
+            self.browser_settings.clear()
+            self.custom_motifs.clear()
+            self.target_region = None
+            self.refresh_requested = False
+            self.version += 1
 
 
 # ── DAFCState ───────────────────────────────────────────────────────────────

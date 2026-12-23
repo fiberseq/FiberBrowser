@@ -35,6 +35,7 @@ _coacc_matrix_cache_lock = threading.Lock()
 class CoaccRequestScope:
     query: AnalysisReadQuery
     bin_size: int
+    read_scopes_by_dataset: Optional[dict[str, dict]] = None
 
     @property
     def chrom(self) -> str:
@@ -86,6 +87,33 @@ def _parse_read_ids_by_dataset(raw: Optional[str]) -> Optional[dict[str, list[st
             )
         scoped[str(dataset_id)] = [str(value) for value in values if str(value)]
     return scoped or None
+
+
+def _parse_read_scopes_by_dataset(raw: Optional[str], state=None) -> Optional[dict[str, dict]]:
+    """Parse JSON-encoded structured read scopes per dataset (exact_read_ids, filter_groups, etc.; Round 37 H8),
+    resolving dataset aliases such as 'primary' to canonical IDs (Round 39 M1)."""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="read_scopes_by_dataset must be JSON") from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="read_scopes_by_dataset must be a JSON object")
+    from services.query_params import resolve_dataset_id
+    from services.read_selection import validate_scope_dict
+    out: dict[str, dict] = {}
+    for dataset_id, scope_obj in parsed.items():
+        if scope_obj is None:
+            continue
+        if not isinstance(scope_obj, dict):
+            raise HTTPException(status_code=400, detail="read_scopes_by_dataset values must be objects")
+        resolved = resolve_dataset_id(state, str(dataset_id)) if state is not None else str(dataset_id)
+        try:
+            out[resolved or str(dataset_id)] = validate_scope_dict(scope_obj)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+    return out or None
 
 
 def _ids_signature(values: list[str] | tuple[str, ...]) -> tuple[int, str]:
@@ -142,6 +170,8 @@ def _coacc_matrix_cache_key(
         query.sample_seed,
         read_id_parts,
         None if query.singleton_read_ids is None else _ids_signature(tuple(query.singleton_read_ids)),
+        None if not getattr(scope, "read_scopes_by_dataset", None) else json.dumps(scope.read_scopes_by_dataset, sort_keys=True),
+        tuple((ds_id, _ids_signature(tuple(ids))) for ds_id, ids in sorted(query.notebook_filter_by_dataset.items())),
         query.max_reads,
         query.min_footprints,
         bool(query.hide_uncalled),
@@ -202,6 +232,7 @@ def _get_cached_normalized_matrix(
             min_coverage,
             signal_type=signal_type,
             layer=layer,
+            read_scopes_by_dataset=scope.read_scopes_by_dataset,
         )
     except Exception:
         with _coacc_matrix_cache_lock:
@@ -233,10 +264,12 @@ def _coacc_scope(
     dataset_ids: Optional[str] = None,
     read_ids: Optional[str] = None,
     read_ids_by_dataset: Optional[str] = None,
+    read_scopes_by_dataset: Optional[str] = None,
     layer: Optional[str] = None,
     sample_seed: Optional[str] = None,
 ) -> CoaccRequestScope:
     requested_layers = None if layer == "all_fp" else ([layer] if layer else None)
+    parsed_scopes = _parse_read_scopes_by_dataset(read_scopes_by_dataset, state=state)
     query = AnalysisReadQuery.from_request(
         state,
         chrom=chrom,
@@ -245,6 +278,7 @@ def _coacc_scope(
         dataset_ids=dataset_ids,
         read_ids=_parse_read_ids(read_ids),
         read_ids_by_dataset=_parse_read_ids_by_dataset(read_ids_by_dataset),
+        notebook_scope=True,
         sample_seed=sample_seed,
         include_methylation=False,
         include_layers=layer is not None,
@@ -267,7 +301,7 @@ def _coacc_scope(
         # The automatic size targets ~150 bins; on a very wide region it is
         # raised so the matrix stays within the budget.
         actual_bin_size = max(_pick_bin_size(width), -(-width // MAX_COACC_BINS) if width else 1)
-    return CoaccRequestScope(query=query, bin_size=actual_bin_size)
+    return CoaccRequestScope(query=query, bin_size=actual_bin_size, read_scopes_by_dataset=parsed_scopes)
 
 
 def _rounded_matrix_list(matrix: np.ndarray) -> list[list[float | None]]:
@@ -604,12 +638,55 @@ def get_coacc_strip_image_bytes(
 
 
 def sampled_scope(state, scope: CoaccRequestScope, n: int, seed: int, **scope_args) -> CoaccRequestScope:
-    """Plots' Random N reads per dataset: the reads in scope by the stable sampling rule (services/stable_sample:
-    smallest blake2b keys of (seed, dataset, read name)), as a read-ID scope of the same request."""
+    """Plots' Random N reads per dataset: the reads in scope (honoring structured read_scopes and
+    active server-side notebook restrictions) by the stable sampling rule (services/stable_sample:
+    smallest blake2b keys of (seed, dataset, read identity)), returned as an exact read scope so
+    sampled names never re-expand via numeric aliases (Round 38 H10)."""
     import json
+    from services.read_selection import compile_scope_predicate, read_matches_compiled_scope, validate_scope_dict, with_graph_record_keys
     from services.stable_sample import lowest_k, stable_key
-    by_ds = {}
+    from services.working_sets import excluding_read_ids, preserving_structured_read_scope
+    scopes_by_ds: dict[str, dict] = {}
+    raw_read_scopes = getattr(scope, "read_scopes_by_dataset", None) or {}
+    nb_fn = getattr(scope.query, "notebook_read_ids_for_dataset", None)
+    explicit_fn = getattr(scope.query, "_explicit_read_ids_for_dataset", None)
     for ds in scope.query.dataset_ids:
-        ids = sorted({str(r.get("id")) for r in scope.query.build_working_set(state, ds).reads})
-        by_ds[ds] = lowest_k(ids, int(n), key=lambda i, d=ds: stable_key(int(seed), d, i))
-    return _coacc_scope(state, **{**scope_args, "read_ids": None, "read_ids_by_dataset": json.dumps(by_ds)})
+        ds_scope = raw_read_scopes.get(ds)
+        nb_ids = nb_fn(ds) if callable(nb_fn) else None
+        if ds_scope is not None or nb_ids is not None:
+            eff_raw = dict(ds_scope) if ds_scope is not None else {}
+            explicit_rids = explicit_fn(ds) if callable(explicit_fn) else None
+            if explicit_rids is not None:
+                if ds_scope is None:
+                    eff_raw["read_ids"] = list(explicit_rids)
+                else:
+                    eff_fg = list(eff_raw.get("filter_groups") or ())
+                    eff_fg.append([str(x) for x in explicit_rids if x])
+                    eff_raw["filter_groups"] = eff_fg
+            if nb_ids is not None:
+                eff_fg = list(eff_raw.get("filter_groups") or ())
+                eff_fg.append([str(x) for x in nb_ids if x])
+                eff_raw["filter_groups"] = eff_fg
+            eff_scope = validate_scope_dict(eff_raw)
+            compiled = compile_scope_predicate(eff_scope)
+            excl = eff_scope.get("exclude_read_ids")
+            excl_drop = with_graph_record_keys(list(excl)) if excl else None
+            with excluding_read_ids(excl_drop), preserving_structured_read_scope(eff_scope):
+                ws = scope.query.build_working_set(
+                    state, ds, read_ids=None, exact_read_ids=False, ignore_query_read_ids=True,
+                )
+            reads = [r for r in ws.reads if read_matches_compiled_scope(r, compiled)]
+        else:
+            reads = list(scope.query.build_working_set(state, ds).reads)
+        ids = sorted({str(r.get("analysis_id") or r.get("id")) for r in reads})
+        sampled = lowest_k(ids, int(n), key=lambda i, d=ds: stable_key(int(seed), d, i))
+        scopes_by_ds[ds] = {"read_ids": sampled, "exact_read_ids": True}
+    return _coacc_scope(
+        state,
+        **{
+            **scope_args,
+            "read_ids": None,
+            "read_ids_by_dataset": None,
+            "read_scopes_by_dataset": json.dumps(scopes_by_ds),
+        },
+    )

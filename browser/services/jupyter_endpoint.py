@@ -334,22 +334,30 @@ def get_read_filter_payload(state, jupyter_state, dataset_id: Optional[str] = No
 
 
 def set_read_filter_for_request(state, jupyter_state, req: JupyterFilterRequest) -> dict:
-    resolved_id = resolve_dataset_id(state, req.dataset_id)
-    if not resolved_id:
-        return {"success": False, "error": "No dataset loaded"}
+    from services.analysis_query import notebook_filter_lock
+    from services.genome_loading import state_lock
+    root = getattr(state, "_genome_base", None) or state
+    with state_lock(root), notebook_filter_lock():
+        resolved_id = resolve_dataset_id(state, req.dataset_id)
+        if not resolved_id:
+            return {"success": False, "error": "No dataset loaded"}
 
-    jupyter_state.read_filter[resolved_id] = req.read_ids
-    jupyter_state.version += 1
-    return {"success": True, "dataset_id": resolved_id, "count": len(req.read_ids)}
+        jupyter_state.read_filter[resolved_id] = list(req.read_ids)
+        jupyter_state.version += 1
+        return {"success": True, "dataset_id": resolved_id, "count": len(req.read_ids)}
 
 
 def clear_read_filter(state, jupyter_state, dataset_id: Optional[str] = None) -> dict:
-    if dataset_id:
-        resolved_id = resolve_dataset_id(state, dataset_id)
-        jupyter_state.read_filter.pop(resolved_id, None)
-    else:
-        jupyter_state.read_filter.clear()
-    jupyter_state.version += 1
+    from services.analysis_query import notebook_filter_lock
+    from services.genome_loading import state_lock
+    root = getattr(state, "_genome_base", None) or state
+    with state_lock(root), notebook_filter_lock():
+        if dataset_id:
+            resolved_id = resolve_dataset_id(state, dataset_id)
+            jupyter_state.read_filter.pop(resolved_id, None)
+        else:
+            jupyter_state.read_filter.clear()
+        jupyter_state.version += 1
     return {"success": True}
 
 
@@ -401,8 +409,16 @@ def get_custom_reads_payload(jupyter_state, dataset_id: str) -> dict:
     return {"reads": reads, "count": len(reads)}
 
 
-def clear_all_jupyter_state(jupyter_state) -> dict:
-    jupyter_state.clear_all()
+def clear_all_jupyter_state(jupyter_state, state=None) -> dict:
+    from services.analysis_query import notebook_filter_lock
+    if state is not None:
+        from services.genome_loading import state_lock
+        root = getattr(state, "_root_state", state)
+        with state_lock(root), notebook_filter_lock():
+            jupyter_state.clear_all()
+    else:
+        with notebook_filter_lock():
+            jupyter_state.clear_all()
     return {"success": True}
 
 

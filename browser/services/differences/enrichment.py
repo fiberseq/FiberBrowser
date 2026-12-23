@@ -106,7 +106,8 @@ def _missed_competing_edit(read, start, end, reference, alternate, check):
 
 
 def enrich_native(state, envelope, *, dataset_id, chrom, ref, target_end, specification,
-                  include_duplicates=False, policy=LikelihoodPolicy(), records=None, include_qcfail=False):
+                  include_duplicates=False, policy=LikelihoodPolicy(), records=None, include_qcfail=False,
+                  molecule_groups_override=None):
     """Opt-in full-target request, including *all* competitors and reference.
 
     specification: target_id, revision, reference, candidates (id -> full string
@@ -168,6 +169,38 @@ def enrich_native(state, envelope, *, dataset_id, chrom, ref, target_end, specif
     interrupted, current_molecule = set(), None
     reasons = set()
     budget = LikelihoodBudget(policy)
+    # Resolve declared source library provenance when the geometry envelope used declared_source_library
+    # so sequence enrichment matches qualified multi-library molecule keys (Round 41 M1).
+    lib_groups: dict[str, str] = {}
+    if envelope.get("identity_assumption") == "declared_source_library":
+        from collections.abc import Mapping
+        from pathlib import Path
+        ds_obj = state.get_dataset(dataset_id) if callable(getattr(state, "get_dataset", None)) else None
+        raw_mg = (
+            getattr(ds_obj, "molecule_groups", None) if ds_obj is not None else None
+        ) if molecule_groups_override is None else molecule_groups_override
+        if isinstance(raw_mg, Mapping):
+            lib_labels = dict(raw_mg)
+        elif isinstance(raw_mg, (list, tuple)) and all(isinstance(x, (list, tuple)) and len(x) == 2 for x in raw_mg):
+            lib_labels = dict(raw_mg)
+        else:
+            lib_labels = {}
+        if lib_labels and ds_obj is not None:
+            cand_groups = {
+                str(Path(p).expanduser().resolve()): lib_labels.get(p) or f"{ds_obj.id}#{i}"
+                for i, p in enumerate(ds_obj.paths)
+            }
+            if len(set(cand_groups.values())) >= 2:
+                lib_groups = cand_groups
+    # Bind declared-library enrichment strictly to the qualified geometry membership and track
+    # per-file record occurrences so excluded competing primaries never contaminate enrichment
+    # and duplicate occurrences preserve exact lineage (Round 42 H4).
+    allowed_row_ids: set[str] = set()
+    if envelope.get("identity_assumption") == "declared_source_library":
+        rows_map = (envelope.get("membership") or {}).get("rows") or {}
+        ds_rows = rows_map.get(dataset_id) or {}
+        allowed_row_ids = {str(k) for k in ds_rows.keys() if str(k).startswith("alignment-record:v1:")}
+    occ_by_path: dict[str, dict[str, int]] = {}
     fetched = records if records is not None else _bam_records(state, dataset_id, chrom, max(0, diagnostic_start - 1), diagnostic_end + 1,
                                                               with_handle=True, checkpoint_fn=budget.check)
     try:
@@ -175,10 +208,32 @@ def enrich_native(state, envelope, *, dataset_id, chrom, ref, target_end, specif
             budget.check()
             if (not include_duplicates and read.is_duplicate) or (read.is_qcfail and not include_qcfail):
                 continue
-            molecule = MoleculeId("legacy_merged_dataset", dataset_id, read.query_name)
+            src_path = locator[0] if locator else None
+            if lib_groups and src_path:
+                from pathlib import Path
+                lib = lib_groups.get(str(Path(src_path).expanduser().resolve()))
+                molecule = (
+                    MoleculeId("declared_source_library", lib, read.query_name)
+                    if lib is not None else MoleculeId("legacy_merged_dataset", dataset_id, read.query_name)
+                )
+            else:
+                molecule = MoleculeId("legacy_merged_dataset", dataset_id, read.query_name)
             if molecule.key not in calls:
                 continue
-            lineage = content_id("native-alignment:v1", [dataset_id, read.to_string()])
+            if lib_groups and src_path:
+                import hashlib
+                from .projection import SourceAlignment
+                sha = hashlib.sha256(read.to_string().encode("utf-8")).hexdigest()
+                path_occ = occ_by_path.setdefault(str(src_path), {})
+                occ = path_occ.get(sha, 0)
+                path_occ[sha] = occ + 1
+                lineage = SourceAlignment.from_bam(read, molecule, record_occurrence=occ).record_id
+                # For non-supplementary primaries, require membership in the qualified geometry cohort
+                # so excluded competing primaries in the same library never contaminate enrichment.
+                if allowed_row_ids and not read.is_supplementary and lineage not in allowed_row_ids:
+                    continue
+            else:
+                lineage = content_id("native-alignment:v1", [dataset_id, read.to_string()])
             if lineage in seen:
                 continue
             applicable = (read.reference_end is not None and read.reference_start < diagnostic_end + 1
@@ -273,7 +328,8 @@ def enrich_native(state, envelope, *, dataset_id, chrom, ref, target_end, specif
               "request_id": request_id, "complete": not reasons and competition_complete and counts['unknown'] == 0,
               "counts": counts, "counts_by_level": counts_by_level, "search_complete": not reasons, "reasons": sorted(reasons),
               "policy": asdict(policy), "records_enriched": count, "observed_bases": total_bases,
-              "likelihood_cells": budget.cells, "identity_assumption": "legacy_merged_dataset"}
+              "likelihood_cells": budget.cells,
+              "identity_assumption": envelope.get("identity_assumption", "legacy_merged_dataset")}
     if len(json.dumps(result).encode()) > DEFAULT_LIMITS.max_response_bytes:
         return {"enrichment_id": enrichment_id, "complete": False, "reasons": ["response_bytes_cap"],
                 "calls_by_molecule": {}, "snapshot": snapshot}

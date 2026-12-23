@@ -215,7 +215,14 @@ def run_matched_views_endpoint(*, state, req) -> Dict[str, Any]:
 
     combinatorial = method in ("binary", "combinatorial")
     from services.lift.capability import require_for_ids
-    require_for_ids(state, [p.dataset_id for view in req.views for p in view.panels], "clustering")  # P2b
+    ds_ids = [p.dataset_id for view in req.views for p in view.panels]
+    require_for_ids(state, ds_ids, "clustering")  # P2b
+    from services.server_activity import track_activity
+    with track_activity("cluster_fit", f"Clustering {len(ds_ids)} panels…", state=state, datasets=ds_ids, phase="preparing"):
+        return _run_matched_views_tracked(state=state, req=req, timings=timings, method=method, combinatorial=combinatorial)
+
+
+def _run_matched_views_tracked(*, state, req, timings, method: str, combinatorial: bool) -> Dict[str, Any]:
     features = [_view_features(view, combinatorial) for view in req.views]
     feature_count = len(features[0][0])
     if feature_count == 0 or any(len(peaks) != feature_count for peaks, _ in features):
@@ -235,6 +242,8 @@ def run_matched_views_endpoint(*, state, req) -> Dict[str, Any]:
     row_views: list[str] = []
     metadata: dict[str, dict[str, Any]] = {}
 
+    from services.analysis_query import notebook_read_filters
+    nb_snapshot = {k: list(v) for k, v in notebook_read_filters().items()}
     pending = []
     phase_start = time.perf_counter()
     for view, (peaks, modes) in zip(req.views, features):
@@ -248,19 +257,85 @@ def run_matched_views_endpoint(*, state, req) -> Dict[str, Any]:
             dataset_ids=list(dict.fromkeys(p.dataset_id for p in view.panels)),
             max_reads=req.max_reads,
             sample_seed=sample_seed,
+            notebook_scope=True,
+            notebook_filters_override=nb_snapshot,
             include_methylation=cluster_modes_need_methylation(modes) or bool(strands),
             include_layers=cluster_modes_need_layers(modes),
             requested_layers=cluster_modes_requested_layers(modes),
         )
         for panel in view.panels:
-            working_set = query.build_working_set(state, panel.dataset_id, read_ids=panel.read_ids, lift_hap=panel.lift_hap, strand=panel.strand)
-            reads = list(working_set.reads or [])
-            if panel.read_ids is not None:
-                allowed = set(panel.read_ids)
-                reads = [read for read in reads if read_matches_id_filter(read, allowed)]
-            if panel.exclude_read_ids:
-                hidden = set(panel.exclude_read_ids)
-                reads = [read for read in reads if not read_matches_id_filter(read, hidden)]
+            from contextlib import nullcontext
+            from services.read_selection import (
+                compile_filter_groups,
+                compile_scope_predicate,
+                filter_reads_by_ordinary_id_set,
+                read_matches_compiled_groups,
+                read_matches_compiled_scope,
+                validate_scope_dict,
+                with_graph_record_keys,
+            )
+            from services.working_sets import (
+                excluding_read_ids,
+                preserving_conjunctive_filter_groups,
+                preserving_structured_read_scope,
+            )
+            panel_union = getattr(panel, "union_scopes", None)
+            panel_groups = getattr(panel, "filter_groups", None)
+            panel_exact = bool(getattr(panel, "exact_read_ids", False))
+            panel_read_ids = panel.read_ids
+            nb_ids = query.notebook_read_ids_for_dataset(panel.dataset_id)
+            eff_groups = list(panel_groups) if panel_groups is not None else None
+            if nb_ids is not None:
+                eff_groups = [*(eff_groups or ()), [str(x) for x in nb_ids if x]]
+            hidden_drop = with_graph_record_keys(list(panel.exclude_read_ids)) if panel.exclude_read_ids else None
+            use_structured = panel_union is not None or (eff_groups is not None and nb_ids is not None)
+            if use_structured:
+                structured_scope = validate_scope_dict({
+                    "union_scopes": panel_union,
+                    "read_ids": panel_read_ids,
+                    "exact_read_ids": panel_exact,
+                    "filter_groups": eff_groups,
+                    "exclude_read_ids": list(panel.exclude_read_ids) if panel.exclude_read_ids else None,
+                })
+                compiled_structured = compile_scope_predicate(structured_scope)
+                with excluding_read_ids(hidden_drop), preserving_structured_read_scope(structured_scope):
+                    working_set = query.build_working_set(
+                        state,
+                        panel.dataset_id,
+                        read_ids=None,
+                        exact_read_ids=False,
+                        lift_hap=panel.lift_hap,
+                        strand=panel.strand,
+                        ignore_query_read_ids=True,
+                    )
+                reads = [read for read in (working_set.reads or []) if read_matches_compiled_scope(read, compiled_structured)]
+            else:
+                with (
+                    excluding_read_ids(hidden_drop),
+                    preserving_conjunctive_filter_groups(eff_groups) if eff_groups is not None else nullcontext(),
+                ):
+                    working_set = query.build_working_set(
+                        state,
+                        panel.dataset_id,
+                        read_ids=panel_read_ids,
+                        exact_read_ids=panel_exact,
+                        lift_hap=panel.lift_hap,
+                        strand=panel.strand,
+                    )
+                reads = list(working_set.reads or [])
+                if eff_groups is not None:
+                    compiled_pg = compile_filter_groups(eff_groups)
+                    reads = [read for read in reads if read_matches_compiled_groups(read, compiled_pg)]
+                if panel_read_ids is not None:
+                    if panel_exact:
+                        allowed = set(with_graph_record_keys(panel_read_ids))
+                        from services.read_selection import read_id_keys
+                        reads = [read for read in reads if bool(read_id_keys(read) & allowed)]
+                    else:
+                        reads = filter_reads_by_ordinary_id_set(reads, set(with_graph_record_keys(panel_read_ids)))
+                if panel.exclude_read_ids:
+                    hidden = set(with_graph_record_keys(panel.exclude_read_ids))
+                    reads = [read for read in reads if not read_matches_id_filter(read, hidden)]
             if panel.strand:
                 from services.read_strand import filter_reads_by_strand, strand_calls
                 reads = filter_reads_by_strand(reads, panel.strand, strand_calls(state, panel.dataset_id))

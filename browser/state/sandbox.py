@@ -119,6 +119,28 @@ class SandboxManager(SessionManager):
                 self.last_access[sandbox_id] = time.time()
             return state
 
+    def touch_if_present(self, sandbox_id: str) -> bool:
+        """Non-blocking lifetime refresh for active heartbeats (never creates or blocks on locks)."""
+        if sandbox_id not in self.sessions:
+            return False
+        now = time.time()
+        last = self.last_access.get(sandbox_id)
+        if last is not None and now - last > self.idle_ttl:
+            return False
+        if self._lock.acquire(blocking=False):
+            try:
+                if sandbox_id not in self.sessions:
+                    return False
+                self.last_access[sandbox_id] = now
+                return True
+            finally:
+                self._lock.release()
+        # Contended lock: still update last_access non-blockingly so heartbeats keep live tabs from expiring.
+        if sandbox_id in self.sessions:
+            self.last_access[sandbox_id] = now
+            return True
+        return False
+
     def drop(self, sandbox_id: str) -> bool:
         with self._lock:
             state = self.sessions.get(sandbox_id)
@@ -177,8 +199,20 @@ def install_sandbox_middleware(app) -> None:
         manager = get_sandbox_manager()
         path = request.url.path
         is_api = path.startswith("/api/")
-        if is_api and (manager is None or manager.get(sandbox_id) is None):
-            return JSONResponse(status_code=410, headers={SANDBOX_EXPIRED_HEADER: "1"}, content={
-                "success": False, "sandbox_expired": True, "message": EXPIRED_MESSAGE})
+        if is_api:
+            if path in ("/api/activity", "/api/tabs/heartbeat"):
+                # Lock-free peek so activity polling and heartbeats never wait on the sandbox lock.
+                # Heartbeats refresh idle lifetime; ordinary /api/activity polls do not extend expiry.
+                if manager is None:
+                    exists = False
+                elif path == "/api/tabs/heartbeat":
+                    exists = manager.touch_if_present(sandbox_id)
+                else:
+                    exists = sandbox_id in (getattr(manager, "sessions", None) or {})
+            else:
+                exists = manager is not None and manager.get(sandbox_id) is not None
+            if not exists:
+                return JSONResponse(status_code=410, headers={SANDBOX_EXPIRED_HEADER: "1"}, content={
+                    "success": False, "sandbox_expired": True, "message": EXPIRED_MESSAGE})
         with sandbox_context(sandbox_id):
             return await call_next(request)

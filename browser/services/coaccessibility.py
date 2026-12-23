@@ -85,6 +85,7 @@ def build_accessibility_matrix(
     signal_type: str = 'accessibility',
     subnuc_threshold: int = 90,
     layer: str | None = None,
+    read_scopes_by_dataset: dict[str, dict] | None = None,
 ):
     """Build (n_reads, n_bins) fractional signal matrix.
 
@@ -96,8 +97,41 @@ def build_accessibility_matrix(
     n_bins = region_width // bin_size
 
     all_reads = []
-    for _ds_id, ws in query.iter_working_sets(state):
-        all_reads.extend(ws.reads)
+    if read_scopes_by_dataset or getattr(query, 'notebook_filter_by_dataset', None):
+        from services.read_selection import compile_scope_predicate, read_matches_compiled_scope, validate_scope_dict, with_graph_record_keys
+        from services.working_sets import excluding_read_ids, preserving_structured_read_scope
+        for ds_id in query.dataset_ids:
+            ds_scope = (read_scopes_by_dataset or {}).get(ds_id)
+            nb_ids = query.notebook_read_ids_for_dataset(ds_id)
+            if ds_scope is not None or nb_ids is not None:
+                eff_raw = dict(ds_scope) if ds_scope is not None else {}
+                explicit_rids = query._explicit_read_ids_for_dataset(ds_id)
+                if explicit_rids is not None:
+                    if ds_scope is None:
+                        eff_raw['read_ids'] = list(explicit_rids)
+                    else:
+                        eff_fg = list(eff_raw.get('filter_groups') or ())
+                        eff_fg.append([str(x) for x in explicit_rids if x])
+                        eff_raw['filter_groups'] = eff_fg
+                if nb_ids is not None:
+                    eff_fg = list(eff_raw.get('filter_groups') or ())
+                    eff_fg.append([str(x) for x in nb_ids if x])
+                    eff_raw['filter_groups'] = eff_fg
+                eff_scope = validate_scope_dict(eff_raw)
+                compiled = compile_scope_predicate(eff_scope)
+                excl = eff_scope.get('exclude_read_ids')
+                excl_drop = with_graph_record_keys(list(excl)) if excl else None
+                with excluding_read_ids(excl_drop), preserving_structured_read_scope(eff_scope):
+                    ws = query.build_working_set(
+                        state, ds_id, read_ids=None, exact_read_ids=False, ignore_query_read_ids=True,
+                    )
+                all_reads.extend(r for r in ws.reads if read_matches_compiled_scope(r, compiled))
+            else:
+                ws = query.build_working_set(state, ds_id)
+                all_reads.extend(ws.reads)
+    else:
+        for _ds_id, ws in query.iter_working_sets(state):
+            all_reads.extend(ws.reads)
 
     n_reads = len(all_reads)
     if n_reads == 0:
@@ -266,6 +300,7 @@ def compute_normalized_matrix(
     signal_type: str = 'accessibility',
     subnuc_threshold: int = 90,
     layer: str | None = None,
+    read_scopes_by_dataset: dict[str, dict] | None = None,
 ):
     """Return normalized matrix plus intermediate accessibility/raw/coverage arrays."""
     accessibility, n_reads = build_accessibility_matrix(
@@ -275,6 +310,7 @@ def compute_normalized_matrix(
         signal_type=signal_type,
         subnuc_threshold=subnuc_threshold,
         layer=layer,
+        read_scopes_by_dataset=read_scopes_by_dataset,
     )
 
     if normalization == 'correlation':

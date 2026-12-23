@@ -53,7 +53,11 @@ def canonical_cluster_labels(labels, read_ids=None, centers=None, rank_out: dict
 
 def _kmeans_labels(X, n_clusters: int, random_state: int):
     from sklearn.cluster import KMeans
+    from services.server_activity import current_activity
 
+    act = current_activity()
+    if act is not None:
+        act.update(phase=f"fit k={n_clusters}")
     return KMeans(n_clusters=n_clusters, random_state=random_state, n_init=10).fit_predict(X)
 
 

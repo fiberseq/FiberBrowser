@@ -5,7 +5,7 @@ from __future__ import annotations
 _POSITION_FIELDS = ('methyl', 'methyl_m6a', 'methyl_m5c', 'possible_deam_ct', 'possible_deam_ga')
 
 
-def direct_scan_counts(state, query, dataset_id, signal_source):
+def direct_scan_counts(state, query, dataset_id, signal_source, *, exact_read_ids: bool = False):
     """Reuse primary interval counts without expanding the cached marks/layers."""
     if (getattr(state, 'performance', {}).get('effective') == 'low'
             and getattr(state, 'max_working_reads', 0)
@@ -19,12 +19,16 @@ def direct_scan_counts(state, query, dataset_id, signal_source):
     if any(f.get('layer') not in {'fire', 'msp'} for f in active_quality_filters(state)
            if f.get('min_value', 0) > 0):
         return None
-    from services.working_sets import _broad_cache_sync, read_load_token
+    from services.working_sets import _broad_cache_sync, read_load_token, working_set_sample_level
     from services.circular_genome import circular_chrom_size
     from services.consensus_workflow import active
     if circular_chrom_size(state, query.chrom) or active(state, dataset_id, query.chrom, query.start, query.end):
         return None
-    token = read_load_token(state, query.chrom)
+    dataset = state.get_dataset(dataset_id) if hasattr(state, 'get_dataset') else None
+    expected_level = working_set_sample_level(
+        state, dataset, query.chrom, query.start, query.end, read_ids=query.read_ids_for_dataset(dataset_id),
+    )
+    token = read_load_token(state, query.chrom, sample_level=expected_level)
     lock, _ = _broad_cache_sync(state)
     with lock:
         candidates = list(getattr(state, '_methylation_cache', {}).items())
@@ -38,11 +42,9 @@ def direct_scan_counts(state, query, dataset_id, signal_source):
         wanted = set(ids) if ids is not None else None
         selected = []
         from services.packed_reads import select_read_ids
-        for read in select_read_ids(reads, wanted):
+        for read in select_read_ids(reads, wanted, aliases=not exact_read_ids):
             iv = read.get('intervals') or []
             if not iv or iv[-1][1] <= offset or iv[0][0] >= offset + width:
-                continue
-            if wanted is not None and read.get('id') not in wanted:
                 continue
             if query.spanning and (iv[0][0] > offset or iv[-1][1] < offset + width):
                 continue

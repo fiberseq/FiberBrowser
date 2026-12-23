@@ -147,6 +147,20 @@ export function applyExcludedReads(saved: unknown): void {
   if (!same) useReadActionsStore.setState({ excludedReadIds: next });
 }
 
+/**
+ * Put back saved pinned read IDs (an undo step, a reopened or imported session).
+ * Absent (a step or session from before pins were saved): none. Leaves transient highlights untouched.
+ */
+export function applyPinnedReads(saved: unknown): void {
+  const next = Array.isArray(saved)
+    ? pinsFor(saved.filter((id): id is string => typeof id === 'string' && id.length > 0))
+    : [];
+  const current = useReadActionsStore.getState().pinnedReadIds;
+  const same = next.length === current.length && next.every((id, i) => current[i] === id);
+  // Unchanged: keep the same array reference (the panels' read requests don't rerun).
+  if (!same) useReadActionsStore.setState({ pinnedReadIds: next });
+}
+
 /** Whether the click hint was shown before (remembered in this browser). */
 export function readActionsHintSeen(): boolean {
   try {

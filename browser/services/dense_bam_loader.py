@@ -208,11 +208,15 @@ def load_reads_from_bam(
             from services.signal_bam_input import terminal_gap_rejected
             gap_gone = terminal_gap_rejected(str(bam_path), actual_chrom, start, end, _policy.max_terminal_gap,
                                              min_fp_quality=_policy.min_fp_quality)
+            from services.server_activity import current_activity as _current_activity
+            _act = _current_activity()
             records_seen = 0
             for read in bam.fetch(actual_chrom, start, end):
                 records_seen += 1
                 if not records_seen & 255:
                     checkpoint()  # a background job whose client went away stops here
+                    if _act is not None:
+                        _act.set_progress(records_seen, unit="reads")
                 if read.is_unmapped or read.is_secondary or read.is_supplementary:
                     continue
                 if not record_passes_read_policy(read, include_duplicates, include_qcfail):

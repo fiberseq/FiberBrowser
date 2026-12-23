@@ -53,8 +53,26 @@ function keyFor(params: URLSearchParams): string {
   const key = new URLSearchParams(params);
   key.delete('start');
   key.delete('end');
+  key.delete('viewport_start');
+  key.delete('viewport_end');
+  key.delete('panel_key');
   key.sort();
   return key.toString();
+}
+
+const MARK_METAPROFILE_LAYERS = new Set(['m6a', 'm5c', 'mod', 'deam']);
+
+function canRecomputeServerMetaprofile(params: URLSearchParams): boolean {
+  if (params.get('include_metaprofile') !== 'true') return true;
+  if (params.get('profile_max_reads') !== '0') return false;
+  const layers = (params.get('metaprofile_layers') || '')
+    .split(',')
+    .map(name => name.trim())
+    .filter(Boolean);
+  // Only explicit, interval-backed layer profiles can be recomputed client-side.
+  // Legacy nucleosome/subnuc profiles (empty metaprofile_layers) and mark-based
+  // profiles require a fresh server response.
+  return layers.length > 0 && layers.every(name => !MARK_METAPROFILE_LAYERS.has(name));
 }
 
 export function canProjectReadRegion(params: URLSearchParams): boolean {
@@ -63,8 +81,9 @@ export function canProjectReadRegion(params: URLSearchParams): boolean {
     && params.get('hide_terminal_gaps') === 'false'
     && Number(params.get('terminal_gap_threshold') || 0) === 0
     && params.get('include_cigar') !== 'true'
-    && (params.get('include_metaprofile') !== 'true' || params.get('profile_max_reads') === '0')
-    && !['filter_ids', 'filter_set', 'cluster_focus', 'strand', 'lift_hap', 'fill_gap_size'].some(key => params.has(key))
+    && params.get('include_methylation') !== 'true'
+    && canRecomputeServerMetaprofile(params)
+    && !['filter_ids', 'filter_set', 'cluster_focus', 'strand', 'lift_hap', 'fill_gap_size', 'sv_hidden_reads'].some(key => params.has(key))
     && Math.max(0, Number(params.get('min_footprints') || 0)) === 0
     && Number(params.get('min_fp_quality') || 0) === 0;
 }
@@ -200,10 +219,23 @@ export function projectLoadedReads(data: ReadsResponse, offset: number, width: n
         value: primary.map(item => read[key]![item.index]),
       });
     }
-    for (const key of positionFields) if (key in read) {
+    for (const key of positionFields) if (key !== 'methyl' && key in read) {
       lazy(next, key, () => read[key]?.filter(p => p >= offset && p < offset + width).map(p => p-offset));
     }
     if ('deam' in read) lazy(next, 'deam', () => read.deam?.filter(([p]) => p >= offset && p < offset + width).map(([p, k]) => [p-offset, k]));
+    if ('methyl' in read || 'methyl_m6a' in read || 'methyl_m5c' in read || 'deam' in read) {
+      lazy(next, 'methyl', () => {
+        const direct = read.methyl?.filter(p => p >= offset && p < offset + width).map(p => p - offset);
+        if (direct?.length) return direct;
+        const m6a = next.methyl_m6a;
+        if (m6a?.length) return m6a;
+        const m5c = next.methyl_m5c;
+        if (m5c?.length) return m5c;
+        const deam = next.deam;
+        if (deam?.length) return deam.map(([p]) => p);
+        return direct ?? [];
+      });
+    }
     if ('fire' in read) lazy(next, 'fire', () => read.fire && visible(read.fire).map(item => item.interval));
     if ('layers' in read) lazy(next, 'layers', () => Object.fromEntries(Object.entries(read.layers || {}).flatMap(([name, layer]) => {
       const kept = visible(layer.intervals);
@@ -227,11 +259,17 @@ export function projectLoadedReads(data: ReadsResponse, offset: number, width: n
   // SV support denominators describe the original cohort. Changing that
   // cohort needs server-side reclassification of carriers and reference reads.
   if (data.sv_summary && reads.length !== data.reads.length) return;
+  // When uncalled reads were retained without extents (hide_uncalled=false),
+  // we cannot determine how many offscreen uncalled reads overlap the sub-view.
+  if (data.signal_counts && (data.signal_counts.uncalled ?? 0) > 0 && !data.signal_counts.uncalled_extents) return;
   const start = regionStart + offset, end = start + width;
   const summary = data.sv_summary && { ...data.sv_summary,
     clusters: data.sv_summary.clusters.filter(c => c.ref < end && (c.t === 'D' ? c.end : c.ref + 1) > start),
     clips: readRegionClips(reads) };
-  return { ...data, reads, width, sv_summary: summary && (summary.clusters.length || summary.clips.length) ? summary : undefined,
+  // Never inherit the parent viewport's metaprofile into a projected sub-view;
+  // lookupReadRegion recomputes eligible layer profiles in the new frame.
+  const { metaprofile: _staleMetaprofile, metaprofile_read_count: _staleProfileCount, ...baseData } = data;
+  return { ...baseData, reads, width, sv_summary: summary && (summary.clusters.length || summary.clips.length) ? summary : undefined,
     ...(data.signal_counts ? { signal_counts: projectedSignalCounts(data.signal_counts, reads.length, start, end) } : {}),
     count: reads.length, display_count: reads.length,
     total: reads.length, total_in_scope: reads.length, working_count: reads.length,

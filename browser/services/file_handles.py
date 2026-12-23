@@ -42,8 +42,11 @@ def _close(handle):
 @contextmanager
 def _reader_lock(lock):
     from services.background_work import checkpoint
-    while not lock.acquire(timeout=.05):
-        checkpoint()
+    if not lock.acquire(blocking=False):
+        from services.server_activity import waiting_on_lock
+        with waiting_on_lock("Waiting for another job…"):
+            while not lock.acquire(timeout=.05):
+                checkpoint()
     try:
         checkpoint(allow_pause=False)
         yield
@@ -146,7 +149,9 @@ class HandleCache:
                         continue
                     if any(e.owner == threading.get_ident() for e in self._entries.values()):
                         raise OSError('All file readers are in use; close an iterator before opening another file')
-                self._condition.wait(.05)
+                from services.server_activity import waiting_on_lock
+                with waiting_on_lock("Waiting for another job…"):
+                    self._condition.wait(.05)
                 from services.background_work import checkpoint
                 checkpoint(allow_pause=False)  # registry lock: foreground needs it to release readers
             entry.pins += 1

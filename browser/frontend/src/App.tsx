@@ -11,6 +11,8 @@ import { getStatus } from './api/status';
 import { fetchApiResponse } from './api/sharedFetch';
 import { useServerDatasetsStore } from './stores/serverDatasetsStore';
 import { adoptServerDatasetsIfEmpty } from './utils/adoptServerDatasets';
+import { autoJumpAllowed, startupDatasetsGuard, viewportMoveGeneration } from './utils/startupDatasets';
+import { ingestHeartbeatActivity } from './hooks/useServerActivity';
 import { registerAnalysisPanel } from './plugins';
 import { PythonPluginPanel } from './components/controls/PythonPluginPanel';
 import { openTourTab } from './utils/tourTab';
@@ -207,6 +209,11 @@ function App() {
   useEffect(() => {
     if (!startupGenomeAutoload()) return;
 
+    // Capture navigation and dataset generations BEFORE any async startup work so navigation or
+    // session/dataset changes during startup status/catalog requests are never clobbered later.
+    const navGenAtStartup = viewportMoveGeneration();
+    const dsGuardAtStartup = startupDatasetsGuard();
+
     // Opened with a session link: its genome (once confirmed) wins; the usual
     // auto-load runs only if the link loaded no reference.
     if (STARTUP_LINK_REQUEST) {
@@ -290,7 +297,7 @@ function App() {
               st.setFastaPath(path);
               // Don't set currentGenome — local FASTAs aren't registry genomes.
               st.triggerRefresh();
-              goToInitialPosition();
+              goToInitialPosition(navGenAtStartup);
             }).catch(() => {
               // Stored path is stale (e.g. file moved) — clear it and fall back.
               try { localStorage.removeItem(LAST_FASTA_PATH_STORAGE_KEY); } catch {}
@@ -312,20 +319,20 @@ function App() {
             st.setCurrentGenome(genomeId);
             if (decision.notRestored) useReferenceNoticeStore.getState().setNotice(decision.notRestored);
             st.triggerRefresh();
-            goToInitialPosition();
+            goToInitialPosition(navGenAtStartup);
           }).catch(() => {});
         };
         apply(decide(rememberedFasta));
       }).catch(() => {});
-      function goToInitialPosition() {
+      function goToInitialPosition(capturedViewportGen: number) {
+        if (!autoJumpAllowed(capturedViewportGen) || !dsGuardAtStartup.stillApplies()
+            || (window as unknown as { __FIBERBROWSER_RENDER_MODE?: boolean }).__FIBERBROWSER_RENDER_MODE) return;
         getStatus().then(statusRes => {
-          if (statusRes.initial_position) {
-            useBrowserStore.getState().setViewport(
-              statusRes.initial_position.chrom,
-              statusRes.initial_position.start,
-              statusRes.initial_position.end,
-            );
-          }
+          const target = statusRes.initial_position;
+          if (!target || !autoJumpAllowed(capturedViewportGen) || !dsGuardAtStartup.stillApplies()) return;
+          const now = useBrowserStore.getState();
+          if (now.chrom === target.chrom && now.start === target.start && now.end === target.end) return;
+          now.setViewport(target.chrom, target.start, target.end);
         }).catch(() => {});
       }
     } // end doAutoLoad
@@ -383,6 +390,7 @@ function App() {
         // The loaded datasets' key: a dataset added on the server (another tab, a script) is noticed.
         .then(body => {
           useServerDatasetsStore.getState().setKey(body?.datasets);
+          ingestHeartbeatActivity(body?.activity, body?.activity_rev, body?.activity_server_id);
           void adoptServerDatasetsIfEmpty();
         })
         .catch(() => {});

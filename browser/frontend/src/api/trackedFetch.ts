@@ -28,11 +28,13 @@ export type TrackedRequestInit = RequestInit & { activity?: ActivityHint; priori
 
 /** Requests that run on their own all the time (syncs, heartbeats, status polls): never listed. */
 const QUIET_PATHS: RegExp[] = [
+  /^\/api\/activity$/,
   /^\/api\/render\/live_state$/, /^\/api\/tabs\/heartbeat$/, /^\/api\/jupyter\//, /^\/api\/regions\/catalog$/,
   /^\/api\/preferences\/analysis$/, /^\/api\/dafc\/status$/, /^\/api\/microc\/expected_status$/,
   /^\/api\/primer_progress$/, /^\/api\/nl\/(share_status|log_session|feedback)$/,
   /^\/api\/version$/, /^\/api\/lift\/enabled$/, /^\/api\/app\//, /^\/api\/sandbox/, /^\/api\/workspace/,
-  /\/status$/, /\/progress$/, /^\/api\/pipeline\/jobs/, 
+  // Nested subsystem status/progress polls only — never top-level /api/status (awaited at startup & dataset open).
+  /^\/api\/.+\/status$/, /\/progress$/,
   /^\/api\/graph\/requests\//, /^\/api\/quality\/impact$/,
   // Background refresh: the Library list's (every 1.5-10 s).
   /^\/api\/library$/,
@@ -43,9 +45,11 @@ const QUIET_PATHS: RegExp[] = [
 /** Polls that are background only when they read (a GET): a linked session's (every second). The same path also
  * creates and deletes sessions, which are listed. */
 const QUIET_GET_PATHS: RegExp[] = [/^\/api\/linked\/session\//,
-  // Job polls (each job's state, every ~1 s; a job the server forgot answers 404 forever). Cancelling is listed.
+  // Job polls (each job's state, every ~1 s; a job the server forgot answers 404 forever).
+  // Submitting (POST), cancelling, retrying, deleting, or reading QC/logs are listed.
   /^\/api\/nuc\/jobs\/[^/]+$/, /^\/api\/scan\/jobs\/[^/]+$/, /^\/api\/hub\/assoc\/jobs\/[^/]+$/,
-  /^\/api\/footprint\/consensus\/jobs\/[^/]+$/];
+  /^\/api\/footprint\/consensus\/jobs\/[^/]+$/,
+  /^\/api\/pipeline\/jobs(?:\/[^/]+)?$/];
 
 /** Default labels by request path (first match). */
 const LABELS: Array<[RegExp, string]> = [
@@ -82,6 +86,9 @@ const LABELS: Array<[RegExp, string]> = [
   [/^\/api\/(genome|reference|panel_genomes)/, 'Loading reference…'],
   [/^\/api\/(export|image)/, 'Exporting…'],
   [/^\/api\/sequence_search/, 'Searching sequence…'],
+  [/^\/api\/pipeline\/jobs\/[^/]+\/cancel$/, 'Cancelling FiberHMM run…'],
+  [/^\/api\/pipeline\/jobs\/[^/]+\/retry$/, 'Retrying FiberHMM run…'],
+  [/^\/api\/pipeline\/jobs\/[^/]+\/qc$/, 'Loading run QC…'],
   [/^\/api\/pipeline\//, 'Starting FiberHMM run…'],
 ];
 

@@ -102,6 +102,9 @@ def compute_binned_read_coverage(
     include_qcfail: bool = False,
     hide_uncalled: bool = False,
     max_terminal_gap: Optional[int] = None,
+    max_counted_reads: Optional[int] = None,
+    max_scanned_records: Optional[int] = None,
+    deadline: Optional[float] = None,
 ) -> dict:
     """Compute binned read counts for BAM and BigBed datasets.
 
@@ -151,10 +154,35 @@ def compute_binned_read_coverage(
 
     t0 = time.time()
     total_reads = 0  # molecules counted (the read panel's reads in this window, before its filters)
+    count_cap = max(1, int(max_counted_reads)) if max_counted_reads is not None else None
+    scan_cap = max(1, int(max_scanned_records)) if max_scanned_records is not None else None
+
+    from services.signal_evidence import (
+        record_keeps_signal,
+        request_min_fp_quality,
+        resolve_min_footprints,
+        signal_filter_key,
+        signal_header,
+    )
+    from services.bam_tags import record_passes_call_rule
+
+    has_signal_filters = any(signal_filter_key())
+    call_threshold = resolve_min_footprints(None) if hide_uncalled else 0
+    min_fp_quality = request_min_fp_quality()
+    check_call_rule = bool(hide_uncalled) or call_threshold > 0 or min_fp_quality > 0
 
     for dataset in datasets:
+        if count_cap is not None and total_reads >= count_cap:
+            break
+        if deadline is not None and time.monotonic() > deadline:
+            break
         if dataset.data_type == 'bam':
             for bam_path in dataset.paths:
+                if count_cap is not None and total_reads >= count_cap:
+                    break
+                if deadline is not None and time.monotonic() > deadline:
+                    break
+                path_scanned = 0
                 bam = bam_handle_getter(bam_path)
                 if bam is None:
                     log_coverage_diagnostic(f"  [Coverage] BAM handle is None for {bam_path}")
@@ -168,14 +196,12 @@ def compute_binned_read_coverage(
                     warnings.append(msg)
                     continue
 
-                from services.signal_evidence import signal_header, record_keeps_signal
-                from services.bam_tags import read_has_footprint_calls, record_passes_call_rule
                 try:
                     from services.legacy_frame import bam_legacy_frame_for
                     legacy_frame = bam_legacy_frame_for(bam_path, bam.header)   # this BAM's frame (Codex r8 M1)
                 except Exception:
                     legacy_frame = None
-                signal_provenance = signal_header(getattr(bam, "header", None))
+                signal_provenance = signal_header(getattr(bam, "header", None)) if has_signal_filters else {}
                 from services.graph_lift import lift_hidden_predicate
                 lift_hidden = lift_hidden_predicate(getattr(bam, "header", None))
                 try:
@@ -190,14 +216,18 @@ def compute_binned_read_coverage(
                     gap_pending: dict[tuple, object] = {}
                     if gap > 0:
                         from services.signal_bam_input import GapJudge
-                        from services.signal_evidence import request_min_fp_quality
-                        judge = GapJudge(bam_path, bam.header, bam_chrom, gap, request_min_fp_quality())
+                        judge = GapJudge(bam_path, bam.header, bam_chrom, gap, min_fp_quality)
+                    hit_cap = False
                     for query_start, query_end, coord_shift in segments:
+                        if hit_cap:
+                            break
                         passes = [(0, query_start, query_end)] + [
                             (offset, query_start + offset, query_end + offset)
                             for offset in wrap_passes(query_start, query_end, wrap_length)
                         ]
                         for offset, pass_start, pass_end in passes:
+                            if hit_cap:
+                                break
                             found = False
                             # Identical records (exact duplicates) stay apart by
                             # their order, which every pass sees the same.
@@ -210,24 +240,47 @@ def compute_binned_read_coverage(
                                 gap_gone = terminal_gap_rejected(bam_path, bam_chrom, max(0, pass_start), pass_end, gap,
                                                                  min_fp_quality=judge.quality)
                             for read in bam.fetch(bam_chrom, pass_start, pass_end):
+                                path_scanned += 1
+                                if deadline is not None and not (path_scanned & 255) and time.monotonic() > deadline:
+                                    hit_cap = True
+                                    break
                                 if read.is_unmapped or read.is_secondary or read.is_supplementary:
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
                                     continue
                                 if lift_hidden is not None and lift_hidden(read):
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
                                     continue
-                                if not record_keeps_signal(read, signal_provenance):
+                                if has_signal_filters and not record_keeps_signal(read, signal_provenance):
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
                                     continue
                                 found = True
                                 if (not include_duplicates and getattr(read, "is_duplicate", False)) or (not include_qcfail and getattr(read, "is_qcfail", False)):
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
                                     continue
-                                if hide_uncalled and not getattr(read, "is_qcfail", False) and not read_has_footprint_calls(read):
-                                    continue
-                                if not record_passes_call_rule(read, bool(hide_uncalled), None, None, legacy_frame):
-                                    continue      # Min footprints at Min footprint quality, as the read panel
+                                if check_call_rule and not record_passes_call_rule(read, bool(hide_uncalled), call_threshold, min_fp_quality, legacy_frame):
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
+                                    continue      # Hide uncalled + Min footprints at Min footprint quality, as the read panel
                                 if gap_gone and gap_record_key(read) in gap_gone:
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
                                     continue      # Hide terminal gaps (Max gap), as the read panel
                                 undecided = judge is not None and judge.screen is not None and not judge.clears(read)
                                 if spanning and (read.reference_start > start
                                                  or (read.reference_end or read.reference_start) < end):
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
                                     continue
                                 read_start = max(read.reference_start, pass_start)
                                 read_end = min(read.reference_end or read.reference_start + 1, pass_end)
@@ -236,6 +289,9 @@ def compute_binned_read_coverage(
                                     # own start here: count that position once.
                                     read_end = min(read_end, read.reference_start + offset)
                                 if read_end <= read_start:
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
                                     continue
                                 key = (getattr(read, "query_name", None), read.reference_start,
                                        read.reference_end, bool(getattr(read, "is_reverse", False)))
@@ -246,6 +302,10 @@ def compute_binned_read_coverage(
                                     [read_start - offset + coord_shift, read_end - offset + coord_shift])
                                 if undecided:
                                     gap_pending.setdefault(key, read)
+                                if ((count_cap is not None and total_reads + len(pieces_by_record) >= count_cap)
+                                        or (scan_cap is not None and path_scanned >= scan_cap)):
+                                    hit_cap = True
+                                    break
                             if offset and not found:
                                 break
                     if gap_pending:
@@ -282,6 +342,11 @@ def compute_binned_read_coverage(
             }
             primary_paths = [p for p in dataset.paths if p not in companion_paths] or list(dataset.paths)
             for bb_path in primary_paths:
+                if count_cap is not None and total_reads >= count_cap:
+                    break
+                if deadline is not None and time.monotonic() > deadline:
+                    break
+                path_scanned = 0
                 bb = bigbed_handle_getter(bb_path)
                 if bb is None:
                     log_coverage_diagnostic(f"  [Coverage] BigBed handle is None for {bb_path}")
@@ -321,31 +386,61 @@ def compute_binned_read_coverage(
                 try:
                     total_entries = 0
                     pieces_by_name: dict = {}
+                    hit_cap = False
+                    bb_chunk_bp = 50_000 if (deadline is not None or scan_cap is not None or count_cap is not None) else 0
                     for query_start, query_end, coord_shift in segments:
+                        if hit_cap or (deadline is not None and time.monotonic() > deadline):
+                            break
                         # pyBigWig refuses a window reaching past either contig end.
                         bounded_query_start = max(0, query_start)
                         bounded_query_end = min(query_end, bb_chrom_size)
                         if bounded_query_end <= bounded_query_start:
                             continue
-                        entries = bb.entries(bb_chrom, bounded_query_start, bounded_query_end)
-                        entry_count = len(entries) if entries else 0
-                        total_entries += entry_count
-                        log_coverage_diagnostic(f"  [Coverage] BigBed entries({bb_chrom}, {bounded_query_start}, {bounded_query_end}) -> {entry_count} entries")
-                        if entries and entry_count > 0:
-                            for index, entry in enumerate(entries):
-                                fields = (entry[2] if len(entry) > 2 and entry[2] else "").split("\t")
-                                if (has_duplicate_field and not include_duplicates
-                                        and fields[-1].strip() == "1"):
-                                    continue
-                                # As the read panel shows them: in a wrapped view, rows
-                                # sharing a name are one molecule (its pieces either side
-                                # of the seam); otherwise each row is its own.
-                                name = (fields[0] if fields[0] and len(segments) > 1
-                                        else ("row", query_start, index))
-                                pieces_by_name.setdefault(name, []).append([
-                                    max(entry[0], bounded_query_start) + coord_shift,
-                                    min(entry[1], bounded_query_end) + coord_shift,
-                                ])
+                        if bb_chunk_bp and (bounded_query_end - bounded_query_start) > bb_chunk_bp:
+                            sub_ranges = [
+                                (pos, min(bounded_query_end, pos + bb_chunk_bp))
+                                for pos in range(bounded_query_start, bounded_query_end, bb_chunk_bp)
+                            ]
+                        else:
+                            sub_ranges = [(bounded_query_start, bounded_query_end)]
+                        for sub_start, sub_end in sub_ranges:
+                            if hit_cap or (deadline is not None and time.monotonic() > deadline):
+                                hit_cap = True
+                                break
+                            entries = bb.entries(bb_chrom, sub_start, sub_end)
+                            entry_count = len(entries) if entries else 0
+                            total_entries += entry_count
+                            log_coverage_diagnostic(f"  [Coverage] BigBed entries({bb_chrom}, {sub_start}, {sub_end}) -> {entry_count} entries")
+                            if entries and entry_count > 0:
+                                for index, entry in enumerate(entries):
+                                    path_scanned += 1
+                                    if deadline is not None and not (path_scanned & 255) and time.monotonic() > deadline:
+                                        hit_cap = True
+                                        break
+                                    fields = (entry[2] if len(entry) > 2 and entry[2] else "").split("\t")
+                                    if (has_duplicate_field and not include_duplicates
+                                            and fields[-1].strip() == "1"):
+                                        if scan_cap is not None and path_scanned >= scan_cap:
+                                            hit_cap = True
+                                            break
+                                        continue
+                                    # As the read panel shows them: in a wrapped view, rows
+                                    # sharing a name are one molecule (its pieces either side
+                                    # of the seam); otherwise each row is its own.
+                                    if fields[0] and (len(segments) > 1 or len(sub_ranges) > 1):
+                                        name = fields[0]
+                                    elif len(sub_ranges) > 1:
+                                        name = ("row", int(entry[0]), int(entry[1]), fields[0] if fields else "")
+                                    else:
+                                        name = ("row", query_start, index)
+                                    pieces_by_name.setdefault(name, []).append([
+                                        max(entry[0], bounded_query_start) + coord_shift,
+                                        min(entry[1], bounded_query_end) + coord_shift,
+                                    ])
+                                    if ((count_cap is not None and total_reads + len(pieces_by_name) >= count_cap)
+                                            or (scan_cap is not None and path_scanned >= scan_cap)):
+                                        hit_cap = True
+                                        break
                     for pieces in pieces_by_name.values():
                         _add_record_coverage(
                             coverage_diff, pieces, region_start=start, bin_size=bin_size, bins=bins)

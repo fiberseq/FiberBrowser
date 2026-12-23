@@ -1,5 +1,6 @@
 import type { BrowserState } from '../stores/browserStore';
 import type { PanelConfig } from '../types';
+import type { PanelScope } from './panelDisplayScope';
 import { qnameOfId, recordKey } from './recordKeys';
 
 /** A graph run's observation (features/graphPanel/graphCluster.ts): one (dataset, package path) fitted once. */
@@ -15,6 +16,9 @@ export interface GraphRunObservation {
   lift_hap?: string;
   strand?: 'CT' | 'GA';
   read_ids?: string[];
+  exact_read_ids?: boolean;
+  filter_groups?: string[][];
+  union_scopes?: PanelScope[];
   /** Reads hidden in every panel the observation is drawn in (Hide read): not fitted. */
   exclude_read_ids?: string[];
   label: string;
@@ -54,6 +58,7 @@ export interface ClusterMatchedRun {
   graph?: GraphRunDefinition;
   /** A graph run's destinations: every panel that received an observation's labels (pop-outs add none). */
   destinations?: { stateKey: string; observations: string[]; panelId: string; scope?: string[] | null;
+    panelScope?: PanelScope | null;
     /** 'qname': a linked source panel (P3) — its rows are the source BAM's records, named by QNAME. */
     keyBy?: 'qname' }[];
   /** Names of refined clusters (C<parent>.<j>). */
@@ -134,12 +139,15 @@ export function compatibleSourceLabels(run: ClusterMatchedRun, labels: Readonly<
 /** The run's labels for these observations keyed by QNAME, as a linked source panel names its records: a fitted
  * label over another record's "not a carrier" (-2), else the smallest id's (deterministic). */
 export function sourceLabels(run: Pick<ClusterMatchedRun, 'assignments'>, observations: readonly string[],
-  scope?: ReadonlySet<string> | null): Record<string, number> {
+  scope?: ReadonlySet<string> | ((id: string, qname: string) => boolean) | null): Record<string, number> {
   const out: Record<string, number> = {};
   for (const oid of observations) {
     for (const [id, c] of Object.entries(run.assignments?.[oid] ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const q = qnameOfId(id);
-      if (scope && !scope.has(q)) continue;
+      if (scope) {
+        const ok = typeof scope === 'function' ? scope(id, q) : scope.has(q);
+        if (!ok) continue;
+      }
       const prev = out[q];
       if (prev === undefined || (prev < 0 && c >= 0)) out[q] = c;
     }

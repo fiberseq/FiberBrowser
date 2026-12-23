@@ -76,6 +76,10 @@ def _bam_options(state, bam_path, chrom, kwargs):
 # are decoded on this many decode worker processes, whatever the view's depth. The view's datasets
 # share the configured decode workers (0: off).
 full_set_on_workers: ContextVar[int] = ContextVar("full_set_on_workers", default=0)
+# Set by an interactive full-cohort read request (``/api/reads/compact?full_working_set=true``,
+# e.g. after clustering a deep BAM): allows worker-process decoding once the region's estimated
+# read count reaches the deep threshold (>= 20,000), keeping small BAMs in-process.
+full_working_set_parallel: ContextVar[bool] = ContextVar("full_working_set_parallel", default=False)
 # Set by a first paint (services/first_paint.py): its scoped decode of the drawn reads runs on this many
 # decode worker processes per dataset (0: in this process).
 first_paint_on_workers: ContextVar[int] = ContextVar("first_paint_on_workers", default=0)
@@ -120,22 +124,25 @@ def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
     kwargs = _bam_options(state, bam_path, chrom, kwargs)
     config = getattr(state, 'performance', {})
     workers = config.get('decode_workers', 1)
-    from services.background_work import is_interactive_read
+    from services.background_work import is_interactive_read, is_speculative_read
     from services.read_stream import is_prefetch
     from services.packed_reads import bounded_analysis
     from services.read_sampling import active_sampler
     from services.cluster_sample import cluster_sample_scope
+    speculative = is_prefetch() or is_speculative_read()
     fp_workers = first_paint_on_workers.get()
     scoped = active_sampler()
-    if (fp_workers > 1 and workers > 1 and scoped is not None and scoped.only_ids is not None and scoped.exact_ids
+    if (fp_workers > 1 and workers > 1 and not speculative and scoped is not None and scoped.only_ids is not None and scoped.exact_ids
             and scoped.max_records is None and os.path.isfile(bam_path) and not kwargs.get('circular')
             and not bounded_analysis.get() and not _bam_requires_wrap(bam_path, chrom, kwargs)):
         # A first paint's drawn reads, split by name across worker processes (the same scoped decode in each).
         from services.parallel_reads import parallel_bam_reads
         options = {key: value for key, value in kwargs.items() if key != 'bam_handle_getter'}
         options['_only_ids'] = sorted(scoped.only_ids)
-        return parallel_bam_reads(bam_path, chrom, start, end, options, min(workers, fp_workers), capacity=workers)
+        return parallel_bam_reads(bam_path, chrom, start, end, options, min(workers, fp_workers), capacity=workers,
+                                  estimated_total=len(scoped.only_ids))
     if (scoped is not None and scoped.only_ids is not None and scoped.max_records is None and workers > 1
+            and not speculative
             and len(scoped.only_ids) >= NAMED_PARALLEL_MIN_IDS and _named_decode_active()
             and not _live_nuc_outputs(bam_path, kwargs)
             and os.path.isfile(bam_path) and not kwargs.get('circular') and not bounded_analysis.get()
@@ -149,7 +156,8 @@ def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
         offsets = _named_offsets(bam_path, chrom, start, end, kwargs, scoped)
         if offsets is not None:
             options['_named_offsets'] = offsets
-        return parallel_bam_reads(bam_path, chrom, start, end, options, workers, capacity=workers)
+        return parallel_bam_reads(bam_path, chrom, start, end, options, workers, capacity=workers,
+                                  estimated_total=len(scoped.only_ids))
     # Sampled first views still decompress every fetched BAM record. htslib's
     # bounded native threads accelerate that work without changing the sample.
     # Keep the reader request-local: pooled files must not leave one idle native
@@ -163,18 +171,21 @@ def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
             kwargs['bam_handle_getter'] = lambda path: bam if path == bam_path else get_bam_handle(path)
             return build_compact_reads_from_bam(bam_path, chrom, start, end, **kwargs)
     on_workers = full_set_on_workers.get()
-    if (workers > 1 and not bounded_analysis.get() and (on_workers or not is_interactive_read())
-            and not is_prefetch() and not kwargs.get('circular')):
+    if (workers > 1 and not bounded_analysis.get()
+            and (on_workers or full_working_set_parallel.get() or not is_interactive_read())
+            and not speculative and not kwargs.get('circular')):
         from services.read_sampling import active_sampler, estimate_reads
+        est = estimate_reads(bam_path, chrom, start, end, chrom_map=kwargs.get('chrom_map')) or 0 if os.path.isfile(bam_path) and active_sampler() is None else 0
         if (os.path.isfile(bam_path) and active_sampler() is None
-                and (on_workers or (estimate_reads(bam_path, chrom, start, end, chrom_map=kwargs.get('chrom_map')) or 0) >= 20000)
+                and (on_workers or est >= 20000)
                 and not _bam_requires_wrap(bam_path, chrom, kwargs)):
             from services.parallel_reads import parallel_bam_reads
             options = {key: value for key, value in kwargs.items() if key != 'bam_handle_getter'}
+            est_total = est if est > 0 else None
             if on_workers:
                 return parallel_bam_reads(bam_path, chrom, start, end, options, min(workers, on_workers),
-                                          capacity=workers)
-            return parallel_bam_reads(bam_path, chrom, start, end, options, workers)
+                                          capacity=workers, estimated_total=est_total)
+            return parallel_bam_reads(bam_path, chrom, start, end, options, workers, estimated_total=est_total)
     return build_compact_reads_from_bam(bam_path, chrom, start, end, **kwargs)
 
 
@@ -192,13 +203,13 @@ def display_bam_loader(state, load_one=build_direct_bam_reads):
         return load_one(state, path, chrom, start, end, **kwargs)
 
     def load_many(paths, chrom, start, end, *, retain_packed=False, **kwargs):
-        from services.background_work import is_interactive_read
+        from services.background_work import is_interactive_read, is_speculative_read
         from services.read_stream import is_prefetch
         from services.read_sampling import active_sampler, estimate_reads
         from services.packed_reads import bounded_analysis
         workers = getattr(state, 'performance', {}).get('decode_workers', 1)
         if (workers <= 1 or len(paths) < 2 or active_sampler() is not None
-                or is_prefetch() or bounded_analysis.get()
+                or is_prefetch() or is_speculative_read() or bounded_analysis.get()
                 or not all(os.path.isfile(path) for path in paths)):
             return None
         options = [_bam_options(state, path, chrom, kwargs) for path in paths]
@@ -218,7 +229,7 @@ def display_bam_loader(state, load_one=build_direct_bam_reads):
         from services.parallel_reads import parallel_bam_files
         return parallel_bam_files(paths, chrom, start, end,
             [{key: value for key, value in opt.items() if key != 'bam_handle_getter'} for opt in options], workers,
-            retain_packed=retain_packed)
+            retain_packed=retain_packed, estimated_total=sum(estimates) or None)
 
     load.load_many = load_many
     return load

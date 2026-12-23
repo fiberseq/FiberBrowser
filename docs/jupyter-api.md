@@ -654,6 +654,7 @@ client.set_read_policy(reset=True)             # back to the browser's defaults
 | `cluster_by_annotations(annotation_types, peak_regions=None, method='combinatorial', k=5, chrom=None, …)` | Cluster reads based on annotation overlap patterns. |
 | `cluster_by_footprints(groups=None, chrom=None, start=None, end=None, dataset_ids=None)` | Cluster reads by which footprint definitions they carry, without the browser. |
 | `cluster_by_saved_footprints_in_browser(label='Python')` | Ask the live browser to cluster reads by which saved footprints they carry. |
+| `activity(include_background=False)` | Return currently running server-side operations from `GET /api/activity` (non-blocking; each dict has `id`, `kind`, `label`, `dataset`, `datasets`, `panel`, `panels`, `started`, `started_ms`, `elapsed_ms`, `phase`, `done`, `total`, `unit`, `waiting_on_lock`, `background`). |
 | `get_clusters(dataset_id=None)` | Get cluster assignments (if clustering was performed in browser). |
 | `get_cluster_state()` | Return browser-synced cluster assignments, cluster order, and read order. |
 | `get_clusters_tsv(dataset_ids=None, include_patterns=True, include_provenance=False, provenance=None)` | Export cluster assignments as the same ordered TSV schema used by the UI. |

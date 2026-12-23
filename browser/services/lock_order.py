@@ -63,7 +63,14 @@ class OrderedLock:
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         if CHECK:
             self._check()
-        got = self._lock.acquire(blocking, timeout)
+        if blocking and timeout == -1:
+            got = self._lock.acquire(blocking=False)
+            if not got:
+                from services.server_activity import waiting_on_lock
+                with waiting_on_lock("Waiting for another job…"):
+                    got = self._lock.acquire(True, -1)
+        else:
+            got = self._lock.acquire(blocking, timeout)
         if got:
             _stack().append(self)
         return got

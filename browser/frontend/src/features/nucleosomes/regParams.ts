@@ -40,13 +40,14 @@ export function requestRegParams(params: NucRegularityParams | null | undefined)
 }
 
 /** A series (an observation or one cluster of it) for request keys. */
-type KeyedSeries = Pick<NucObservation, 'obsId' | 'datasetId' | 'kind' | 'chrom' | 'start' | 'end' | 'liftHap' | 'strand' | 'readIds'> & { cluster?: number };
+type KeyedSeries = Pick<NucObservation, 'obsId' | 'datasetId' | 'kind' | 'chrom' | 'start' | 'end' | 'liftHap' | 'strand' | 'readIds' | 'readScope'> & { cluster?: number };
 
 /** A key that changes whenever a series' identity, scope or membership changes (planner.observationsKey plus the
  * cluster): equal-sized but different read sets are different keys. */
 export function seriesIdentity(series: readonly KeyedSeries[]): string {
   return JSON.stringify(series.map(o => [o.obsId, o.datasetId, o.kind, o.chrom, o.start, o.end, o.liftHap ?? null,
-    o.strand ?? null, o.cluster ?? null, o.readIds ? `${o.readIds.length}:${stableId([...o.readIds].sort())}` : null]));
+    o.strand ?? null, o.cluster ?? null, o.readIds ? `${o.readIds.length}:${stableId([...o.readIds].sort())}` : null,
+    o.readScope ? stableId([JSON.stringify(o.readScope)]) : null]));
 }
 
 /** The view a series set covers (datasets and windows, not membership): what "the view moved" means for the

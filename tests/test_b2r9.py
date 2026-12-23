@@ -20,12 +20,14 @@ def test_accessibility_peaks_always_load_the_msp_layer():
 
     assert ci.cluster_modes_need_layers(["accessibility"]) is True
     assert ci.cluster_modes_requested_layers(["accessibility"]) == ["msp"]
-    assert ci.cluster_modes_requested_layers(["accessibility", "nuc"]) is None
+    assert ci.cluster_modes_requested_layers(["accessibility", "nuc"]) == ["msp", "nuc"]
+    assert ci.cluster_modes_requested_layers(["tf"]) == ["tf"]
+    assert ci.cluster_modes_requested_layers(["cluster_rule:r1"]) is None
     assert ci.cluster_modes_need_layers(["m6a"]) is False
     assert ci.cluster_modes_requested_layers(["off"]) is None
     # Every clustering, projection and reassignment query asks for them.
     source = inspect.getsource(ce)
-    assert source.count("requested_layers=cluster_modes_requested_layers(peak_modes)") == 4
+    assert source.count("requested_layers=cluster_modes_requested_layers(") == 4
     assert "requested_layers=requested_layers" in inspect.getsource(ci.collect_assigned_feature_rows)
 
     # With the MSP layer loaded, the accessibility feature is the same with or

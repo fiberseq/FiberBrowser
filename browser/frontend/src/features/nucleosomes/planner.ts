@@ -7,7 +7,7 @@
  *
  * Never getTargetDatasetIds: it collapses a dataset's panels into one dataset.
  */
-import { clusterWindows, panelTargetLabel, type PlanState } from '../../utils/clusterTargets';
+import { clusterWindows, panelTargetLabel, windowReadIds, windowScope, type PlanState } from '../../utils/clusterTargets';
 import { hostDrawsGraph, stableId } from '../graphPanel/graphCluster';
 import { membersOf } from '../graphPanel/hostMode';
 import { liveLiftHaplotypeColor } from '../liveLift/palette';
@@ -51,12 +51,28 @@ export function nucObservations(st: PlanState, dark = false): NucObservation[] {
           : mds.data_type === 'bam_livelift' ? liftHapLabels(mds.live_lift).filter(h => !owned.has(h.toUpperCase())) : [null];
         if (!haps.length) continue;
         for (const hap of haps) {
+          const mwReadIds = windowReadIds(mw);
+          const mwSc = windowScope(mw);
+          // Always carry ordinary readIds as a structured filter_group (even when only one group
+          // exists) and preserve menu exclusions (exclude_read_ids) so qualified per-cluster series
+          // split cleanly and hidden reads never contaminate nucleosome analyses (Round 41 H12 / Round 43 H11).
+          const mwReadScope = (mwSc.exactReadIds || mwSc.filterGroups?.length || mwSc.excludeReadIds?.length)
+            ? {
+              ...(mwSc.readIds !== undefined ? { read_ids: mwSc.readIds } : {}),
+              ...(mwSc.exactReadIds ? { exact_read_ids: true } : {}),
+              ...(mwSc.filterGroups?.length ? { filter_groups: mwSc.filterGroups } : {}),
+              ...(mwSc.excludeReadIds?.length ? { exclude_read_ids: mwSc.excludeReadIds } : {}),
+            }
+            : mwSc.readIds !== undefined
+              ? { filter_groups: [mwSc.readIds] }
+              : undefined;
           push({
             obsId: `${key}:graph${hap ? `:${hap}` : ''}`, label: `${memberName} · graph${hap ? ` ${hap}` : ''}`,
             color: hap ? liveLiftHaplotypeColor(hap, dark) : (mds.color || FALLBACK_COLOR), kind: 'graph',
             datasetId: member.datasetId!, panelId: member.id, stateKey: key, ...view,
             ...(hap ? { liftHap: hap } : {}), ...(mw?.strand ? { strand: mw.strand } : {}),
-            ...(mw?.read_ids ? { readIds: mw.read_ids } : {}), graph: hap ? { hap } : {},
+            ...((!mwSc.exactReadIds && !mwSc.filterGroups?.length && !mwSc.excludeReadIds?.length && mwReadIds !== undefined) ? { readIds: mwReadIds } : {}),
+            ...(mwReadScope ? { readScope: mwReadScope } : {}), graph: hap ? { hap } : {},
           });
         }
       }
@@ -64,10 +80,26 @@ export function nucObservations(st: PlanState, dark = false): NucObservation[] {
     }
     // A pooled lifted panel gives one window per haplotype: each column names its haplotype.
     const label = w.lift_hap && !short.toUpperCase().includes(w.lift_hap.toUpperCase()) ? `${short} · ${w.lift_hap}` : short;
+    const wReadIds = windowReadIds(w);
+    const wSc = windowScope(w);
+    // Always carry ordinary readIds as a structured filter_group (even when only one group
+    // exists) and preserve menu exclusions (exclude_read_ids) so qualified per-cluster series
+    // split cleanly and hidden reads never contaminate nucleosome analyses (Round 41 H12 / Round 43 H11).
+    const wReadScope = (wSc.exactReadIds || wSc.filterGroups?.length || wSc.excludeReadIds?.length)
+      ? {
+        ...(wSc.readIds !== undefined ? { read_ids: wSc.readIds } : {}),
+        ...(wSc.exactReadIds ? { exact_read_ids: true } : {}),
+        ...(wSc.filterGroups?.length ? { filter_groups: wSc.filterGroups } : {}),
+        ...(wSc.excludeReadIds?.length ? { exclude_read_ids: wSc.excludeReadIds } : {}),
+      }
+      : wSc.readIds !== undefined
+        ? { filter_groups: [wSc.readIds] }
+        : undefined;
     push({ datasetId: w.dataset_id, panelId: panel.id, stateKey: w.result_key, ...view, obsId: w.result_key, label,
       kind: 'linear', color: w.lift_hap ? liveLiftHaplotypeColor(w.lift_hap, dark) : (ds.color || FALLBACK_COLOR),
       ...(w.lift_hap ? { liftHap: w.lift_hap } : {}), ...(w.strand ? { strand: w.strand } : {}),
-      ...(w.read_ids ? { readIds: w.read_ids } : {}) });
+      ...((!wSc.exactReadIds && !wSc.filterGroups?.length && !wSc.excludeReadIds?.length && wReadIds !== undefined) ? { readIds: wReadIds } : {}),
+      ...(wReadScope ? { readScope: wReadScope } : {}) });
   }
   return out;
 }
@@ -89,5 +121,6 @@ export function observationViews(observations: NucObservation[]): Array<{ datase
  * membership enters through a digest of the sorted ids. */
 export function observationsKey(observations: NucObservation[]): string {
   return JSON.stringify(observations.map(o => [o.obsId, o.datasetId, o.kind, o.chrom, o.start, o.end, o.liftHap ?? null,
-    o.strand ?? null, o.readIds ? `${o.readIds.length}:${stableId([...o.readIds].sort())}` : null]));
+    o.strand ?? null, o.readIds ? `${o.readIds.length}:${stableId([...o.readIds].sort())}` : null,
+    o.readScope ? stableId([JSON.stringify(o.readScope)]) : null]));
 }

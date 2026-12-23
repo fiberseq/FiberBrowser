@@ -9,6 +9,8 @@ import { fetchApiResponse } from '../api/sharedFetch';
 import { AUTO_SAVE_WATCHED_KEYS } from './useAutoSave';
 import { extensionKeys } from '../stores/storeExtensions';
 import { useReadActionsStore } from '../stores/readActionsStore';
+import { usePerformanceStore } from '../stores/performanceStore';
+import { activeDynamicAdded } from '../features/clusterRefill/clusterRefill';
 
 const PUSH_DEBOUNCE_MS = 1500;
 /**
@@ -19,14 +21,14 @@ const PUSH_DEBOUNCE_MS = 1500;
 export const LIVE_FIGURE_WATCHED_KEYS = [
   ...AUTO_SAVE_WATCHED_KEYS,
   'chrom', 'start', 'end', 'datasets', 'orthogonalTracks', 'slotOrder',
-  'enabledCigarTypes', 'svDisplayEnabled', 'svMinLen', 'svMinSupport', 'svConflictOptions', 'svSplits', 'clusterGroupLabels', 'readRowHeight', 'fillReadHeight', 'showCoverageHistogram',
+  'enabledCigarTypes', 'svDisplayEnabled', 'svMinLen', 'svMinSupport', 'svMinVaf', 'svConflictOptions', 'svSplits', 'clusterGroupLabels', 'readRowHeight', 'fillReadHeight', 'showCoverageHistogram',
   'isReversed', 'collapsedRows', 'uiScale', 'darkMode', 'fullViewPanelId', 'readScrollOffsets',
   // Read filters and gap settings the figure engine applies (Min footprints, quality, duplicates, QC-fail).
   'minFootprints', 'minFpQuality', 'showDuplicateReads', 'showQcFailReads', 'hideShortEndFootprints',
   'fillSmallGaps', 'fillGapSize', 'hideTerminalGaps', 'terminalGapThreshold',
-  'legacyLayerInference', 'legacyNucMinSize', 'trackFilters', 'dynamicClustering', 'peakModes',
+  'legacyLayerInference', 'legacyNucMinSize', 'trackFilters', 'dynamicClustering', 'peakModes', 'loadAllReads', 'selectedDatasets',
   // The cluster refill the figure runs while clusters are hidden (services/figure/tracks/reads.py cluster_refill_state).
-  'clusterRefill', 'clusterRefillMaxDistance', 'clusterModelSignature', 'clusterModelFitKeys', 'dynamicOverlapMode', 'subnucleosomalThreshold', 'accessibilityThreshold',
+  'clusterRefill', 'clusterRefillMaxDistance', 'clusterRefillInfo', 'clusterModelSignature', 'clusterModelFitKeys', 'clusterDynamicAdded', 'dynamicOverlapMode', 'subnucleosomalThreshold', 'accessibilityThreshold',
   'showRelativeCoords', 'relativeTSS', 'showAnalysisDetails',
   // The panel scope headless numbers read (services/panel_scope.py: which panels and view a Quantify of the current
   // view compares) and the y-scale baseline its enrichment follows.
@@ -37,7 +39,7 @@ export const LIVE_FIGURE_WATCHED_KEYS = [
 const WATCHED_KEYS = LIVE_FIGURE_WATCHED_KEYS;
 
 /** Fields the figure engine reads that live in other stores, each with its own subscription below. */
-export const LIVE_FIGURE_OTHER_STORE_KEYS = ['excludedReadIds', 'splitPanelReads'] as const;
+export const LIVE_FIGURE_OTHER_STORE_KEYS = ['excludedReadIds', 'pinnedReadIds', 'splitPanelReads', 'browserPerformanceTier'] as const;
 
 /**
  * Fields the figure engine reads that a session does not keep in its frontend state (the annotation tracks' name
@@ -45,10 +47,33 @@ export const LIVE_FIGURE_OTHER_STORE_KEYS = ['excludedReadIds', 'splitPanelReads
  * history is not saved): the live push adds them,
  * so `figure()` of the current view draws them as the tab does.
  */
-export const LIVE_ONLY_FIGURE_KEYS = ['trackFilters', 'showAnalysisDetails', 'lastMovedPanels', 'jupyterReadFilter'] as const;
+export const LIVE_ONLY_FIGURE_KEYS = ['trackFilters', 'showAnalysisDetails', 'lastMovedPanels', 'jupyterReadFilter', 'clusterDynamicAdded', 'clusterRefillInfo'] as const;
 
 export function liveOnlyFigureFields(state: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(LIVE_ONLY_FIGURE_KEYS.map(key => [key, state[key]]));
+  return Object.fromEntries(LIVE_ONLY_FIGURE_KEYS.map(key => {
+    if (key === 'clusterDynamicAdded') {
+      const rawDyn = state.clusterDynamicAdded as Record<string, Record<string, number>> | undefined;
+      const rawAssign = state.clusterAssignments as Record<string, Record<string, number>> | undefined;
+      const clean: Record<string, Record<string, number>> = {};
+      for (const [sk, dyn] of Object.entries(rawDyn ?? {})) {
+        const valid = activeDynamicAdded(rawAssign?.[sk], dyn);
+        if (valid && Object.keys(valid).length > 0) clean[sk] = valid;
+      }
+      return [key, clean];
+    }
+    if (key === 'clusterRefillInfo') {
+      // Send lightweight refill ownership flags so live figures can recompute focused refills
+      // on dynamically populated panels whose immutable fitted base is empty (Round 20 M4).
+      const rawInfo = state.clusterRefillInfo as Record<string, { written?: Record<string, number> }> | undefined;
+      const rawAssign = state.clusterAssignments as Record<string, Record<string, number>> | undefined;
+      const owned: Record<string, boolean> = {};
+      for (const [sk, info] of Object.entries(rawInfo ?? {})) {
+        if (info?.written && info.written === rawAssign?.[sk]) owned[sk] = true;
+      }
+      return [key, owned];
+    }
+    return [key, state[key]];
+  }));
 }
 
 /** Track-area size without the analysis strip, which figure renders leave out. */
@@ -110,11 +135,14 @@ export function useLiveFigureState() {
     const unsubCoacc = useCoaccStore.subscribe(schedule);
     // The strip comes and goes with Analysis panels: Strip/Sidebar rail (the track area's height changes).
     const unsubLauncher = usePanelLauncherStore.subscribe((state, prev) => { if (state.mode !== prev.mode) schedule(); });
-    // Reads hidden with "Exclude selected" (serialized with the session as excludedReadIds).
-    const unsubExcluded = useReadActionsStore.subscribe((state, prev) => { if (state.excludedReadIds !== prev.excludedReadIds) schedule(); });
+    // Reads hidden with "Exclude selected" or pinned (serialized with the session as excludedReadIds / pinnedReadIds).
+    const unsubExcluded = useReadActionsStore.subscribe((state, prev) => {
+      if (state.excludedReadIds !== prev.excludedReadIds || state.pinnedReadIds !== prev.pinnedReadIds) schedule();
+    });
     // A split panel's frozen membership (serialized as splitPanelReads): Quantify's fresh sample and headless
     // reclustering read it (Codex r8 H2).
     const unsubSplit = useSplitPanelStore.subscribe((state, prev) => { if (state.reads !== prev.reads) schedule(); });
+    const unsubPerf = usePerformanceStore.subscribe(schedule);
     const onVisible = () => { if (document.visibilityState === 'visible') schedule(); };
     window.addEventListener('resize', schedule);
     window.addEventListener('focus', schedule);
@@ -128,6 +156,7 @@ export function useLiveFigureState() {
       unsubLauncher();
       unsubExcluded();
       unsubSplit();
+      unsubPerf();
       window.removeEventListener('resize', schedule);
       window.removeEventListener('focus', schedule);
       document.removeEventListener('visibilitychange', onVisible);

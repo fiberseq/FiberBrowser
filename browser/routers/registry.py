@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from routers.activity import router as activity_router
 from routers.annotations import router as annotations_router
 from routers.app_info import router as app_info_router
 from routers.catalog import router as catalog_router, set_catalog
@@ -84,6 +85,7 @@ API_ROUTERS = (
     natural_language_router,
     derived_layers_router,
     utility_router,
+    activity_router,
     read_stats_router,
     render_router,
     coaccessibility_router,

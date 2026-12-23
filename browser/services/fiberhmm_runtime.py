@@ -28,6 +28,7 @@ import os
 import re
 import sys
 import subprocess
+import warnings
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -36,6 +37,7 @@ _CONFIGURED_ROOT: Optional[str] = None
 # The app's own choice (Settings), read once per process: changing it takes effect at the next start.
 _APP_CHOICE: Optional[tuple] = None
 _OVERLAY_CHECKS: dict[tuple, Optional[str]] = {}
+_WARNED_STALE_FALLBACKS: set[tuple[str, str]] = set()
 ACTIVE_CHOICE_ENV = "FIBERBROWSER_ACTIVE_FIBERHMM"
 
 
@@ -194,12 +196,33 @@ def missing_features(package_dir: Optional[Path], requirements: Optional[list] =
     return missing
 
 
+_SCAN_PEAKS_FEATURES = [
+    {"label": "fiberhmm.scan (peak scanning runner)", "module": "fiberhmm.scan.runner", "names": ["run_units"]},
+    {"label": "fiberhmm.scan (peak scanning types)", "module": "fiberhmm.scan.types", "names": ["ScanUnit", "UnitResult"]},
+    {"label": "fiberhmm.scan (peak scanning module)", "module": "fiberhmm.scan.modules.peaks", "names": ["PeaksModule"]},
+    {"label": "fiberhmm.scan (peak scanning core)", "module": "fiberhmm.scan.peaks_core",
+     "names": ["build_peak_thresholds", "scan_signal_from_counts", "smooth_scan_signal"]},
+]
+
+
+def _missing_scan_features(package_dir: Optional[Path], requirements: list[dict]) -> list[str]:
+    """Required ``fiberhmm.scan`` features (including the full scan:peaks contract) that ``package_dir`` lacks."""
+    scan_reqs = [
+        {"features": [f for f in (req.get("features") or [])
+                      if str(f.get("module") or "").startswith("fiberhmm.scan")]}
+        for req in requirements
+    ]
+    scan_reqs = [r for r in scan_reqs if r["features"]]
+    scan_reqs.append({"features": _SCAN_PEAKS_FEATURES})
+    return missing_features(package_dir, scan_reqs)
+
+
 def default_package_dir(exclude: Iterable[str] = ()) -> Optional[Path]:
     """The FiberHMM package this Python has without a source tree: the bundled one in a packaged app, the
     installed one elsewhere. Found without importing it (and never inside ``exclude``d source trees)."""
-    skip = {str(Path(p).resolve()) for p in exclude if p}
+    skip = {str(Path(p).expanduser().resolve()) for p in exclude if p}
     if _CONFIGURED_ROOT:
-        skip.add(_CONFIGURED_ROOT)
+        skip.add(str(Path(_CONFIGURED_ROOT).expanduser().resolve()))
     from services import app_settings
     overlays = (app_settings.settings_path().parent / "fiberhmm").resolve()
     search = [p for p in sys.path if str(Path(p or ".").resolve()) not in skip
@@ -344,6 +367,17 @@ def fiberhmm_selection() -> dict:
         notices.append(f"Custom FiberHMM at {root} lacks {_join(missing)}; using {default_label}.")
         root, kind, package_dir = None, default_kind, default_dir
         missing = missing_features(package_dir, requirements)
+    elif root is not None and not packaged and kind == "settings":
+        # A stale fiberhmm_source_dir in browser_settings.json (e.g. FiberHMM 3.0 without fiberhmm.scan)
+        # must not shadow a working installed/bundled FiberHMM and break scan_peaks.
+        scan_missing = _missing_scan_features(package_dir, requirements)
+        if scan_missing and default_dir is not None and not _missing_scan_features(default_dir, requirements):
+            notices.append(
+                f"WARNING: Stale fiberhmm_source_dir at {root} ({_SOURCE_NAMES[kind]}) lacks "
+                f"{_join(scan_missing)}; falling back to {default_label}."
+            )
+            root, kind, package_dir = None, default_kind, default_dir
+            missing = missing_features(package_dir, requirements)
     version = package_version(package_dir) if root is not None else default_version
     if missing and package_dir is not None and "FiberHMM itself" not in missing:
         where = "Custom FiberHMM" if root is not None else f"The {kind} FiberHMM"
@@ -480,8 +514,20 @@ def log_fiberhmm_runtime(printer=print) -> dict:
     except Exception as error:  # never stop the server over the report
         printer(f"  WARNING: could not check which FiberHMM to use: {error}")
         return info
+    req_info = selection.get("requested") or {}
+    stale_raw = req_info.get("path") or ""
+    stale_key = (
+        str(Path(stale_raw).expanduser().resolve()) if stale_raw else "",
+        str(selection.get("package_dir") or ""),
+    )
     for notice in selection["notices"]:
-        printer(f"  NOTE: {notice}")
+        if (printer is print and notice.startswith("WARNING: Stale fiberhmm_source_dir")
+                and stale_key in _WARNED_STALE_FALLBACKS):
+            continue
+        if notice.startswith("WARNING: Stale fiberhmm_source_dir") and printer is print:
+            _WARNED_STALE_FALLBACKS.add(stale_key)
+        prefix = "" if notice.startswith("WARNING:") else "NOTE: "
+        printer(f"  {prefix}{notice}")
     info = {**info, "selection": selection}
     return info
 
@@ -526,6 +572,49 @@ def configure_fiberhmm_runtime(*, strict: bool = False) -> Optional[str]:
                 raise ValueError(
                     f"FiberHMM runtime mismatch: loaded {str(Path(loaded_file).resolve())!r} from an overlay this app "
                     "no longer uses. Restart FiberBrowser to load the bundled FiberHMM.")
+        else:
+            sel = fiberhmm_selection()
+            req_info = sel.get("requested") or {}
+            if req_info.get("source") == "settings" and sel.get("source") != "settings":
+                stale_raw = req_info.get("path") or ""
+                stale_resolved = str(Path(stale_raw).expanduser().resolve()) if stale_raw else ""
+                # Only remove confirmed rejected FiberHMM source roots (or a root this runtime installed);
+                # never strip unrelated sys.path entries such as '.' when a setting points at a non-tree dir.
+                is_rejected_tree = bool(stale_raw and _valid_source_tree(stale_raw) is not None)
+                was_configured = bool(
+                    stale_resolved and _CONFIGURED_ROOT
+                    and str(Path(_CONFIGURED_ROOT).expanduser().resolve()) == stale_resolved
+                )
+                if stale_resolved and (is_rejected_tree or was_configured):
+                    if was_configured:
+                        _CONFIGURED_ROOT = None
+                    sys.path[:] = [p for p in sys.path if str(Path(p or ".").expanduser().resolve()) != stale_resolved]
+                    importlib.invalidate_caches()
+                for notice in sel.get("notices") or ():
+                    if notice.startswith("WARNING:"):
+                        warn_key = (stale_resolved, str(sel.get("package_dir") or ""))
+                        if warn_key not in _WARNED_STALE_FALLBACKS:
+                            _WARNED_STALE_FALLBACKS.add(warn_key)
+                            warnings.warn(notice, RuntimeWarning, stacklevel=2)
+                loaded = sys.modules.get("fiberhmm")
+                loaded_file = getattr(loaded, "__file__", None) if loaded else None
+                expected_pkg_raw = sel.get("package_dir")
+                if strict and loaded_file and expected_pkg_raw:
+                    loaded_parent = Path(loaded_file).expanduser().resolve().parent
+                    expected_pkg = Path(expected_pkg_raw).expanduser().resolve()
+                    same_pkg = loaded_parent == expected_pkg
+                    if not same_pkg:
+                        try:
+                            same_pkg = loaded_parent.samefile(expected_pkg)
+                        except OSError:
+                            same_pkg = False
+                    if not same_pkg:
+                        raise ValueError(
+                            f"FiberHMM runtime mismatch: loaded {str(Path(loaded_file).resolve())!r}, "
+                            f"expected installed package {str(expected_pkg)!r} after falling back from stale "
+                            "browser_settings.json fiberhmm_source_dir. Restart FiberBrowser so the installed "
+                            "FiberHMM is imported cleanly."
+                        )
         return _CONFIGURED_ROOT
     root_text = str(root)
 

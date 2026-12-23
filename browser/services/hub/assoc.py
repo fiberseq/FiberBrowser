@@ -971,6 +971,15 @@ def submit(state, request: dict, *, runner=None) -> dict:
             update_progress(job, stage, str(message))
 
     def worker():
+        from services.server_activity import track_activity
+        with track_activity("hub_assoc", "Finding associations…", state=state, phase="starting") as _act:
+            job['_activity_handle'] = _act
+            try:
+                _worker_body()
+            finally:
+                job.pop('_activity_handle', None)
+
+    def _worker_body():
         try:
             with lock:
                 if job['_cancel'].is_set():

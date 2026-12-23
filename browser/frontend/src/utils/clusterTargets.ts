@@ -13,6 +13,7 @@ import { extendClusterPlan } from './clusterRunExtensions';
 import { clusterReferenceScope } from '../stores/clusterSlice';
 import { getTargetDatasetIds } from '../stores/browserStore';
 import type { BrowserState } from '../stores/browserStore';
+import { useReadActionsStore } from '../stores/readActionsStore';
 import { panelGenomeLabel, usePanelGenomeStore } from '../stores/panelGenomeStore';
 import { CLUSTER_RULE_MODE_PREFIX, type PanelConfig, type PeakMode, type MatchedRegionInfo } from '../types';
 import { resolveClusterFeatureRuleName, resolveClusterRuleRegions } from './analysisRules';
@@ -24,7 +25,7 @@ import { panelTraits } from './panelExtensions';
 import { panelTitle } from './panelTitle';
 import { foldedInShownGraph } from '../stores/graphMembership';
 import { idSetHas, qnameOfId, recordKey } from './recordKeys';
-import { shownBy as scopeShows, panelDisplayScope, type DisplayScopeState, type HiddenReads } from './panelDisplayScope';
+import { compileScopeMatcher, hasExactClusterScope, matchesExactId, shownBy as scopeShows, ordinaryFilterGroup, panelDisplayScope, type DisplayScopeState, type HiddenReads } from './panelDisplayScope';
 
 export type ClusterPeak = { start: number; end: number; mode?: string; chrom?: string; genome?: string; match?: MatchedRegionInfo };
 
@@ -37,7 +38,92 @@ export type PlanState = Pick<BrowserState, 'panels' | 'datasets' | 'selectedData
 /** One panel's window in a Cluster run (the request's viewport), with the panel it came from. */
 export interface ClusterWindow {
   dataset_id: string; result_key: string; chrom: string; start: number; end: number;
-  read_ids?: string[]; exclude_read_ids?: string[]; strand?: 'CT' | 'GA'; lift_hap?: string; panel: PanelConfig;
+  read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][]; exclude_read_ids?: string[]; strand?: 'CT' | 'GA'; lift_hap?: string; panel: PanelConfig;
+}
+
+/** Structured analysis scope extracted from a ClusterWindow for endpoints that support
+ * exact_read_ids and conjunctive filter_groups (Round 36 H7). */
+export interface WindowAnalysisScope {
+  readIds?: string[];
+  exactReadIds?: boolean;
+  filterGroups?: string[][];
+  excludeReadIds?: string[];
+}
+
+export function windowScope(
+  w: Pick<ClusterWindow, 'read_ids' | 'exact_read_ids' | 'filter_groups' | 'exclude_read_ids'> | undefined,
+): WindowAnalysisScope {
+  if (!w) return {};
+  const out: WindowAnalysisScope = {};
+  if (w.read_ids !== undefined) out.readIds = w.read_ids;
+  if (w.exact_read_ids) out.exactReadIds = true;
+  if (w.filter_groups?.length) out.filterGroups = w.filter_groups;
+  if (w.exclude_read_ids?.length) out.excludeReadIds = w.exclude_read_ids;
+  return out;
+}
+
+/** Resolve a ClusterWindow's effective read-ID restriction for analysis endpoints that accept
+ * a flat ``read_ids`` list (footprints, nucleosomes, co-acc, sync) so single, multi-group,
+ * and disjoint ``filter_groups`` preserve empty intersections and exact+group conjunctions
+ * without ever substituting one constituent group for a disjoint pair (Round 35 H6 / Round 36 H7). */
+export function windowReadIds(
+  w: Pick<ClusterWindow, 'read_ids' | 'exact_read_ids' | 'filter_groups'> | undefined,
+): string[] | undefined {
+  if (!w) return undefined;
+  const hasGroups = Boolean(w.filter_groups && w.filter_groups.length > 0);
+  if (w.read_ids !== undefined && !hasGroups) return w.read_ids;
+  if (w.read_ids !== undefined && hasGroups) {
+    const matcher = compileScopeMatcher({
+      read_ids: w.read_ids,
+      exact_read_ids: w.exact_read_ids,
+      filter_groups: w.filter_groups,
+    });
+    const readsHaveQual = w.read_ids.some(id => id.startsWith('alignment-record:'));
+    const readsHaveNonQual = w.read_ids.some(id => !id.startsWith('alignment-record:'));
+    const groupsHaveQual = w.filter_groups!.some(g => g.some(id => id.startsWith('alignment-record:')));
+    const groupsHaveNonQual = w.filter_groups!.some(g => g.some(id => !id.startsWith('alignment-record:')));
+    const hasCrossNamespaceOpaque = (readsHaveQual && groupsHaveNonQual) || (groupsHaveQual && readsHaveNonQual);
+    if (hasCrossNamespaceOpaque) {
+      // Keep every read_id that either matches locally OR is an opaque qualified identity that
+      // might satisfy non-qualified filter_groups on the server (while still enforcing any
+      // pure-qualified filter groups locally; Round 37 H8 / Round 40 M5).
+      const pureQualGroups = w.filter_groups!.filter(
+        g => g.length > 0 && g.every(id => id.startsWith('alignment-record:')),
+      ).map(g => new Set(g));
+      const kept = w.read_ids.filter(id => {
+        if (matcher(id)) return true;
+        if (id.startsWith('alignment-record:') && groupsHaveNonQual) {
+          return pureQualGroups.every(g => g.has(id));
+        }
+        return false;
+      }).sort();
+      return kept;
+    }
+    return w.read_ids.filter(id => matcher(id)).sort();
+  }
+  if (!hasGroups) return undefined;
+  if (w.filter_groups!.length === 1) return [...w.filter_groups![0]];
+  const matcher = compileScopeMatcher({ filter_groups: w.filter_groups });
+  const candidates = new Set<string>();
+  let hasOpaqueQual = false;
+  let hasNonQual = false;
+  for (const grp of w.filter_groups!) {
+    for (const id of grp) {
+      if (id.startsWith('alignment-record:')) hasOpaqueQual = true;
+      else hasNonQual = true;
+      candidates.add(id);
+      if (!id.startsWith('alignment-record:') && !id.startsWith('lift-cohort:v1 ') && !id.startsWith('lift-record:v1 ')) {
+        const stripped = id.replace(/_\d+$/, '');
+        if (stripped && stripped !== id) candidates.add(stripped);
+      }
+    }
+  }
+  const kept = [...candidates].filter(id => matcher(id)).sort();
+  if (kept.length > 0) return kept;
+  // Disjoint same-namespace groups (all ordinary OR all pure-qualified) have an empty intersection (Round 36 H7 / Round 37 H8).
+  if (!(hasOpaqueQual && hasNonQual)) return [];
+  const nonQual = w.filter_groups!.find(g => g.some(id => !id.startsWith('alignment-record:')));
+  return nonQual ? [...nonQual] : [];
 }
 
 /**
@@ -45,7 +131,8 @@ export interface ClusterWindow {
  * (a cluster subset, a read filter, a split panel's own reads). Shared by the run (components/Browser.tsx) and the
  * plan (clusterTargetPlan), so both see the same panels and the same empty ones.
  */
-export function clusterWindows(st: PlanState, datasetIds: string[]): ClusterWindow[] {
+export function clusterWindows(st: PlanState, datasetIds: string[], hidden?: HiddenReads): ClusterWindow[] {
+  const effectiveHidden = hidden ?? useReadActionsStore.getState().excludedReadIds;
   const { chrom, start, end } = st;
   // A member folded into a host's graph counts as shown (its reads are in the host's sub-band), selected with its host.
   return st.panels.filter(panel => {
@@ -60,19 +147,128 @@ export function clusterWindows(st: PlanState, datasetIds: string[]): ClusterWind
     // A folded member analyses the window its host shows (its sub-band is in the host's graph).
     const shownBy = panel.collapsed ? foldedInShownGraph(panel, st.panels) : null;
     const viewport = (shownBy ?? panel).viewportOverride ?? { chrom, start, end };
-    // The reads the panel shows (its read filter, split, notebook filter, branch and focus; Codex round 3 #8), within
-    // the clusters picked in it (a selection narrows what is shown; it never replaces the focus).
-    const scope = panelDisplayScope(st as DisplayScopeState, {}, sk, { viewport });
+    // The reads the panel shows (its read filter, split, notebook filter, branch, focus, and menu exclusions;
+    // Codex round 3 #8 / Round 43 H11), within the clusters picked in it (a selection narrows what is shown; it never replaces the focus).
+    const scope = panelDisplayScope(st as DisplayScopeState, effectiveHidden, sk, { viewport });
+    const scopeExact = hasExactClusterScope(st as DisplayScopeState, sk, true);
     const assignments = st.clusterAssignments?.[sk];
     const selected = st.selectedClusters?.[sk];
     let ids = scope.read_ids;
+    let exactIds = scopeExact;
+    let selectedFilterGroups = scope.filter_groups;
     if (selected?.size && assignments) {
-      const picked = Object.keys(assignments).filter(id => selected.has(assignments[id]));
-      const shown = ids ? new Set(ids) : null;
-      // (By the display scope's identity: a picked sibling placement outside the focus stays out; Codex round 5.)
-      ids = shown ? picked.filter(id => scopeShows(shown, id)) : picked;
+      let picked = Object.keys(assignments).filter(id => selected.has(assignments[id]));
+      const isGraphPrimary = (id: string) => id.startsWith('lift-cohort:v1 ') && id.endsWith(',"primary"]');
+      const pruneLessSpecific = (list: string[], inputSets: ReadonlyArray<{ ids: ReadonlyArray<string>; exact: boolean }>): string[] => {
+        const setBroadlyMatchesRecord = (set: ReadonlySet<string>, rk: string, exact: boolean): boolean => {
+          if (set.has(rk)) return true;
+          if (exact) return false;
+          const qn = qnameOfId(rk);
+          return Boolean(qn && (set.has(qn) || set.has(qn.replace(/_\d+$/, ''))));
+        };
+        const narrowlyLinearRecords = new Set<string>();
+        const narrowlyGraphPrimaryRecords = new Set<string>();
+        for (const entry of inputSets) {
+          const set = new Set(entry.ids);
+          const linearInSet = new Set<string>();
+          const gpInSet = new Set<string>();
+          for (const id of set) {
+            const rk = recordKey(id);
+            if (!rk || rk === id) continue;
+            if (isGraphPrimary(id)) gpInSet.add(rk);
+            else linearInSet.add(rk);
+          }
+          for (const rk of linearInSet) {
+            if (!setBroadlyMatchesRecord(set, rk, entry.exact) && !gpInSet.has(rk)) narrowlyLinearRecords.add(rk);
+          }
+          for (const rk of gpInSet) {
+            if (!setBroadlyMatchesRecord(set, rk, entry.exact)) narrowlyGraphPrimaryRecords.add(rk);
+          }
+        }
+        return list.filter(id => {
+          const rk = recordKey(id);
+          if (!rk) return true;
+          if (rk === id) return !narrowlyLinearRecords.has(id) && !narrowlyGraphPrimaryRecords.has(id);
+          if (isGraphPrimary(id)) return !narrowlyLinearRecords.has(rk);
+          return true;
+        });
+      };
+      // When an exact focus/branch parent scope is active, ALWAYS intersect picked cluster
+      // members with the exact parent FIRST using matchesExactId and directional specificity
+      // pruning so disjoint linear placements never survive via graph-primary (Round 37 M10 / Round 40 M4 / Round 41 H11 / Round 43 M3).
+      if (scopeExact && ids !== undefined) {
+        const shownExact = new Set(ids);
+        const pickedSet = new Set(picked);
+        const cands = new Set([...ids, ...picked]);
+        ids = pruneLessSpecific(
+          [...cands].filter(id => matchesExactId(shownExact, id) && matchesExactId(pickedSet, id)),
+          [{ ids, exact: true }, { ids: picked, exact: true }],
+        ).sort();
+      } else {
+        const hasPickedQual = picked.some(id => id.startsWith('alignment-record:'));
+        const shownHasNonQual = Boolean(ids && !scope.filter_groups && ids.some(id => !id.startsWith('alignment-record:')));
+        if (hasPickedQual && shownHasNonQual && ids) {
+          // Selecting a qualified parent cluster while an ordinary QNAME filter is active:
+          // opaque alignment-record IDs cannot be matched against QNAMEs on the client, so send
+          // both exact selected cluster IDs and the QNAME filter_group for backend conjunction
+          // (matching focused-cluster behavior; Round 31 M7).
+          ids = ids.length === 0 ? [] : picked;
+          if (ids.length > 0) {
+            const ordGroup = ordinaryFilterGroup(scope.read_ids);
+            selectedFilterGroups = [ordGroup ?? [...scope.read_ids!].sort()];
+          }
+        } else {
+          const shown = ids !== undefined && !scope.filter_groups ? new Set(ids) : null;
+          if (shown) {
+            const pickedSet = new Set(picked);
+            const cands = new Set([...ids!, ...picked]);
+            ids = pruneLessSpecific(
+              [...cands].filter(id => scopeShows(shown, id) && matchesExactId(pickedSet, id)),
+              [{ ids: ids!, exact: false }, { ids: picked, exact: true }],
+            ).sort();
+          } else {
+            ids = picked;
+          }
+        }
+      }
+      exactIds = true;
     }
-    return { dataset_id: panel.datasetId!, result_key: sk, ...viewport, read_ids: ids, ...(panel.strand ? { strand: panel.strand } : {}), ...(panel.liftHap || panel.readSubset?.rule.liftHap ? { lift_hap: panel.liftHap ?? panel.readSubset?.rule.liftHap } : {}), panel };
+    const scopePayload = (() => {
+      if (selected?.size && assignments) {
+        return {
+          read_ids: ids,
+          exact_read_ids: true,
+          ...(selectedFilterGroups ? { filter_groups: selectedFilterGroups } : {}),
+        };
+      }
+      if (scope.filter_groups) {
+        return {
+          filter_groups: scope.filter_groups,
+          ...(scope.exact_read_ids && ids !== undefined ? { read_ids: ids, exact_read_ids: true } : {}),
+        };
+      }
+      if (exactIds) {
+        return { read_ids: ids, exact_read_ids: true };
+      }
+      // Single ordinary restriction (including numeric-suffix QNAMEs like r_1): retain the
+      // unexpanded original IDs in `read_ids` so both clustering and flat-read_ids analysis
+      // endpoints apply the shared single-level non-sibling ordinary matcher (Round 35 H6).
+      const ordGroup = ordinaryFilterGroup(ids);
+      if (ordGroup) {
+        return { read_ids: ordGroup };
+      }
+      return { read_ids: ids };
+    })();
+    return {
+      dataset_id: panel.datasetId!,
+      result_key: sk,
+      ...viewport,
+      ...scopePayload,
+      ...(scope.exclude_read_ids?.length ? { exclude_read_ids: scope.exclude_read_ids } : {}),
+      ...(panel.strand ? { strand: panel.strand } : {}),
+      ...(panel.liftHap || panel.readSubset?.rule.liftHap ? { lift_hap: panel.liftHap ?? panel.readSubset?.rule.liftHap } : {}),
+      panel,
+    };
   }).filter((view, index, all) => all.findIndex(other => other.result_key === view.result_key) === index);
 }
 
@@ -81,10 +277,23 @@ export function clusterWindows(st: PlanState, datasetIds: string[]): ClusterWind
  * (`allowed`: stores/sharedClusterOrder.ts modelReassignmentKeys), each with the reads the panel shows apart from its
  * cluster focus (a pan labels reads newly in view; the focus then shows the focused ones) and the reads hidden in it.
  */
-export function dynamicReassignWindows(st: PlanState, hidden: HiddenReads, datasetIds: string[], allowed: ReadonlySet<string>) {
-  return clusterWindows(st, datasetIds).filter(w => allowed.has(w.result_key)).map(({ panel: _panel, ...w }) => {
+export function dynamicReassignWindows(st: PlanState, hidden: HiddenReads, datasetIds: string[], allowed: ReadonlySet<string>): Array<Omit<ClusterWindow, 'panel'>> {
+  return clusterWindows(st, datasetIds).filter(w => allowed.has(w.result_key)).map(({ panel: _panel, read_ids: _cReadIds, exact_read_ids: _cExact, filter_groups: _cGroups, ...w }) => {
     const scope = panelDisplayScope(st as DisplayScopeState, hidden, w.result_key, { viewport: w, withFocus: false });
-    return { ...w, read_ids: scope.read_ids, ...(scope.exclude_read_ids ? { exclude_read_ids: scope.exclude_read_ids } : {}) };
+    const scopeExact = hasExactClusterScope(st as DisplayScopeState, w.result_key, false);
+    const ordGroup = !scope.filter_groups && !scopeExact ? ordinaryFilterGroup(scope.read_ids) : null;
+    return {
+      ...w,
+      ...(scope.filter_groups
+        ? {
+            filter_groups: scope.filter_groups,
+            ...(scope.exact_read_ids && scope.read_ids !== undefined ? { read_ids: scope.read_ids, exact_read_ids: true } : {}),
+          }
+        : ordGroup
+          ? { read_ids: ordGroup }
+          : { read_ids: scope.read_ids, ...(scopeExact ? { exact_read_ids: true } : {}) }),
+      ...(scope.exclude_read_ids ? { exclude_read_ids: scope.exclude_read_ids } : {}),
+    };
   });
 }
 

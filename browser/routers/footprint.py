@@ -157,7 +157,11 @@ async def export_consensus_job(job_id: str, state=Depends(get_state)):
     if job['status'] != 'complete':
         raise HTTPException(status_code=409, detail='The frozen result is not complete')
     from services.consensus_workflow import export_with_curation
-    path=await asyncio.to_thread(export_with_curation,state,job_id)
+    from services.server_activity import track_activity
+    def _export():
+        with track_activity("export", "Exporting footprint classes…", state=state, phase="packaging result"):
+            return export_with_curation(state, job_id)
+    path=await asyncio.to_thread(_export)
     return FileResponse(path, media_type='application/gzip',
                         filename=f'fiberhmm-consensus-{job_id}.json.gz')
 

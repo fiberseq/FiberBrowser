@@ -210,15 +210,22 @@ def build_single_track_export_payload(
     end: int,
     bins: int = 2000,
     format: str = "bedgraph",
+    track_snapshot: Optional[dict] = None,
 ) -> dict:
-    if track_idx < 0 or track_idx >= len(state.orthogonal_tracks):
-        return {"error": "Track not found", "status_code": 404}
+    if track_snapshot is None:
+        if track_idx < 0 or track_idx >= len(state.orthogonal_tracks):
+            return {"error": "Track not found", "status_code": 404}
+        track = dict(state.orthogonal_tracks[track_idx])
+    else:
+        track = track_snapshot
     if end <= start:
         return {"error": "Invalid region", "status_code": 400}
 
     clamped_bins = clamp_export_bins(bins, end - start)
-    track = state.orthogonal_tracks[track_idx]
-    values = state.get_track_data(track_idx, chrom, start, end, clamped_bins)
+    if hasattr(state, "get_track_data_for_track"):
+        values = state.get_track_data_for_track(track, chrom, start, end, clamped_bins)
+    else:
+        values = state.get_track_data(track_idx, chrom, start, end, clamped_bins)
     if values is None:
         values = [0.0] * clamped_bins
 
@@ -236,22 +243,33 @@ def build_single_track_export_payload(
     return {"export": export}
 
 
-def build_multi_track_export_payload(state, body) -> dict:
+def build_multi_track_export_payload(state, body, *, track_snapshots: Optional[list] = None) -> dict:
     if body.end <= body.start:
         return {"error": "Invalid region", "status_code": 400}
 
     bins = clamp_export_bins(body.bins, body.end - body.start)
+    if track_snapshots is None:
+        tracks_list = getattr(state, "orthogonal_tracks", []) or []
+        track_snapshots = [
+            dict(tracks_list[idx]) if (0 <= idx < len(tracks_list)) else None
+            for idx in body.track_indices
+        ]
     columns = []
     labels = []
+    use_direct = hasattr(state, "get_track_data_for_track")
     for index, track_idx in enumerate(body.track_indices):
-        if track_idx < 0 or track_idx >= len(state.orthogonal_tracks):
+        track = track_snapshots[index] if index < len(track_snapshots) else None
+        if track is None:
             columns.append([0.0] * bins)
             labels.append(body.labels[index] if body.labels and index < len(body.labels) else f"track_{track_idx}")
             continue
 
-        values = state.get_track_data(track_idx, body.chrom, body.start, body.end, bins)
+        values = (
+            state.get_track_data_for_track(track, body.chrom, body.start, body.end, bins)
+            if use_direct
+            else state.get_track_data(track_idx, body.chrom, body.start, body.end, bins)
+        )
         columns.append(values if values is not None else [0.0] * bins)
-        track = state.orthogonal_tracks[track_idx]
         label = body.labels[index] if body.labels and index < len(body.labels) else track.get("label", f"track_{track_idx}")
         labels.append(label)
 

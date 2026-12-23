@@ -32,17 +32,24 @@ function qualityKey(filters: LayerQualityFilter[]): string {
  *  page adopts them, unless an explicit change was made meanwhile: then that is sent) or applies the page's, in one
  *  step. A join that fails is reported (``failed``), never replaced by sending the page's defaults. Later changes
  *  (edits, session or link restores) are sent as before. */
-export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boolean): Promise<void> {
+export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boolean, retryToken = 0): Promise<void> {
   const synced = useRef<string | null>(null);
   const opened = useRef(filters);  // the filters this page opened with
   const latest = useRef(filters);
   latest.current = filters;
   const joining = useRef(false);
+  const lastRetryToken = useRef(retryToken);
   const initial = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
-  if (!initial.current) {
+  if (!initial.current || (retryToken !== lastRetryToken.current && synced.current === JOIN_FAILED && !joining.current)) {
+    lastRetryToken.current = retryToken;
+    if (synced.current === JOIN_FAILED && !joining.current) {
+      synced.current = null;
+    }
     let resolve!: () => void;
     const promise = new Promise<void>(done => { resolve = done; });
     initial.current = { promise, resolve };
+  } else {
+    lastRetryToken.current = retryToken;
   }
   const key = qualityKey(filters);
   const writeCount = useExplicitWrites(w => w.quality_filters);
@@ -146,7 +153,7 @@ export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boo
       if (answer.adopted || now !== sentKey) send(now);
       else initial.current?.resolve();
     });
-  }, [enabled, key, writeCount]);
+  }, [enabled, key, writeCount, retryToken]);
   return initial.current.promise;
 }
 

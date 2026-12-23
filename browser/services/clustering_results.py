@@ -18,24 +18,37 @@ def element_read_ids_for_result(element_info: Optional[dict], result_key: str) -
     if not element_info:
         return {}
 
+    from services.clustering_inputs import decode_prefixed_read_id
+    use_legacy = ":" not in result_key
     prefix = f"{result_key}::"
     filtered = {}
     for elem_idx, read_ids_list in element_info.get("element_read_ids", {}).items():
-        filtered[elem_idx] = sorted(
-            read_id[len(prefix):]
-            for read_id in read_ids_list
-            if read_id.startswith(prefix)
-        )
+        matched = []
+        for read_id in read_ids_list:
+            decoded = decode_prefixed_read_id(read_id)
+            if decoded is not None:
+                if decoded[0] == result_key:
+                    matched.append(decoded[1])
+            elif use_legacy and read_id.startswith(prefix):
+                matched.append(read_id[len(prefix):])
+        filtered[elem_idx] = sorted(matched)
     return filtered
 
 
 def split_prefixed_assignments(assignments: Dict[str, int], result_key: str) -> tuple[dict, list]:
     """Split joint clustering assignments for one result key."""
+    from services.clustering_inputs import decode_prefixed_read_id
+    use_legacy = ":" not in result_key
     prefix = f"{result_key}::"
     ds_assignments = {}
     filtered_ids = []
     for combined_id, cluster in assignments.items():
-        if combined_id.startswith(prefix):
+        decoded = decode_prefixed_read_id(combined_id)
+        if decoded is not None:
+            if decoded[0] == result_key:
+                ds_assignments[decoded[1]] = cluster
+                filtered_ids.append(decoded[1])
+        elif use_legacy and combined_id.startswith(prefix):
             original_id = combined_id[len(prefix):]
             ds_assignments[original_id] = cluster
             filtered_ids.append(original_id)
@@ -55,10 +68,13 @@ def assemble_cluster_all_results(
     start: int = 0,
     feature_settings: Optional[dict] = None,
     fit_id: Optional[str] = None,
+    publish_keys: Optional[Iterable[str]] = None,
+    window_peaks_by_key: Optional[dict] = None,
 ) -> dict:
     """Build per-dataset cluster_all results and update base dataset state."""
     dataset_ids = list(dataset_ids)
     dataset_id_set = set(dataset_ids)
+    allowed_publish = set(publish_keys) if publish_keys is not None else dataset_id_set
     peaks = peaks or []
     # One fit numbers every dataset of this call: its id lets a render share one cluster order across them only
     # (datasets clustered by separate calls have unrelated numbers).
@@ -71,10 +87,11 @@ def assemble_cluster_all_results(
         # identical when the fitting engine visits rows in a different order.
         ds_filtered_ids.sort()
 
-        dataset = state.get_dataset(result_key) if state is not None and result_key in dataset_id_set else None
+        dataset = state.get_dataset(result_key) if state is not None and result_key in allowed_publish else None
         if dataset:
             dataset.cluster_assignments = ds_assignments
             dataset.cluster_fit_id = fit_id
+            dataset.cluster_fit_revision = int(getattr(dataset, "cluster_fit_revision", 0) or 0) + 1
 
             if element_info:
                 dataset.cluster_element_info = {
@@ -84,17 +101,26 @@ def assemble_cluster_all_results(
                     "method": element_info.get("method"),
                     # Which peak (and class) each pattern bit is, when known.
                     **({"elements": element_info["elements"]} if element_info.get("elements") else {}),
+                    # Non-combinatorial centroid fits persist per-cluster centroids & peak widths
+                    # so staged commit_label_map relabeling reaches stored server state (Round 37 M2).
+                    **({"cluster_centroids": dict(element_info["cluster_centroids"])} if element_info.get("cluster_centroids") else {}),
+                    **({"cluster_peak_widths": list(element_info["cluster_peak_widths"])} if element_info.get("cluster_peak_widths") else {}),
                 }
             else:
                 dataset.cluster_element_info = None
 
+            key_peaks, key_modes, key_start = (
+                window_peaks_by_key[result_key]
+                if window_peaks_by_key and result_key in window_peaks_by_key
+                else (peaks, peak_modes, start)
+            )
             dataset.cluster_peak_regions = [
                 {
-                    "start": start + peak[0],
-                    "end": start + peak[1],
-                    "mode": peak_modes[i] if peak_modes and i < len(peak_modes) else "accessibility",
+                    "start": key_start + peak[0],
+                    "end": key_start + peak[1],
+                    "mode": key_modes[i] if key_modes and i < len(key_modes) else "accessibility",
                 }
-                for i, peak in enumerate(peaks)
+                for i, peak in enumerate(key_peaks)
             ]
             dataset.cluster_feature_settings = dict(feature_settings) if feature_settings else None
 
@@ -160,5 +186,6 @@ def assemble_assignment_array_results(
         dataset = state.get_dataset(ds_id) if state is not None else None
         if dataset:
             dataset.cluster_assignments = ds_new
+            dataset.cluster_fit_revision = int(getattr(dataset, "cluster_fit_revision", 0) or 0) + 1
 
     return results

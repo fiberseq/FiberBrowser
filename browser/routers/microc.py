@@ -70,6 +70,7 @@ async def get_microc_matrix_data(
     resolution: Optional[int] = Query(None),
     normalization: str = Query('none', description="Normalization: 'none', 'oe' (local), or 'oe_global'"),
     dafc_state=Depends(get_dafc_state),
+    state=Depends(get_state),
 ):
     """Get raw contact matrix data with optional O/E normalization."""
     cooler_module = _load_cooler_module()
@@ -81,52 +82,55 @@ async def get_microc_matrix_data(
         raise HTTPException(status_code=404, detail=f"Chromosome not found: {chrom}")
     chrom = actual_chrom
 
-    try:
-        dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to switch resolution: {e}")
+    from services.server_activity import track_activity
 
-    clr = dafc_state.clr
+    def _compute():
+        with track_activity("analysis", "Loading contact matrix…", state=state, phase="fetching matrix") as act:
+            nonlocal dafc_state
+            try:
+                dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Failed to switch resolution: {e}") from e
 
-    try:
-        region = f"{chrom}:{start}-{end}"
-        matrix = fetch_cooler_matrix(clr, region, balance=False, dtype=float)
-    except MatrixTooLarge as e:
-        raise HTTPException(status_code=413, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch matrix: {e}")
+            clr = dafc_state.clr
+            try:
+                region = f"{chrom}:{start}-{end}"
+                matrix = fetch_cooler_matrix(clr, region, balance=False, dtype=float)
+            except MatrixTooLarge as e:
+                raise HTTPException(status_code=413, detail=str(e)) from e
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Failed to fetch matrix: {e}") from e
 
-    n = matrix.shape[0]
+            n = matrix.shape[0]
+            if normalization in ('oe', 'oe_global'):
+                act.update(phase="normalizing matrix")
+                expected_per_dist = None
+                if normalization == 'oe_global':
+                    cache_key = (chrom, res, False)  # raw counts, as compute_chrom_expected caches them
+                    if cache_key in dafc_state.chrom_expected_cache:
+                        expected_per_dist = dafc_state.chrom_expected_cache[cache_key]
+                    else:
+                        expected_per_dist = compute_chrom_expected(chrom, res, allow_compute=True, dafc_state=dafc_state)
+                if expected_per_dist is None:
+                    expected_per_dist = local_expected_per_distance(
+                        matrix,
+                        max_dist=n,
+                        use_nanmean=False,
+                        positive_only=True,
+                    )
+                matrix = apply_distance_expected(matrix, expected_per_dist, invalid_fill="zero")
 
-    if normalization in ('oe', 'oe_global'):
-        expected_per_dist = None
+            return {
+                "matrix": matrix.tolist(),
+                "chrom": chrom,
+                "start": start,
+                "end": end,
+                "resolution": res,
+                "n_bins": n,
+                "normalization": normalization,
+            }
 
-        if normalization == 'oe_global':
-            cache_key = (chrom, res, False)  # raw counts, as compute_chrom_expected caches them
-            if cache_key in dafc_state.chrom_expected_cache:
-                expected_per_dist = dafc_state.chrom_expected_cache[cache_key]
-            else:
-                expected_per_dist = compute_chrom_expected(chrom, res, allow_compute=True, dafc_state=dafc_state)
-
-        if expected_per_dist is None:
-            expected_per_dist = local_expected_per_distance(
-                matrix,
-                max_dist=n,
-                use_nanmean=False,
-                positive_only=True,
-            )
-
-        matrix = apply_distance_expected(matrix, expected_per_dist, invalid_fill="zero")
-
-    return {
-        "matrix": matrix.tolist(),
-        "chrom": chrom,
-        "start": start,
-        "end": end,
-        "resolution": res,
-        "n_bins": n,
-        "normalization": normalization,
-    }
+    return await asyncio.to_thread(_compute)
 
 
 @router.get("/api/microc/matrix/strip")
@@ -144,6 +148,7 @@ async def get_matrix_strip(
     focus_start: Optional[int] = Query(None, description="Focus region start"),
     focus_end: Optional[int] = Query(None, description="Focus region end"),
     dafc_state=Depends(get_dafc_state),
+    state=Depends(get_state),
 ):
     """Return a triangular matrix strip for the viewport region as a PNG image."""
     cooler_module = _load_cooler_module()
@@ -155,114 +160,121 @@ async def get_matrix_strip(
         raise HTTPException(status_code=404, detail=f"Chromosome not found: {chrom}")
     chrom = actual_chrom
 
-    try:
-        dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to switch resolution: {e}")
+    from services.server_activity import track_activity
 
-    clr = dafc_state.clr
-
-    start_bin = start // res
-    end_bin = (end + res - 1) // res
-    n_bins = end_bin - start_bin
-    # A contact inside the region is at most n_bins apart: a larger
-    # max_distance only adds empty rows (and memory).
-    max_dist_bins = max(1, min(max_distance // res, max(n_bins, 1)))
-    # Check the size before allocating anything (the fetch itself is checked too).
-    if n_bins > 0 and n_bins * n_bins > MAX_MATRIX_CELLS:
-        raise HTTPException(
-            status_code=413,
-            detail=(f"Region spans {n_bins:,} bins at {res:,} bp; zoom in or use a coarser resolution"),
-        )
-
-    if n_bins <= 0:
-        img = Image.new('RGB', (width, height), (255, 255, 255))
-        buf = io.BytesIO()
-        img.save(buf, format='PNG')
-        buf.seek(0)
-        return Response(content=buf.read(), media_type="image/png")
-
-    strip = np.zeros((max_dist_bins, n_bins), dtype=np.float32)
-
-    has_focus = focus_start is not None and focus_end is not None
-    if has_focus:
-        focus_start_bin = max(0, (focus_start - start) // res)
-        focus_end_bin = min(n_bins, (focus_end - start + res - 1) // res)
-    else:
-        focus_start_bin = 0
-        focus_end_bin = n_bins
-
-    try:
-        region = f"{chrom}:{start}-{end}"
-
-        use_balance = normalization == 'balanced'
-        if use_balance and not cooler_has_balance_weights(clr, log_dafc_diagnostic):
-            use_balance = False
-            log_dafc_diagnostic("[MICROC] No balance weights available, falling back to raw")
-
-        matrix = await asyncio.to_thread(fetch_cooler_matrix, clr, region, balance=use_balance)
-
-        expected_per_dist = None
-        if normalization == 'oe_global':
-            expected_per_dist = compute_chrom_expected(chrom, res, dafc_state=dafc_state)
-            if expected_per_dist is None:
-                log_dafc_diagnostic(f"[MICROC] Global O/E not available for {chrom}, falling back to local")
-                normalization = 'oe'
-
-        if normalization == 'oe':
+    def _build_strip_png() -> bytes:
+        with track_activity("analysis", "Loading contact matrix…", state=state, phase="fetching matrix") as act:
+            nonlocal dafc_state, normalization
             try:
-                expected_per_dist = local_expected_per_distance(
-                    matrix,
-                    max_dist=max_dist_bins + 1,
-                )
+                dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
             except Exception as e:
-                log_dafc_diagnostic(f"[MICROC] Error computing O/E expected: {e}")
+                raise HTTPException(status_code=400, detail=f"Failed to switch resolution: {e}") from e
+
+            clr = dafc_state.clr
+
+            start_bin = start // res
+            end_bin = (end + res - 1) // res
+            n_bins = end_bin - start_bin
+            # A contact inside the region is at most n_bins apart: a larger
+            # max_distance only adds empty rows (and memory).
+            max_dist_bins = max(1, min(max_distance // res, max(n_bins, 1)))
+            # Check the size before allocating anything (the fetch itself is checked too).
+            if n_bins > 0 and n_bins * n_bins > MAX_MATRIX_CELLS:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(f"Region spans {n_bins:,} bins at {res:,} bp; zoom in or use a coarser resolution"),
+                )
+
+            if n_bins <= 0:
+                img = Image.new('RGB', (width, height), (255, 255, 255))
+                buf = io.BytesIO()
+                img.save(buf, format='PNG')
+                return buf.getvalue()
+
+            strip = np.zeros((max_dist_bins, n_bins), dtype=np.float32)
+
+            has_focus = focus_start is not None and focus_end is not None
+            if has_focus:
+                focus_start_bin = max(0, (focus_start - start) // res)
+                focus_end_bin = min(n_bins, (focus_end - start + res - 1) // res)
+            else:
+                focus_start_bin = 0
+                focus_end_bin = n_bins
+
+            try:
+                region = f"{chrom}:{start}-{end}"
+
+                use_balance = normalization == 'balanced'
+                if use_balance and not cooler_has_balance_weights(clr, log_dafc_diagnostic):
+                    use_balance = False
+                    log_dafc_diagnostic("[MICROC] No balance weights available, falling back to raw")
+
+                matrix = fetch_cooler_matrix(clr, region, balance=use_balance)
+
                 expected_per_dist = None
+                if normalization == 'oe_global':
+                    act.update(phase="normalizing matrix")
+                    expected_per_dist = compute_chrom_expected(chrom, res, dafc_state=dafc_state)
+                    if expected_per_dist is None:
+                        log_dafc_diagnostic(f"[MICROC] Global O/E not available for {chrom}, falling back to local")
+                        normalization = 'oe'
 
-        matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
+                if normalization == 'oe':
+                    act.update(phase="normalizing matrix")
+                    try:
+                        expected_per_dist = local_expected_per_distance(
+                            matrix,
+                            max_dist=max_dist_bins + 1,
+                        )
+                    except Exception as e:
+                        log_dafc_diagnostic(f"[MICROC] Error computing O/E expected: {e}")
+                        expected_per_dist = None
 
-        mat_size = matrix.shape[0]
-        rows_idx, cols_idx = np.triu_indices(mat_size, k=1)
-        dist_mask = (cols_idx - rows_idx) < max_dist_bins
-        rows_idx = rows_idx[dist_mask]
-        cols_idx = cols_idx[dist_mask]
+                matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
 
-        distances = cols_idx - rows_idx
-        midpoints = ((rows_idx + cols_idx) / 2.0 * n_bins / mat_size).astype(int)
+                mat_size = matrix.shape[0]
+                rows_idx, cols_idx = np.triu_indices(mat_size, k=1)
+                dist_mask = (cols_idx - rows_idx) < max_dist_bins
+                rows_idx = rows_idx[dist_mask]
+                cols_idx = cols_idx[dist_mask]
 
-        valid = (midpoints >= 0) & (midpoints < n_bins) & (distances < max_dist_bins)
-        if has_focus:
-            valid &= (rows_idx >= focus_start_bin) & (cols_idx < focus_end_bin)
+                distances = cols_idx - rows_idx
+                midpoints = ((rows_idx + cols_idx) / 2.0 * n_bins / mat_size).astype(int)
 
-        rows_idx = rows_idx[valid]
-        cols_idx = cols_idx[valid]
-        distances = distances[valid]
-        midpoints = midpoints[valid]
+                valid = (midpoints >= 0) & (midpoints < n_bins) & (distances < max_dist_bins)
+                if has_focus:
+                    valid &= (rows_idx >= focus_start_bin) & (cols_idx < focus_end_bin)
 
-        values = matrix[rows_idx, cols_idx]
+                rows_idx = rows_idx[valid]
+                cols_idx = cols_idx[valid]
+                distances = distances[valid]
+                midpoints = midpoints[valid]
 
-        if expected_per_dist is not None:
-            exp_vals = expected_per_dist[np.minimum(distances, len(expected_per_dist) - 1)]
-            values = values / exp_vals
+                values = matrix[rows_idx, cols_idx]
 
-        np.add.at(strip, (distances, midpoints), values)
-    except Exception as e:
-        log_dafc_diagnostic(f"[MICROC] Error fetching matrix: {e}")
+                if expected_per_dist is not None:
+                    exp_vals = expected_per_dist[np.minimum(distances, len(expected_per_dist) - 1)]
+                    values = values / exp_vals
 
-    img = await asyncio.to_thread(
-        render_matrix_strip_image,
-        strip,
-        width=width,
-        height=height,
-        scaling=scaling,
-        colormap=colormap,
-    )
+                np.add.at(strip, (distances, midpoints), values)
+            except Exception as e:
+                log_dafc_diagnostic(f"[MICROC] Error fetching matrix: {e}")
 
-    buf = io.BytesIO()
-    img.save(buf, format='PNG')
-    buf.seek(0)
+            act.update(phase="rendering matrix")
+            img = render_matrix_strip_image(
+                strip,
+                width=width,
+                height=height,
+                scaling=scaling,
+                colormap=colormap,
+            )
 
-    return Response(content=buf.read(), media_type="image/png")
+            buf = io.BytesIO()
+            img.save(buf, format='PNG')
+            return buf.getvalue()
+
+    png_bytes = await asyncio.to_thread(_build_strip_png)
+    return Response(content=png_bytes, media_type="image/png")
 
 
 @router.post("/api/microc/precompute_expected")
@@ -457,6 +469,7 @@ async def get_virtual_4c(
     resolution: Optional[int] = Query(None),
     normalization: str = Query('none', description="Normalization: 'none' (raw) or 'oe' (observed/expected)"),
     dafc_state=Depends(get_dafc_state),
+    state=Depends(get_state),
 ):
     """Return a 1D contact profile from a viewpoint region."""
     cooler_module = _load_cooler_module()
@@ -468,83 +481,81 @@ async def get_virtual_4c(
         return {"profile": [], "resolution": 0, "viewpoint": {}, "normalization": normalization}
     chrom = actual_chrom
 
-    try:
-        dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
-    except Exception as e:
-        log_dafc_diagnostic(f"[VIRTUAL4C] Error switching resolution: {e}")
-        return {"profile": [], "resolution": 0, "viewpoint": {}, "normalization": normalization, "error": str(e)}
+    from services.server_activity import track_activity
 
-    clr = dafc_state.clr
-    fetch_error = None
-    applied_normalization = normalization
-    normalization_warning = None
-
-    try:
-        viewpoint = f"{chrom}:{viewpoint_start}-{viewpoint_end}"
-        profile_region = f"{chrom}:{profile_start}-{profile_end}"
-
-        matrix = fetch_cooler_matrix(clr, viewpoint, profile_region, balance=False)
-        profile = matrix.sum(axis=0)
-
-        if normalization == 'oe':
+    def _compute():
+        with track_activity("analysis", "Computing virtual 4C…", state=state, phase="fetching contacts"):
+            nonlocal dafc_state
             try:
-                # The expected must cover every viewpoint-to-profile distance:
-                # the chromosome's own (cached, else computed off the event
-                # loop), else a local one over the span holding both.
-                cache_key = (chrom, res, False)  # raw counts, as compute_chrom_expected caches them
-                expected_per_dist = dafc_state.chrom_expected_cache.get(cache_key)
-                if expected_per_dist is None:
-                    loop = asyncio.get_running_loop()
-                    expected_per_dist = await loop.run_in_executor(
-                        None, lambda: compute_chrom_expected(chrom, res, allow_compute=True, dafc_state=dafc_state))
-                if expected_per_dist is None:
-                    span_start = min(viewpoint_start, profile_start)
-                    span_end = max(viewpoint_end, profile_end)
-                    if (span_end - span_start) // max(res, 1) <= VIRTUAL4C_LOCAL_EXPECTED_MAX_BINS:
-                        full_matrix = fetch_cooler_matrix(clr, f"{chrom}:{span_start}-{span_end}", balance=False)
-                        expected_per_dist = local_expected_per_distance(
-                            full_matrix,
-                            max_dist=full_matrix.shape[0],
-                            use_nanmean=False,
-                            positive_only=True,
-                        )
-                if expected_per_dist is None:
-                    raise ValueError('expected contacts are not available for these distances')
-
-                # Observed is summed over the viewpoint's bins, so the expected
-                # is too: per viewpoint bin, at its own distance to each profile
-                # bin (on the cooler's bin grid).
-                oe_profile = virtual4c_oe(
-                    matrix, expected_per_dist,
-                    viewpoint_first_bin=viewpoint_start // res,
-                    profile_first_bin=profile_start // res,
-                )
-
-                profile = oe_profile.tolist()
+                dafc_state, res = cooler_at_resolution(dafc_state, resolution, cooler_module)
             except Exception as e:
-                log_dafc_diagnostic(f"[VIRTUAL4C] O/E computation failed: {e}, falling back to raw")
-                profile = profile.tolist() if hasattr(profile, 'tolist') else list(profile)
-                applied_normalization = 'none'
-                normalization_warning = 'Expected contacts are not available for this viewpoint; the profile shows raw counts.'
-        else:
-            profile = profile.tolist() if hasattr(profile, 'tolist') else list(profile)
+                log_dafc_diagnostic(f"[VIRTUAL4C] Error switching resolution: {e}")
+                return {"profile": [], "resolution": 0, "viewpoint": {}, "normalization": normalization, "error": str(e)}
 
-    except Exception as e:
-        log_dafc_diagnostic(f"[VIRTUAL4C] Error fetching matrix: {e}")
-        fetch_error = str(e)
-        profile = []
+            clr = dafc_state.clr
+            fetch_error = None
+            applied_normalization = normalization
+            normalization_warning = None
 
-    result = {
-        "profile": profile,
-        "resolution": res,
-        "viewpoint": {"start": viewpoint_start, "end": viewpoint_end},
-        "normalization": applied_normalization,
-    }
-    if normalization_warning:
-        result["warning"] = normalization_warning
-    if fetch_error:
-        result["error"] = fetch_error
-    return result
+            try:
+                viewpoint = f"{chrom}:{viewpoint_start}-{viewpoint_end}"
+                profile_region = f"{chrom}:{profile_start}-{profile_end}"
+
+                matrix = fetch_cooler_matrix(clr, viewpoint, profile_region, balance=False)
+                profile = matrix.sum(axis=0)
+
+                if normalization == 'oe':
+                    try:
+                        cache_key = (chrom, res, False)  # raw counts, as compute_chrom_expected caches them
+                        expected_per_dist = dafc_state.chrom_expected_cache.get(cache_key)
+                        if expected_per_dist is None:
+                            expected_per_dist = compute_chrom_expected(chrom, res, allow_compute=True, dafc_state=dafc_state)
+                        if expected_per_dist is None:
+                            span_start = min(viewpoint_start, profile_start)
+                            span_end = max(viewpoint_end, profile_end)
+                            if (span_end - span_start) // max(res, 1) <= VIRTUAL4C_LOCAL_EXPECTED_MAX_BINS:
+                                full_matrix = fetch_cooler_matrix(clr, f"{chrom}:{span_start}-{span_end}", balance=False)
+                                expected_per_dist = local_expected_per_distance(
+                                    full_matrix,
+                                    max_dist=full_matrix.shape[0],
+                                    use_nanmean=False,
+                                    positive_only=True,
+                                )
+                        if expected_per_dist is None:
+                            raise ValueError('expected contacts are not available for these distances')
+
+                        oe_profile = virtual4c_oe(
+                            matrix, expected_per_dist,
+                            viewpoint_first_bin=viewpoint_start // res,
+                            profile_first_bin=profile_start // res,
+                        )
+                        profile = oe_profile.tolist()
+                    except Exception as e:
+                        log_dafc_diagnostic(f"[VIRTUAL4C] O/E computation failed: {e}, falling back to raw")
+                        profile = profile.tolist() if hasattr(profile, 'tolist') else list(profile)
+                        applied_normalization = 'none'
+                        normalization_warning = 'Expected contacts are not available for this viewpoint; the profile shows raw counts.'
+                else:
+                    profile = profile.tolist() if hasattr(profile, 'tolist') else list(profile)
+
+            except Exception as e:
+                log_dafc_diagnostic(f"[VIRTUAL4C] Error fetching matrix: {e}")
+                fetch_error = str(e)
+                profile = []
+
+            result = {
+                "profile": profile,
+                "resolution": res,
+                "viewpoint": {"start": viewpoint_start, "end": viewpoint_end},
+                "normalization": applied_normalization,
+            }
+            if normalization_warning:
+                result["warning"] = normalization_warning
+            if fetch_error:
+                result["error"] = fetch_error
+            return result
+
+    return await asyncio.to_thread(_compute)
 
 
 def virtual4c_oe(matrix, expected_per_dist, *, viewpoint_first_bin: int, profile_first_bin: int) -> np.ndarray:

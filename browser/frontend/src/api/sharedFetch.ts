@@ -14,6 +14,7 @@ let activeReadRequests = 0;
 let readActivity = 0;
 const readIdleListeners = new Set<() => void>();
 const backgroundSyncPaths = new Set([
+  '/api/activity',
   '/api/render/live_state', '/api/tabs/heartbeat', '/api/jupyter/settings/sync',
   '/api/jupyter/browser_order', '/api/jupyter/sync_peaks', '/api/regions/catalog',
   '/api/preferences/analysis',
@@ -132,6 +133,7 @@ function scheduleBackendAbortIfUnused(
 // without adding training-data value. Skipping them keeps the log focused on
 // user-initiated actions and analysis requests.
 const _ACTIVITY_LOG_SKIP = [
+  /^\/api\/activity(\?|$)/,
   /^\/api\/jupyter\/state(\?|$)/,
   /^\/api\/jupyter\/region(\?|$)/,
   /^\/api\/jupyter\/refresh(\?|$)/,

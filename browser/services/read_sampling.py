@@ -79,9 +79,35 @@ def fraction(level: int) -> float:
 class Sampler:
     """One load's sampling: which records to parse, and the extents of those skipped."""
 
-    __slots__ = ("level", "threshold", "skipped_starts", "skipped_ends", "kept_starts", "kept_ends", "keep_ids", "only_ids", "raw_aliases", "max_records", "exact_ids")
+    __slots__ = (
+        "level", "threshold", "skipped_starts", "skipped_ends", "kept_starts", "kept_ends",
+        "keep_ids", "only_ids", "raw_aliases", "conjunctive_groups", "max_records", "tier_cap",
+        "exact_ids", "exclude_ids", "exact_exclude_ids", "spanning_bounds", "required_strand", "cached_strands", "reserved_remaining", "admitted_count",
+        "exact_pins", "alias_pins", "exact_fitted", "alias_fitted",
+        "_c_epin", "_c_apin", "_c_efit", "_c_afit", "_c_other",
+        "_pending_reserved", "_pending_tier", "admitted_names", "cap_rejected",
+    )
 
-    def __init__(self, level: int, keep_ids=None, only_ids=None, raw_aliases=(), max_records=None, exact_ids=False):
+    def __init__(
+        self,
+        level: int,
+        keep_ids=None,
+        only_ids=None,
+        raw_aliases=(),
+        conjunctive_groups=None,
+        max_records=None,
+        exact_ids=False,
+        reserved_ids=(),
+        tier_cap=None,
+        pin_ids=(),
+        fitted_ids=(),
+        exclude_ids=(),
+        exact_exclude_ids=(),
+        spanning_bounds=None,
+        required_strand=None,
+        cached_strands=None,
+    ):
+        from services.read_selection import base_read_id
         self.level = int(level)
         self.threshold = (1 << 64) >> self.level
         self.skipped_starts: list[int] = []
@@ -93,23 +119,178 @@ class Sampler:
         self.keep_ids = frozenset(keep_ids or ())
         self.only_ids = only_ids
         self.raw_aliases = raw_aliases
+        from services.read_selection import compile_filter_groups
+        self.conjunctive_groups = (
+            compile_filter_groups(conjunctive_groups)
+            if conjunctive_groups is not None else None
+        )
         self.max_records = max_records
+        self.tier_cap = int(tier_cap) if tier_cap is not None else None
         self.exact_ids = exact_ids
+        self.exclude_ids = frozenset(str(x) for x in (exclude_ids or ()) if x)
+        self.exact_exclude_ids = frozenset(str(x) for x in (exact_exclude_ids or ()) if x)
+        self.spanning_bounds = tuple(spanning_bounds) if spanning_bounds is not None else None
+        self.required_strand = str(required_strand).strip().upper() if required_strand else None
+        self.cached_strands = cached_strands if isinstance(cached_strands, dict) else None
+        # Tiered admission sets matching cap_working_reads_preserving_pins precedence
+        # (exact pins -> alias pins -> exact fitted -> alias fitted -> backfill) so Low-memory
+        # pre-decode strictly bounds decoded molecules to O(tier_cap) even for huge fitted sets
+        # and unrestricted refills (Round 28 M8 / Round 29 M8).
+        epins = frozenset(str(x) for x in (pin_ids or ()) if x)
+        apins = frozenset(
+            base_read_id(x) for x in epins
+            if not x.startswith(("alignment-record:", "lift-cohort:v1 ", "lift-record:v1 "))
+            and base_read_id(x) not in epins
+        )
+        efit = frozenset(str(x) for x in (fitted_ids or ()) if x and str(x) not in epins)
+        afit = frozenset(
+            base_read_id(x) for x in efit
+            if not x.startswith(("alignment-record:", "lift-cohort:v1 ", "lift-record:v1 "))
+            and base_read_id(x) not in epins and base_read_id(x) not in efit
+        )
+        self.exact_pins = epins
+        self.alias_pins = apins
+        self.exact_fitted = efit
+        self.alias_fitted = afit
+        self._c_epin = 0
+        self._c_apin = 0
+        self._c_efit = 0
+        self._c_afit = 0
+        self._c_other = 0
+        self.reserved_remaining: set[str] = set(str(x) for x in (reserved_ids or ()) if x)
+        self.admitted_count: int = 0
+        self._pending_reserved: Optional[str] = None
+        self._pending_tier: Optional[int] = None
+        self.admitted_names: set[str] = set()
+        self.cap_rejected: bool = False
 
-    def keep(self, name: str) -> bool:
+    def matches_name(self, name: str) -> bool:
+        """Read-only name/hash membership check without advancing admission counts."""
+        if self.exact_exclude_ids and name in self.exact_exclude_ids:
+            return False
+        if self.exclude_ids:
+            from services.read_selection import read_matches_id_filter
+            if read_matches_id_filter(name, self.exclude_ids):
+                return False
+        if self.conjunctive_groups is not None:
+            from services.read_selection import base_read_id
+            base = base_read_id(name)
+            for g_set, g_aliases in self.conjunctive_groups:
+                if not g_set:
+                    return False
+                if name not in g_set and name not in g_aliases and base not in g_set:
+                    return False
+            if self.only_ids is None:
+                return True
         if self.only_ids is not None:
             if self.exact_ids:
                 return name in self.only_ids
             from services.read_selection import base_read_id
-            return (self.max_records is None or len(self.kept_starts) < self.max_records) and (
-                name in self.only_ids or name in self.raw_aliases or base_read_id(name) in self.only_ids)
+            return name in self.only_ids or name in self.raw_aliases or base_read_id(name) in self.only_ids
+        if self.tier_cap is not None or self.max_records is not None:
+            return True
         return self.level <= 0 or name in self.keep_ids or name_hash(name) < self.threshold
 
+    def _commit_pending_tier(self) -> None:
+        t = self._pending_tier
+        if t is None:
+            return
+        self._pending_tier = None
+        if t == 0:
+            self._c_epin += 1
+        elif t == 1:
+            self._c_apin += 1
+        elif t == 2:
+            self._c_efit += 1
+        elif t == 3:
+            self._c_afit += 1
+        else:
+            self._c_other += 1
+
+    def admit(self, name: str) -> bool:
+        """Admit a molecule (called once per eligible molecule during batch collection or record-scoped decode),
+        delegating to ``keep(name)`` so sampler instrumentation observes admitted molecules while immediately
+        advancing admission and reservation counters."""
+        if not self.keep(name):
+            return False
+        if self._pending_reserved is not None:
+            self.reserved_remaining.discard(self._pending_reserved)
+            self._pending_reserved = None
+        self._commit_pending_tier()
+        self.admitted_count += 1
+        if self.tier_cap is not None or self.max_records is not None:
+            self.admitted_names.add(str(name))
+        return True
+
+    def keep(self, name: str) -> bool:
+        self._pending_reserved = None
+        self._pending_tier = None
+        if not self.matches_name(name):
+            return False
+        if self.tier_cap is not None:
+            from services.read_selection import base_read_id
+            cap = self.tier_cap
+            base = base_read_id(name)
+            if name in self.exact_pins:
+                if self._c_epin >= cap:
+                    self.cap_rejected = True
+                    return False
+                self._pending_tier = 0
+                return True
+            if name in self.alias_pins or base in self.exact_pins:
+                if (self._c_epin + self._c_apin) >= cap:
+                    self.cap_rejected = True
+                    return False
+                self._pending_tier = 1
+                return True
+            if name in self.exact_fitted:
+                if (self._c_epin + self._c_apin + self._c_efit) >= cap:
+                    self.cap_rejected = True
+                    return False
+                self._pending_tier = 2
+                return True
+            if name in self.alias_fitted or base in self.exact_fitted:
+                if (self._c_epin + self._c_apin + self._c_efit + self._c_afit) >= cap:
+                    self.cap_rejected = True
+                    return False
+                self._pending_tier = 3
+                return True
+            if (self._c_epin + self._c_apin + self._c_efit + self._c_afit + self._c_other) >= cap:
+                self.cap_rejected = True
+                return False
+            self._pending_tier = 4
+            return True
+        if self.only_ids is not None or self.conjunctive_groups is not None or self.max_records is not None:
+            is_reserved = name in self.reserved_remaining
+            if self.max_records is not None:
+                used = max(self.admitted_count, len(self.kept_starts))
+                if is_reserved:
+                    if used >= self.max_records:
+                        self.cap_rejected = True
+                        return False
+                    self._pending_reserved = name
+                    return True
+                # Leave enough decode slots for any outstanding reserved IDs.
+                if (used + len(self.reserved_remaining)) >= self.max_records:
+                    self.cap_rejected = True
+                    return False
+                return True
+            if is_reserved:
+                self._pending_reserved = name
+            return True
+        return True
+
     def skip(self, start: int, end: int) -> None:
+        self._pending_reserved = None
+        self._pending_tier = None
         self.skipped_starts.append(int(start))
         self.skipped_ends.append(int(end))
 
     def kept(self, start: int, end: int) -> None:
+        if self._pending_reserved is not None:
+            self.reserved_remaining.discard(self._pending_reserved)
+            self._pending_reserved = None
+        self._commit_pending_tier()
         self.kept_starts.append(int(start))
         self.kept_ends.append(int(end))
 
@@ -439,13 +620,16 @@ def sample_level(state, dataset, chrom: str, start: int, end: int) -> int:
 
 
 MIN_PREFETCH = 3
+# Even when hash-sampling keeps only ~4k reads, BGZF-decompressing 1M+ raw records
+# across a 20x prefetch window takes ~9s cold; bound raw records scanned too.
+RAW_PREFETCH_RECORD_BUDGET = 60_000
 
 
 def bounded_prefetch(state, dataset, chrom: str, start: int, end: int, multiplier: int, level: int) -> int:
     """The prefetch multiplier for a deep view: the configured one, halved (down to
     ``MIN_PREFETCH``: a view on each side) while the reads it would parse exceed
-    twice the target. A 100 kb view of a deep library at 10x parsed a whole
-    1 Mb of reads before it drew any."""
+    twice the target (or the raw BAM records scanned exceed ``RAW_PREFETCH_RECORD_BUDGET``).
+    A 100 kb view of a deep library at 10x parsed a whole 1 Mb of reads before it drew any."""
     width = int(end) - int(start)
     target = target_reads(width, state)
     multiplier = max(1, int(multiplier))
@@ -456,7 +640,7 @@ def bounded_prefetch(state, dataset, chrom: str, start: int, end: int, multiplie
         broad = width * multiplier
         lo = max(0, int(start) - (broad - width) // 2)
         est = estimate_dataset_reads(state, dataset, chrom, lo, lo + broad)
-        if est is None or est * fraction(level) <= budget:
+        if est is None or (est * fraction(level) <= budget and est <= RAW_PREFETCH_RECORD_BUDGET):
             break
         multiplier = max(MIN_PREFETCH, multiplier // 2)
     return multiplier

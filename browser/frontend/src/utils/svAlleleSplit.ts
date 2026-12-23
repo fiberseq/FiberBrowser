@@ -33,13 +33,24 @@ export interface SvSplitTarget {
   chrom: string;
   viewStart: number;
   viewEnd: number;
+  readIds?: string[];
+  exactReadIds?: boolean;
+  filterGroups?: string[][];
+  excludeReadIds?: string[];
   includePutative?: boolean;
   includeAmbiguous?: boolean;
   includeConflicting?: boolean;
   conflictOptions?: SvConflictOptions;
 }
 
-export function requestSvSplit(target: SvSplitTarget, sv: SvSplitAllele, margin = SV_SPAN_MARGIN, signal?: AbortSignal, includeDuplicates = Boolean(useBrowserStore.getState().showDuplicateReads)): Promise<SvSplitResponse> {
+export function requestSvSplit(
+  target: SvSplitTarget,
+  sv: SvSplitAllele,
+  margin = SV_SPAN_MARGIN,
+  signal?: AbortSignal,
+  includeDuplicates = Boolean(useBrowserStore.getState().showDuplicateReads),
+  includeQcFail = Boolean(useBrowserStore.getState().showQcFailReads),
+): Promise<SvSplitResponse> {
   return fetchJson<SvSplitResponse>('/api/sv/split', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -47,9 +58,13 @@ export function requestSvSplit(target: SvSplitTarget, sv: SvSplitAllele, margin 
       dataset_id: target.datasetId, chrom: target.chrom, start: Math.floor(target.viewStart), end: Math.ceil(target.viewEnd),
       t: sv.t, ref: sv.ref, len: sv.len, margin,
       ref_end: sv.end,
+      ...(target.readIds !== undefined ? { read_ids: target.readIds } : {}),
+      ...(target.exactReadIds ? { exact_read_ids: true } : {}),
+      ...(target.filterGroups?.length ? { filter_groups: target.filterGroups } : {}),
+      ...(target.excludeReadIds?.length ? { exclude_read_ids: target.excludeReadIds } : {}),
       // Reads the panel shows: duplicates too when they are on (else they'd get no group).
       include_duplicates: includeDuplicates,
-      include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads),
+      include_qcfail: includeQcFail,
       include_putative: target.includePutative ?? true,
       include_ambiguous: Boolean(target.includeAmbiguous),
       include_conflicting: Boolean(target.includeConflicting),
@@ -59,7 +74,13 @@ export function requestSvSplit(target: SvSplitTarget, sv: SvSplitAllele, margin 
   });
 }
 
-export function svSplitDef(target: SvSplitTarget, sv: SvSplitAllele, response: SvSplitResponse, includeDuplicates = Boolean(useBrowserStore.getState().showDuplicateReads)): SvSplitDef {
+export function svSplitDef(
+  target: SvSplitTarget,
+  sv: SvSplitAllele,
+  response: SvSplitResponse,
+  includeDuplicates = Boolean(useBrowserStore.getState().showDuplicateReads),
+  includeQcFail = Boolean(useBrowserStore.getState().showQcFailReads),
+): SvSplitDef {
   return {
     datasetId: target.datasetId, chrom: target.chrom, t: sv.t, ref: sv.ref, len: sv.len,
     end: sv.end ?? (sv.t === 'D' ? sv.ref + sv.len : sv.ref),
@@ -68,7 +89,7 @@ export function svSplitDef(target: SvSplitTarget, sv: SvSplitAllele, response: S
     counts: response.counts,
     viewStart: target.viewStart, viewEnd: target.viewEnd,
     includeDuplicates,
-    includeQcFail: Boolean(useBrowserStore.getState().showQcFailReads),
+    includeQcFail,
     includePutative: target.includePutative ?? true,
     includeAmbiguous: Boolean(target.includeAmbiguous),
     includeConflicting: Boolean(target.includeConflicting),
@@ -120,13 +141,19 @@ export async function splitBySv(target: SvSplitTarget, sv: SvSplitAllele): Promi
   initialRequests.set(target.stateKey, request);
   let response: SvSplitResponse;
   let includeDuplicates: boolean;
+  let includeQcFail: boolean;
   do {
-    includeDuplicates = Boolean(useBrowserStore.getState().showDuplicateReads);
-    response = await requestSvSplit(target, sv, SV_SPAN_MARGIN, undefined, includeDuplicates);
+    const st = useBrowserStore.getState();
+    includeDuplicates = Boolean(st.showDuplicateReads);
+    includeQcFail = Boolean(st.showQcFailReads);
+    response = await requestSvSplit(target, sv, SV_SPAN_MARGIN, undefined, includeDuplicates, includeQcFail);
     if (initialRequests.get(target.stateKey) !== request) throw new Error('SV split superseded');
-  } while (includeDuplicates !== Boolean(useBrowserStore.getState().showDuplicateReads));
+  } while (
+    includeDuplicates !== Boolean(useBrowserStore.getState().showDuplicateReads)
+    || includeQcFail !== Boolean(useBrowserStore.getState().showQcFailReads)
+  );
   initialRequests.delete(target.stateKey);
-  const def = svSplitDef(target, sv, response, includeDuplicates);
+  const def = svSplitDef(target, sv, response, includeDuplicates, includeQcFail);
   applySvSplit(target.stateKey, def, response.assignments);
   return def;
 }
@@ -153,7 +180,7 @@ export async function refreshSvSplit(target: SvSplitTarget, def: SvSplitDef, sig
   const { showQcFailReads, showDuplicateReads } = useBrowserStore.getState();
   const includeQcFail = Boolean(showQcFailReads);
   const includeDuplicates = Boolean(showDuplicateReads);
-  const response = await requestSvSplit({ ...target, includePutative: Boolean(def.includePutative), includeAmbiguous: Boolean(def.includeAmbiguous), includeConflicting: Boolean(def.includeConflicting), conflictOptions: def.conflictOptions ?? normalizeSvConflictOptions({ enabled: false }) }, def, def.margin, signal, includeDuplicates);
+  const response = await requestSvSplit({ ...target, includePutative: Boolean(def.includePutative), includeAmbiguous: Boolean(def.includeAmbiguous), includeConflicting: Boolean(def.includeConflicting), conflictOptions: def.conflictOptions ?? normalizeSvConflictOptions({ enabled: false }) }, def, def.margin, signal, includeDuplicates, includeQcFail);
   const store = useBrowserStore.getState();
   if (signal?.aborted || store.svSplits[target.stateKey] !== def
       || Boolean(store.showDuplicateReads) !== includeDuplicates || Boolean(store.showQcFailReads) !== includeQcFail) return;

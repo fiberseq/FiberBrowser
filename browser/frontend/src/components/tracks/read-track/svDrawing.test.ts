@@ -102,6 +102,29 @@ describe('clusters', () => {
     expect(summary.clusters).toHaveLength(3);
   });
 
+  it('hides ultra-low allele-fraction SVs and clip piles on deep loci (1% default VAF floor)', () => {
+    const noiseDel: SvCluster = { ...DEL, id: 'noise', support: 5, informative: 49_000 };
+    const realIns: SvCluster = { ...INS, id: 'real', support: 600, informative: 49_000 };
+    const deepSummary: SvSummary = {
+      ...SUMMARY,
+      n_reads: 49_000,
+      clusters: [noiseDel, realIns],
+      clips: [{ side: 'R', ref: 100, n: 10 }, { side: 'L', ref: 200, n: 600 }],
+    };
+    const filtered = visibleSvSummary(deepSummary, 50);
+    expect(filtered?.clusters.map(c => c.id)).toEqual(['real']);
+    expect(filtered?.clips.map(c => c.ref)).toEqual([200]);
+    // Setting minVaf=0 disables the VAF floor so rare events can still be inspected.
+    const unfiltered = visibleSvSummary(deepSummary, 50, 3, 0);
+    expect(unfiltered?.clusters.map(c => c.id)).toEqual(['noise', 'real']);
+    expect(unfiltered?.clips.map(c => c.ref)).toEqual([100, 200]);
+    // Putative carriers are counted in both numerator and informative denominator (3 / (300 + 2) < 1%).
+    const putativeBorder: SvCluster = { ...DEL, id: 'put-border', support: 1, putative: 2, informative: 300 };
+    expect(visibleSvSummary({ ...SUMMARY, n_reads: 302, clusters: [putativeBorder], clips: [] }, 50)).toBeNull();
+    const putativePass: SvCluster = { ...DEL, id: 'put-pass', support: 1, putative: 2, informative: 298 };
+    expect(visibleSvSummary({ ...SUMMARY, n_reads: 300, clusters: [putativePass], clips: [] }, 50)?.clusters.map(c => c.id)).toEqual(['put-pass']);
+  });
+
   it('matches the server tolerance: max(20 bp, 5%) breakpoints, 20% length', () => {
     expect(eventsMatch('D', 1070, 1500, 1000, 1500)).toBe(true);
     expect(eventsMatch('D', 1080, 1500, 1000, 1500)).toBe(false);

@@ -246,13 +246,13 @@ def test_primary_peak_scan_reuses_display_sample_with_hidden_fire_gate(monkeypat
         include_methylation=False, include_layers=False, include_layer_qualities=False,
         read_ids_by_dataset={"ds1": ["r1", "r2"]}, min_footprints=5)
     counts = clustering_endpoint._compute_scan_counts_from_broad_cache(
-        state=state, query=query, dataset_id="ds1", signal_source=source, region_width=30)
+        state=state, query=query, dataset_id="ds1", signal_source=source, region_width=30, exact_read_ids=True)
     assert counts is not None and counts[2] == 2
     # A laxer query (every called read) is not served from the stricter load.
     lax = AnalysisReadQuery(chrom="2R", start=120, end=150, dataset_ids=["ds1"], include_methylation=False,
         include_layers=False, include_layer_qualities=False, read_ids_by_dataset={"ds1": ["r1", "r2"]}, min_footprints=0)
     assert clustering_endpoint._compute_scan_counts_from_broad_cache(
-        state=state, query=lax, dataset_id="ds1", signal_source=source, region_width=30) is None
+        state=state, query=lax, dataset_id="ds1", signal_source=source, region_width=30, exact_read_ids=True) is None
     # Compare the cached shortcut with applying the gate to full annotations.
     full = [{**r, "fire": [[20, 40, 100]], "layers": {"msp": {
         "intervals": [[20, 40, 20]], "quality_names": ["aq"], "qualities": [[100]],
@@ -264,7 +264,7 @@ def test_primary_peak_scan_reuses_display_sample_with_hidden_fire_gate(monkeypat
     # A request for evidence not retained in the sample still takes the loader path.
     query.read_ids_by_dataset["ds1"].append("not-cached")
     assert clustering_endpoint._compute_scan_counts_from_broad_cache(
-        state=state, query=query, dataset_id="ds1", signal_source=source, region_width=30) is None
+        state=state, query=query, dataset_id="ds1", signal_source=source, region_width=30, exact_read_ids=True) is None
 
 
 @pytest.mark.parametrize("source,gate_layer", [

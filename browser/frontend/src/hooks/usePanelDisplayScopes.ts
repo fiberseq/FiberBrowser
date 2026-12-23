@@ -11,6 +11,7 @@ export function usePanelDisplayScopes(keys: string[], opts: { withFocus?: boolea
     panels: s.panels, chrom: s.chrom, start: s.start, end: s.end, filteredReadIds: s.filteredReadIds,
     clusterFocus: s.clusterFocus, clusterAssignments: s.clusterAssignments, jupyterReadFilter: s.jupyterReadFilter,
     clusterTreeNodes: s.clusterTreeNodes, activeClusterTreeNodeId: s.activeClusterTreeNodeId,
+    activeReadKeys: s.activeReadKeys,
   })));
   const hidden = useReadActionsStore(s => s.excludedReadIds);
   const split = useSplitPanelStore(s => s.reads);

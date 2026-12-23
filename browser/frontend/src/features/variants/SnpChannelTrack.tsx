@@ -75,7 +75,7 @@ export function snpChannelContent(datasetId: string | null | undefined, chrom: s
 
 /** The channel's layout for a panel: 'full' (scan ticks), 'split' (only its split SNPs: a short row), or false (none). */
 export function useSnpChannelShown(): (datasetId: string | null | undefined, chrom: string, start: number, end: number, panel?: PanelConfig) => false | 'full' | 'split' {
-  const store = useVariantsStore(useShallow(s => ({ scans: s.scans, latest: s.latest })));
+  const store = useVariantsStore(useShallow(s => ({ scans: s.scans, latest: s.latest, panelMeta: s.panelMeta })));
   const panelState = useVariantsPanelState();
   const open = useBrowserStore(s => s.panels.some(p => p.contentType === VARIANTS_PANEL));
   return useMemo(() => (datasetId, chrom, start, end, panel) => {
@@ -112,7 +112,7 @@ export function SnpChannelTrack({ width, height, datasetId, panelId, collapsed =
   const overlayLabels = useTrackLabels();
   const view = useBrowserStore(useShallow(s => ({ chrom: s.chrom, start: s.start, end: s.end, isReversed: s.isReversed })));
   const chrom = overrideChrom ?? view.chrom, start = overrideStart ?? view.start, end = overrideEnd ?? view.end;
-  const store = useVariantsStore(useShallow(s => ({ scans: s.scans, latest: s.latest })));
+  const store = useVariantsStore(useShallow(s => ({ scans: s.scans, latest: s.latest, panelMeta: s.panelMeta })));
   const hovered = useVariantsStore(s => s.hovered);
   const raw = useVariantsPanelState();
   const state = useMemo(() => normalizeVariantsState(raw), [raw]);

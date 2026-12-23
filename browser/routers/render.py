@@ -44,8 +44,12 @@ async def render_region(request: RenderRequest, state=Depends(get_state), dafc_s
                 return JSONResponse(status_code=403, content={"error": "Only the headless engine is available on a public server"})
             if request.session_path or request.load_session:
                 return JSONResponse(status_code=403, content={"error": "session_path and load_session are not available on a public server"})
+        from services.server_activity import track_activity
         if request.engine == "headless" and not wants_legacy_engine(request):
-            return await asyncio.to_thread(render_request, request, state, dafc_state)
+            def _run_headless():
+                with track_activity("export", "Exporting figure…", state=state, phase="rendering"):
+                    return render_request(request, state, dafc_state)
+            return await asyncio.to_thread(_run_headless)
         if request.chrom is None or request.start is None or request.end is None:
             return JSONResponse(status_code=400, content={"error": f"engine={request.engine!r} needs chrom, start and end"})
         if request.engine == "playwright":
@@ -56,8 +60,14 @@ async def render_region(request: RenderRequest, state=Depends(get_state), dafc_s
             # Lazy import so callers that never use the Playwright engine
             # don't pay the import cost (which probes the Node binary).
             from services.playwright_render import render_with_playwright
-            return await asyncio.to_thread(render_with_playwright, request, state)
-        return await asyncio.to_thread(_render_sync, request, state)
+            def _run_pw():
+                with track_activity("export", "Exporting figure…", state=state, phase="rendering"):
+                    return render_with_playwright(request, state)
+            return await asyncio.to_thread(_run_pw)
+        def _run_legacy():
+            with track_activity("export", "Exporting figure…", state=state, phase="rendering"):
+                return _render_sync(request, state)
+        return await asyncio.to_thread(_run_legacy)
     except LiveLiftUnsupported:
         raise  # The shared handler preserves the 409 notice for resolved/current datasets.
     except Exception as exc:
@@ -76,7 +86,11 @@ async def recluster_for_figure(request: RenderClusterRequest, state=Depends(get_
         return JSONResponse(status_code=403, content={"error": "Not available on a public server"})
     try:
         from services.figure.recluster import recluster_request
-        return await asyncio.to_thread(recluster_request, request, state, dafc_state)
+        from services.server_activity import track_activity
+        def _run():
+            with track_activity("cluster_fit", "Clustering…", state=state, phase="reclustering figure"):
+                return recluster_request(request, state, dafc_state)
+        return await asyncio.to_thread(_run)
     except FigureError as exc:
         return JSONResponse(status_code=exc.status, content={"error": str(exc), **exc.extra})
     except (ValueError, KeyError, TypeError) as exc:
@@ -113,7 +127,11 @@ async def render_figure_route(request: FigureRequest, state=Depends(get_state), 
         # The Mac app bundles neither Node nor Playwright (it answered "node not found on PATH").
         return JSONResponse(status_code=501, content={"error": BROWSER_ENGINE_IN_APP})
     try:
-        return await asyncio.to_thread(render_figure, request, state, dafc_state)
+        from services.server_activity import track_activity
+        def _run():
+            with track_activity("export", "Exporting figure…", state=state, phase="rendering"):
+                return render_figure(request, state, dafc_state)
+        return await asyncio.to_thread(_run)
     except LiveLiftUnsupported:
         raise
     except Exception as exc:

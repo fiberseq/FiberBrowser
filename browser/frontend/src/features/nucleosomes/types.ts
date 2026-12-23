@@ -4,6 +4,8 @@
  * summaries (browser/services/nuc/observations.py) and the panel's saved settings.
  */
 
+import type { PanelScope } from '../../utils/panelDisplayScope';
+
 /** One column of the panel: what a Cluster run would send for that panel (utils/clusterTargets.clusterWindows). */
 export interface NucObservation {
   /** Stable per panel and path: the panel's state key, plus `:graph:<hap>` for a graph path. */
@@ -22,6 +24,8 @@ export interface NucObservation {
   strand?: 'CT' | 'GA';
   /** The panel's read subset (a split panel, a filter, a cluster focus): QNAMEs or record keys. */
   readIds?: string[];
+  /** Complete structured read scope when exact_read_ids or conjunctive filter_groups are active (Round 37 H8). */
+  readScope?: PanelScope;
   graph?: { hap?: string; contig?: string; start?: number; end?: number };
 }
 

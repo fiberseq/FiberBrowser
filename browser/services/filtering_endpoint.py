@@ -5,7 +5,7 @@ from services.scoped_read_analysis import scoped_analysis
 
 from services.gene_ids import resolve_selected_transcripts
 import time
-from typing import Optional
+from typing import Optional, Sequence
 
 from models.requests import AnalysisFilterRequest, FilterRequest, SortReadsRequest, TranscriptionStateFilterRequest
 from services.analysis_query import AnalysisReadQuery
@@ -205,6 +205,13 @@ def _sort_similarity_for_request(
 ) -> dict:
     results = {}
     for dataset_id in query.dataset_ids:
+        excl_ds = getattr(query, "exclude_read_ids_by_dataset", {}).get(dataset_id)
+        sim_assigns = (
+            _cluster_assignments_for_sort(state, req, dataset_id, exclude_ids=excl_ds)
+            if excl_ds
+            else _cluster_assignments_for_sort(state, req, dataset_id)
+        )
+        sim_assigns = _drop_excluded_opaque_assignments(query, state, dataset_id, sim_assigns)
         results[dataset_id] = sort_similarity_for_dataset(
             state,
             dataset_id,
@@ -213,8 +220,9 @@ def _sort_similarity_for_request(
             end,
             spanning,
             sample_seed=query.sample_seed,
-            read_ids=query.read_ids_for_dataset(dataset_id),
-            cluster_assignments_override=_cluster_assignments_for_sort(state, req, dataset_id),
+            read_ids=getattr(query, "_explicit_read_ids_for_dataset", query.read_ids_for_dataset)(dataset_id),
+            notebook_read_ids=getattr(query, "notebook_read_ids_for_dataset", lambda _ds: None)(dataset_id),
+            cluster_assignments_override=sim_assigns,
             peak_regions_override=[{"start": int(a), "end": int(b), "mode": "accessibility"} for a, b, *_ in (req.peak_regions or [])] or None,
             lift_hap=(req.lift_hap_by_dataset or {}).get(dataset_id),
         )
@@ -267,33 +275,88 @@ def _sort_projection_for_request(
     # The reads to order: the request's (possibly scoped) clusters and read ids.
     scoped: dict[str, dict[str, int]] = {}
     unscoped: dict[str, dict[str, int]] = {}
+    explicit_scopes_by_ds: dict[str, list[str]] = {}
+    explicit_matched_aids_by_ds: dict[str, set[str]] = {}
     for dataset_id in query.dataset_ids:
-        assigned = _cluster_assignments_for_sort(state, req, dataset_id) or {}
+        excl_ds = getattr(query, "exclude_read_ids_by_dataset", {}).get(dataset_id)
+        assigned = (
+            _cluster_assignments_for_sort(state, req, dataset_id, exclude_ids=excl_ds)
+            if excl_ds
+            else _cluster_assignments_for_sort(state, req, dataset_id)
+        ) or {}
         unscoped[dataset_id] = assigned
-        scope = query.read_ids_for_dataset(dataset_id)
+        # Use ONLY explicit request read_ids here (not notebook filter fallback) so notebook
+        # restrictions are evaluated consistently with full row identity & ordinary aliases (Round 40 M2).
+        scope = query._explicit_read_ids_for_dataset(dataset_id)
         if scope is not None:
+            explicit_scopes_by_ds[dataset_id] = [str(x) for x in scope if x]
             # By identity: a graph run's labels are record keys, a scope's ids cohort identities (graph features review).
+            # For opaque native alignment-record: assignments paired with ordinary QNAME scopes, resolve
+            # against the assigned working set so eligible qualified rows are kept (Round 42 adjacent gap).
             from services.lift.cohort import record_key
+            from services.read_selection import compile_filter_groups, read_matches_compiled_groups
             scope_set = set(scope) | {rk for x in scope if (rk := record_key(x))}
-            assigned = {read_id: cluster for read_id, cluster in assigned.items() if read_id in scope_set}
+            has_opaque = any(str(k).startswith("alignment-record:") for k in assigned)
+            has_ord = any(not str(x).startswith(("alignment-record:", "lift-cohort:v1 ", "lift-record:v1 ")) for x in scope)
+            if has_opaque and has_ord:
+                from services.cluster_sample import using_assigned_cluster_reads
+                compiled_scope = compile_filter_groups([[str(x) for x in scope if x]])
+                with using_assigned_cluster_reads():
+                    ws_scope = query.build_working_set(
+                        state, dataset_id, read_ids=list(assigned.keys()), exact_read_ids=True,
+                        ignore_query_read_ids=True,
+                    )
+                matched_aids = {
+                    str(r["analysis_id"]) for r in (ws_scope.reads or ())
+                    if r.get("analysis_id") and read_matches_compiled_groups(r, compiled_scope)
+                }
+                explicit_matched_aids_by_ds[dataset_id] = matched_aids
+                assigned = {
+                    read_id: cluster for read_id, cluster in assigned.items()
+                    if read_id in scope_set or str(read_id) in matched_aids
+                }
+            else:
+                assigned = {read_id: cluster for read_id, cluster in assigned.items() if read_id in scope_set}
         scoped[dataset_id] = assigned
     # The map: the whole clustering the Projection tab shows (given, else the
     # clusters before the read-id scope); only the scoped reads are ordered.
     full = (settings.cluster_assignments if settings else None) or {}
-    # Only the reads the panel shows (Codex round 3 #12): never a read hidden in it, nor one outside a notebook's read
-    # filter, whichever clustering was sent.
+    # Reuse the single notebook snapshot captured by AnalysisReadQuery (Round 42 M5) so sorting
+    # and projection never observe divergent notebook filters; fall back to live notebook filters
+    # when a direct unit caller built AnalysisReadQuery without notebook_scope=True.
     from services.analysis_query import notebook_read_filters
-    from services.read_selection import base_read_id
-    notebook = notebook_read_filters()
+    from services.read_selection import compile_filter_groups, read_matches_compiled_groups
+    q_nb = getattr(query, "notebook_filter_by_dataset", None)
+    raw_nb = q_nb if q_nb else notebook_read_filters()
+    notebook = {k: list(v) for k, v in (raw_nb or {}).items()}
 
     def shown(dataset_id, assignments):
         hidden_req = req.model_copy(update={"cluster_assignments": {dataset_id: assignments}})
-        out = _cluster_assignments_for_sort(state, hidden_req, dataset_id)
-        keep = notebook.get(dataset_id)
-        if keep:
-            keep_set = set(keep) | {base_read_id(i) for i in keep}
-            out = {r: c for r, c in out.items() if r in keep_set or base_read_id(r) in keep_set}
+        excl_ds = getattr(query, "exclude_read_ids_by_dataset", {}).get(dataset_id)
+        out = (
+            _cluster_assignments_for_sort(state, hidden_req, dataset_id, exclude_ids=excl_ds)
+            if excl_ds
+            else _cluster_assignments_for_sort(state, hidden_req, dataset_id)
+        )
+        out = _drop_excluded_opaque_assignments(query, state, dataset_id, out)
+        if dataset_id in notebook:
+            nb_list = notebook[dataset_id]
+            if not nb_list:
+                return {}
+            from services.read_selection import ordinary_filter_aliases, read_matches_ordinary_filter
+            nb_set = set(nb_list)
+            nb_aliases = ordinary_filter_aliases(nb_set)
+            out = {
+                k: v for k, v in out.items()
+                if str(k).startswith("alignment-record:")
+                or read_matches_ordinary_filter(str(k), nb_set, raw_aliases=nb_aliases)
+            }
         return out
+
+    # Strip hidden reads (and active empty notebook filter) from scoped reads too; non-empty notebook
+    # restrictions are evaluated by run_cluster_projection_endpoint against complete BAM rows (supporting
+    # both ordinary aliases and qualified alignment-record rows) and by compiled_nb on unplaced reads below.
+    scoped = {dataset_id: shown(dataset_id, assigned) for dataset_id, assigned in scoped.items()}
 
     # The map's population: the clustering given for it (the browser sends each panel's displayed reads), else the
     # whole clustering; `read_ids` are only the reads ordered (a selected-cluster sort orders its reads along the
@@ -325,6 +388,8 @@ def _sort_projection_for_request(
         start=start,
         end=end,
         spanning=spanning,
+        notebook_filters_override=notebook,
+        exclude_read_ids_override=getattr(query, "exclude_read_ids_by_dataset", None),
     )
     empty = {dataset_id: {"cluster_order": [], "read_sort_order": []} for dataset_id in query.dataset_ids}
     if projection.get("error") or not projection.get("n_reads"):
@@ -366,10 +431,73 @@ def _sort_projection_for_request(
                 return rid
             rk = record_key(rid)
             return rk if rk in wanted else None
-        order = [read_ids[i] for i in row_order if read_datasets[i] == dataset_id and label_key(read_ids[i]) is not None]
+
+        exp_scope_list = explicit_scopes_by_ds.get(dataset_id)
+        compiled_exp = compile_filter_groups([exp_scope_list]) if exp_scope_list is not None else None
+        exp_aids = explicit_matched_aids_by_ds.get(dataset_id) or set()
+        nb_ds = notebook.get(dataset_id) if dataset_id in notebook else None
+        compiled_nb = compile_filter_groups([[str(i) for i in nb_ds if i]]) if nb_ds is not None else None
+
+        def _mapped_allowed(rid: str) -> bool:
+            if compiled_exp is not None:
+                if rid not in exp_aids and not read_matches_compiled_groups(rid, compiled_exp):
+                    return False
+            if compiled_nb is not None and not str(rid).startswith("alignment-record:"):
+                if not read_matches_compiled_groups(rid, compiled_nb):
+                    return False
+            return True
+
+        # Ensure a graph record key whose explicit scope and notebook scope restrict it to disjoint
+        # linear placements (e.g., chain0 vs chain1) is never widened back on fallback (Round 43 M2).
+        def _unplaced_allowed(rid: str) -> bool:
+            if str(rid).startswith("lift-record:v1 "):
+                from services.read_selection import with_graph_record_keys
+                def _allowed_for_record(scope_items):
+                    raw_s = {str(x) for x in scope_items if str(x)}
+                    broad_s = set(with_graph_record_keys(raw_s))
+                    if rid in broad_s:
+                        return None
+                    try:
+                        import json as _json
+                        parts = _json.loads(rid[len("lift-record:v1 "):])
+                        if isinstance(parts, list) and len(parts) >= 2 and str(parts[1]) in broad_s:
+                            return None
+                    except Exception:
+                        pass
+                    return {x for x in raw_s if record_key(x) == rid}
+                if exp_scope_list is not None and nb_ds is not None:
+                    a_exp = _allowed_for_record(exp_scope_list)
+                    a_nb = _allowed_for_record(nb_ds)
+                    if a_exp is not None and a_nb is not None and not (a_exp & a_nb):
+                        return False
+                if compiled_nb is not None:
+                    a_nb = _allowed_for_record(nb_ds)
+                    if a_nb is not None and not a_nb:
+                        return False
+                return True
+            if compiled_nb is not None and not read_matches_compiled_groups(rid, compiled_nb):
+                return False
+            return True
+
+        order = [
+            read_ids[i] for i in row_order
+            if read_datasets[i] == dataset_id and label_key(read_ids[i]) is not None and _mapped_allowed(read_ids[i])
+        ]
         placed = set(order) | {label_key(r) for r in order}
-        # Clustered reads the map couldn't use (none in this window) keep their place after it.
-        order += [read_id for read_id in wanted if read_id not in placed]
+        # Any graph record already mapped in projection (even if its mapped placements were filtered out
+        # by _mapped_allowed) must not be re-emitted as an unplaced broad lift-record key (Round 43 M2).
+        mapped_records = {
+            lk for i in row_order
+            if read_datasets[i] == dataset_id and (lk := label_key(read_ids[i])) is not None
+        }
+        # Clustered reads the map couldn't use (none in this window) keep their place after it,
+        # while still respecting any active server-side notebook filter (Round 39 H11 / Round 40 M2).
+        for read_id in wanted:
+            if read_id in placed or read_id in mapped_records:
+                continue
+            if not _unplaced_allowed(read_id):
+                continue
+            order.append(read_id)
         present = {wanted[label_key(read_id) or read_id] for read_id in order}
         results[dataset_id] = {
             "cluster_order": [c for c in cluster_order if c in present],
@@ -852,7 +980,9 @@ def _linked_only_within_one_fit(state, req, dataset_ids):
     return req.model_copy(update={"linked": False}) if len(_fit_groups(state, req, dataset_ids)) > 1 else req
 
 
-def _cluster_assignments_for_sort(state, req: SortReadsRequest, dataset_id: str) -> dict[str, int]:
+def _cluster_assignments_for_sort(
+    state, req: SortReadsRequest, dataset_id: str, *, exclude_ids: Optional[Sequence[str]] = None,
+) -> dict[str, int]:
     request_assignments = (req.cluster_assignments or {}).get(dataset_id)
     if request_assignments is not None:
         out = {str(read_id): int(cluster) for read_id, cluster in request_assignments.items()}
@@ -860,7 +990,11 @@ def _cluster_assignments_for_sort(state, req: SortReadsRequest, dataset_id: str)
         dataset = state.get_dataset(dataset_id)
         out = dataset.cluster_assignments if dataset else {}
     # Reads hidden in the panel (Hide read) are not in any cluster's value, centroid or map.
-    hidden = set((getattr(req, 'exclude_read_ids', None) or {}).get(dataset_id) or ())
+    # Prefer canonicalized exclusions from AnalysisReadQuery so aliases like 'primary' apply (Round 41 M2).
+    if exclude_ids is not None:
+        hidden = set(str(x) for x in exclude_ids if x)
+    else:
+        hidden = set((getattr(req, 'exclude_read_ids', None) or {}).get(dataset_id) or ())
     if not hidden:
         return out
     # By identity, as the read track hides them: a hidden graph row names its record (a graph run's labels are record
@@ -870,6 +1004,33 @@ def _cluster_assignments_for_sort(state, req: SortReadsRequest, dataset_id: str)
     from services.read_selection import base_read_id, with_graph_record_keys
     hidden = with_graph_record_keys(hidden)
     return {r: c for r, c in out.items() if r not in hidden and base_read_id(r) not in hidden and record_key(r) not in hidden}
+
+
+def _drop_excluded_opaque_assignments(query, state, dataset_id: str, assignments: dict[str, int]) -> dict[str, int]:
+    """Evaluate canonicalized exclusions against full working-set row identities for opaque
+    ``alignment-record:`` assignment keys under ``using_assigned_cluster_reads()`` (uncapped)
+    so ordinary QNAME exclusions strip matching qualified records before projection, fallback
+    ordering, and similarity sorting even under strict working-set caps (Round 41 M2 / Round 42 M3)."""
+    if not assignments:
+        return assignments
+    excl = (getattr(query, "exclude_read_ids_by_dataset", None) or {}).get(dataset_id)
+    if not excl or not any(str(k).startswith("alignment-record:") for k in assignments):
+        return assignments
+    from services.cluster_sample import using_assigned_cluster_reads
+    opaque_keys = [str(k) for k in assignments if str(k).startswith("alignment-record:")]
+    with using_assigned_cluster_reads():
+        ws = query.build_working_set(
+            state, dataset_id, read_ids=opaque_keys, exact_read_ids=True, ignore_query_read_ids=True,
+        )
+    all_reads = list(ws.reads or ())
+    all_aids = {str(r["analysis_id"]) for r in all_reads if r.get("analysis_id")}
+    if not all_aids:
+        return assignments
+    kept_aids = {str(r["analysis_id"]) for r in query.without_excluded(dataset_id, all_reads) if r.get("analysis_id")}
+    excluded_aids = all_aids - kept_aids
+    if excluded_aids:
+        return {k: v for k, v in assignments.items() if str(k) not in excluded_aids}
+    return assignments
 
 
 def _sort_working_reads(query, state, dataset_id: str) -> list:
@@ -997,6 +1158,17 @@ def sort_reads_for_request(
     sort_include, sort_layers = rule_layer_request(
         req.rule if req.sort_by == "rule" else None,
         *_term_layers(req.layer, req.molecule_metric if req.sort_by == "value" else None))
+    from services.clustering_inputs import _rule_needs_layer_qualities
+    sort_include_layers = sort_include or bool(req.transcription_state)
+    sort_needs_layer_qualities = bool(
+        sort_include_layers
+        and (
+            (req.sort_by == "rule" and _rule_needs_layer_qualities(req.rule))
+            or (req.sort_by == "value" and req.molecule_metric)
+            or sort_layers is None
+            or any(str(layer or "").lower() in {"nucsz", "nucseg", "nucreg"} for layer in sort_layers)
+        )
+    )
     query = AnalysisReadQuery.from_request(
         state,
         chrom=chrom,
@@ -1008,8 +1180,9 @@ def sort_reads_for_request(
         # Metrics use interval/layer evidence. Similarity and projection resolve
         # their own feature payload; raw methylation marks are never used here.
         include_methylation=False,
-        include_layers=sort_include or bool(req.transcription_state),
+        include_layers=sort_include_layers,
         requested_layers=sort_layers,
+        include_layer_qualities=sort_needs_layer_qualities,
         read_ids_by_dataset=req.read_ids,
         exclude_read_ids_by_dataset=req.exclude_read_ids,
         notebook_scope=True,
@@ -1018,6 +1191,19 @@ def sort_reads_for_request(
     )
     if not query.dataset_ids:
         return {"results": {}}
+    from services.background_work import is_speculative_read
+    from services.server_activity import track_activity
+    with track_activity(
+        "sort_reads", "Sorting reads…", state=state, datasets=query.dataset_ids,
+        phase=req.sort_by, background=is_speculative_read(),
+    ):
+        return _sort_reads_for_request_tracked(state, req, query, chrom=chrom, start=start, end=end, spanning=spanning, t0=t0)
+
+
+def _sort_reads_for_request_tracked(
+    state, req: SortReadsRequest, query: AnalysisReadQuery, *,
+    chrom: str, start: int, end: int, spanning: bool, t0: float,
+) -> dict:
     groups = _fit_groups(state, req, query.dataset_ids) if req.linked and len(query.dataset_ids) > 1 else [query.dataset_ids]
     if len(groups) > 1:
         # Datasets of separate fits: each fit's datasets sorted linked together, the fits apart.

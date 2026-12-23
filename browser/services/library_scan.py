@@ -265,7 +265,9 @@ class ScanRunner:
                 folder_id = self._queue.pop(0)
                 self.current = {"folder_id": folder_id, "started": time.time(), "progress": {}}
             try:
-                scan_folder(folder_id, progress=self.current["progress"])
+                from services.server_activity import track_activity
+                with track_activity("library_scan", "Scanning library folders…", phase="scanning", background=True):
+                    scan_folder(folder_id, progress=self.current["progress"])
                 self.last_error = None
             except KeyError:
                 pass  # removed meanwhile

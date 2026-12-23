@@ -22,7 +22,10 @@ export const DEFAULT_SNP_PARAMS: SnpParams = { min_maf: 0.1, min_depth: 20, both
 export interface ScanTarget {
   genome?: string | null;
   readIds?: string[];
-  /** With readIds: the state key of the panel they are (not sent: the scan is that panel's, variantsState). */
+  exactReadIds?: boolean;
+  filterGroups?: string[][];
+  excludeReadIds?: string[];
+  /** With readIds/filterGroups: the state key of the panel they are (not sent: the scan is that panel's, variantsState). */
   panelKey?: string;
   datasetId: string;
   chrom: string;
@@ -159,7 +162,10 @@ export interface SvLinkage {
 function body(target: ScanTarget, params: SnpParams, includeDuplicates: boolean, extra: Record<string, unknown> = {}) {
   return JSON.stringify({
     dataset_id: target.datasetId, chrom: target.chrom, start: Math.floor(target.start), end: Math.ceil(target.end),
-    ...(target.readIds ? { read_ids: target.readIds } : {}),
+    ...(target.readIds !== undefined ? { read_ids: target.readIds } : {}),
+    ...(target.exactReadIds ? { exact_read_ids: true } : {}),
+    ...(target.filterGroups?.length ? { filter_groups: target.filterGroups } : {}),
+    ...(target.excludeReadIds?.length ? { exclude_read_ids: target.excludeReadIds } : {}),
     ...params, include_duplicates: includeDuplicates, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...extra,
   });
 }
@@ -197,7 +203,11 @@ export function svsInView(target: ScanTarget, minLen: number, includeDuplicates:
   return fetchJson(scopedUrl('/api/variants/svs', target), {
     ...post,
     body: JSON.stringify({ dataset_id: target.datasetId, chrom: target.chrom, start: Math.floor(target.start), end: Math.ceil(target.end),
-      ...(target.readIds ? { read_ids: target.readIds } : {}), min_len: minLen, include_duplicates: includeDuplicates, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), conflict_options: useBrowserStore.getState().svConflictOptions }),
+      ...(target.readIds !== undefined ? { read_ids: target.readIds } : {}),
+      ...(target.exactReadIds ? { exact_read_ids: true } : {}),
+      ...(target.filterGroups?.length ? { filter_groups: target.filterGroups } : {}),
+      ...(target.excludeReadIds?.length ? { exclude_read_ids: target.excludeReadIds } : {}),
+      min_len: minLen, include_duplicates: includeDuplicates, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), conflict_options: useBrowserStore.getState().svConflictOptions }),
     signal,
   });
 }

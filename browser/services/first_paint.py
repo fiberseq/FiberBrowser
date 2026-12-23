@@ -54,6 +54,8 @@ class FirstPaintSet:
     timings: dict = field(default_factory=dict)
     #: every read in view was decoded (no full set follows)
     complete: bool = False
+    #: dataset generation captured before planning (guards against mid-request dataset replacement)
+    generation: Optional[int] = None
 
     def info(self, shown: int) -> dict:
         return {

@@ -5,7 +5,7 @@ All request/response models used by API endpoints. Organized by feature area.
 
 import math
 from typing import Annotated, Any, Optional, List, Dict, Literal, Union
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
 
 class PerformanceModeRequest(BaseModel):
@@ -110,6 +110,9 @@ class ScanPeaksRequest(BaseModel):
     read_ids: Optional[List[str]] = None
     read_ids_by_dataset: Optional[Dict[str, List[str]]] = None
     dataset_ids: Optional[List[str]] = None
+    exact_read_ids: bool = False
+    filter_groups: Optional[List[List[str]]] = None
+    union_scopes: Optional[List[Dict[str, Any]]] = None
     sample_seed: Optional[str] = None
     signal_source: str = 'accessibility'
     return_signal: bool = False
@@ -134,6 +137,16 @@ class ClusterViewport(BaseModel):
     # This window's own peaks (absolute), matched one-to-one and equal in width
     # to every other window's, so reads at different loci cluster together.
     peak_regions: Optional[List[PeakRegion]] = None
+    # True on displayed-only / preview windows so read_ids match exact analysis_id / id
+    # without numeric-suffix aliasing admitting undisplayed molecules.
+    exact_read_ids: bool = False
+    # Immutable fitted read identities for focused refill preservation under working-set caps.
+    fitted_read_ids: Optional[List[str]] = None
+    # Conjunctive mixed-namespace filter groups (e.g. qualified alignment-record + QNAME restrictions)
+    # evaluated against complete row identity keys before sampling/refill caps (Round 26 M3).
+    filter_groups: Optional[List[List[str]]] = None
+    # Disjunction of panel predicates for shared observations (Round 35 H3).
+    union_scopes: Optional[List[Dict[str, Any]]] = None
 
 
 class ClusterReference(BaseModel):
@@ -174,12 +187,79 @@ class ClusterAllRequest(BaseModel):
     # method="graph": communities of the t-SNE neighbourhood graph; higher
     # resolution gives more, smaller clusters.
     resolution: float = Field(1.0, gt=0, le=20)
+    # False: compute and stage fit without mutating server dataset state until caller
+    # validates the response and commits via commit_staged_fit(s).
+    publish: bool = True
+    # Optional logical run ID grouping multi-round staged fits so LRU eviction expires whole runs, never an active round.
+    staged_run_id: Optional[str] = None
+    # Commit one or more previously staged publish=False fits atomically under the mutation lock after token validation.
+    commit_staged_fit: Optional[str] = None
+    commit_staged_fits: Optional[List[str]] = None
+    # Optional preview-refinement cluster permutation applied atomically inside commit_staged_fits so
+    # server stored assignments and centroids match client relabeling (Round 36 H2).
+    commit_label_map: Optional[Dict[int, int]] = None
+    # Non-mutating lookup of whether staged handles were already committed and remain current on the workspace.
+    check_staged_commit_receipts: Optional[List[str]] = None
+    # Conditionally roll back a committed staged fit if it is still the active revision on every affected dataset.
+    rollback_staged_fits: Optional[List[str]] = None
+    # Finalize an accepted committed staged fit, detaching its rollback snapshot and obsolete predecessor chain.
+    finalize_staged_fits: Optional[List[str]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_explicit_null_lifecycle_fields(cls, data: Any) -> Any:
+        # Explicit null for staged lifecycle fields must never silently fall through to
+        # ordinary clustering / _publish_empty_fit (Round 34 H1 / Round 37 H2).
+        if isinstance(data, dict):
+            for field_name in (
+                "staged_run_id",
+                "commit_staged_fit",
+                "commit_staged_fits",
+                "commit_label_map",
+                "check_staged_commit_receipts",
+                "rollback_staged_fits",
+                "finalize_staged_fits",
+            ):
+                if field_name in data and data[field_name] is None:
+                    raise ValueError(f"Lifecycle field '{field_name}' cannot be null")
+            if "staged_run_id" in data:
+                if data.get("publish", True) is not False:
+                    raise ValueError("staged_run_id requires publish=False")
+                other_lifecycle = any(
+                    k in data
+                    for k in (
+                        "commit_staged_fit",
+                        "commit_staged_fits",
+                        "commit_label_map",
+                        "check_staged_commit_receipts",
+                        "rollback_staged_fits",
+                        "finalize_staged_fits",
+                    )
+                )
+                if other_lifecycle:
+                    raise ValueError("staged_run_id cannot be combined with staged lifecycle actions")
+            if "commit_label_map" in data:
+                has_commit_target = bool(data.get("commit_staged_fit")) or (
+                    isinstance(data.get("commit_staged_fits"), list) and len(data["commit_staged_fits"]) > 0
+                )
+                if not has_commit_target:
+                    raise ValueError("commit_label_map requires commit_staged_fit or non-empty commit_staged_fits")
+                other_lifecycle = any(
+                    k in data
+                    for k in ("check_staged_commit_receipts", "rollback_staged_fits", "finalize_staged_fits")
+                )
+                if other_lifecycle:
+                    raise ValueError("commit_label_map cannot be combined with non-commit lifecycle actions")
+        return data
 
 class MatchedViewPanel(BaseModel):
     """One dataset panel of a comparison view; its results come back under result_key."""
     dataset_id: str
     result_key: str
     read_ids: Optional[List[str]] = None
+    exact_read_ids: bool = False
+    filter_groups: Optional[List[List[str]]] = None
+    union_scopes: Optional[List[Dict[str, Any]]] = None
     # Reads hidden in the panel (Hide read): never clustered.
     exclude_read_ids: Optional[List[str]] = None
     lift_hap: Optional[str] = None
@@ -270,6 +350,8 @@ class AssignToClustersRequest(BaseModel):
     overlap_mode: str = 'aggressive'  # 'aggressive' (assign if overlaps any peak) | 'conservative' (require all peaks)
     dataset_ids: List[str] = []
     read_ids: Optional[Dict[str, List[str]]] = None
+    exclude_read_ids: Optional[Dict[str, List[str]]] = None
+    exclude_read_ids_by_view: Optional[Dict[str, List[str]]] = None
     subnucleosomal_threshold: int = 90
     accessibility_threshold: float = 0.5
     sample_seed: Optional[str] = None
@@ -284,6 +366,18 @@ class AssignToClustersRequest(BaseModel):
     # False: a result only, the workspace's stored assignments left as they are (the notebook's cluster refill: its fit
     # may not be the stored one; final 3.1.4 audit #7).
     publish: bool = True
+    # True when the panel is explicitly showing all reads (All display mode or direct CIGAR/SV),
+    # so dynamic pan reassignment matches the full display cohort instead of hash-sampling.
+    full_working_set: bool = False
+    # Per-dataset full-working-set overrides (e.g. "Load all" enabled on only one dataset).
+    full_working_set_datasets: Optional[List[str]] = None
+    # Pinned read IDs active in the display so dynamic pan reassignment keeps pinned reads in scope.
+    pin_ids: Optional[List[str]] = None
+    # Accepted dynamic pan assignments published after frontend focus/refill checks pass.
+    publish_assignments: Optional[Dict[str, Dict[str, int]]] = None
+    # Per-dataset (dataset_generation:cluster_fit_revision:cluster_fit_id) tokens returned
+    # with publish=False computation and validated under the state lock on publication.
+    publish_tokens: Optional[Dict[str, str]] = None
 
 class ClusterExpandRequest(BaseModel):
     cluster_ids: List[int] = []
@@ -869,6 +963,7 @@ class FootprintAnalysisRequest(BaseModel):
     profile_window: int = 500
     groups: Optional[List[Dict]] = None
     read_ids_by_dataset: Optional[Dict[str, List[str]]] = None
+    read_scopes_by_dataset: Optional[Dict[str, Dict[str, Any]]] = None
     max_reads: Optional[int] = None
     sample_seed: Optional[str] = None
     include_read_analysis: bool = True
@@ -1127,6 +1222,8 @@ class AnnotationClusterRequest(BaseModel):
     # a notebook's read filter applies on the server (Codex round 3 #9).
     read_ids: Optional[Dict[str, List[str]]] = None
     exclude_read_ids: Optional[Dict[str, List[str]]] = None
+    # Full per-dataset scope predicates (exactness, conjunctive filter_groups, union_scopes, exclusions; Round 35 M2).
+    read_scopes: Optional[Dict[str, Dict[str, Any]]] = None
 
 class AnnotationThresholdRequest(BaseModel):
     type_name: str

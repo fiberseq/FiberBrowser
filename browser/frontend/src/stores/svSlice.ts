@@ -1,7 +1,7 @@
 import { normalizeSvConflictOptions, DEFAULT_SV_CONFLICT_OPTIONS, type SvConflictOptions, type SvConflictReason } from '../utils/svConflicts';
 import type { BrowserState } from './browserStore';
 import { emptyDifferencesSession, type DifferencesSession } from '../features/differences/session';
-import { clampMinSvLen, SV_MIN_LEN_DEFAULT, clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT } from '../components/tracks/read-track/svDrawing';
+import { clampMinSvLen, SV_MIN_LEN_DEFAULT, clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT, clampMinSvVaf, SV_MIN_VAF_DEFAULT } from '../components/tracks/read-track/svDrawing';
 
 /**
  * Structural-variant display and the SV allele split (fb-n9-sv).
@@ -61,6 +61,7 @@ export interface SvSlice {
   svDisplayEnabled: boolean;
   svMinLen: number;
   svMinSupport: number;
+  svMinVaf: number;
   svConflictOptions: SvConflictOptions;
   setSvConflictOptions: (value: Partial<SvConflictOptions>) => void;
   /** The cluster selected in an SV band (its supporting reads are highlighted), by state key. */
@@ -70,6 +71,7 @@ export interface SvSlice {
   setSvDisplayEnabled: (on: boolean) => void;
   setSvMinLen: (value: number) => void;
   setSvMinSupport: (value: number) => void;
+  setSvMinVaf: (value: number) => void;
   setSvSelectedCluster: (stateKey: string, clusterId: string | null) => void;
   setSvSplit: (stateKey: string, def: SvSplitDef | null, labels?: Record<number, string> | null) => void;
 }
@@ -82,6 +84,7 @@ export function createSvSlice(set: SetState, _get: () => BrowserState): SvSlice 
     svDisplayEnabled: true,
     svMinLen: SV_MIN_LEN_DEFAULT,
     svMinSupport: SV_MIN_SUPPORT_DEFAULT,
+    svMinVaf: SV_MIN_VAF_DEFAULT,
     svConflictOptions: DEFAULT_SV_CONFLICT_OPTIONS,
     setSvConflictOptions: value => set(state => ({ svConflictOptions: normalizeSvConflictOptions({ ...state.svConflictOptions, ...value }) })),
     svSelectedCluster: {},
@@ -96,6 +99,7 @@ export function createSvSlice(set: SetState, _get: () => BrowserState): SvSlice 
     setSvDisplayEnabled: (on) => set({ svDisplayEnabled: Boolean(on) }),
     setSvMinLen: (value) => set({ svMinLen: clampMinSvLen(value) }),
     setSvMinSupport: (value) => set({ svMinSupport: clampMinSvSupport(value) }),
+    setSvMinVaf: (value) => set({ svMinVaf: clampMinSvVaf(value) }),
     setSvSelectedCluster: (stateKey, clusterId) => set(state => {
       const next = { ...state.svSelectedCluster };
       if (clusterId) next[stateKey] = clusterId; else delete next[stateKey];
@@ -189,8 +193,14 @@ export function keepSvSplitsInView(
   }
   if (keys.length === 0) {
     const hadOthers = Object.keys(state.clusterGroupLabels ?? {}).length > 0;
-    return (hadOthers || state.svCarrierEvidence) && 'clusterAssignments' in partial
-      ? { ...partial, clusterGroupLabels: {}, ...(state.svCarrierEvidence ? { svCarrierEvidence: {} } : {}) } : partial;
+    const hadEvidence = Object.keys(state.svCarrierEvidence ?? {}).length > 0;
+    return (hadOthers || hadEvidence) && 'clusterAssignments' in partial
+      ? {
+        ...partial,
+        ...(hadOthers ? { clusterGroupLabels: {} } : {}),
+        ...(hadEvidence ? { svCarrierEvidence: {} } : {}),
+      }
+      : partial;
   }
   const kept: Record<string, SvSplitDef> = {};
   const keptLabels: Record<string, Record<number, string>> = { ...otherLabels };

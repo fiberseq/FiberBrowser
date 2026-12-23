@@ -322,15 +322,22 @@ export function ReadTrackActions(props: ReadTrackActionsProps) {
         if (!cluster) break;
         const level = action === 'sv-highlight-conflicting' ? 'conflicting' : action === 'sv-highlight-putative' ? 'putative' : action === 'sv-highlight-ambiguous' ? 'ambiguous' : action === 'sv-highlight-confirmed' ? 'confirmed' : 'carriers';
         const ids = supportingReadIds(reads, cluster, chrom, level, svSummary?.evidence_targets ?? svSummary?.clusters, svSummary?.conflict_options);
-        if (ids.length) actions.highlightReads(ids, { uncertainIds: level === 'confirmed' ? [] : level === 'carriers'
-          ? supportingReadIds(reads, cluster, chrom, 'putative', svSummary?.evidence_targets ?? svSummary?.clusters, svSummary?.conflict_options) : ids });
+        const isScopedQualified = ids.some(id => id.startsWith('alignment-record:') || id.startsWith('lift-cohort:v1 ') || id.startsWith('lift-record:v1 '));
+        if (ids.length) actions.highlightReads(ids, {
+          ...(isScopedQualified ? { scopedRows: { [datasetId]: new Set(ids) } } : {}),
+          uncertainIds: level === 'confirmed' ? [] : level === 'carriers'
+            ? supportingReadIds(reads, cluster, chrom, 'putative', svSummary?.evidence_targets ?? svSummary?.clusters, svSummary?.conflict_options) : ids,
+        });
         else actions.clearHighlight();
         store.setSvSelectedCluster(stateKey, cluster.id);
         break;
       }
       case 'sv-copy-inserted': {
         const ev = svTarget?.readEvent;
-        if (read && ev && ev.t === 'I') await copyInsertedSequence({ datasetId, chrom, readId: read.id, event: ev, stateKey });
+        if (read && ev && ev.t === 'I') {
+          const eventAnalysisId = (ev as { source_analysis_id?: string }).source_analysis_id ?? read.analysis_id;
+          await copyInsertedSequence({ datasetId, chrom, readId: read.id, analysisId: eventAnalysisId, event: ev, stateKey });
+        }
         break;
       }
       case 'sv-clear-split':

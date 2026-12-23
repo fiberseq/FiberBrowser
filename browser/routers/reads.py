@@ -36,19 +36,31 @@ import asyncio
 import time
 from functools import partial
 from services.background_work import Cancelled, cancelled_response, dataset_identity, run_background, start_held
-from services.read_work import run_read_work
+from services.read_work import run_prefetch_work, run_read_work
 
 router = APIRouter(tags=["reads"])
+
+
+def _compact_reads_prefetch(binary=False, **kwargs):
+    """Speculative buffered prefetch: runs outside interactive_read() and without parallel worker opt-in."""
+    token = binary_read_context.set(binary)
+    try:
+        return compact_reads_payload_for_request(**kwargs)
+    finally:
+        binary_read_context.reset(token)
 
 
 def _compact_reads_with_priority(binary=False, **kwargs):
     """The view's reads: background analyses wait while this runs (services/background_work.py)."""
     from services.background_work import interactive_read
+    from services.read_route_helpers import full_working_set_parallel
     token = binary_read_context.set(binary)
+    par_token = full_working_set_parallel.set(_query_bool(kwargs.get("full_working_set"), False))
     try:
         with interactive_read():
             return compact_reads_payload_for_request(**kwargs)
     finally:
+        full_working_set_parallel.reset(par_token)
         binary_read_context.reset(token)
 
 
@@ -82,6 +94,7 @@ async def get_reads_compact(
     cluster_focus: Optional[str] = Query(None, description="Comma-separated cluster IDs to focus on"),
     filter_ids: Optional[str] = Query(None, description="Comma-separated read IDs (base IDs) to filter to before sampling"),
     filter_set: Optional[str] = Query(None, description="A read-name set registered with POST /api/read_sets (a subset too large for filter_ids); narrowed by filter_ids if both"),
+    exact_filter_ids: bool = Query(False, description="Match filter_ids / filter_set by exact read identity without base-QNAME alias expansion"),
     include_mismatches: bool = Query(True, description="Compute live-lift X markers only when the mismatch layer is requested"),
     include_cigar: bool = Query(False, description="Include CIGAR events (mismatches, insertions, deletions) for visualization"),
     include_duplicates: bool = Query(False, description="Include BAM 0x400 / BigBed isDuplicate reads (hidden by default)"),
@@ -112,6 +125,7 @@ async def get_reads_compact(
     prefetch: bool = Query(False, description="Speculative read cache fill; yields to navigation and analyses"),
     prefetch_batch: bool = Query(False, description="Warm annotation dependencies used by the multi-dataset display"),
     prefetch_sample_level: Optional[int] = Query(None, ge=0, le=24, description="Keep the visible view's sampling level while warming its neighbors"),
+    panel_key: Optional[str] = Query(None, description="Optional panel stateKey for split/copied panels sharing a dataset"),
     request: Request = None,
     state=Depends(get_state)):
     """
@@ -123,10 +137,12 @@ async def get_reads_compact(
     Analysis (clustering, peaks, Pol II) operates on the full working set by default.
     Display shows a representative sample.
     """
-    from services.read_sets import combine_filter
+    from services.read_sets import combine_filter_groups
     try:
         # (called directly in tests: an unset Query is its default)
-        filter_ids = combine_filter(state, unwrap_query_default(filter_ids, None), unwrap_query_default(filter_set, None))
+        filter_ids, filter_groups = combine_filter_groups(
+            state, unwrap_query_default(filter_ids, None), unwrap_query_default(filter_set, None),
+        )
     except KeyError:
         from fastapi import HTTPException
         raise HTTPException(status_code=410, detail='This read set is no longer registered; register it again')
@@ -152,6 +168,7 @@ async def get_reads_compact(
         max_reads=max_reads,
         spanning=spanning,
         dataset_id=dataset_id,
+        panel_key=panel_key,
         include_methylation=include_methylation,
         include_layers=include_layers,
         layer_names=layer_names,
@@ -163,6 +180,8 @@ async def get_reads_compact(
         hide_uncalled=hide_uncalled,
         cluster_focus=cluster_focus,
         filter_ids=filter_ids,
+        filter_groups=filter_groups,
+        exact_filter_ids=_query_bool(exact_filter_ids, False),
         include_cigar=include_cigar,
         include_mismatches=_query_bool(include_mismatches, True),
         include_duplicates=include_duplicates, include_qcfail=include_qcfail,
@@ -189,14 +208,24 @@ async def get_reads_compact(
         viewport_end=unwrap_query_default(viewport_end, None),
         insertion_ids=unwrap_query_default(insertion_ids, None),
     )
+    prefetch_flag = _query_bool(prefetch, False)
+    prefetch_level = unwrap_query_default(prefetch_sample_level, None)
     from services.read_stream import MEDIA_TYPE as STREAM_TYPE, stream_reads_response
     if request is not None and STREAM_TYPE in request.headers.get("accept", ""):
         return stream_reads_response(compact_reads_payload_for_request, options,
-            prefetch=unwrap_query_default(prefetch, False),
-            prefetch_sample_level=unwrap_query_default(prefetch_sample_level, None))
+            prefetch=prefetch_flag,
+            prefetch_sample_level=prefetch_level)
+    wants_binary = request is not None and MEDIA_TYPE in request.headers.get("accept", "")
     try:
-        payload, = await run_read_work(request, [partial(_compact_reads_with_priority,
-            binary=request is not None and MEDIA_TYPE in request.headers.get("accept", ""), **options)])
+        if prefetch_flag:
+            payload = await run_prefetch_work(
+                request,
+                partial(_compact_reads_prefetch, binary=wants_binary, **options),
+                prefetch_sample_level=prefetch_level,
+            )
+        else:
+            payload, = await run_read_work(request, [partial(_compact_reads_with_priority,
+                binary=wants_binary, **options)])
     except Cancelled:
         return cancelled_response()
     return await asyncio.to_thread(reads_response, payload, request)
@@ -262,6 +291,7 @@ async def get_reads_compact_all(
     include_sv_summary: bool = Query(True, description="Add each dataset's `sv_summary`"),
     first_paint: bool = Query(False, description="A cold deep view: decode and return only the reads drawn (`first_paint` in a dataset's payload says it is partial; services/first_paint.py)"),
     background: bool = Query(False, description="Build each dataset on the background pool, shared by identical requests and stopped when every client has gone (the full set after a first paint)"),
+    full_working_set: bool = Query(False, description="Disable deep-view display sampling and load every read in view"),
     request: Request = None,
     state=Depends(get_state)):
     """
@@ -277,6 +307,7 @@ async def get_reads_compact_all(
     t0 = time.time()
     first_paint = _query_bool(first_paint, False)
     background = _query_bool(background, False)
+    full_working_set = _query_bool(full_working_set, False)
     infer_legacy_layers, legacy_nuc_min_size = _workspace_legacy(state, infer_legacy_layers, legacy_nuc_min_size)
     infer_legacy_layers = _query_bool(infer_legacy_layers, True)
     include_duplicates = _query_bool(include_duplicates, False)
@@ -350,47 +381,104 @@ async def get_reads_compact_all(
             include_sv_summary=include_sv_summary and not lifted,
             sv_conflict_options=unwrap_query_default(sv_conflict_options, None),
             first_paint=first_paint_set,
+            full_working_set=full_working_set,
         )
 
     def _first_paint_set(dataset_id: str):
         """The reads decoded for a partial first response, or None (decode the whole view)."""
         from services.first_paint import ineligible_reason, plan_first_paint, view_is_cached
-        from services.read_endpoint import needs_direct_read_load
+        from services.read_endpoint import needs_direct_read_load, quality_filters_require_full_projection
+        from services.read_quality_filters import active_quality_filters
+        from services.read_sampling import sample_level as _display_sample_level
+        from services.circular_genome import circular_chrom_size, circular_region_wraps
+        from services.consensus_workflow import active as consensus_active
+        from services.working_sets import dataset_generation
+        plan_gen = dataset_generation(state, dataset_id)
         dataset = state.get_dataset(dataset_id)
         direct = dataset is not None and needs_direct_read_load(
             dataset, min_fp_quality=min_fp_quality, hide_terminal_gaps=hide_terminal_gaps,
             terminal_gap_threshold=terminal_gap_threshold, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
             ml_threshold=ml_threshold, include_methylation=include_methylation)
+        if dataset is None or direct or getattr(dataset, "data_type", None) != "bam":
+            return None
+        build_options = dict(include_layers=include_layers, requested_layers=requested_layers,
+                             include_layer_qualities=include_layer_qualities)
+        # Check in-memory caches BEFORE ineligible_reason: ineligible_reason probes the BAM header/index
+        # via estimate_dataset_reads, which would block on a background prefetch's shared reader lease.
+        if view_is_cached(state, query, dataset_id, **build_options):
+            return None  # a cached view answers in full, as before
+        # A deep BAM served via fast display sampling (sample_level > 0) already decodes a
+        # bounded ~4k-read cohort in one step; skip first_paint so it never triggers an
+        # unnecessary background full-BAM decode of 100k+ reads.
+        sv_wraps_fp = bool(circular_chrom_size(state, chrom)) and circular_region_wraps(
+            start, end, circular_chrom_size(state, chrom),
+        )
+        if (
+            not full_working_set
+            and max_reads and max_reads > 0
+            and not (fill_gap_size and fill_gap_size > 0)
+            and not sv_wraps_fp
+            and not consensus_active(state, dataset_id, chrom, start, end)
+            and not state.__dict__.get("scan_registry")
+            and not quality_filters_require_full_projection(active_quality_filters(state))
+            and _display_sample_level(state, dataset, chrom, start, end) > 0
+        ):
+            return None
         reason = ineligible_reason(state, dataset, chrom=chrom, start=start, end=end, spanning=spanning,
                                    max_reads=max_reads, downsample=downsample, coverage_sample=coverage_sample,
                                    direct=direct)
         if reason is not None:
             return None
-        build_options = dict(include_layers=include_layers, requested_layers=requested_layers,
-                             include_layer_qualities=include_layer_qualities)
-        if view_is_cached(state, query, dataset_id, **build_options):
-            return None  # a cached view answers in full, as before
         def start_full_set():
             # The full set starts now, on the decode worker processes, while this thread decodes the drawn reads.
             # The browser's background=true request joins it; the hold lapses if no request comes.
             # (none once the request has left: a cancelled request does not wait for this thread)
-            holds.add(lambda: start_held(_background_key(state, request, dataset_id), _process_full_set, dataset_id,
-                                         wait_for_reads=False))
+            holds.add(lambda: start_held(
+                _background_key(state, request, dataset_id),
+                _process_full_set,
+                dataset_id,
+                wait_for_reads=False,
+                low_priority=True,
+                activity=_full_set_activity(dataset_id),
+            ))
         decode_workers = int(getattr(state, "performance", {}).get("decode_workers", 1) or 1)
-        return plan_first_paint(state, query, dataset_id, chrom=chrom, start=start, end=end, max_reads=max_reads,
+        plan = plan_first_paint(state, query, dataset_id, chrom=chrom, start=start, end=end, max_reads=max_reads,
                                 build_options=build_options, fill_gap_size=fill_gap_size, pins=pins,
                                 on_partial=start_full_set, include_duplicates=include_duplicates,
                                 include_qcfail=include_qcfail,
                                 workers=min(_first_paint_workers(), decode_workers // max(1, len(dataset_ids))))
+        if plan is not None:
+            if dataset_generation(state, dataset_id) != plan_gen or state.get_dataset(dataset_id) is not dataset:
+                return None
+            plan.generation = plan_gen
+        return plan
 
     from services.read_pins import parse_pin_ids, pinned_reads
     pins = parse_pin_ids(pin_ids if isinstance(pin_ids, str) else None)
 
+    def _full_set_activity(dataset_id: str) -> dict:
+        from services.background_work import is_speculative_read
+        return {
+            "kind": "reads_compact",
+            "label": "Loading reads…",
+            "state": state,
+            "dataset": dataset_id,
+            "phase": "decoding reads",
+            "background": is_speculative_read(),
+        }
+
     def _process_dataset(dataset_id: str, full_set: bool = False):
         """Process a single dataset — runs in thread pool for parallel I/O.
         ``full_set``: always every read (the full set after a first paint)."""
-        from services.background_work import interactive_read
-        with interactive_read(), pinned_reads(pins):
+        from services.background_work import interactive_read, is_speculative_read
+        from services.server_activity import track_phase_or_activity
+        # Foreground loads / first paint hold read priority; a background full-set follow-up
+        # keeps interactive display sizing without blocking user-triggered analyses (scan/cluster).
+        with interactive_read(block_background=not full_set), pinned_reads(pins), track_phase_or_activity(
+            "reads_compact", "Loading reads…", state=state, dataset=dataset_id,
+            phase="planning first view" if (first_paint and not background and not full_set) else "decoding reads",
+            background=is_speculative_read(),
+        ):
             plan = _first_paint_set(dataset_id) if first_paint and not background and not full_set else None
             if plan is not None:
                 return _build_dataset(dataset_id, query, min_footprints, first_paint_set=plan)
@@ -423,7 +511,8 @@ async def get_reads_compact_all(
             task_results = await asyncio.gather(*(
                 # The view's own reads: no waiting for other reads in flight (the other datasets' builds).
                 run_background(request, _background_key(state, request, did), _process_full_set, did,
-                               wait_for_reads=False, linger_s=FULL_SET_LINGER_S)
+                               wait_for_reads=False, linger_s=FULL_SET_LINGER_S, low_priority=True,
+                               activity=_full_set_activity(did))
                 for did in dataset_ids))
         else:
             task_results = await run_read_work(request, [partial(_process_dataset, did) for did in dataset_ids])
@@ -465,15 +554,19 @@ async def get_random_covered_window(
     `span`, clamped within the chromosome, and validated against `min_coverage`.
     """
     from services.random_window import random_covered_window
+    from services.server_activity import track_activity
 
-    return await asyncio.to_thread(
-        random_covered_window,
-        state,
-        span=span,
-        min_coverage=min_coverage,
-        dataset_id=dataset_id,
-        seed=seed,
-    )
+    def _run_random():
+        with track_activity("analysis", "Finding covered region…", state=state, dataset=dataset_id, phase="sampling index"):
+            return random_covered_window(
+                state,
+                span=span,
+                min_coverage=min_coverage,
+                dataset_id=dataset_id,
+                seed=seed,
+            )
+
+    return await asyncio.to_thread(_run_random)
 
 
 @router.get("/api/reads/top_windows")
@@ -493,8 +586,17 @@ async def get_top_covered_windows(
     datasets_key = tuple(sorted(str(d) for d in (getattr(state, "dataset_order", None) or [])))
     key = ("top_windows", id(state), span, dataset_id, datasets_key, n, fit)
     try:
-        return await run_background(request, key, top_covered_windows, state,
-                                    span=span, dataset_id=dataset_id, n=n, fit=fit, wait_for_reads=False)
+        return await run_background(
+            request, key, top_covered_windows, state,
+            activity={
+                "kind": "analysis",
+                "label": "Finding top covered regions…",
+                "state": state,
+                "dataset": dataset_id,
+                "phase": "scanning coverage",
+            },
+            span=span, dataset_id=dataset_id, n=n, fit=fit, wait_for_reads=False,
+        )
     except Cancelled:
         return cancelled_response()
 

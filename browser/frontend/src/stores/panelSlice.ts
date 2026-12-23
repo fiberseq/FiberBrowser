@@ -35,8 +35,8 @@ function rememberPanelDock(contentType: string, dock: 'side' | 'beside'): void {
 }
 
 export const PER_PANEL_STATE_KEYS = [
-  'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'selectedClusters', 'readSortOrder', 'clusterProfiles',
-  'filteredReadIds', 'readFilterSources', 'clusterFocus', 'readStateDetails', 'selectedReadIds',
+  'clusterAssignments', 'clusterDynamicAdded', 'clusterRefillInfo', 'clusterOrder', 'clusterLabelSpace', 'selectedClusters', 'readSortOrder', 'clusterProfiles',
+  'clusterPreparationSamples', 'filteredReadIds', 'readFilterSources', 'clusterFocus', 'readStateDetails', 'selectedReadIds',
   'svSplits', 'clusterGroupLabels', 'svCarrierEvidence', 'svSelectedCluster',
 ] as const;
 

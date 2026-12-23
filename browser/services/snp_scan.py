@@ -199,6 +199,8 @@ class Pileup:
     # Per read (with a reference only): how it differs from the reference in the window, so its alleles at any
     # position can be read back without the BAM (``alleles_from_pileup``).
     reads: Optional[list] = None
+    # Physical-molecule canonical row name -> addressable alignment IDs (Round 43 H6).
+    molecule_aliases: dict = field(default_factory=dict)
 
     @property
     def width(self) -> int:
@@ -218,18 +220,28 @@ def pileup(records: Iterable, chrom: str, start: int, end: int, *, ref: Optional
     acc = np.zeros(NCLASSES * NCODES * width, dtype=np.int64)
     events: dict = {}
     pile = Pileup(chrom, start, end, np.zeros(0), events, ref, reads=[] if ref is not None else None)
-    seen: set = set()
+    seen_mol: dict[str, str] = {}
     buf: list = []
     buffered = 0
     for n, item in enumerate(records):
-        read = item[0] if isinstance(item, tuple) else item
+        if isinstance(item, tuple):
+            read = item[0]
+            name = item[1] if len(item) >= 2 and isinstance(item[1], str) and item[1] else read.query_name
+            mol_key = item[2] if len(item) >= 3 and isinstance(item[2], str) and item[2] else name
+        else:
+            read = item
+            name = read.query_name
+            mol_key = name
         if cancelled is not None and n % 200 == 0 and cancelled():
             pile.cancelled = True
             break
         if not keep_record(read, min_mapq, include_duplicates, include_qcfail):
             continue
-        name = read.query_name
-        if name in seen:
+        if mol_key in seen_mol:
+            canon = seen_mol[mol_key]
+            aliases = pile.molecule_aliases.setdefault(canon, [canon])
+            if name not in aliases:
+                aliases.append(name)
             continue
         w = walk(read, start, end)
         if w is None:
@@ -237,7 +249,8 @@ def pileup(records: Iterable, chrom: str, start: int, end: int, *, ref: Optional
         bases = read_bases(read, w, min_bq)
         if bases is None:
             continue
-        seen.add(name)
+        seen_mol[mol_key] = name
+        pile.molecule_aliases[name] = [name]
         direction = DIR_NONE
         if ref is not None and bases.size:
             rc = ref[w.ri]
@@ -470,6 +483,7 @@ class AlleleMatrix:
     kinds: list              # 'snv' | 'ins' | 'del'
     ids: list                # candidate ids
     cancelled: bool = False
+    molecule_aliases: dict = field(default_factory=dict)
 
 
 def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates: list[dict], *,
@@ -483,18 +497,30 @@ def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates
     order = np.argsort(offs, kind="stable")
     sorted_offs = offs[order]
     names, rows, rev, hps = [], [], [], []
-    seen: set = set()
+    seen_mol: dict[str, str] = {}
+    molecule_aliases: dict[str, list[str]] = {}
     stopped = False
     indel_cols = [j for j, k in enumerate(kinds) if k != "snv"]
     lengths = [int(c.get("length") or 0) for c in candidates]
     for n, item in enumerate(records):
-        read = item[0] if isinstance(item, tuple) else item
+        if isinstance(item, tuple):
+            read = item[0]
+            name = item[1] if len(item) >= 2 and isinstance(item[1], str) and item[1] else read.query_name
+            mol_key = item[2] if len(item) >= 3 and isinstance(item[2], str) and item[2] else name
+        else:
+            read = item
+            name = read.query_name
+            mol_key = name
         if cancelled is not None and n % 200 == 0 and cancelled():
             stopped = True
             break
         if not keep_record(read, min_mapq, include_duplicates, include_qcfail):
             continue
-        if read.query_name in seen:
+        if mol_key in seen_mol:
+            canon = seen_mol[mol_key]
+            aliases = molecule_aliases.setdefault(canon, [canon])
+            if name not in aliases:
+                aliases.append(name)
             continue
         w = walk(read, start, end)
         if w is None:
@@ -502,7 +528,8 @@ def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates
         bases = read_bases(read, w, min_bq)
         if bases is None:
             continue
-        seen.add(read.query_name)
+        seen_mol[mol_key] = name
+        molecule_aliases[name] = [name]
         row = np.full(len(candidates), MISSING, dtype=np.uint8)
         lo, hi = w.span
         inside = (offs >= lo) & (offs < hi)
@@ -522,13 +549,13 @@ def read_alleles(records: Iterable, chrom: str, start: int, end: int, candidates
         for a, b in w.skips:
             row[(offs >= a) & (offs < b)] = MISSING
         # an SNV inside the read's span but not aligned (inside an insertion-free gap such as N): stays missing
-        names.append(read.query_name)
+        names.append(name)
         rows.append(row)
         rev.append(bool(read.is_reverse))
         hps.append(str(read.get_tag("HP")) if read.has_tag("HP") else None)
     codes = np.vstack(rows) if rows else np.zeros((0, len(candidates)), dtype=np.uint8)
     return AlleleMatrix(names, codes, np.array(rev, dtype=bool), hps, pos.tolist(), kinds,
-                        [c["id"] for c in candidates], cancelled=stopped)
+                        [c["id"] for c in candidates], cancelled=stopped, molecule_aliases=molecule_aliases)
 
 
 def _read_events(ins: list, dels: list) -> dict:
@@ -585,7 +612,8 @@ def alleles_from_pileup(pile: Pileup, candidates: list[dict]) -> AlleleMatrix:
         for a, b in rd.skips:
             row[(offs >= a) & (offs < b)] = MISSING
     return AlleleMatrix([rd.name for rd in pile.reads], codes, np.array([rd.reverse for rd in pile.reads], dtype=bool),
-                        [rd.hp for rd in pile.reads], pos.tolist(), kinds, [c["id"] for c in candidates])
+                        [rd.hp for rd in pile.reads], pos.tolist(), kinds, [c["id"] for c in candidates],
+                        molecule_aliases={k: list(v) for k, v in (pile.molecule_aliases or {}).items()})
 
 
 def allele_letters(matrix: AlleleMatrix, candidates: list[dict], cols: list[int]) -> list[list[Optional[str]]]:

@@ -9,7 +9,8 @@ from contextlib import ExitStack
 from copy import copy
 
 EVIDENCE_FIELDS = ('id', 'reference_start', 'reference_end', 'file_chrom', 'sv', 'sv_evidence',
-                   'aligned_blocks', 'sv_segments', 'sequence_span', 'supplementary')
+                   'aligned_blocks', 'sv_segments', 'sequence_span', 'supplementary',
+                   'declared_library_id', 'analysis_id', '_source_sha', '_source_occ')
 
 
 def alignment_order(read):
@@ -194,10 +195,12 @@ def molecule_bundles(records, eligible, *, keep=None, on_skipped=None,
 def molecule_alignments(records, eligible, *, with_source_order=False, **collection):
     for bundle in molecule_bundles(records, eligible, **collection):
         primaries = [read for read in bundle if not read.is_supplementary]
+        supps = [read for read in bundle if read.is_supplementary]
         # Primary source occurrences remain addressable for consensus overlays;
-        # supplementary segments never introduce a second row.
+        # supplementary segments never introduce a second row. Never attach a
+        # competing primary record's events onto another primary anchor (Round 43 H5).
         for i, anchor in enumerate(primaries or [bundle[0]]):
-            evidence = bundle if any(read.is_supplementary for read in bundle) else [anchor]
+            evidence = [anchor, *[r for r in supps if r is not anchor]] if supps else [anchor]
             if with_source_order:
                 yield anchor, evidence, bundle.source_order + i + 1
             else:

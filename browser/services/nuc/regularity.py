@@ -1024,7 +1024,32 @@ def observation_regularity(state, obs: dict, policy: dict, params, *, spanning: 
         if med is not None:
             mol_scores.append(med)
             if per_molecule:
-                per_mol[r.qname] = [_num(med, 3), _num(max(s), 3)]
+                # Preserve qualified multi-library alignment-record:v1 (and lifted placement/record) identities
+                # so independent libraries sharing a QNAME never overwrite each other (Round 41 H3).
+                mol_out_keys = [r.qname]
+                if r.placements:
+                    mol_out_keys = list(r.placements)
+                elif r.molecule is not None:
+                    ds_obj = (getattr(state, 'datasets', None) or {}).get(source.browser_id)
+                    fold_mol = bool(getattr(getattr(getattr(ds_obj, 'live_lift', None), 'settings', None), 'fold_molecule', False))
+                    rec_part = None if fold_mol else f'{r.sha}:{r.occ}'
+                    mol_out_keys = [f'lift-record:v1 {json.dumps([r.molecule, r.qname, rec_part], separators=(",", ":"))}']
+                else:
+                    from .observations import _MG_OVERRIDE, _lib_groups_for_dataset
+                    ds_obj = (getattr(state, 'datasets', None) or {}).get(source.browser_id)
+                    mg_ovr = _MG_OVERRIDE.get()
+                    mg_pairs = mg_ovr[source.browser_id][0] if (mg_ovr is not None and source.browser_id in mg_ovr) else None
+                    lib_map = _lib_groups_for_dataset(ds_obj, mg_pairs=mg_pairs)
+                    if lib_map and r.sha:
+                        lib = lib_map.get(real(r.path))
+                        if lib is not None:
+                            from services.differences.calls import MoleculeId
+                            from services.differences.identity import content_id
+                            mol = MoleculeId('declared_source_library', lib, r.qname)
+                            mol_out_keys = [content_id('alignment-record:v1', [mol.key, r.sha, r.occ])]
+                score_pair = [_num(med, 3), _num(max(s), 3)]
+                for mol_out_key in mol_out_keys:
+                    per_mol[mol_out_key] = score_pair
         st = stats.get(key) or {}
         if 'density' in st:
             densities.append(st['density'])
@@ -1235,15 +1260,25 @@ def regularity_analysis(state, observations: Sequence[dict], *, params: Optional
     paths = sorted({p for src in sources.values() for p in src.paths})
     # The bound scans this analysis reads (their rows and references), captured before any input is read: a scan
     # opened, closed or re-bound meanwhile makes the answer stale, so it is recomputed rather than published.
+    from services.analysis_query import notebook_read_filters
+    from .observations import _MG_OVERRIDE, _NB_FILTERS_OVERRIDE, _snapshot_molecule_groups
     scans_before = bound_scans_identity(state, sources)
+    # Capture ONE immutable notebook-filter and native-provenance snapshot for the entire
+    # Regularity request so ABA flips during multi-observation loops never mix cohorts or
+    # poison the response cache (Round 40 H1 & H7).
+    nb_snap = {k: list(v) for k, v in notebook_read_filters().items()}
+    nb_sig = {d: (None if d not in nb_snap else sorted(str(x) for x in nb_snap[d])) for d in sources}
+    prov_snap = {d: _snapshot_molecule_groups(state.datasets.get(d)) for d in sources}
+    lift_snap = {d: lift_identity(state.datasets.get(d)) for d in sources}
 
     def key_now() -> str:
         return json.dumps([observations, {d: digest8(use[d]) for d in sources}, cohort, include_duplicates, include_qcfail, browser_filters_key(policy['filters']),
                            per_molecule, [list(map(str, t)) for t in STORE.token(paths)],
                            {d: [content_revision(p, use[d]) for p in src.paths] for d, src in sources.items()},
                            {d: config_identity(active_config(state, d)) for d in sources},
-                           {d: lift_identity(state.datasets.get(d)) for d in sources},
-                           bound_scans_identity(state, sources)], sort_keys=True, default=str)
+                           {d: lift_snap[d] for d in sources},
+                           {d: prov_snap[d] for d in sources},
+                           bound_scans_identity(state, sources), nb_sig], sort_keys=True, default=str)
 
     def adopt_lanes() -> List[str]:
         changed = [d for d, src in sources.items() if _adopt_regularity(state, d, src, asked, request_scope, adopt)]
@@ -1267,19 +1302,25 @@ def regularity_analysis(state, observations: Sequence[dict], *, params: Optional
         references[ds_id] = dict(params=p.to_dict(), paramsDigest=digest8(p), reference=ref, scale=lane_scale(ref),
                                  source=reference_source(ref))
     out = []
-    for obs in observations:
-        _check(cancel)
-        ds_id = str(obs.get('datasetId') or '')
-        entry = dict(obsId=obs.get('obsId'), label=obs.get('label'), datasetId=ds_id)
-        try:
-            ref = (references.get(ds_id) or {}).get('reference')
-            entry = observation_regularity(state, obs, policy, use.get(ds_id) or dataset_params(state, ds_id),
-                                           spanning=spanning,
-                                           reference=ref, per_molecule=per_molecule, cancel=cancel)
-            entry['cluster'] = obs.get('cluster')
-        except (ObservationError, ValueError) as error:
-            entry['error'] = str(error)
-        out.append(entry)
+    nb_tok = _NB_FILTERS_OVERRIDE.set(nb_snap)
+    mg_tok = _MG_OVERRIDE.set(prov_snap)
+    try:
+        for obs in observations:
+            _check(cancel)
+            ds_id = str(obs.get('datasetId') or '')
+            entry = dict(obsId=obs.get('obsId'), label=obs.get('label'), datasetId=ds_id)
+            try:
+                ref = (references.get(ds_id) or {}).get('reference')
+                entry = observation_regularity(state, obs, policy, use.get(ds_id) or dataset_params(state, ds_id),
+                                               spanning=spanning,
+                                               reference=ref, per_molecule=per_molecule, cancel=cancel)
+                entry['cluster'] = obs.get('cluster')
+            except (ObservationError, ValueError) as error:
+                entry['error'] = str(error)
+            out.append(entry)
+    finally:
+        _MG_OVERRIDE.reset(mg_tok)
+        _NB_FILTERS_OVERRIDE.reset(nb_tok)
     _check(cancel)
     if bound_scans_identity(state, sources) != scans_before:
         if _attempt < MAX_SCAN_RETRIES:
@@ -1295,10 +1336,28 @@ def regularity_analysis(state, observations: Sequence[dict], *, params: Optional
     result = dict(observations=out, datasets=references, updatedDatasets=sorted(set(updated)), cohort=cohort)
     # Stored under the key of the state it leaves (tiles added and parameters adopted move the revisions).
     done_key = key_now()
-    unchanged = bound_scans_identity(state, sources) == scans_before   # never cached under another scan set's key
+    prov_after = {d: _snapshot_molecule_groups(state.datasets.get(d)) for d in sources}
+    lift_after = {d: lift_identity(state.datasets.get(d)) for d in sources}
+    unchanged = (
+        bound_scans_identity(state, sources) == scans_before
+        and prov_after == prov_snap
+        and lift_after == lift_snap
+    )
     with _LOCK:
         if unchanged:
             _RESPONSES[done_key] = result
         while len(_RESPONSES) > MAX_RESPONSES:
             _RESPONSES.popitem(last=False)
     return result
+
+
+def invalidate_regularity_cache(dataset_id: Optional[str] = None) -> None:
+    """Clear cached regularity responses (e.g., on native provenance/dataset invalidation; Round 40 H7)."""
+    with _LOCK:
+        if dataset_id is None:
+            _RESPONSES.clear()
+        else:
+            marker = f'"datasetId": "{dataset_id}"'
+            marker_compact = f'"datasetId":"{dataset_id}"'
+            for k in [k for k in _RESPONSES if marker in k or marker_compact in k]:
+                _RESPONSES.pop(k, None)

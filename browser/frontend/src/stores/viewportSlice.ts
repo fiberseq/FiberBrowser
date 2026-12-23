@@ -405,6 +405,7 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         peakDrawMode: false,
         peakDrawStart: null,
         clusterAssignments: EMPTY_OBJ,
+        clusterPreparationSamples: EMPTY_OBJ,
         clusterOrder: EMPTY_OBJ,
         selectedClusters: EMPTY_OBJ,
         clusterPatterns: EMPTY_OBJ,
@@ -442,10 +443,10 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
       };
     }
 
-    // Check if dynamic clustering should be preserved
-    // Peaks need to be at least partially visible (overlap with viewport)
+    // Check if dynamic clustering should be preserved (either combinatorial patterns or centroids).
+    // Peaks need to be at least partially visible (overlap with viewport).
     const hasDynamic = state.dynamicClustering;
-    const hasPatterns = Object.keys(state.clusterPatterns).length > 0;
+    const hasPatterns = Object.keys(state.clusterPatterns).length > 0 || Object.keys(state.clusterCentroids).length > 0;
     const hasPeakRegions = state.clusterPeakRegions.length > 0;
     const peaksVisible = state.clusterPeakRegions.some(p => p.start < end && p.end > start);
 
@@ -472,7 +473,6 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         clusterProfiles: EMPTY_OBJ,
         filteredReadIds: EMPTY_OBJ,
         readFilterSources: EMPTY_OBJ,
-        clusterFocus: EMPTY_OBJ,
         selectedClusters: EMPTY_OBJ,
         selectedGenes: EMPTY_ARR,
         readStateDetails: EMPTY_OBJ,
@@ -481,7 +481,7 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         showRelativeCoords: false,
         relativeTSS: null,
         relativeGene: null,
-        // Keep: clusterAssignments, clusterOrder, clusterPatterns, clusterPeakRegions,
+        // Keep: clusterAssignments, clusterOrder, clusterFocus, clusterPatterns, clusterPeakRegions,
         //       dynamicClustering, selectedPeaks, customPeaks, firePeaks, peakModes,
         //       selectedFootprints, footprintGroups (absolute coords, persist across zoom)
       };
@@ -496,6 +496,7 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         peakDrawMode: false,
         peakDrawStart: null,
         clusterAssignments: EMPTY_OBJ,
+        clusterPreparationSamples: EMPTY_OBJ,
         clusterOrder: EMPTY_OBJ,
         selectedClusters: EMPTY_OBJ,
         clusterPatterns: EMPTY_OBJ,
@@ -582,9 +583,8 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
           clusterProfiles: EMPTY_OBJ,
           filteredReadIds: EMPTY_OBJ,
           readFilterSources: EMPTY_OBJ,
-          clusterFocus: EMPTY_OBJ,
           selectedClusters: EMPTY_OBJ,
-          selectedGenes: EMPTY_ARR,
+          selectedGenes: state.selectedGenes.length ? EMPTY_ARR : state.selectedGenes,
           readStateDetails: EMPTY_OBJ,
           selectedReadIds: EMPTY_OBJ,
           transcriptionStateFilters: EMPTY_TRANSCRIPTION_FILTERS,
@@ -592,7 +592,7 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
           relativeTSS: null,
           relativeGene: null,
           // Keep: selectedPeaks, customPeaks, firePeaks, peakModes,
-          //       clusterAssignments, clusterOrder, clusterPatterns, clusterPeakRegions, dynamicClustering,
+          //       clusterAssignments, clusterOrder, clusterFocus, clusterPatterns, clusterPeakRegions, dynamicClustering,
           //       selectedFootprints, footprintGroups (absolute coords, persist across zoom)
         };
       }
@@ -604,6 +604,7 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
         peakDrawMode: false,
         peakDrawStart: null,
         clusterAssignments: EMPTY_OBJ,
+        clusterPreparationSamples: EMPTY_OBJ,
         clusterOrder: EMPTY_OBJ,
         selectedClusters: EMPTY_OBJ,
         clusterPatterns: EMPTY_OBJ,
@@ -649,6 +650,7 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
       peakDrawMode: false,
       peakDrawStart: null,
       clusterAssignments: EMPTY_OBJ,
+      clusterPreparationSamples: EMPTY_OBJ,
       clusterOrder: EMPTY_OBJ,
       selectedClusters: EMPTY_OBJ,
       clusterPatterns: EMPTY_OBJ,
@@ -737,6 +739,8 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
     set({
       // Clear clustering
       clusterAssignments: {},
+      clusterDynamicAdded: {},
+      clusterPreparationSamples: {},
       clusterOrder: {},
       clusterLabelSpace: {},
       selectedClusters: {},
@@ -753,6 +757,7 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
       clusterProfiles: {},
       clusterFocus: {},
       activeReadIds: {},
+      activeReadKeys: {},
       clusterTreeNodes: {},
       clusterTreeRootIds: [],
       activeClusterTreeNodeId: null,

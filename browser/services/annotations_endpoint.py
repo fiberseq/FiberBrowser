@@ -342,32 +342,129 @@ def _dataset_read_names(state, chrom, start, end, dataset_ids, sample_seed=None)
     return query.dataset_ids, names
 
 
-def _per_dataset_read_names(state, chrom, start, end, dataset_ids, sample_seed=None, *, context="annotation",
-                            request=None):
-    """(query, {dataset id: names of its reads in the region}). Datasets are kept
-    apart: a read name in two datasets is two molecules. With a ``request`` carrying
-    the panels' shown and hidden reads, only the reads they show (a notebook's read
-    filter too)."""
+def _per_dataset_read_identities(state, chrom, start, end, dataset_ids, sample_seed=None, *, context="annotation",
+                                 request=None):
+    """(query, {dataset id: {qname: [cohort analysis_id or qname, ...]}}).
+    Applies complete structured ``read_scopes`` (including ``union_scopes``, ``filter_groups``,
+    ``exact_read_ids``, ``exclude_read_ids``, and independent server-side notebook filters)
+    BEFORE working-set caps (Round 36 M2), and preserves qualified ``analysis_id``s per read
+    so multi-library annotations neither collapse distinct records nor lose exact qualified
+    focus identities (Round 36 M6)."""
+    from contextlib import nullcontext
+    from services.read_selection import (
+        compile_scope_predicate,
+        read_matches_compiled_scope,
+        validate_scope_dict,
+        with_graph_record_keys,
+    )
+    from services.working_sets import (
+        excluding_read_ids,
+        preserving_conjunctive_filter_groups,
+        preserving_structured_read_scope,
+    )
+
     scope = {}
+    validated_scopes: dict[str, dict] = {}
     if request is not None:
-        scope = dict(read_ids_by_dataset=getattr(request, "read_ids", None) or None,
-                     exclude_read_ids_by_dataset=getattr(request, "exclude_read_ids", None) or None,
-                     notebook_scope=True)
+        from services.query_params import resolve_dataset_id
+        raw_scopes = getattr(request, "read_scopes", None) or {}
+        if isinstance(raw_scopes, dict):
+            for ds_key, raw_sc in raw_scopes.items():
+                if raw_sc is not None:
+                    resolved_key = resolve_dataset_id(state, ds_key) or str(ds_key)
+                    validated_scopes[resolved_key] = validate_scope_dict(raw_sc)
+        raw_rids = getattr(request, "read_ids", None) or None
+        outer_rids_by_ds: dict[str, list[str]] = {}
+        if raw_rids:
+            for k, v in raw_rids.items():
+                if v is not None:
+                    outer_rids_by_ds[resolve_dataset_id(state, k) or str(k)] = [str(x) for x in v]
+        if raw_rids and validated_scopes:
+            raw_rids = {
+                k: v for k, v in raw_rids.items()
+                if (resolve_dataset_id(state, k) or str(k)) not in validated_scopes
+            } or None
+        scope = dict(
+            read_ids_by_dataset=raw_rids,
+            exclude_read_ids_by_dataset=getattr(request, "exclude_read_ids", None) or None,
+            notebook_scope=True,
+        )
+    else:
+        outer_rids_by_ds = {}
     query = AnalysisReadQuery.from_request(
         state, chrom=chrom, start=start, end=end, dataset_ids=list(dataset_ids or []),
         sample_seed=sample_seed, include_methylation=False, include_layers=False, **scope,
     )
-    names_by_dataset: dict[str, set[str]] = {}
+    ids_by_dataset: dict[str, dict[str, list[str]]] = {}
     for did in query.dataset_ids:
         try:
-            ws = query.build_working_set(state, did)
-            # Without the reads hidden in the panels (the working set keeps them; Codex round 4 #7).
-            kept = query.without_excluded(did, list(ws.reads)) if ws and ws.reads else []
-            names_by_dataset[did] = {r['id'] for r in kept}
+            ds_scope = validated_scopes.get(did)
+            if ds_scope is not None:
+                ds_union = ds_scope.get("union_scopes")
+                ds_fg = ds_scope.get("filter_groups")
+                ds_exact = bool(ds_scope.get("exact_read_ids", False))
+                ds_rids = ds_scope.get("read_ids")
+                nb_ids = query.notebook_read_ids_for_dataset(did)
+                ds_excl = list(dict.fromkeys([
+                    *(ds_scope.get("exclude_read_ids") or ()),
+                    *(query.exclude_read_ids_by_dataset.get(did) or ()),
+                ])) or None
+                excl_drop = with_graph_record_keys(list(ds_excl)) if ds_excl else None
+                eff_fg = list(ds_fg) if ds_fg is not None else None
+                # Preserve explicit outer request.read_ids[did] conjunctively alongside read_scopes[did]
+                # so explicit empty read_ids: {"d": []} never disappears when read_scopes is also present (Round 38 M2).
+                if did in outer_rids_by_ds:
+                    outer_list = outer_rids_by_ds[did]
+                    eff_fg = [*(eff_fg or ()), [str(x) for x in outer_list if x]]
+                if nb_ids is not None:
+                    eff_fg = [*(eff_fg or ()), [str(x) for x in nb_ids if x]]
+                effective_scope = {
+                    **ds_scope,
+                    "read_ids": ds_rids,
+                    "filter_groups": eff_fg,
+                    "exclude_read_ids": list(ds_excl) if ds_excl else None,
+                }
+                use_structured = ds_union is not None or (eff_fg is not None and ds_rids is not None)
+                with (
+                    excluding_read_ids(excl_drop),
+                    preserving_structured_read_scope(effective_scope) if use_structured else (
+                        preserving_conjunctive_filter_groups(eff_fg) if eff_fg is not None else nullcontext()
+                    ),
+                ):
+                    ws = query.build_working_set(
+                        state, did,
+                        read_ids=None if use_structured else ds_rids,
+                        exact_read_ids=False if use_structured else ds_exact,
+                        ignore_query_read_ids=True,
+                    )
+                kept = list(ws.reads) if ws and ws.reads else []
+                kept = query.without_excluded(did, kept)
+                compiled = compile_scope_predicate(effective_scope)
+                kept = [r for r in kept if read_matches_compiled_scope(r, compiled)]
+            else:
+                ws = query.build_working_set(state, did)
+                kept = query.filter_reads_for_dataset(did, list(ws.reads)) if ws and ws.reads else []
+            by_qname: dict[str, list[str]] = {}
+            for r in kept:
+                qn = str(r['id'])
+                aid = str(r.get('analysis_id') or qn)
+                lst = by_qname.setdefault(qn, [])
+                if aid not in lst:
+                    lst.append(aid)
+            ids_by_dataset[did] = by_qname
         except Exception as exc:
             log_annotation_diagnostic(f"  Warning: {context} working set failed for dataset {did}: {exc}")
-            names_by_dataset[did] = set()
-    return query, names_by_dataset
+            ids_by_dataset[did] = {}
+    return query, ids_by_dataset
+
+
+def _per_dataset_read_names(state, chrom, start, end, dataset_ids, sample_seed=None, *, context="annotation",
+                            request=None):
+    """(query, {dataset id: names of its reads in the region})."""
+    query, ids_by_dataset = _per_dataset_read_identities(
+        state, chrom, start, end, dataset_ids, sample_seed, context=context, request=request,
+    )
+    return query, {did: set(by_qname.keys()) for did, by_qname in ids_by_dataset.items()}
 
 
 def _dataset_annotation_dicts(ann, did, names, chrom, start, end, load_annotations):
@@ -433,17 +530,25 @@ def cluster_by_annotations_payload(state, req, *, load_annotations=load_annotati
     names_by_dataset: dict[str, set[str]] = {}
     if requested:
         # Only the requested datasets' reads, each dataset's molecules kept apart
-        # (keyed dataset + name) so a shared read name is two rows, not one.
-        _query, names_by_dataset = _per_dataset_read_names(
+        # (keyed dataset + cohort analysis_id) so a shared read name across datasets or
+        # multi-library records never collapses or loses exact qualified identities (Round 36 M6).
+        _query, ids_by_dataset = _per_dataset_read_identities(
             state, req.chrom, req.start, req.end, requested,
             getattr(req, "sample_seed", None), context="annotation cluster", request=req)
+        names_by_dataset = {did: set(by_qname.keys()) for did, by_qname in ids_by_dataset.items()}
         if not any(names_by_dataset.values()):
             return _error(400, "The selected datasets have no reads in this region")
-        for did, names in names_by_dataset.items():
-            if not names:
+        for did, by_qname in ids_by_dataset.items():
+            if not by_qname:
                 continue
+            names = set(by_qname.keys())
             for ann_dict in _dataset_annotation_dicts(ann, did, names, req.chrom, req.start, req.end, load_annotations):
-                annotation_dicts.append({f"{did}{_DATASET_READ_SEP}{name}": anns for name, anns in ann_dict.items()})
+                expanded = {}
+                for name, anns in ann_dict.items():
+                    for aid in by_qname.get(name) or (name,):
+                        expanded[f"{did}{_DATASET_READ_SEP}{aid}"] = anns
+                if expanded:
+                    annotation_dicts.append(expanded)
     else:
         # No datasets named (older callers): every read, by name.
         for af in active_files:

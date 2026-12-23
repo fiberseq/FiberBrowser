@@ -899,12 +899,16 @@ def read_set_filter(dataset, chrom: str, start: int, end: int, *, hide_uncalled:
     return visible
 
 
-def _filter_var_rows(rows: list, params: dict, read_ids=None, visible=None) -> list:
+def _filter_var_rows(rows: list, params: dict, read_ids=None, visible=None, read_scope=None) -> list:
+    from services.read_selection import read_matches_compiled_scope
     min_bq = int(params.get("min_bq", 0) or 0)
     include_duplicates = bool(params.get("include_duplicates", False))
     out = []
     for row in merge_var_rows(rows):
-        if read_ids is not None and row.read_id not in read_ids:
+        if read_scope is not None:
+            if not read_matches_compiled_scope(row.read_id, read_scope):
+                continue
+        elif read_ids is not None and row.read_id not in read_ids:
             continue
         if visible is not None and not visible(row.read_id):
             continue
@@ -918,10 +922,10 @@ def _filter_var_rows(rows: list, params: dict, read_ids=None, visible=None) -> l
     return out
 
 
-def sites_in_view(dataset, chrom: str, start: int, end: int, params: dict, read_ids=None, visible=None):
+def sites_in_view(dataset, chrom: str, start: int, end: int, params: dict, read_ids=None, visible=None, read_scope=None):
     """(sites with counts, reads) of the var layer in ``[start, end)``; ``visible``: the
     read track's read set (``read_set_filter``)."""
-    rows = _filter_var_rows(dataset_rows(dataset, VAR_LAYER, chrom, start, end), params, read_ids, visible)
+    rows = _filter_var_rows(dataset_rows(dataset, VAR_LAYER, chrom, start, end), params, read_ids, visible, read_scope=read_scope)
     bases = vcf_alleles(dataset, chrom, start, end)
     tallies: dict[tuple[int, int], dict] = {}
     for row in rows:
@@ -1008,15 +1012,41 @@ def _read_ids(body: dict):
     return frozenset(ids) if isinstance(ids, list) else None
 
 
+def _read_scope(body: dict, dataset_id: Optional[str] = None):
+    """Parse and compile the complete structured read scope for FiberHMM variant layers
+    (read_ids, exact_read_ids, filter_groups, exclude_read_ids, union_scopes) plus any active
+    server-side notebook filter for ``dataset_id`` (Round 37 M7 / Round 38 H6)."""
+    import json
+    from services.analysis_query import notebook_read_filters
+    from services.read_selection import compile_scope_predicate, validate_scope_dict
+    raw_scope = {}
+    for k in ("read_ids", "exact_read_ids", "filter_groups", "exclude_read_ids", "union_scopes"):
+        if k in body and body[k] is not None:
+            raw_scope[k] = body[k]
+    if dataset_id:
+        nb_ids = notebook_read_filters().get(dataset_id)
+        if nb_ids is not None:
+            raw_fg = list(raw_scope.get("filter_groups") or ())
+            raw_fg.append([str(x) for x in nb_ids if x])
+            raw_scope["filter_groups"] = raw_fg
+    if not raw_scope:
+        return None, None
+    try:
+        validated = validate_scope_dict(raw_scope)
+    except ValueError as exc:
+        raise VariantLayerError(str(exc)) from None
+    return compile_scope_predicate(validated), json.dumps(validated, sort_keys=True)
+
+
 def _visible(dataset, chrom, start, end, body: dict):
     hide_uncalled, include_qcfail = request_read_policy(body)
     return read_set_filter(dataset, chrom, start, end, hide_uncalled=hide_uncalled, include_qcfail=include_qcfail)
 
 
-def _scan_key(dataset, chrom, start, end, params) -> str:
+def _scan_key(dataset, chrom, start, end, params, scope_key: Optional[str] = None) -> str:
     import hashlib
     ident = repr((tuple(layer_paths(dataset, VAR_LAYER)), tuple(_stamp(p) for p in layer_paths(dataset, VAR_LAYER)),
-                  id(_lift_of(dataset))))
+                  id(_lift_of(dataset)), scope_key))
     digest = hashlib.sha1(ident.encode()).hexdigest()[:10]
     return "|".join(str(x) for x in (getattr(dataset, "id", ""), chrom, start, end, params.get("min_maf"),
                                      params.get("min_depth"), params.get("both_strands"), params.get("min_bq"),
@@ -1032,8 +1062,9 @@ def snps_payload(state, dataset, body: dict) -> dict:
     t0 = time.perf_counter()
     chrom, start, end = _region(body)
     params = {**scan_params(body), **{k: body[k] for k in ("hide_uncalled", "min_footprints") if k in body}}
-    sites, rows = sites_in_view(dataset, chrom, start, end, params, _read_ids(body),
-                                _visible(dataset, chrom, start, end, body))
+    read_scope, scope_key = _read_scope(body, getattr(dataset, "id", None))
+    sites, rows = sites_in_view(dataset, chrom, start, end, params, None,
+                                _visible(dataset, chrom, start, end, body), read_scope=read_scope)
     depths = []
     for site, t in sites:
         depths.append(sum(t["alleles"].values()) + t["other"] + t["deleted"])
@@ -1043,7 +1074,7 @@ def snps_payload(state, dataset, body: dict) -> dict:
     hp_counts = Counter(str(r.hp) for r in rows if r.hp >= 0)
     vcf = next((source_vcf_name(p) for p in layer_paths(dataset, VAR_LAYER) if source_vcf_name(p)), None)
     return {
-        "scan_key": _scan_key(dataset, chrom, start, end, params),
+        "scan_key": _scan_key(dataset, chrom, start, end, params, scope_key),
         "dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end},
         "params": params, "mode": "basecall", "chemistry": "FiberHMM var layer",
         "reference": "fasta" if any(s["ref"] for s in snps) else "none",
@@ -1098,11 +1129,12 @@ def alleles_payload(state, dataset, body: dict) -> dict:
     from services.variants_endpoint import scan_params
     chrom, start, end = _region(body)
     params = {**scan_params(body), **{k: body[k] for k in ("hide_uncalled", "min_footprints") if k in body}}
-    sites, rows = sites_in_view(dataset, chrom, start, end, params, _read_ids(body),
-                                _visible(dataset, chrom, start, end, body))
+    read_scope, scope_key = _read_scope(body, getattr(dataset, "id", None))
+    sites, rows = sites_in_view(dataset, chrom, start, end, params, None,
+                                _visible(dataset, chrom, start, end, body), read_scope=read_scope)
     names = [r.read_id for r in rows]
     meta = {"dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end},
-            "scan_key": _scan_key(dataset, chrom, start, end, params), "mode": "basecall", "tags": None,
+            "scan_key": _scan_key(dataset, chrom, start, end, params, scope_key), "mode": "basecall", "tags": None,
             "source": "fiberhmm_var"}
     if str(body.get("source") or "snps") == "hp":
         values = sorted({r.hp for r in rows if r.hp >= 0})
@@ -1365,31 +1397,69 @@ def _reference_extents(dataset, chrom, start, end, sv_rows, visible, include_dup
 
 def sv_split_payload(state, dataset, *, chrom: str, start: int, end: int, t: str, ref: int, length: int,
                      margin: Optional[int] = None, include_duplicates: bool = False,
-                     include_qcfail: bool = False) -> dict:
+                     include_qcfail: bool = False, include_putative: bool = True,
+                     include_ambiguous: bool = False, include_conflicting: bool = False,
+                     conflict_options=None) -> dict:
     """``/api/sv/split`` from the sv layer: primary records as carrier (0),
     reference (1) or not informative (2), of the read track's read set."""
+    from services.analysis_query import notebook_read_filters
+    from services.read_selection import compile_filter_groups, read_matches_compiled_groups, read_matches_compiled_scope
     from services.sv_endpoint import allele_floor, classify_compact
     from services.sv_events import SV_SPAN_MARGIN, allele_label
     margin = SV_SPAN_MARGIN if margin is None else max(0, int(margin))
     visible = _visible(dataset, chrom, start, end, {"include_qcfail": include_qcfail})
+    read_scope = getattr(state, "_variant_read_scope", None)
+    ds_id = getattr(dataset, "id", None)
+    # Honor the request-level notebook snapshot when _scoped_state already captured it
+    # (including when unrestricted) so multi-SV genotypes never re-read live notebook filters mid-request (Round 42 H5).
+    if getattr(state, "_variant_notebook_snapshot", False):
+        nb_ids = None
+    else:
+        nb_ids = notebook_read_filters().get(ds_id) if ds_id else None
+    compiled_nb = compile_filter_groups([[str(x) for x in nb_ids if x]]) if nb_ids is not None else None
+
+    def in_scope(rid: str) -> bool:
+        if read_scope is not None and not read_matches_compiled_scope(rid, read_scope):
+            return False
+        if compiled_nb is not None and not read_matches_compiled_groups(rid, compiled_nb):
+            return False
+        return True
+
     all_rows = dataset_rows(dataset, SV_LAYER, chrom, start, end)
     rows = [r for r in _filter_sv_rows(all_rows, hide_supplementary=True, include_duplicates=include_duplicates)
-            if visible(r.read_id)]
-    extents = _reference_extents(dataset, chrom, start, end, all_rows, visible, include_duplicates)
+            if visible(r.read_id) and in_scope(r.read_id)]
+    extents = {
+        k: v for k, v in _reference_extents(dataset, chrom, start, end, all_rows, visible, include_duplicates).items()
+        if in_scope(k)
+    }
     entries = compact_sv_entries(rows, min_len=allele_floor(length), extents=extents, chrom=chrom)
     by_name = classify_compact(((c, c) for c in entries), t=t, ref=ref, length=length, margin=margin,
-                               include_duplicates=include_duplicates)
+                               include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                               include_putative=include_putative, include_ambiguous=include_ambiguous,
+                               include_conflicting=include_conflicting, conflict_options=conflict_options)
     # Reads of the footprint / MSP / TF layers with no SV record are reference reads when they span the SV.
     assignments: dict[str, int] = {}
+    evidence_levels: dict[str, Optional[str]] = {}
+    evidence_reasons: dict[str, str] = {}
     counts = [0, 0, 0]
     by_kind = {"cigar": 0, "sa": 0, "clip": 0}
     for name, entry in by_name.items():
         allele = entry["allele"]
+        ev = entry.get("evidence") or {}
         assignments[name] = allele
+        evidence_levels[name] = ev.get("level")
+        if ev.get("reason"):
+            evidence_reasons[name] = ev["reason"]
         counts[allele] += 1
         if allele == 0:
-            by_kind[entry["evidence"]["kind"]] += 1
+            by_kind[ev["kind"]] += 1
     return {"assignments": assignments, "counts": counts, "carriers_by": by_kind,
+            "evidence_counts": {level: sum((entry['evidence'] or {}).get('level') == level for entry in by_name.values())
+                                for level in ('confirmed', 'putative', 'conflicting', 'ambiguous')},
+            "evidence_levels": evidence_levels,
+            "evidence_reasons": evidence_reasons,
+            "include_putative": include_putative, "include_ambiguous": include_ambiguous,
+            "include_conflicting": include_conflicting,
             "label": allele_label(t, ref, length, chrom), "margin": margin,
             "groups": ["carriers", "reference", "not informative"], "source": "fiberhmm_sv",
             "note": "Reads without an SV record are reference reads when their footprint / MSP / TF rows span the SV."}
@@ -1397,18 +1467,19 @@ def sv_split_payload(state, dataset, *, chrom: str, start: int, end: int, t: str
 
 def svs_payload(state, dataset, body: dict) -> dict:
     """``/api/variants/svs`` from the sv layer."""
+    from services.read_selection import read_matches_compiled_scope
     from services.sv_events import normalize_min_sv_len, sv_summary_for_reads
     chrom, start, end = _region(body)
     min_len = normalize_min_sv_len(body.get("min_len"))
-    ids = _read_ids(body)
+    read_scope, _scope_key = _read_scope(body, getattr(dataset, "id", None))
     visible = _visible(dataset, chrom, start, end, body)
     include_duplicates = bool(body.get("include_duplicates", False))
     all_rows = dataset_rows(dataset, SV_LAYER, chrom, start, end)
     rows = [r for r in _filter_sv_rows(all_rows, hide_supplementary=True, include_duplicates=include_duplicates)
-            if (ids is None or r.read_id in ids) and visible(r.read_id)]
+            if (read_scope is None or read_matches_compiled_scope(r.read_id, read_scope)) and visible(r.read_id)]
     extents = {k: v for k, v in _reference_extents(dataset, chrom, start, end, all_rows, visible,
                                                    include_duplicates).items()
-               if ids is None or k in ids}
+               if read_scope is None or read_matches_compiled_scope(k, read_scope)}
     compact = compact_sv_entries(rows, min_len=min_len, extents=extents, chrom=chrom)
     summary = sv_summary_for_reads(compact, start, end, min_len, chrom=chrom) or {"clusters": []}
     clusters = sorted((c for c in summary["clusters"] if c["len"] >= min_len), key=lambda c: (c["ref"], c["t"]))

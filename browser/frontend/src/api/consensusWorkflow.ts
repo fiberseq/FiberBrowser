@@ -1,6 +1,6 @@
 import type { MoleculeSampling, LoaderSampling } from '../utils/readDepth';
 import { useLiveJobs } from '../stores/liveJobsStore';
-import { fetchJson } from './sharedFetch';
+import { fetchApiResponse, fetchJson } from './sharedFetch';
 import { withSandboxParam } from '../utils/sandbox';
 import type {ConsensusRecord} from '../utils/consensusVisual';
 
@@ -363,6 +363,26 @@ export const getConsensusCuration = (id:string) => fetchJson<ConsensusCuration>(
 export const updateConsensusCuration = (id:string,expected_revision:number,operation:CurationOperation) =>
   fetchJson<ConsensusCuration>(`${base}/jobs/${encodeURIComponent(id)}/curation`,post({expected_revision,...operation}));
 export const consensusExportUrl = (id: string) => withSandboxParam(`${base}/jobs/${encodeURIComponent(id)}/export`);
+
+/** Download a frozen consensus run + provenance archive through the tracked fetch layer so slow exports show feedback. */
+export async function downloadConsensusExport(id: string): Promise<void> {
+  const response = await fetchApiResponse(consensusExportUrl(id), {
+    activity: { label: 'Exporting footprint classes…' },
+  } as RequestInit);
+  if (!response.ok) {
+    throw new Error(`Could not export consensus run (${response.status})`);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fiberhmm-consensus-${id}.json.gz`;
+    a.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
 export const activateConsensus = (id:string) => fetchJson<ConsensusJob>(`${base}/jobs/${encodeURIComponent(id)}/activate`,post({}));
 export function importConsensus(file:File) {
   const body=new FormData();body.append('file',file);

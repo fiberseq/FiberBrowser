@@ -217,7 +217,7 @@ def test_a_peak_scan_of_the_reads_shown_reuses_the_sampled_load(client, dataset)
     shown = [r["id"] for r in sampled["reads"]]
     resp = client.post("/api/scan_peaks", params={"chrom": "chrT", "start": SITE - 3000, "end": SITE + 3000,
                                                   "dataset_id": dataset["id"]},
-                       json={"read_ids_by_dataset": {dataset["id"]: shown}, "dataset_ids": [dataset["id"]]})
+                       json={"read_ids_by_dataset": {dataset["id"]: shown}, "dataset_ids": [dataset["id"]], "exact_read_ids": True})
     assert resp.status_code == 200, resp.text
     assert resp.json()["n_reads"] == len(shown)
     # No load of every read was needed: every cached load of this dataset is the sampled one.

@@ -293,6 +293,7 @@ export function CartEntryInspect({ group, targetDatasetIds, width }: CartEntryIn
             genome={source.genome}
             reversed={source.reversed}
             readIdsByDataset={source.readIdsByDataset}
+            readScopesByDataset={source.readScopesByDataset}
             chrom={refChrom}
             start={regionStart}
             end={regionEnd}
@@ -359,7 +360,7 @@ function VPlotCompactControls({ view, maxWindow, onChange }: {
 
 /** V-plot centered on the definition's position, fetched when opened. */
 function CartEntryVPlot({
-  group, targetDatasetIds, chrom, start, end, spanning, width, analysisSampleCount, analysisSampleSeed, genome, reversed, readIdsByDataset,
+  group, targetDatasetIds, chrom, start, end, spanning, width, analysisSampleCount, analysisSampleSeed, genome, reversed, readIdsByDataset, readScopesByDataset,
 }: {
   group: FootprintGroup;
   targetDatasetIds: string[];
@@ -370,6 +371,7 @@ function CartEntryVPlot({
   genome: string | null;
   reversed: boolean;
   readIdsByDataset?: Record<string, string[]>;
+  readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
   width: number;
   analysisSampleCount: number | null;
   analysisSampleSeed: string;
@@ -403,7 +405,7 @@ function CartEntryVPlot({
       [{ absStart: refStart, absEnd: refEnd, size: refEnd - refStart, readId: '__cart_ref__', datasetId: targetDatasetIds[0] }],
       targetDatasetIds,
       {
-        panelGenome: genome, readIdsByDataset,
+        panelGenome: genome, readIdsByDataset, readScopesByDataset,
         autoMotifs: false, sequences: false, motifs: false, overlap: false, profiles: true, vplot: true, coocc: false,
         profileWindow: window_,
         vplotSizeMin: view.sizeMin, vplotSizeMax: view.sizeMax, vplotSizeBin: sizeBin, vplotPosBin: posBin,
@@ -424,7 +426,7 @@ function CartEntryVPlot({
       })
       .catch(err => { if (token === tokenRef.current) setError(err?.message || String(err)); })
       .finally(() => { if (token === tokenRef.current) setLoading(false); });
-  }, [chrom, start, end, spanning, targetDatasetIds, genome, reversed, JSON.stringify(readIdsByDataset), refStart, refEnd, group.layer, window_, view.sizeMin, view.sizeMax,
+  }, [chrom, start, end, spanning, targetDatasetIds, genome, reversed, JSON.stringify(readIdsByDataset), JSON.stringify(readScopesByDataset), refStart, refEnd, group.layer, window_, view.sizeMin, view.sizeMax,
       sizeBin, posBin, view.log, analysisSampleCount, analysisSampleSeed]);
 
   return (

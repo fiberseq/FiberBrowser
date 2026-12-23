@@ -125,13 +125,18 @@ def apply_mode(state, mode='auto', browser_tier=None, *, invalidate=True) -> dic
         if invalidate and previous != state.performance:
             from services.dataset_generation import bump_dataset_generation
             from services.read_stream import cancel_prefetches
+            from services.working_sets import _broad_cache_sync
             cancel_prefetches()
-            for dataset_id in getattr(state, 'datasets', {}):
-                bump_dataset_generation(state, dataset_id)
-            for attr in CACHE_NAMES:
-                cache = getattr(state, attr, None)
-                if cache is not None:
-                    cache.clear()
+            cache_lock, _inflight = _broad_cache_sync(state)
+            with cache_lock:
+                for dataset_id in getattr(state, 'datasets', {}):
+                    bump_dataset_generation(state, dataset_id)
+                for attr in CACHE_NAMES:
+                    cache = getattr(state, attr, None)
+                    if cache is not None:
+                        cache.clear()
+                for attr in ('_named_rows_cache', '_named_sv_memo'):
+                    state.__dict__.pop(attr, None)
         ensure_caches(state, limits)
         from services.compact_read_loader import configure_sv_memo
         configure_sv_memo((16 if effective == 'low' else 96) * MIB)

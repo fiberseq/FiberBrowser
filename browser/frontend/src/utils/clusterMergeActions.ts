@@ -5,6 +5,7 @@
  * Unmerge record of a merge just applied (stores/clusterMergeLog.ts).
  */
 import { useBrowserStore } from '../stores/browserStore';
+import { fitAssignments } from '../features/clusterRefill/clusterRefill';
 import type { ClusterMergeKind } from '../stores/clusterMergeLog';
 import type { MergeByOptions } from '../api/clustering';
 import { currentMergeSettings, describeMergeSettings, type MergeSettings } from './mergeStrategies';
@@ -22,8 +23,8 @@ export function storedMergeSettings(): MergeSettings & { mergeBy: MergeByOptions
 /** The clustering as it is now: taken before a merge, for its Unmerge record. */
 export function clusteringBeforeMerge(): { assignments: Record<string, Record<string, number>>; order: Record<string, number[]> } {
   const s = useBrowserStore.getState();
-  // Assignment maps are replaced, never edited in place: holding them is a snapshot.
-  return { assignments: s.clusterAssignments, order: s.clusterOrder };
+  // Strip live refill / transient dynamic projections so Unmerge records only immutable fitted assignments.
+  return { assignments: fitAssignments(s.clusterAssignments, s.clusterRefillInfo, s.clusterDynamicAdded), order: s.clusterOrder };
 }
 
 /** Record a merge just applied (call before its undo step is pushed). */

@@ -19,6 +19,7 @@ import { observationViews } from './planner';
 import { AUTO_ANALYSE_OPTIONS, AUTO_SETTLE_MS, DEFAULT_AUTO_ANALYSE, autoAnalyseAction, consumeAutoAnalyse, datasetsToAnalyse } from './firstOpen';
 import { DEFAULT_REG_PARAMS, requestRegParams, seriesIdentity, seriesView, shownRegParams } from './regParams';
 import { idSetHas, qnameOfId, recordKey } from '../../utils/recordKeys';
+import { compileScopeMatcher } from '../../utils/panelDisplayScope';
 import { Info, MetricTitle } from './PanelPrimitives';
 import { ChartBox, fmt } from './charts';
 import { linesTsv } from '../../utils/svgChartExport';
@@ -44,13 +45,33 @@ export function regularitySeries(observations: NucObservation[],
     const datasetIndex = datasets.indexOf(o.datasetId);
     const dash = datasets.length > 1 ? DASHES[datasetIndex % DASHES.length] : '';
     const assigned = clusterAssignments[o.stateKey] ?? {};
-    const allowed = o.readIds ? new Set(o.readIds) : null;
+    const fullParentMatcher = o.readScope ? compileScopeMatcher(o.readScope) : null;
+    const localBaseMatcher = o.readScope ? compileScopeMatcher({
+      ...(o.readScope.read_ids !== undefined ? { read_ids: o.readScope.read_ids } : {}),
+      ...(o.readScope.exact_read_ids ? { exact_read_ids: true } : {}),
+      ...(o.readScope.exclude_read_ids?.length ? { exclude_read_ids: o.readScope.exclude_read_ids } : {}),
+      ...(o.readScope.alias_keys ? { alias_keys: o.readScope.alias_keys } : {}),
+    }) : null;
+    const groupsHaveNonQual = Boolean(o.readScope?.filter_groups?.some(g => g.some(id => !id.startsWith('alignment-record:'))));
+    const allowed = !fullParentMatcher && o.readIds ? new Set(o.readIds) : null;
     const byCluster = new Map<number, string[]>();
     for (const [readId, cluster] of Object.entries(assigned)) {
       // Negative labels are sentinels (a graph run's non-carriers), never a cluster.
       if (!Number.isFinite(cluster) || cluster < 0) continue;
-      // Identity-aware: a graph or live-lift run labels record keys, a kept read is its QNAME.
-      if (allowed && !idSetHas(allowed, [readId, qnameOfId(readId)], recordKey(readId))) continue;
+      // Preserve parent readScope semantics (exact_read_ids, exclusions, filter_groups, union_scopes)
+      // while deferring unaliased qualified-vs-ordinary filter_groups/union_scopes to backend row
+      // evaluation so qualified per-cluster series never silently fall back to pooled output (Round 39 H12 / Round 40 H8).
+      if (o.readScope && fullParentMatcher && localBaseMatcher) {
+        const unaliasedQual = readId.startsWith('alignment-record:')
+          && !(o.readScope.alias_keys && Object.prototype.hasOwnProperty.call(o.readScope.alias_keys, readId));
+        if (unaliasedQual && (groupsHaveNonQual || Boolean(o.readScope.union_scopes?.length))) {
+          if (!localBaseMatcher(readId)) continue;
+        } else if (!fullParentMatcher(readId)) {
+          continue;
+        }
+      } else if (allowed && !idSetHas(allowed, [readId, qnameOfId(readId)], recordKey(readId))) {
+        continue;
+      }
       const list = byCluster.get(cluster);
       if (list) list.push(readId); else byCluster.set(cluster, [readId]);
     }
@@ -59,8 +80,34 @@ export function regularitySeries(observations: NucObservation[],
       continue;
     }
     for (const cluster of [...byCluster.keys()].sort((a, b) => a - b)) {
-      out.push({ ...o, obsId: `${o.obsId}::c${cluster}`, label: `${o.label} · ${getClusterLabel(cluster, true)}`,
-        readIds: byCluster.get(cluster)!, cluster, seriesColor: getClusterColor(cluster), dash, datasetIndex });
+      const clusterIds = byCluster.get(cluster)!;
+      const { readScope: parentScope, ...baseObs } = o;
+      // Preserve any narrower parent exact read_ids restriction (e.g. a linear placement chain0
+      // paired with a broad graph lift-record:v1 cluster assignment) conjunctively so per-cluster
+      // regularity never widens a parent placement filter (Round 42 M2).
+      const parentHasPlacementConstraint = Boolean(
+        parentScope?.exact_read_ids
+        && parentScope.read_ids !== undefined
+        && parentScope.read_ids.some(id => {
+          const rk = recordKey(id);
+          return Boolean(rk && rk !== id && !id.endsWith(',"primary"]'));
+        }),
+      );
+      const nextFilterGroups = [
+        ...(parentScope?.filter_groups ?? []),
+        ...(parentHasPlacementConstraint && parentScope?.read_ids ? [parentScope.read_ids] : []),
+      ];
+      const nextReadScope = {
+        read_ids: clusterIds,
+        exact_read_ids: true,
+        ...(nextFilterGroups.length ? { filter_groups: nextFilterGroups } : {}),
+        ...(parentScope?.exclude_read_ids?.length ? { exclude_read_ids: parentScope.exclude_read_ids } : {}),
+        ...(parentScope?.union_scopes?.length ? { union_scopes: parentScope.union_scopes } : {}),
+        ...(parentScope?.alias_keys ? { alias_keys: parentScope.alias_keys } : {}),
+      };
+      out.push({ ...baseObs, obsId: `${o.obsId}::c${cluster}`, label: `${o.label} · ${getClusterLabel(cluster, true)}`,
+        readIds: clusterIds, readScope: nextReadScope,
+        cluster, seriesColor: getClusterColor(cluster), dash, datasetIndex });
     }
   }
   return out;

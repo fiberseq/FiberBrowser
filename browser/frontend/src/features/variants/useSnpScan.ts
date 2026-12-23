@@ -10,6 +10,7 @@ import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
+import { useReadActionsStore } from '../../stores/readActionsStore';
 import { scanSnps, type ScanTarget, type SnpParams, type SnpScan } from './api';
 import type { PanelConfig } from '../../types';
 import type { Dataset } from '../../types/dataset';
@@ -49,9 +50,18 @@ export function panelForDataset(panels: PanelConfig[], datasetId: string): Panel
 /** A scan's identity on this page: the dataset (and its files: a reused id with other files is another scan), the
  * reference, the view and the settings. */
 export function clientScanKey(target: ScanTarget, params: SnpParams, duplicates: boolean, identity = '', qcfail = false): string {
-  return JSON.stringify([target.datasetId, identity, target.genome ?? null, target.readIds ?? null, target.chrom, Math.floor(target.start), Math.ceil(target.end), params, duplicates, qcfail,
+  const hasScope = target.readIds !== undefined || Boolean(target.filterGroups?.length) || Boolean(target.excludeReadIds?.length);
+  return JSON.stringify([
+    target.datasetId, identity, target.genome ?? null, target.readIds ?? null,
+    target.chrom, Math.floor(target.start), Math.ceil(target.end), params, duplicates, qcfail,
+    // Include exactReadIds, filterGroups, and excludeReadIds in client scan identity so switching
+    // between exact vs ordinary, conjunctive groups, or menu exclusions never collides with stale scan cache (Round 37 H4 / Round 43 H11).
+    ...(target.exactReadIds ? ['exact'] : []),
+    ...(target.filterGroups?.length ? [{ filterGroups: target.filterGroups }] : []),
+    ...(target.excludeReadIds?.length ? [{ excludeReadIds: target.excludeReadIds }] : []),
     // (A subset scan is its panel's: another panel's same reads are scanned for it.)
-    ...(target.readIds && target.panelKey ? [target.panelKey] : [])]);
+    ...(hasScope && target.panelKey ? [target.panelKey] : []),
+  ]);
 }
 
 const scanned = new Map<string, string>();   // client key -> server scan key
@@ -64,19 +74,43 @@ export function useSnpScan({ datasetId, params, autoScan, active }: {
   datasetId: string; params: SnpParams; autoScan: boolean; active: boolean;
 }) {
   useSplitPanelStore(s => s.reads);
-  const { chrom, start, end, genome, readScope, panelKey, duplicates, qcfail, identity } = useBrowserStore(useShallow(s => {
+  useReadActionsStore(s => s.excludedReadIds);
+  const { chrom, start, end, genome, readScope, panelKey, originPanelKey, duplicates, qcfail, identity } = useBrowserStore(useShallow(s => {
     const view = variantScanTarget(s, datasetId);
+    const activePanel = s.panels.find(p => p.id === datasetPanelView(s, datasetId).panelId);
+    const activePanelKey = activePanel ? (activePanel.stateKey ?? activePanel.datasetId ?? activePanel.id) : datasetId;
+    const serializedScope = (view.readIds !== undefined || view.exactReadIds || view.filterGroups?.length || view.excludeReadIds?.length)
+      ? JSON.stringify({
+        ...(view.readIds !== undefined ? { readIds: view.readIds } : {}),
+        ...(view.exactReadIds ? { exactReadIds: true } : {}),
+        ...(view.filterGroups?.length ? { filterGroups: view.filterGroups } : {}),
+        ...(view.excludeReadIds?.length ? { excludeReadIds: view.excludeReadIds } : {}),
+      })
+      : 'null';
     return {
-      chrom: view.chrom, start: view.start, end: view.end, genome: view.genome, readScope: JSON.stringify(view.readIds ?? null),
-      panelKey: view.panelKey, duplicates: Boolean(s.showDuplicateReads), qcfail: Boolean(s.showQcFailReads),
+      chrom: view.chrom, start: view.start, end: view.end, genome: view.genome, readScope: serializedScope,
+      panelKey: view.panelKey, originPanelKey: view.panelKey ?? activePanelKey,
+      duplicates: Boolean(s.showDuplicateReads), qcfail: Boolean(s.showQcFailReads),
       // Min footprints ("All reads, including uncalled", and its threshold) changes the read set of the scan.
       identity: variantScanIdentity(s, datasetId) + (s.minFootprints === -1 ? '|uncalled' : s.minFootprints !== 5 ? `|minfp${s.minFootprints}` : '')
         + (s.minFpQuality > 0 ? `|fpq${s.minFpQuality}` : '') + (s.spanningOnly ? '|spanning' : '')
         + (maxTerminalGapOf(s) !== DEFAULT_MAX_TERMINAL_GAP ? `|gap${maxTerminalGapOf(s)}` : ''),
     };
   }));
-  const target = useMemo<ScanTarget | null>(() => (datasetId && chrom ? { datasetId, chrom, ...(genome ? { genome } : {}), ...(readScope !== "null" ? { readIds: JSON.parse(readScope), ...(panelKey ? { panelKey } : {}) } : {}), start: Math.floor(start), end: Math.ceil(end) } : null),
-    [datasetId, chrom, start, end, genome, readScope, panelKey]);
+  const target = useMemo<ScanTarget | null>(() => {
+    if (!datasetId || !chrom) return null;
+    const parsedScope = readScope !== 'null'
+      ? JSON.parse(readScope) as { readIds?: string[]; exactReadIds?: boolean; filterGroups?: string[][]; excludeReadIds?: string[] }
+      : null;
+    return {
+      datasetId,
+      chrom,
+      ...(genome ? { genome } : {}),
+      ...(parsedScope ? { ...parsedScope, ...(panelKey ? { panelKey } : {}) } : {}),
+      start: Math.floor(start),
+      end: Math.ceil(end),
+    };
+  }, [datasetId, chrom, start, end, genome, readScope, panelKey]);
   const key = target ? clientScanKey(target, params, duplicates, identity, qcfail) : '';
   const [status, setStatus] = useState<ScanStatus>({ kind: 'idle' });
   const controller = useRef<AbortController | null>(null);
@@ -102,7 +136,7 @@ export function useSnpScan({ datasetId, params, autoScan, active }: {
       // Another view, dataset or setting since: this result is not the panel's any more.
       if (ctrl.signal.aborted || currentKey.current !== runKey) return;
       scanned.set(key, scan.scan_key);
-      useVariantsStore.getState().putScan(scan);
+      useVariantsStore.getState().putScan(scan, originPanelKey);
       updateVariantsState({ scan: trimScan(scan) });
       setStatus({ kind: 'done', scan });
     } catch (err) {
@@ -114,17 +148,19 @@ export function useSnpScan({ datasetId, params, autoScan, active }: {
         useVariantsStore.getState().setScanning(target.datasetId, false);
       }
     }
-  }, [target, params, duplicates, key]);
+  }, [target, params, duplicates, key, originPanelKey]);
 
-  // A view scanned before: its result at once.
+  // A view scanned before: its result at once (rebinding target & clientKey so revisiting one
+  // panel's cached scan never restores another panel's cleared restricted entry; Round 40 M7).
   useEffect(() => {
     const done = scanned.get(key);
-    const scan = done ? useVariantsStore.getState().scans[done] : undefined;
-    if (scan) {
-      useVariantsStore.getState().putScan(scan);
+    const cached = done ? useVariantsStore.getState().scans[done] : undefined;
+    if (cached && target) {
+      const scan = { ...cached, target, clientKey: key };
+      useVariantsStore.getState().putScan(scan, originPanelKey);
       setStatus({ kind: 'done', scan });
     }
-  }, [key]);
+  }, [key, originPanelKey, target]);
 
   useEffect(() => {
     if (!active || !autoScan || !target) return;

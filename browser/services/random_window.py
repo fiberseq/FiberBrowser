@@ -17,15 +17,130 @@ from __future__ import annotations
 
 import math
 import os
+from collections import OrderedDict
 import random
 import time
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from services.bam_handles import get_bam_handle
+from services.bam_handles import get_bam_handle, private_bam_handle
 from services.bigbed_handles import get_bigbed_handle
 from services.bam_tags import record_passes_call_rule, record_passes_read_policy
 from services.read_coverage import compute_binned_read_coverage
+
+_DEFAULT_GET_BAM_HANDLE = get_bam_handle
+_DEFAULT_GET_BIGBED_HANDLE = get_bigbed_handle
+_MAX_PROBE_HANDLES = 16
+_BIGBED_PROBE_CHUNK_BP = 50_000
+_INITIAL_PROBE_SCOPE: ContextVar[Optional[dict]] = ContextVar("initial_position_probe_scope", default=None)
+_SEARCH_DEADLINE: ContextVar[Optional[float]] = ContextVar("random_window_search_deadline", default=None)
+
+
+def _close_probe_entry(entry) -> None:
+    handle, closer = entry
+    try:
+        if closer is not None:
+            closer()
+        elif handle is not None and hasattr(handle, "close"):
+            handle.close()
+    except Exception:
+        pass
+
+
+@contextmanager
+def initial_position_probe_scope(
+    *,
+    max_counted_reads: int = 256,
+    max_scanned_records: int = 2000,
+    budget_s: float = 3.0,
+):
+    """Bound startup initial-position probing and isolate it from shared BAM/BigBed handle locks.
+
+    Uses a bounded LRU cache of private 1-thread BAM/BigBed readers (at most
+    ``_MAX_PROBE_HANDLES`` open per probe, evicted/closed cleanly) when the handle
+    getters have not been monkeypatched, and shares a wall-clock deadline and
+    per-window record caps across candidate samples.
+    """
+    bam_handles: OrderedDict = OrderedDict()
+    bb_handles: OrderedDict = OrderedDict()
+    scope = {
+        "max_counted_reads": max(1, int(max_counted_reads)),
+        "max_scanned_records": max(1, int(max_scanned_records)),
+        "deadline": time.monotonic() + max(0.1, float(budget_s)),
+        "handles": bam_handles,
+        "bb_handles": bb_handles,
+    }
+    token = _INITIAL_PROBE_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _INITIAL_PROBE_SCOPE.reset(token)
+        while bam_handles:
+            _, entry = bam_handles.popitem(last=False)
+            _close_probe_entry(entry)
+        while bb_handles:
+            _, entry = bb_handles.popitem(last=False)
+            _close_probe_entry(entry)
+
+
+def _probe_bam_getter():
+    """Bounded private BAM handle getter during a startup probe (unless ``get_bam_handle`` is monkeypatched)."""
+    scope = _INITIAL_PROBE_SCOPE.get()
+    if scope is None or get_bam_handle is not _DEFAULT_GET_BAM_HANDLE:
+        return get_bam_handle
+    handles: OrderedDict = scope["handles"]
+
+    def _get(path: str):
+        if path in handles:
+            handles.move_to_end(path)
+            return handles[path][0]
+        cm = private_bam_handle(path)
+        bam = cm.__enter__()
+        if bam is None:
+            cm.__exit__(None, None, None)
+            return None
+        while len(handles) >= _MAX_PROBE_HANDLES:
+            _, evicted = handles.popitem(last=False)
+            _close_probe_entry(evicted)
+        handles[path] = (bam, lambda _cm=cm: _cm.__exit__(None, None, None))
+        return bam
+
+    return _get
+
+
+def _open_private_bigbed(path: str):
+    """Open an independent BigBed reader without contending on shared handle locks."""
+    try:
+        import pyBigWig
+        from services.remote_sources.opening import open_bigwig_file
+        return open_bigwig_file(path, pyBigWig.open)
+    except Exception:
+        return None
+
+
+def _probe_bigbed_getter():
+    """Bounded private BigBed handle getter during a startup probe (unless ``get_bigbed_handle`` is monkeypatched)."""
+    scope = _INITIAL_PROBE_SCOPE.get()
+    if scope is None or get_bigbed_handle is not _DEFAULT_GET_BIGBED_HANDLE:
+        return get_bigbed_handle
+    handles: OrderedDict = scope["bb_handles"]
+
+    def _get(path: str):
+        if path in handles:
+            handles.move_to_end(path)
+            return handles[path][0]
+        bb = _open_private_bigbed(path)
+        if bb is None:
+            return None
+        while len(handles) >= _MAX_PROBE_HANDLES:
+            _, evicted = handles.popitem(last=False)
+            _close_probe_entry(evicted)
+        handles[path] = (bb, bb.close)
+        return bb
+
+    return _get
 
 
 def _read_policy() -> dict:
@@ -64,6 +179,7 @@ class _Scope:
     contigs: dict           # dataset id -> list[_Contig]
     with_data: list         # datasets that have any mapped reads/entries at all
     data_contigs: list      # a few contig names with data (for the message)
+    incomplete: bool = False  # True if any file failed to open or the probe hit its deadline
 
 
 def _linked_chrom(state, contig: str, datasets) -> Optional[str]:
@@ -141,11 +257,11 @@ def _reference_resolver(state, ref_sizes: Optional[dict]) -> Callable[[str, obje
     return resolve
 
 
-def _bam_contigs(path: str):
-    """[(contig, weight, file length)] of one BAM's contigs that have mapped reads."""
-    bam = get_bam_handle(path)
+def _bam_contigs_checked(path: str):
+    """([(contig, weight, file length)], opened_ok) of one BAM's contigs that have mapped reads."""
+    bam = _probe_bam_getter()(path)
     if bam is None:
-        return []
+        return [], False
     try:
         stats = list(bam.get_index_statistics())
     except Exception:
@@ -160,7 +276,7 @@ def _bam_contigs(path: str):
             except Exception:
                 size = 0
             out.append((s.contig, float(s.mapped), size))
-        return out
+        return out, True
     # No index statistics (some CRAM/remote indexes): every contig may hold reads.
     for contig in getattr(bam, "references", None) or ():
         try:
@@ -169,33 +285,62 @@ def _bam_contigs(path: str):
             size = 0
         if size > 0:
             out.append((contig, float(size), size))
-    return out
+    return out, True
 
 
-def _bigbed_contigs(path: str):
-    bb = get_bigbed_handle(path)
+def _bam_contigs(path: str):
+    """[(contig, weight, file length)] of one BAM's contigs that have mapped reads."""
+    return _bam_contigs_checked(path)[0]
+
+
+_DEFAULT_BAM_CONTIGS = _bam_contigs
+
+
+def _bigbed_contigs_checked(path: str):
+    bb = _probe_bigbed_getter()(path)
     if bb is None:
-        return []
+        return [], False
     try:
         chroms = bb.chroms() or {}
     except Exception:
-        chroms = {}
-    return [(name, float(size), int(size)) for name, size in chroms.items() if size and size > 0]
+        return [], False
+    return [(name, float(size), int(size)) for name, size in chroms.items() if size and size > 0], True
+
+
+def _bigbed_contigs(path: str):
+    return _bigbed_contigs_checked(path)[0]
+
+
+_DEFAULT_BIGBED_CONTIGS = _bigbed_contigs
 
 
 def _search_scope(state, datasets) -> _Scope:
+    deadline = _SEARCH_DEADLINE.get()
     ref_sizes = _reference_sizes(state)
     resolve = _reference_resolver(state, ref_sizes)
     scope = _Scope(contigs={}, with_data=[], data_contigs=[])
     for dataset in datasets:
+        if deadline is not None and time.monotonic() > deadline:
+            scope.incomplete = True
+            break
         kind = getattr(dataset, "data_type", None)
-        reader = _bam_contigs if kind == "bam" else _bigbed_contigs if kind == "bigbed" else None
-        if reader is None:
+        if kind == "bam":
+            reader = _bam_contigs_checked if _bam_contigs is _DEFAULT_BAM_CONTIGS else (lambda p: (_bam_contigs(p), True))
+        elif kind == "bigbed":
+            reader = _bigbed_contigs_checked if _bigbed_contigs is _DEFAULT_BIGBED_CONTIGS else (lambda p: (_bigbed_contigs(p), True))
+        else:
             continue
         usable: list = []
         has_data = False
         for path in dataset.paths or []:
-            for contig, weight, size in reader(path):
+            if deadline is not None and time.monotonic() > deadline:
+                scope.incomplete = True
+                break
+            entries, opened_ok = reader(path)
+            if not opened_ok:
+                scope.incomplete = True
+                continue
+            for contig, weight, size in entries:
                 has_data = True
                 if len(scope.data_contigs) < 6 and contig not in scope.data_contigs:
                     scope.data_contigs.append(contig)
@@ -233,6 +378,10 @@ def _no_reachable_reads(state, datasets, scope: _Scope) -> Optional[dict]:
     if any(scope.contigs.get(getattr(d, "id", None)) for d in datasets):
         return None
     label = _datasets_label(datasets)
+    # If any source failed to open or hit the probe deadline while no compatible contigs were found,
+    # treat the result as transient so we never negative-cache contig_mismatch or no_reads.
+    if scope.incomplete:
+        return {"success": False, "reason": "open_failed", "error": f"Could not inspect reads in {label}."}
     if not scope.with_data:
         return {"success": False, "reason": "no_reads", "error": f"No reads found in {label}."}
     genome = _genome_label(state)
@@ -268,8 +417,11 @@ def _pick(contigs: list, rng) -> _Contig:
 
 
 def _sample_bam_anchor(contigs: list, rng) -> Optional[tuple[str, int, int]]:
+    deadline = _SEARCH_DEADLINE.get()
+    if deadline is not None and time.monotonic() > deadline:
+        return None
     chosen = _pick(contigs, rng)
-    bam = get_bam_handle(chosen.path)
+    bam = _probe_bam_getter()(chosen.path)
     if bam is None:
         return None
     contig, size = chosen.contig, chosen.size
@@ -280,6 +432,8 @@ def _sample_bam_anchor(contigs: list, rng) -> Optional[tuple[str, int, int]]:
             for seen, read in enumerate(bam.fetch(contig, start, size)):
                 if seen >= MAX_ANCHOR_SCAN:
                     return None
+                if deadline is not None and not (seen & 255) and time.monotonic() > deadline:
+                    return None
                 if read.is_unmapped or read.is_secondary or read.is_supplementary:
                     continue
                 if int(read.reference_start) >= size:
@@ -289,7 +443,9 @@ def _sample_bam_anchor(contigs: list, rng) -> Optional[tuple[str, int, int]]:
             return None
         return None
 
-    read = _first_read(offset) or _first_read(0)
+    read = _first_read(offset)
+    if read is None and (deadline is None or time.monotonic() <= deadline):
+        read = _first_read(0)
     if read is None:
         return None
     rstart = int(read.reference_start)
@@ -301,15 +457,43 @@ def _sample_bam_anchor(contigs: list, rng) -> Optional[tuple[str, int, int]]:
 
 
 def _sample_bigbed_anchor(contigs: list, rng, span_hint: int) -> Optional[tuple[str, int, int]]:
+    deadline = _SEARCH_DEADLINE.get()
+    if deadline is not None and time.monotonic() > deadline:
+        return None
     chosen = _pick(contigs, rng)
-    bb = get_bigbed_handle(chosen.path)
+    bb = _probe_bigbed_getter()(chosen.path)
     if bb is None:
         return None
     contig, size = chosen.contig, chosen.size
     offset = int(rng.random() * size)
     window_end = min(offset + max(1, span_hint), size)
+    probe = _INITIAL_PROBE_SCOPE.get()
+    entries = []
     try:
-        entries = bb.entries(contig, offset, window_end) or bb.entries(contig, 0, size) or []
+        if probe is not None:
+            # Bounded incremental chunked search during startup probes (never fetch a whole chromosome
+            # or materialize an enormous multi-megabase interval in one native call).
+            max_probe_span = min(size, max(span_hint * 16, 200_000))
+            chunk_bp = max(span_hint, _BIGBED_PROBE_CHUNK_BP)
+            candidates = [
+                (offset, window_end),
+                (max(0, offset - max_probe_span // 2), min(size, offset + max_probe_span // 2)),
+                (0, min(size, max_probe_span)),
+            ]
+            for cand_start, cand_end in candidates:
+                if entries or (deadline is not None and time.monotonic() > deadline):
+                    break
+                cur = cand_start
+                while cur < cand_end:
+                    if deadline is not None and time.monotonic() > deadline:
+                        return None
+                    q_end = min(cand_end, cur + chunk_bp)
+                    entries = bb.entries(contig, cur, q_end) or []
+                    if entries:
+                        break
+                    cur = q_end
+        else:
+            entries = bb.entries(contig, offset, window_end) or bb.entries(contig, 0, size) or []
     except Exception:
         entries = []
     if not entries:
@@ -372,7 +556,10 @@ def random_covered_window(
     None: as the request asked, default hide).
     """
     hide_uncalled = _resolve_hide_uncalled(hide_uncalled)
+    probe = _INITIAL_PROBE_SCOPE.get()
     deadline = time.monotonic() + budget_s  # from entry: the contig scan counts too
+    if probe is not None:
+        deadline = min(deadline, probe["deadline"])
     span = max(1, int(span))
     min_coverage = max(1, int(min_coverage))
 
@@ -380,55 +567,103 @@ def random_covered_window(
     if not datasets:
         return {"success": False, "reason": "no_datasets",
                 "error": "No BAM/BigBed datasets loaded to sample coverage from."}
-    scope = _search_scope(state, datasets)
-    nothing = _no_reachable_reads(state, datasets, scope)
-    if nothing:
-        return nothing
-    searchable = [d for d in datasets if scope.contigs.get(getattr(d, "id", None))]
-
-    rng = random.Random(seed)
-    bins = min(MAX_COVERAGE_BINS, span)
-
-    for attempt in range(1, max_attempts + 1):
-        if time.monotonic() > deadline:
-            return {"success": False, "reason": "timeout",
-                    "error": f"No window with reads found within {budget_s:g} s."}
-        dataset = rng.choice(searchable)
-        anchor = _sample_anchor(dataset, rng, span, scope.contigs[getattr(dataset, "id", None)])
-        if anchor is None:
-            continue
-        contig, pos, chrom_size = anchor
-        w_start, w_end = _place_window(pos, span, chrom_size)
-        if w_end <= w_start:
-            continue
-
-        result = compute_binned_read_coverage(
-            datasets,
-            contig,
-            w_start,
-            w_end,
-            min(bins, max(1, w_end - w_start)),
-            bam_handle_getter=get_bam_handle,
-            bigbed_handle_getter=get_bigbed_handle,
-            hide_uncalled=hide_uncalled,
-            **_read_policy(),
+    from services.server_activity import current_activity, track_phase_or_activity
+    outer = current_activity()
+    # Preserve _initial_data_position's outer regions counter; reuse/create for standalone or /api/reads/random_window calls.
+    keep_outer_regions = (
+        outer is not None
+        and probe is not None
+        and outer.kind == "initial_position"
+    )
+    act_ctx = (
+        nullcontext()
+        if keep_outer_regions
+        else track_phase_or_activity(
+            "initial_position" if probe is not None else "analysis",
+            "Finding initial view…" if probe is not None else "Finding covered region…",
+            state=state,
+            datasets=[getattr(d, "id", None) for d in datasets if getattr(d, "id", None)],
+            phase="reading index",
+            done=0,
+            total=max_attempts,
+            unit="attempts",
         )
-        max_cov = int(result.get("max", 0))
-        if max_cov >= min_coverage:
-            return {
-                "success": True,
-                "chrom": _linked_chrom(state, contig, [dataset]) or _resolve_state_chrom(state, contig),
-                "start": int(w_start),
-                "end": int(w_end),
-                "max_coverage": max_cov,
-                "attempts": attempt,
-            }
+    )
+    deadline_token = _SEARCH_DEADLINE.set(deadline)
+    try:
+        with act_ctx as _rw_act:
+            scope = _search_scope(state, datasets)
+            if time.monotonic() > deadline:
+                return {"success": False, "reason": "timeout",
+                        "error": f"No window with reads found within {budget_s:g} s."}
+            nothing = _no_reachable_reads(state, datasets, scope)
+            if nothing:
+                return nothing
+            searchable = [d for d in datasets if scope.contigs.get(getattr(d, "id", None))]
 
-    return {
-        "success": False,
-        "reason": "not_found",
-        "error": f"No window with coverage >= {min_coverage} found after {max_attempts} tries.",
-    }
+            rng = random.Random(seed)
+            bins = min(MAX_COVERAGE_BINS, span)
+            bam_getter = _probe_bam_getter()
+            bb_getter = _probe_bigbed_getter()
+            cov_caps = (
+                {
+                    "max_counted_reads": max(min_coverage, probe["max_counted_reads"]),
+                    "max_scanned_records": probe["max_scanned_records"],
+                    "deadline": deadline,
+                }
+                if probe is not None
+                else {}
+            )
+
+            for attempt in range(1, max_attempts + 1):
+                if _rw_act is not None:
+                    _rw_act.set_progress(attempt - 1, max_attempts, unit="attempts", phase="sampling covered regions")
+                if time.monotonic() > deadline:
+                    return {"success": False, "reason": "timeout",
+                            "error": f"No window with reads found within {budget_s:g} s."}
+                dataset = rng.choice(searchable)
+                anchor = _sample_anchor(dataset, rng, span, scope.contigs[getattr(dataset, "id", None)])
+                if anchor is None:
+                    continue
+                contig, pos, chrom_size = anchor
+                w_start, w_end = _place_window(pos, span, chrom_size)
+                if w_end <= w_start:
+                    continue
+
+                # Examine the dataset that supplied this anchor first so a dense filtered sibling cannot exhaust caps first.
+                ordered_datasets = [dataset] + [d for d in datasets if d is not dataset]
+                result = compute_binned_read_coverage(
+                    ordered_datasets,
+                    contig,
+                    w_start,
+                    w_end,
+                    min(bins, max(1, w_end - w_start)),
+                    bam_handle_getter=bam_getter,
+                    bigbed_handle_getter=bb_getter,
+                    hide_uncalled=hide_uncalled,
+                    **cov_caps,
+                    **_read_policy(),
+                )
+                max_cov = int(result.get("max", 0))
+                if max_cov >= min_coverage:
+                    if _rw_act is not None:
+                        _rw_act.set_progress(max_attempts, max_attempts, unit="attempts", force=True)
+                    return {
+                        "success": True,
+                        "chrom": _linked_chrom(state, contig, [dataset]) or _resolve_state_chrom(state, contig),
+                        "start": int(w_start),
+                        "end": int(w_end),
+                        "max_coverage": max_cov,
+                        "attempts": attempt,
+                    }
+
+            return {
+                "success": False,
+                "reason": "not_found",
+                "error": f"No window with coverage >= {min_coverage} found after {max_attempts} tries.",
+            }
+    finally:
+        _SEARCH_DEADLINE.reset(deadline_token)
 
 
 from services.byte_cache import shared_cache
@@ -650,11 +885,13 @@ def _top_window_candidates(datasets, span: int, samples: int, seed: int, *, scop
     candidates: list[tuple[float, str, int, int]] = []
     complete = True
     from services.background_work import checkpoint
+    from services.server_activity import update_current_progress
     for i in range(samples):
         if deadline is not None and time.monotonic() > deadline:
             complete = False
             break
         checkpoint()  # a client that went away stops the search
+        update_current_progress(i, samples, unit="samples", phase="sampling covered regions")
         dataset = datasets[i % len(datasets)]
         contigs = scope.contigs.get(getattr(dataset, "id", None)) if scope is not None else None
         anchor = _sample_anchor(dataset, rng, span, contigs) if contigs is not None else _sample_anchor(dataset, rng, span)
