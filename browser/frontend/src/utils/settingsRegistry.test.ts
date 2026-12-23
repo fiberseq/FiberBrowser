@@ -179,12 +179,14 @@ describe('settings registry', () => {
     }
     expect(Object.fromEntries(found)).toEqual(Object.fromEntries(Object.entries(SIDEBAR_SUBSECTIONS).map(([id, s]) => [id, s.label])));
     for (const [id, sub] of Object.entries(SIDEBAR_SUBSECTIONS)) expect(id.split('.')[0], id).toBe(sub.section);
-    // The sections' own names: the sidebar (each page, in rail order) and the rail render them from SIDEBAR_SECTIONS.
+    // The sections' own names: the sidebar renders each section page and tab from SIDEBAR_SECTIONS;
+    // the rail collapses them into the single Settings gear toggle.
     const sidebar = readFileSync(path.join(SRC, 'components/controls/Sidebar.tsx'), 'utf8');
     const rail = readFileSync(path.join(SRC, 'components/controls/SidebarIconStrip.tsx'), 'utf8');
     expect(sidebar).toContain('label={SIDEBAR_SECTIONS[id].label}');
+    expect(sidebar).toContain('title={SIDEBAR_SECTIONS[id].label}');
     expect(sidebar).toContain(`SECTION_ORDER: SidebarSectionId[] = [${Object.keys(SIDEBAR_SECTIONS).map(id => `'${id}'`).join(', ')}]`);
-    for (const id of Object.keys(SIDEBAR_SECTIONS)) expect(rail).toContain(`label: SIDEBAR_SECTIONS.${id}.label`);
+    expect(rail).toContain('data-testid="settings-rail-toggle"');
   });
 
   it('on/off settings read and flip their value', async () => {

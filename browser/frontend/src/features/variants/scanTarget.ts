@@ -2,20 +2,31 @@ import type { BrowserState } from '../../stores/browserStore';
 import { datasetPanelView, targetPanelView } from '../../utils/panelScope';
 import { clusterWindows, windowReadIds, windowScope } from '../../utils/clusterTargets';
 import type { ScanTarget } from './api';
+import { effectiveSignalFilters } from '../../utils/signalFilters';
+import { hiddenReadsByDataset } from '../hub/selectionParity';
 
-/** A dataset can have several views: scan the selected one, retaining its reference and read cohort. */
+/** The reads hidden with Hide read in any of the dataset's panels (the hub / Variants rule), sorted; [] none. */
+export function variantHiddenReads(s: BrowserState, datasetId: string): string[] {
+  return hiddenReadsByDataset(s)[datasetId] ?? [];
+}
+
+/** A dataset can have several views: scan the selected one, retaining its reference, DAF strand, and read cohort. */
 export function variantScanTarget(s: BrowserState, datasetId: string, panelId?: string): ScanTarget {
   const view = panelId ? targetPanelView(s, panelId) : datasetPanelView(s, datasetId);
+  const panel = s.panels.find(p => p.id === view.panelId);
+  const strand = panel?.strand === 'CT' || panel?.strand === 'GA' ? panel.strand : undefined;
   const own = clusterWindows({ ...s, panels: s.panels.filter(p => p.id === view.panelId), selectedDatasets: new Set() }, [datasetId])[0];
   const sc = windowScope(own);
   const hasRestriction = sc.readIds !== undefined || Boolean(sc.filterGroups?.length) || Boolean(sc.excludeReadIds?.length);
   return {
     datasetId, chrom: view.chrom, start: Math.floor(view.start), end: Math.ceil(view.end),
     ...(view.genome ? { genome: view.genome } : {}),
+    ...(strand ? { strand } : {}),
     ...(sc.readIds !== undefined ? { readIds: sc.readIds } : {}),
     ...(sc.exactReadIds ? { exactReadIds: true } : {}),
     ...(sc.filterGroups?.length ? { filterGroups: sc.filterGroups } : {}),
     ...(sc.excludeReadIds?.length ? { excludeReadIds: sc.excludeReadIds } : {}),
+    ...(variantHiddenReads(s, datasetId).length ? { hiddenReadIds: variantHiddenReads(s, datasetId) } : {}),
     ...(hasRestriction && own ? { panelKey: own.result_key } : {}),
   };
 }
@@ -45,9 +56,13 @@ export function svScanTarget(s: BrowserState, datasetId: string): ScanTarget {
   const source = svSourcePanel(s, datasetId);
   if (!source) return variantScanTarget(s, datasetId);
   const view = targetPanelView(s, source.panelId);
+  const sourcePanel = s.panels.find(p => p.id === source.panelId);
+  const strand = sourcePanel?.strand === 'CT' || sourcePanel?.strand === 'GA' ? sourcePanel.strand : undefined;
   return {
     datasetId: source.datasetId, chrom: view.chrom, start: Math.floor(view.start), end: Math.ceil(view.end),
     ...(view.genome ? { genome: view.genome } : {}),
+    ...(strand ? { strand } : {}),
+    ...(variantHiddenReads(s, source.datasetId).length ? { hiddenReadIds: variantHiddenReads(s, source.datasetId) } : {}),
   };
 }
 
@@ -55,5 +70,8 @@ export function svScanTarget(s: BrowserState, datasetId: string): ScanTarget {
 /** Read predicates and replaced source files must not share a cached scan. */
 export function variantScanIdentity(s: BrowserState, datasetId: string): string {
   const dataset = s.datasets.find(d => d.id === datasetId);
-  return JSON.stringify([dataset?.source_identity ?? dataset?.paths ?? dataset?.path ?? '', s.fastaPath ?? '', s.signalFilters]);
+  // The signal filters requests apply (none without a signal-tagged dataset), not the saved ones (merge audit 63 Codex 321 r2 #11).
+  // (and the reads hidden with Hide read: another read set, never another's cached scan; Codex 32 r3 #3)
+  return JSON.stringify([dataset?.source_identity ?? dataset?.paths ?? dataset?.path ?? '', s.fastaPath ?? '', effectiveSignalFilters(s),
+    variantHiddenReads(s, datasetId)]);
 }

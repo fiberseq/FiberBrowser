@@ -30,7 +30,7 @@ ledger. This workflow does not discover new footprints or subdivide calls.
 
 | Stage | What it does | User controls |
 | --- | --- | --- |
-| Native input | Use existing calls, or explicitly rerun the upstream decoder | Replay switch; chemistry-specific LLR; MAPQ; MSP/opportunity criteria; legacy tag frame; DddA mCG conditioning |
+| Reads and footprint calls | Use existing calls, or explicitly rerun the upstream decoder | Replay switch; chemistry-specific LLR; MAPQ; MSP/opportunity criteria; legacy tag frame; DddA mCG conditioning |
 | Native family fits | Propose shared native-edge-cell cohorts of actually overlapping calls, then fit and score on native lattices | Initial proposal allowance (default ±2 bp) |
 | Shared-family fits | Fit common physical geometry across nominated original hypotheses | Physical edge variation (default ±10 bp; ±5 bp is finer); Automatic metadata-derived scope |
 | Consolidated hypotheses | Reuse direct native evidence to consolidate common explanations | Inspect this stage or stop here; no extra radius or refit |

@@ -17,7 +17,10 @@ function sourceFiles(dir: string): string[] {
 
 // Components, and the panel registry (plugins) that names each panel's content type.
 // features/plots: Plots' own controls (co-accessibility moved there in 3.1).
-const SOURCE = [...sourceFiles(join(SRC, 'components')), ...sourceFiles(join(SRC, 'plugins')), ...sourceFiles(join(SRC, 'features/plots'))].map(f => readFileSync(f, 'utf8')).join('\n');
+// 3.2: the hub (its Find tabs host the Footprints, NFRs and Nucleosomes bodies), the nucleosome panel, State rules and
+// the lab pack.
+const SOURCE_DIRS = ['components', 'plugins', 'features/plots', 'features/hub', 'features/nucleosomes', 'features/stateRules', 'features/checkpoints', 'features/popoutTree', 'lab'];
+const SOURCE = SOURCE_DIRS.flatMap(d => sourceFiles(join(SRC, d))).map(f => readFileSync(f, 'utf8')).join('\n');
 const SOURCE_LOWER = SOURCE.toLowerCase();
 
 /** `${prefix}${expr}${suffix}` template attribute values in the components, e.g. `toolbar-group-${testId}`. */
@@ -25,13 +28,18 @@ const TEMPLATES = [...SOURCE.matchAll(/`([a-z0-9.-]*)\$\{[^}`]+\}([a-z0-9.-]*)`/
   .map(m => ({ prefix: m[1], suffix: m[2] }))
   .filter(t => t.prefix || t.suffix);
 
+/** Every quoted string literal in the sources (and lower-cased): one scan, so the lookups below stay fast as the
+ * scanned folders grow (3.2 added the hub, the nucleosome panel and the lab pack). */
+const LITERALS = new Set([...SOURCE.matchAll(/"([^"\n]{1,200})"|'([^'\n]{1,200})'/g)].map(m => m[1] ?? m[2]));
+const LITERALS_LOWER = new Set([...SOURCE_LOWER.matchAll(/"([^"\n]{1,200})"|'([^'\n]{1,200})'/g)].map(m => m[1] ?? m[2]));
+
 /** Whether an attribute value is rendered somewhere: literally, or by a template whose variable part is a literal. */
 function rendered(value: string): boolean {
-  if (SOURCE.includes(`"${value}"`) || SOURCE.includes(`'${value}'`)) return true;
+  if (LITERALS.has(value) || SOURCE.includes(`"${value}"`) || SOURCE.includes(`'${value}'`)) return true;
   return TEMPLATES.some(({ prefix, suffix }) => {
     if (!value.startsWith(prefix) || !value.endsWith(suffix) || value.length <= prefix.length + suffix.length) return false;
     const middle = value.slice(prefix.length, value.length - suffix.length).toLowerCase();
-    return SOURCE_LOWER.includes(`"${middle}"`) || SOURCE_LOWER.includes(`'${middle}'`);
+    return LITERALS_LOWER.has(middle) || SOURCE_LOWER.includes(`"${middle}"`) || SOURCE_LOWER.includes(`'${middle}'`);
   });
 }
 

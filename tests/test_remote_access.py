@@ -198,6 +198,20 @@ def test_remote_clients_get_the_read_only_view(request, which):
         assert "computer it runs on" in resp.json()["message"]
 
 
+def test_remote_clients_page_the_hub_but_never_name_a_host_bed(phone, tmp_path):
+    """3.2: the Feature hub is on by default, so a remote viewer pages its sets and lists the open scans (read-only).
+    A BED-file scope names a file on the owner's computer: refused for a remote client in the route."""
+    view = {"scope": {"kind": "view", "chrom": "chr1", "start": 0, "end": 1000}, "providers": [], "limit": 10}
+    assert phone.post("/api/hub/hits/query", json=view).status_code == 200
+    assert phone.get("/api/scan/list").status_code == 200
+    bed = tmp_path / "x.bed"
+    bed.write_text("chr1\t0\t100\n")
+    resp = phone.post("/api/hub/hits/query", json={"scope": {"kind": "bed", "bed": str(bed)}})
+    assert resp.status_code == 403
+    # Opening a scan (a host directory) stays owner-only.
+    assert phone.post("/api/scan/open", json={"path": str(tmp_path)}).status_code == 403
+
+
 def test_remote_clients_still_need_the_token(standalone_app):
     stranger = TestClient(standalone_app, client=PHONE, base_url="http://192.168.1.10:8757")
     assert stranger.get("/api/status").status_code == 401

@@ -81,6 +81,7 @@ def _stream_chat(url: str, model: str, messages: list[dict]):
         method="POST",
     )
     full = ""
+    reasoning_buf = ""
     started = time.perf_counter()
     with urllib.request.urlopen(request, timeout=180) as response:
         for raw_line in response:
@@ -95,11 +96,18 @@ def _stream_chat(url: str, model: str, messages: list[dict]):
             except json.JSONDecodeError:
                 continue
             choice = (chunk.get("choices") or [{}])[0]
-            delta = (choice.get("delta") or {}).get("content") or ""
+            delta_obj = choice.get("delta") or {}
+            delta = delta_obj.get("content") or ""
+            reasoning = delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or ""
+            if reasoning and not delta:
+                # Track reasoning in case model emitted content inside reasoning channel
+                reasoning_buf += reasoning
             if delta:
                 full += delta
                 sys.stdout.write(delta)
                 sys.stdout.flush()
+    if not full.strip() and reasoning_buf.strip():
+        full = reasoning_buf
     elapsed = time.perf_counter() - started
     sys.stdout.write("\n")
     sys.stdout.flush()

@@ -66,38 +66,39 @@ describe('app chrome (round 3)', () => {
     expect(q('[data-testid="analysis-strip-button-dataset-layout"]')).not.toBeNull();
   });
 
-  it('the side rail opens settings, with a labelled tooltip on each control', async () => {
+  it('the side rail opens settings with a single Settings gear icon', async () => {
     useBrowserStore.setState({ sidebarOpen: false, activeSection: 'file' } as never);
     await act(async () => { root.render(<SidebarIconStrip />); });
-    // No open/close arrow: each icon opens its own page.
     expect(q('[data-testid="settings-toggle"]')).toBeNull();
-    for (const id of ['file', 'genome', 'view', 'analysis']) {
-      const icon = q(`[data-testid="settings-rail-${id}"]`)!;
-      expect(icon.getAttribute('title')).toMatch(/^Settings: /);
-      // Nothing is marked while the sidebar is closed.
-      expect(icon.getAttribute('aria-pressed')).toBe('false');
-    }
-    await act(async () => { (q('[data-testid="settings-rail-view"]') as HTMLButtonElement).click(); });
-    expect(useBrowserStore.getState()).toMatchObject({ sidebarOpen: true, activeSection: 'view' });
-    expect(q('[data-testid="settings-rail-view"]')!.getAttribute('aria-pressed')).toBe('true');
-    expect(q('[data-testid="settings-rail-file"]')!.getAttribute('aria-pressed')).toBe('false');
-    // Another icon switches the page; the page's own icon closes the sidebar.
-    await act(async () => { (q('[data-testid="settings-rail-analysis"]') as HTMLButtonElement).click(); });
-    expect(useBrowserStore.getState()).toMatchObject({ sidebarOpen: true, activeSection: 'analysis' });
-    await act(async () => { (q('[data-testid="settings-rail-analysis"]') as HTMLButtonElement).click(); });
-    expect(useBrowserStore.getState()).toMatchObject({ sidebarOpen: false, activeSection: 'analysis' });
-    expect(container.querySelectorAll('[aria-pressed="true"][data-testid^="settings-rail-"]')).toHaveLength(0);
+    const gear = q('[data-testid="settings-rail-toggle"]') as HTMLButtonElement;
+    expect(gear).not.toBeNull();
+    expect(gear.getAttribute('title')).toContain('Settings');
+    expect(gear.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => { gear.click(); });
+    expect(useBrowserStore.getState().sidebarOpen).toBe(true);
+    expect(gear.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => { gear.click(); });
+    expect(useBrowserStore.getState().sidebarOpen).toBe(false);
+    expect(gear.getAttribute('aria-pressed')).toBe('false');
     // Cmd/Ctrl+B (toggleSidebar) reopens on the last page.
     await act(async () => { useBrowserStore.getState().toggleSidebar(); });
-    expect(q('[data-testid="settings-rail-analysis"]')!.getAttribute('aria-pressed')).toBe('true');
-    // While the settings search lists matches no page is on show: nothing is marked, and the
-    // page's icon shows it again (clearing the search) instead of closing the sidebar.
-    await act(async () => { setSettingsSearchQuery('seed'); });
-    expect(container.querySelectorAll('[aria-pressed="true"][data-testid^="settings-rail-"]')).toHaveLength(0);
-    await act(async () => { (q('[data-testid="settings-rail-analysis"]') as HTMLButtonElement).click(); });
+    expect(gear.getAttribute('aria-pressed')).toBe('true');
+    // Opening via the gear clears any stale settings search.
+    await act(async () => { setSettingsSearchQuery('seed'); useBrowserStore.setState({ sidebarOpen: false } as never); });
+    await act(async () => { gear.click(); });
     expect(useSettingsSearchStore.getState().query).toBe('');
-    expect(useBrowserStore.getState()).toMatchObject({ sidebarOpen: true, activeSection: 'analysis' });
-    expect(q('[data-testid="settings-rail-analysis"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(useBrowserStore.getState().sidebarOpen).toBe(true);
+
+    // AI / Copilot Sparkles icon opens and closes the Copilot panel directly.
+    const aiBtn = q('[data-testid="ai-rail-toggle"]') as HTMLButtonElement;
+    expect(aiBtn).not.toBeNull();
+    expect(aiBtn.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => { aiBtn.click(); });
+    expect(useBrowserStore.getState().panels.some(p => p.contentType === 'history')).toBe(true);
+    expect(aiBtn.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => { aiBtn.click(); });
+    expect(useBrowserStore.getState().panels.some(p => p.contentType === 'history')).toBe(false);
+    expect(aiBtn.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('no click-target picker or click modes; right-click, Cmd/Shift-click and read names are in Keyboard shortcuts', async () => {

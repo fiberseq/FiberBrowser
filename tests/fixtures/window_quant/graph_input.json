@@ -1,0 +1,15420 @@
+{
+"about": "Synthetic carrier groups and per-read units (no real reads): graph Quantify's groups from services/graph_panel/carriers.build_groups, computed by the browser engine and its Python twin.",
+"cases": [
+{
+"name": "carriers_datasets_raw",
+"comparison": "carriers-datasets",
+"options": {},
+"observations": [
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "mat_chr3",
+"hap": "MAT",
+"path_status": "carrier",
+"bound": {
+"words": "interior",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "pat_chr3",
+"hap": "PAT",
+"path_status": "non-carrier",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "B",
+"label": "sample A (GRCh38)",
+"kind": "linear",
+"binding": "grch38_chr3",
+"hap": null,
+"path_status": "native",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+}
+],
+"reads": {
+"A\u0001A_mat_chr3_r000": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r001": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r002": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r003": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r004": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r005": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r006": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r007": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r008": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r009": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r010": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r011": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r012": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r013": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r014": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r015": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r016": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r017": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r018": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r019": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r020": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r021": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r022": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r023": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r024": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r025": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r026": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r027": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r028": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r029": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r030": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r031": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r032": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r033": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r034": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r035": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r036": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r037": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r038": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r039": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r040": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r041": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r042": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_pat_chr3_r000": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r001": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r002": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r003": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r004": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r005": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r006": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r007": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r008": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r009": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r010": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r011": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r012": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r013": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r014": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r015": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r016": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r017": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r018": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r019": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r020": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r021": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r022": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r023": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r024": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r025": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r026": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r027": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r028": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r029": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r030": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r031": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r032": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r033": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r034": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r035": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r036": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r037": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r038": [
+"non-carrier",
+"pat_chr3"
+],
+"B\u0001B_grch38_chr3_r000": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r001": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r002": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r003": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r004": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r005": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r006": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r007": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r008": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r009": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r010": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r011": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r012": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r013": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r014": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r015": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r016": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r017": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r018": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r019": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r020": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r021": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r022": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r023": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r024": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r025": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r026": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r027": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r028": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r029": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r030": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r031": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r032": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r033": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r034": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r035": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r036": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r037": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r038": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r039": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r040": [
+"carrier",
+"grch38_chr3"
+]
+},
+"measures": [
+"graph:opening",
+"layer:fire",
+"size:band"
+],
+"defs": [
+{
+"id": "graph:opening",
+"label": "Opening ≥ 150 bp",
+"source": "graph",
+"kind": "share",
+"unit": "share of reads",
+"enrichment": true,
+"windowed": true,
+"note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+},
+{
+"id": "layer:fire",
+"label": "Accessibility",
+"source": "layers",
+"kind": "fraction",
+"unit": "fraction of covered bp",
+"enrichment": true,
+"windowed": true
+},
+{
+"id": "size:band",
+"label": "Footprints 0–90 bp",
+"source": "size-band",
+"kind": "ratio",
+"unit": "share of footprints in the size band",
+"enrichment": true,
+"windowed": true,
+"note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+}
+],
+"units": {
+"graph:opening": {
+"A\u0001A_mat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r002": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r006": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r011": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r013": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r019": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r022": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r027": [
+0,
+1,
+1,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r030": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r031": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r034": [
+1,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r035": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r038": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r039": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r041": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r042": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r031": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r012": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r013": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r014": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r020": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r023": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r025": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r031": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r036": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r038": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r039": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+]
+},
+"layer:fire": {
+"A\u0001A_mat_chr3_r000": [
+71,
+265,
+4,
+1000,
+114,
+1265
+],
+"A\u0001A_mat_chr3_r001": [
+41,
+222,
+132,
+1000,
+161,
+1222
+],
+"A\u0001A_mat_chr3_r002": [
+54,
+206,
+111,
+1000,
+207,
+1206
+],
+"A\u0001A_mat_chr3_r003": [
+21,
+174,
+25,
+1000,
+136,
+1174
+],
+"A\u0001A_mat_chr3_r004": [
+64,
+292,
+147,
+1000,
+119,
+1292
+],
+"A\u0001A_mat_chr3_r005": [
+66,
+299,
+94,
+1000,
+172,
+1299
+],
+"A\u0001A_mat_chr3_r006": [
+23,
+222,
+163,
+1000,
+54,
+1222
+],
+"A\u0001A_mat_chr3_r007": [
+57,
+299,
+46,
+1000,
+92,
+1299
+],
+"A\u0001A_mat_chr3_r008": [
+63,
+278,
+55,
+1000,
+260,
+1278
+],
+"A\u0001A_mat_chr3_r009": [
+55,
+276,
+104,
+1000,
+236,
+1276
+],
+"A\u0001A_mat_chr3_r010": [
+20,
+137,
+84,
+1000,
+82,
+1137
+],
+"A\u0001A_mat_chr3_r011": [
+56,
+223,
+145,
+1000,
+189,
+1223
+],
+"A\u0001A_mat_chr3_r012": [
+22,
+133,
+69,
+1000,
+142,
+1133
+],
+"A\u0001A_mat_chr3_r013": [
+36,
+236,
+118,
+1000,
+134,
+1236
+],
+"A\u0001A_mat_chr3_r014": [
+32,
+307,
+143,
+1000,
+175,
+1307
+],
+"A\u0001A_mat_chr3_r015": [
+30,
+179,
+0,
+1000,
+154,
+1179
+],
+"A\u0001A_mat_chr3_r016": [
+17,
+174,
+115,
+1000,
+90,
+1174
+],
+"A\u0001A_mat_chr3_r017": [
+72,
+249,
+2,
+1000,
+158,
+1249
+],
+"A\u0001A_mat_chr3_r018": [
+41,
+139,
+139,
+1000,
+211,
+1139
+],
+"A\u0001A_mat_chr3_r019": [
+27,
+285,
+29,
+1000,
+58,
+1285
+],
+"A\u0001A_mat_chr3_r020": [
+45,
+201,
+163,
+1000,
+231,
+1201
+],
+"A\u0001A_mat_chr3_r021": [
+18,
+126,
+107,
+1000,
+51,
+1126
+],
+"A\u0001A_mat_chr3_r022": [
+34,
+190,
+112,
+1000,
+114,
+1190
+],
+"A\u0001A_mat_chr3_r023": [
+37,
+190,
+117,
+1000,
+200,
+1190
+],
+"A\u0001A_mat_chr3_r024": [
+44,
+258,
+59,
+1000,
+155,
+1258
+],
+"A\u0001A_mat_chr3_r025": [
+51,
+252,
+90,
+1000,
+154,
+1252
+],
+"A\u0001A_mat_chr3_r026": [
+0,
+155,
+188,
+1000,
+136,
+1155
+],
+"A\u0001A_mat_chr3_r027": [
+39,
+226,
+144,
+1000,
+152,
+1226
+],
+"A\u0001A_mat_chr3_r028": [
+79,
+239,
+51,
+1000,
+255,
+1239
+],
+"A\u0001A_mat_chr3_r029": [
+9,
+136,
+69,
+1000,
+65,
+1136
+],
+"A\u0001A_mat_chr3_r030": [
+28,
+147,
+171,
+1000,
+36,
+1147
+],
+"A\u0001A_mat_chr3_r031": [
+2,
+127,
+140,
+1000,
+116,
+1127
+],
+"A\u0001A_mat_chr3_r032": [
+28,
+129,
+137,
+1000,
+91,
+1129
+],
+"A\u0001A_mat_chr3_r033": [
+41,
+193,
+92,
+1000,
+198,
+1193
+],
+"A\u0001A_mat_chr3_r034": [
+34,
+166,
+9,
+1000,
+229,
+1166
+],
+"A\u0001A_mat_chr3_r035": [
+0,
+153,
+101,
+1000,
+46,
+1153
+],
+"A\u0001A_mat_chr3_r036": [
+3,
+190,
+192,
+1000,
+190,
+1190
+],
+"A\u0001A_mat_chr3_r037": [
+55,
+254,
+187,
+1000,
+124,
+1254
+],
+"A\u0001A_mat_chr3_r038": [
+39,
+220,
+88,
+1000,
+133,
+1220
+],
+"A\u0001A_mat_chr3_r039": [
+24,
+147,
+196,
+1000,
+65,
+1147
+],
+"A\u0001A_mat_chr3_r040": [
+1,
+198,
+84,
+1000,
+92,
+1198
+],
+"A\u0001A_mat_chr3_r041": [
+12,
+225,
+32,
+1000,
+15,
+1225
+],
+"A\u0001A_mat_chr3_r042": [
+58,
+301,
+128,
+1000,
+119,
+1301
+],
+"A\u0001A_pat_chr3_r000": [
+42,
+280,
+160,
+1000,
+111,
+1280
+],
+"A\u0001A_pat_chr3_r001": [
+49,
+234,
+17,
+1000,
+56,
+1234
+],
+"A\u0001A_pat_chr3_r002": [
+5,
+308,
+33,
+1000,
+97,
+1308
+],
+"A\u0001A_pat_chr3_r003": [
+37,
+189,
+199,
+1000,
+203,
+1189
+],
+"A\u0001A_pat_chr3_r004": [
+31,
+309,
+88,
+1000,
+185,
+1309
+],
+"A\u0001A_pat_chr3_r005": [
+17,
+142,
+117,
+1000,
+98,
+1142
+],
+"A\u0001A_pat_chr3_r006": [
+15,
+202,
+79,
+1000,
+215,
+1202
+],
+"A\u0001A_pat_chr3_r007": [
+10,
+214,
+131,
+1000,
+182,
+1214
+],
+"A\u0001A_pat_chr3_r008": [
+5,
+255,
+159,
+1000,
+25,
+1255
+],
+"A\u0001A_pat_chr3_r009": [
+10,
+184,
+188,
+1000,
+162,
+1184
+],
+"A\u0001A_pat_chr3_r010": [
+8,
+160,
+137,
+1000,
+140,
+1160
+],
+"A\u0001A_pat_chr3_r011": [
+18,
+248,
+15,
+1000,
+38,
+1248
+],
+"A\u0001A_pat_chr3_r012": [
+53,
+268,
+171,
+1000,
+247,
+1268
+],
+"A\u0001A_pat_chr3_r013": [
+29,
+259,
+174,
+1000,
+144,
+1259
+],
+"A\u0001A_pat_chr3_r014": [
+35,
+247,
+61,
+1000,
+96,
+1247
+],
+"A\u0001A_pat_chr3_r015": [
+36,
+278,
+172,
+1000,
+96,
+1278
+],
+"A\u0001A_pat_chr3_r016": [
+21,
+274,
+63,
+1000,
+95,
+1274
+],
+"A\u0001A_pat_chr3_r017": [
+8,
+261,
+188,
+1000,
+176,
+1261
+],
+"A\u0001A_pat_chr3_r018": [
+13,
+167,
+134,
+1000,
+117,
+1167
+],
+"A\u0001A_pat_chr3_r019": [
+41,
+235,
+183,
+1000,
+117,
+1235
+],
+"A\u0001A_pat_chr3_r020": [
+13,
+217,
+29,
+1000,
+83,
+1217
+],
+"A\u0001A_pat_chr3_r021": [
+17,
+209,
+153,
+1000,
+43,
+1209
+],
+"A\u0001A_pat_chr3_r022": [
+34,
+132,
+127,
+1000,
+59,
+1132
+],
+"A\u0001A_pat_chr3_r023": [
+13,
+294,
+56,
+1000,
+136,
+1294
+],
+"A\u0001A_pat_chr3_r024": [
+40,
+220,
+5,
+1000,
+52,
+1220
+],
+"A\u0001A_pat_chr3_r025": [
+10,
+142,
+2,
+1000,
+30,
+1142
+],
+"A\u0001A_pat_chr3_r026": [
+54,
+253,
+133,
+1000,
+161,
+1253
+],
+"A\u0001A_pat_chr3_r027": [
+0,
+159,
+194,
+1000,
+96,
+1159
+],
+"A\u0001A_pat_chr3_r028": [
+20,
+295,
+175,
+1000,
+197,
+1295
+],
+"A\u0001A_pat_chr3_r029": [
+41,
+276,
+147,
+1000,
+100,
+1276
+],
+"A\u0001A_pat_chr3_r030": [
+17,
+230,
+28,
+1000,
+94,
+1230
+],
+"A\u0001A_pat_chr3_r031": [
+23,
+267,
+96,
+1000,
+93,
+1267
+],
+"A\u0001A_pat_chr3_r032": [
+22,
+158,
+59,
+1000,
+182,
+1158
+],
+"A\u0001A_pat_chr3_r033": [
+30,
+253,
+159,
+1000,
+89,
+1253
+],
+"A\u0001A_pat_chr3_r034": [
+11,
+155,
+185,
+1000,
+91,
+1155
+],
+"A\u0001A_pat_chr3_r035": [
+17,
+267,
+128,
+1000,
+213,
+1267
+],
+"A\u0001A_pat_chr3_r036": [
+15,
+204,
+11,
+1000,
+175,
+1204
+],
+"A\u0001A_pat_chr3_r037": [
+0,
+161,
+20,
+1000,
+81,
+1161
+],
+"A\u0001A_pat_chr3_r038": [
+30,
+269,
+97,
+1000,
+166,
+1269
+],
+"B\u0001B_grch38_chr3_r000": [
+27,
+250,
+93,
+1000,
+218,
+1250
+],
+"B\u0001B_grch38_chr3_r001": [
+30,
+150,
+111,
+1000,
+127,
+1150
+],
+"B\u0001B_grch38_chr3_r002": [
+15,
+139,
+159,
+1000,
+131,
+1139
+],
+"B\u0001B_grch38_chr3_r003": [
+38,
+186,
+165,
+1000,
+82,
+1186
+],
+"B\u0001B_grch38_chr3_r004": [
+6,
+131,
+40,
+1000,
+73,
+1131
+],
+"B\u0001B_grch38_chr3_r005": [
+38,
+247,
+193,
+1000,
+198,
+1247
+],
+"B\u0001B_grch38_chr3_r006": [
+24,
+124,
+63,
+1000,
+187,
+1124
+],
+"B\u0001B_grch38_chr3_r007": [
+46,
+231,
+110,
+1000,
+52,
+1231
+],
+"B\u0001B_grch38_chr3_r008": [
+39,
+281,
+192,
+1000,
+80,
+1281
+],
+"B\u0001B_grch38_chr3_r009": [
+7,
+216,
+45,
+1000,
+158,
+1216
+],
+"B\u0001B_grch38_chr3_r010": [
+14,
+253,
+67,
+1000,
+71,
+1253
+],
+"B\u0001B_grch38_chr3_r011": [
+0,
+129,
+82,
+1000,
+15,
+1129
+],
+"B\u0001B_grch38_chr3_r012": [
+30,
+214,
+114,
+1000,
+105,
+1214
+],
+"B\u0001B_grch38_chr3_r013": [
+0,
+287,
+10,
+1000,
+180,
+1287
+],
+"B\u0001B_grch38_chr3_r014": [
+19,
+178,
+104,
+1000,
+179,
+1178
+],
+"B\u0001B_grch38_chr3_r015": [
+21,
+137,
+165,
+1000,
+209,
+1137
+],
+"B\u0001B_grch38_chr3_r016": [
+36,
+247,
+34,
+1000,
+137,
+1247
+],
+"B\u0001B_grch38_chr3_r017": [
+0,
+264,
+72,
+1000,
+83,
+1264
+],
+"B\u0001B_grch38_chr3_r018": [
+42,
+294,
+139,
+1000,
+104,
+1294
+],
+"B\u0001B_grch38_chr3_r019": [
+0,
+200,
+124,
+1000,
+149,
+1200
+],
+"B\u0001B_grch38_chr3_r020": [
+36,
+201,
+157,
+1000,
+90,
+1201
+],
+"B\u0001B_grch38_chr3_r021": [
+8,
+164,
+176,
+1000,
+170,
+1164
+],
+"B\u0001B_grch38_chr3_r022": [
+34,
+258,
+39,
+1000,
+106,
+1258
+],
+"B\u0001B_grch38_chr3_r023": [
+2,
+192,
+175,
+1000,
+74,
+1192
+],
+"B\u0001B_grch38_chr3_r024": [
+10,
+244,
+19,
+1000,
+209,
+1244
+],
+"B\u0001B_grch38_chr3_r025": [
+31,
+288,
+132,
+1000,
+60,
+1288
+],
+"B\u0001B_grch38_chr3_r026": [
+15,
+293,
+173,
+1000,
+36,
+1293
+],
+"B\u0001B_grch38_chr3_r027": [
+5,
+174,
+169,
+1000,
+193,
+1174
+],
+"B\u0001B_grch38_chr3_r028": [
+0,
+265,
+142,
+1000,
+49,
+1265
+],
+"B\u0001B_grch38_chr3_r029": [
+1,
+253,
+106,
+1000,
+2,
+1253
+],
+"B\u0001B_grch38_chr3_r030": [
+8,
+148,
+183,
+1000,
+71,
+1148
+],
+"B\u0001B_grch38_chr3_r031": [
+62,
+275,
+192,
+1000,
+209,
+1275
+],
+"B\u0001B_grch38_chr3_r032": [
+0,
+148,
+91,
+1000,
+58,
+1148
+],
+"B\u0001B_grch38_chr3_r033": [
+4,
+296,
+106,
+1000,
+112,
+1296
+],
+"B\u0001B_grch38_chr3_r034": [
+12,
+281,
+157,
+1000,
+104,
+1281
+],
+"B\u0001B_grch38_chr3_r035": [
+13,
+173,
+53,
+1000,
+50,
+1173
+],
+"B\u0001B_grch38_chr3_r036": [
+0,
+121,
+100,
+1000,
+81,
+1121
+],
+"B\u0001B_grch38_chr3_r037": [
+30,
+181,
+142,
+1000,
+152,
+1181
+],
+"B\u0001B_grch38_chr3_r038": [
+0,
+227,
+63,
+1000,
+51,
+1227
+],
+"B\u0001B_grch38_chr3_r039": [
+43,
+265,
+78,
+1000,
+69,
+1265
+],
+"B\u0001B_grch38_chr3_r040": [
+43,
+268,
+84,
+1000,
+173,
+1268
+]
+},
+"size:band": {
+"A\u0001A_mat_chr3_r000": [
+1,
+4,
+2,
+3,
+4,
+7
+],
+"A\u0001A_mat_chr3_r002": [
+1,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_mat_chr3_r003": [
+1,
+4,
+1,
+3,
+4,
+7
+],
+"A\u0001A_mat_chr3_r004": [
+2,
+3,
+3,
+3,
+1,
+6
+],
+"A\u0001A_mat_chr3_r006": [
+2,
+4,
+1,
+3,
+7,
+7
+],
+"A\u0001A_mat_chr3_r007": [
+0,
+3,
+0,
+3,
+5,
+6
+],
+"A\u0001A_mat_chr3_r008": [
+2,
+2,
+2,
+3,
+5,
+5
+],
+"A\u0001A_mat_chr3_r009": [
+1,
+2,
+2,
+3,
+5,
+5
+],
+"A\u0001A_mat_chr3_r010": [
+2,
+2,
+3,
+3,
+1,
+5
+],
+"A\u0001A_mat_chr3_r011": [
+0,
+1,
+2,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r012": [
+0,
+2,
+1,
+3,
+4,
+5
+],
+"A\u0001A_mat_chr3_r013": [
+1,
+1,
+3,
+3,
+2,
+4
+],
+"A\u0001A_mat_chr3_r015": [
+0,
+2,
+0,
+3,
+5,
+5
+],
+"A\u0001A_mat_chr3_r016": [
+3,
+3,
+2,
+3,
+4,
+6
+],
+"A\u0001A_mat_chr3_r017": [
+2,
+2,
+1,
+3,
+4,
+5
+],
+"A\u0001A_mat_chr3_r018": [
+0,
+3,
+0,
+3,
+3,
+6
+],
+"A\u0001A_mat_chr3_r019": [
+0,
+3,
+1,
+3,
+1,
+6
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+4,
+2,
+3,
+7,
+7
+],
+"A\u0001A_mat_chr3_r021": [
+4,
+4,
+2,
+3,
+6,
+7
+],
+"A\u0001A_mat_chr3_r023": [
+0,
+3,
+2,
+3,
+2,
+6
+],
+"A\u0001A_mat_chr3_r024": [
+2,
+3,
+3,
+3,
+4,
+6
+],
+"A\u0001A_mat_chr3_r025": [
+0,
+2,
+2,
+3,
+5,
+5
+],
+"A\u0001A_mat_chr3_r028": [
+4,
+4,
+3,
+3,
+5,
+7
+],
+"A\u0001A_mat_chr3_r029": [
+1,
+3,
+0,
+3,
+0,
+6
+],
+"A\u0001A_mat_chr3_r030": [
+1,
+3,
+3,
+3,
+3,
+6
+],
+"A\u0001A_mat_chr3_r032": [
+1,
+1,
+0,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r033": [
+0,
+1,
+3,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r034": [
+0,
+2,
+1,
+3,
+4,
+5
+],
+"A\u0001A_mat_chr3_r036": [
+1,
+1,
+1,
+3,
+4,
+4
+],
+"A\u0001A_mat_chr3_r037": [
+0,
+1,
+2,
+3,
+4,
+4
+],
+"A\u0001A_mat_chr3_r039": [
+1,
+4,
+0,
+3,
+1,
+7
+],
+"A\u0001A_mat_chr3_r040": [
+3,
+3,
+0,
+3,
+5,
+6
+],
+"A\u0001A_mat_chr3_r042": [
+1,
+1,
+3,
+3,
+2,
+4
+],
+"A\u0001A_pat_chr3_r000": [
+1,
+3,
+1,
+3,
+3,
+6
+],
+"A\u0001A_pat_chr3_r001": [
+0,
+4,
+0,
+3,
+5,
+7
+],
+"A\u0001A_pat_chr3_r002": [
+3,
+3,
+1,
+3,
+6,
+6
+],
+"A\u0001A_pat_chr3_r003": [
+0,
+1,
+0,
+3,
+4,
+4
+],
+"A\u0001A_pat_chr3_r004": [
+0,
+1,
+2,
+3,
+0,
+4
+],
+"A\u0001A_pat_chr3_r005": [
+2,
+2,
+3,
+3,
+0,
+5
+],
+"A\u0001A_pat_chr3_r006": [
+3,
+3,
+2,
+3,
+0,
+6
+],
+"A\u0001A_pat_chr3_r007": [
+2,
+2,
+2,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r009": [
+0,
+2,
+1,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r010": [
+1,
+1,
+1,
+3,
+1,
+4
+],
+"A\u0001A_pat_chr3_r011": [
+3,
+3,
+1,
+3,
+3,
+6
+],
+"A\u0001A_pat_chr3_r012": [
+0,
+2,
+2,
+3,
+3,
+5
+],
+"A\u0001A_pat_chr3_r013": [
+0,
+3,
+3,
+3,
+2,
+6
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+4,
+1,
+3,
+5,
+7
+],
+"A\u0001A_pat_chr3_r015": [
+3,
+3,
+2,
+3,
+5,
+6
+],
+"A\u0001A_pat_chr3_r016": [
+1,
+3,
+0,
+3,
+5,
+6
+],
+"A\u0001A_pat_chr3_r018": [
+3,
+3,
+1,
+3,
+1,
+6
+],
+"A\u0001A_pat_chr3_r019": [
+3,
+3,
+3,
+3,
+1,
+6
+],
+"A\u0001A_pat_chr3_r020": [
+0,
+3,
+2,
+3,
+6,
+6
+],
+"A\u0001A_pat_chr3_r021": [
+0,
+1,
+3,
+3,
+4,
+4
+],
+"A\u0001A_pat_chr3_r022": [
+2,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_pat_chr3_r024": [
+1,
+4,
+1,
+3,
+6,
+7
+],
+"A\u0001A_pat_chr3_r025": [
+0,
+1,
+1,
+3,
+1,
+4
+],
+"A\u0001A_pat_chr3_r026": [
+0,
+2,
+0,
+3,
+3,
+5
+],
+"A\u0001A_pat_chr3_r027": [
+2,
+2,
+0,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r028": [
+0,
+1,
+1,
+3,
+0,
+4
+],
+"A\u0001A_pat_chr3_r029": [
+1,
+4,
+1,
+3,
+6,
+7
+],
+"A\u0001A_pat_chr3_r030": [
+0,
+4,
+3,
+3,
+0,
+7
+],
+"A\u0001A_pat_chr3_r031": [
+1,
+4,
+1,
+3,
+3,
+7
+],
+"A\u0001A_pat_chr3_r032": [
+3,
+4,
+0,
+3,
+3,
+7
+],
+"A\u0001A_pat_chr3_r033": [
+4,
+4,
+2,
+3,
+1,
+7
+],
+"A\u0001A_pat_chr3_r035": [
+2,
+4,
+0,
+3,
+0,
+7
+],
+"A\u0001A_pat_chr3_r036": [
+1,
+2,
+2,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r037": [
+2,
+3,
+1,
+3,
+2,
+6
+],
+"A\u0001A_pat_chr3_r038": [
+1,
+2,
+2,
+3,
+3,
+5
+],
+"B\u0001B_grch38_chr3_r000": [
+1,
+1,
+0,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r001": [
+3,
+3,
+2,
+3,
+0,
+6
+],
+"B\u0001B_grch38_chr3_r003": [
+1,
+1,
+2,
+3,
+4,
+4
+],
+"B\u0001B_grch38_chr3_r005": [
+0,
+2,
+1,
+3,
+3,
+5
+],
+"B\u0001B_grch38_chr3_r006": [
+0,
+3,
+1,
+3,
+5,
+6
+],
+"B\u0001B_grch38_chr3_r007": [
+1,
+1,
+0,
+3,
+3,
+4
+],
+"B\u0001B_grch38_chr3_r008": [
+1,
+1,
+2,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r009": [
+2,
+3,
+1,
+3,
+4,
+6
+],
+"B\u0001B_grch38_chr3_r010": [
+0,
+3,
+2,
+3,
+1,
+6
+],
+"B\u0001B_grch38_chr3_r011": [
+0,
+4,
+3,
+3,
+3,
+7
+],
+"B\u0001B_grch38_chr3_r012": [
+4,
+4,
+3,
+3,
+2,
+7
+],
+"B\u0001B_grch38_chr3_r013": [
+0,
+1,
+1,
+3,
+4,
+4
+],
+"B\u0001B_grch38_chr3_r015": [
+0,
+1,
+1,
+3,
+0,
+4
+],
+"B\u0001B_grch38_chr3_r016": [
+2,
+2,
+2,
+3,
+5,
+5
+],
+"B\u0001B_grch38_chr3_r017": [
+2,
+2,
+1,
+3,
+4,
+5
+],
+"B\u0001B_grch38_chr3_r018": [
+0,
+2,
+3,
+3,
+2,
+5
+],
+"B\u0001B_grch38_chr3_r019": [
+1,
+2,
+2,
+3,
+0,
+5
+],
+"B\u0001B_grch38_chr3_r020": [
+1,
+3,
+1,
+3,
+0,
+6
+],
+"B\u0001B_grch38_chr3_r021": [
+1,
+2,
+3,
+3,
+2,
+5
+],
+"B\u0001B_grch38_chr3_r022": [
+0,
+4,
+1,
+3,
+1,
+7
+],
+"B\u0001B_grch38_chr3_r023": [
+1,
+1,
+0,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r024": [
+3,
+3,
+0,
+3,
+4,
+6
+],
+"B\u0001B_grch38_chr3_r025": [
+3,
+4,
+3,
+3,
+2,
+7
+],
+"B\u0001B_grch38_chr3_r028": [
+0,
+3,
+2,
+3,
+6,
+6
+],
+"B\u0001B_grch38_chr3_r029": [
+1,
+1,
+1,
+3,
+2,
+4
+],
+"B\u0001B_grch38_chr3_r031": [
+0,
+1,
+1,
+3,
+2,
+4
+],
+"B\u0001B_grch38_chr3_r032": [
+1,
+4,
+1,
+3,
+0,
+7
+],
+"B\u0001B_grch38_chr3_r033": [
+2,
+2,
+0,
+3,
+1,
+5
+],
+"B\u0001B_grch38_chr3_r034": [
+1,
+1,
+3,
+3,
+0,
+4
+],
+"B\u0001B_grch38_chr3_r035": [
+3,
+3,
+2,
+3,
+5,
+6
+],
+"B\u0001B_grch38_chr3_r036": [
+1,
+2,
+2,
+3,
+2,
+5
+],
+"B\u0001B_grch38_chr3_r038": [
+1,
+1,
+2,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r039": [
+0,
+1,
+2,
+3,
+2,
+4
+],
+"B\u0001B_grch38_chr3_r040": [
+3,
+3,
+3,
+3,
+1,
+6
+],
+"B\u0001B_grch38_chr3_r002": [
+2,
+4,
+1,
+3,
+2,
+7
+],
+"B\u0001B_grch38_chr3_r004": [
+1,
+2,
+0,
+3,
+3,
+5
+]
+}
+},
+"groups": [
+{
+"id": "gc:A:carrier",
+"title": "sample A (lifted) · carriers (interior)",
+"color": "#b45309",
+"dataset": "A",
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-carriers|A",
+"cluster": 1
+}
+]
+},
+{
+"id": "gc:A:non-carrier",
+"title": "sample A (lifted) · non-carriers (junction ± 150 bp)",
+"color": "#475569",
+"dataset": "A",
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-carriers|A",
+"cluster": 0
+}
+]
+},
+{
+"id": "gc:B:carrier",
+"title": "sample A (GRCh38) · carriers (junction ± 150 bp)",
+"color": "#c2410c",
+"dataset": "B",
+"match": [
+{
+"dataset": "B",
+"panelKey": "graph-carriers|B",
+"cluster": 1
+}
+]
+},
+{
+"id": "gc:B:non-carrier",
+"title": "sample A (GRCh38) · non-carriers (junction ± 150 bp)",
+"color": "#0e7490",
+"dataset": "B",
+"match": [
+{
+"dataset": "B",
+"panelKey": "graph-carriers|B",
+"cluster": 0
+}
+]
+}
+],
+"assignments": {
+"graph-carriers|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 0,
+"A_pat_chr3_r001": 0,
+"A_pat_chr3_r002": 0,
+"A_pat_chr3_r003": 0,
+"A_pat_chr3_r004": 0,
+"A_pat_chr3_r005": 0,
+"A_pat_chr3_r006": 0,
+"A_pat_chr3_r007": 0,
+"A_pat_chr3_r008": 0,
+"A_pat_chr3_r009": 0,
+"A_pat_chr3_r010": 0,
+"A_pat_chr3_r011": 0,
+"A_pat_chr3_r012": 0,
+"A_pat_chr3_r013": 0,
+"A_pat_chr3_r014": 0,
+"A_pat_chr3_r015": 0,
+"A_pat_chr3_r016": 0,
+"A_pat_chr3_r017": 0,
+"A_pat_chr3_r018": 0,
+"A_pat_chr3_r019": 0,
+"A_pat_chr3_r020": 0,
+"A_pat_chr3_r021": 0,
+"A_pat_chr3_r022": 0,
+"A_pat_chr3_r023": 0,
+"A_pat_chr3_r024": 0,
+"A_pat_chr3_r025": 0,
+"A_pat_chr3_r026": 0,
+"A_pat_chr3_r027": 0,
+"A_pat_chr3_r028": 0,
+"A_pat_chr3_r029": 0,
+"A_pat_chr3_r030": 0,
+"A_pat_chr3_r031": 0,
+"A_pat_chr3_r032": 0,
+"A_pat_chr3_r033": 0,
+"A_pat_chr3_r034": 0,
+"A_pat_chr3_r035": 0,
+"A_pat_chr3_r036": 0,
+"A_pat_chr3_r037": 0,
+"A_pat_chr3_r038": 0
+},
+"graph-carriers|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 1,
+"B_grch38_chr3_r013": 1,
+"B_grch38_chr3_r014": 1,
+"B_grch38_chr3_r015": 1,
+"B_grch38_chr3_r016": 1,
+"B_grch38_chr3_r017": 1,
+"B_grch38_chr3_r018": 1,
+"B_grch38_chr3_r019": 1,
+"B_grch38_chr3_r020": 1,
+"B_grch38_chr3_r021": 1,
+"B_grch38_chr3_r022": 1,
+"B_grch38_chr3_r023": 1,
+"B_grch38_chr3_r024": 1,
+"B_grch38_chr3_r025": 1,
+"B_grch38_chr3_r026": 1,
+"B_grch38_chr3_r027": 1,
+"B_grch38_chr3_r028": 1,
+"B_grch38_chr3_r029": 1,
+"B_grch38_chr3_r030": 1,
+"B_grch38_chr3_r031": 1,
+"B_grch38_chr3_r032": 1,
+"B_grch38_chr3_r033": 1,
+"B_grch38_chr3_r034": 1,
+"B_grch38_chr3_r035": 1,
+"B_grch38_chr3_r036": 1,
+"B_grch38_chr3_r037": 1,
+"B_grch38_chr3_r038": 1,
+"B_grch38_chr3_r039": 1,
+"B_grch38_chr3_r040": 1
+},
+"graph-hap|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 2,
+"A_pat_chr3_r001": 2,
+"A_pat_chr3_r002": 2,
+"A_pat_chr3_r003": 2,
+"A_pat_chr3_r004": 2,
+"A_pat_chr3_r005": 2,
+"A_pat_chr3_r006": 2,
+"A_pat_chr3_r007": 2,
+"A_pat_chr3_r008": 2,
+"A_pat_chr3_r009": 2,
+"A_pat_chr3_r010": 2,
+"A_pat_chr3_r011": 2,
+"A_pat_chr3_r012": 2,
+"A_pat_chr3_r013": 2,
+"A_pat_chr3_r014": 2,
+"A_pat_chr3_r015": 2,
+"A_pat_chr3_r016": 2,
+"A_pat_chr3_r017": 2,
+"A_pat_chr3_r018": 2,
+"A_pat_chr3_r019": 2,
+"A_pat_chr3_r020": 2,
+"A_pat_chr3_r021": 2,
+"A_pat_chr3_r022": 2,
+"A_pat_chr3_r023": 2,
+"A_pat_chr3_r024": 2,
+"A_pat_chr3_r025": 2,
+"A_pat_chr3_r026": 2,
+"A_pat_chr3_r027": 2,
+"A_pat_chr3_r028": 2,
+"A_pat_chr3_r029": 2,
+"A_pat_chr3_r030": 2,
+"A_pat_chr3_r031": 2,
+"A_pat_chr3_r032": 2,
+"A_pat_chr3_r033": 2,
+"A_pat_chr3_r034": 2,
+"A_pat_chr3_r035": 2,
+"A_pat_chr3_r036": 2,
+"A_pat_chr3_r037": 2,
+"A_pat_chr3_r038": 2
+},
+"graph-hap|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 0,
+"B_grch38_chr3_r013": 0,
+"B_grch38_chr3_r014": 0,
+"B_grch38_chr3_r015": 0,
+"B_grch38_chr3_r016": 0,
+"B_grch38_chr3_r017": 0,
+"B_grch38_chr3_r018": 0,
+"B_grch38_chr3_r019": 0,
+"B_grch38_chr3_r020": 0,
+"B_grch38_chr3_r021": 0,
+"B_grch38_chr3_r022": 0,
+"B_grch38_chr3_r023": 0,
+"B_grch38_chr3_r024": 0,
+"B_grch38_chr3_r025": 0,
+"B_grch38_chr3_r026": 0,
+"B_grch38_chr3_r027": 0,
+"B_grch38_chr3_r028": 0,
+"B_grch38_chr3_r029": 0,
+"B_grch38_chr3_r030": 0,
+"B_grch38_chr3_r031": 0,
+"B_grch38_chr3_r032": 0,
+"B_grch38_chr3_r033": 0,
+"B_grch38_chr3_r034": 0,
+"B_grch38_chr3_r035": 0,
+"B_grch38_chr3_r036": 0,
+"B_grch38_chr3_r037": 0,
+"B_grch38_chr3_r038": 0,
+"B_grch38_chr3_r039": 0,
+"B_grch38_chr3_r040": 0
+}
+},
+"boundsBp": 310,
+"spec": {
+"seed": 7
+}
+},
+{
+"name": "carriers_pooled_enrich_compare",
+"comparison": "carriers",
+"options": {},
+"observations": [
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "mat_chr3",
+"hap": "MAT",
+"path_status": "carrier",
+"bound": {
+"words": "interior",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "pat_chr3",
+"hap": "PAT",
+"path_status": "non-carrier",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "B",
+"label": "sample A (GRCh38)",
+"kind": "linear",
+"binding": "grch38_chr3",
+"hap": null,
+"path_status": "native",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+}
+],
+"reads": {
+"A\u0001A_mat_chr3_r000": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r001": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r002": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r003": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r004": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r005": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r006": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r007": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r008": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r009": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r010": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r011": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r012": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r013": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r014": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r015": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r016": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r017": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r018": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r019": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r020": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r021": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r022": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r023": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r024": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r025": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r026": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r027": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r028": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r029": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r030": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r031": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r032": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r033": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r034": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r035": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r036": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r037": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r038": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r039": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r040": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r041": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r042": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_pat_chr3_r000": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r001": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r002": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r003": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r004": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r005": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r006": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r007": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r008": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r009": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r010": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r011": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r012": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r013": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r014": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r015": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r016": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r017": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r018": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r019": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r020": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r021": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r022": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r023": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r024": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r025": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r026": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r027": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r028": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r029": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r030": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r031": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r032": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r033": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r034": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r035": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r036": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r037": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r038": [
+"non-carrier",
+"pat_chr3"
+],
+"B\u0001B_grch38_chr3_r000": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r001": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r002": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r003": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r004": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r005": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r006": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r007": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r008": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r009": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r010": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r011": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r012": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r013": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r014": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r015": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r016": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r017": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r018": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r019": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r020": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r021": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r022": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r023": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r024": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r025": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r026": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r027": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r028": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r029": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r030": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r031": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r032": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r033": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r034": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r035": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r036": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r037": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r038": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r039": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r040": [
+"carrier",
+"grch38_chr3"
+]
+},
+"measures": [
+"graph:opening",
+"layer:fire",
+"size:band"
+],
+"defs": [
+{
+"id": "graph:opening",
+"label": "Opening ≥ 150 bp",
+"source": "graph",
+"kind": "share",
+"unit": "share of reads",
+"enrichment": true,
+"windowed": true,
+"note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+},
+{
+"id": "layer:fire",
+"label": "Accessibility",
+"source": "layers",
+"kind": "fraction",
+"unit": "fraction of covered bp",
+"enrichment": true,
+"windowed": true
+},
+{
+"id": "size:band",
+"label": "Footprints 0–90 bp",
+"source": "size-band",
+"kind": "ratio",
+"unit": "share of footprints in the size band",
+"enrichment": true,
+"windowed": true,
+"note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+}
+],
+"units": {
+"graph:opening": {
+"A\u0001A_mat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r004": [
+1,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r006": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r008": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r011": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r016": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r018": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r021": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r022": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r027": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r028": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r031": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r032": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r033": [
+0,
+1,
+1,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r035": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r037": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r039": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r041": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r042": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r013": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r031": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r035": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r000": [
+0,
+1,
+1,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r008": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r015": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r018": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r019": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r028": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r031": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r037": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r039": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+]
+},
+"layer:fire": {
+"A\u0001A_mat_chr3_r000": [
+43,
+173,
+70,
+1000,
+156,
+1173
+],
+"A\u0001A_mat_chr3_r001": [
+36,
+179,
+187,
+1000,
+234,
+1179
+],
+"A\u0001A_mat_chr3_r002": [
+0,
+125,
+25,
+1000,
+40,
+1125
+],
+"A\u0001A_mat_chr3_r003": [
+32,
+287,
+63,
+1000,
+46,
+1287
+],
+"A\u0001A_mat_chr3_r004": [
+41,
+161,
+51,
+1000,
+154,
+1161
+],
+"A\u0001A_mat_chr3_r005": [
+30,
+174,
+93,
+1000,
+71,
+1174
+],
+"A\u0001A_mat_chr3_r006": [
+0,
+148,
+154,
+1000,
+137,
+1148
+],
+"A\u0001A_mat_chr3_r007": [
+21,
+279,
+17,
+1000,
+209,
+1279
+],
+"A\u0001A_mat_chr3_r008": [
+44,
+231,
+94,
+1000,
+175,
+1231
+],
+"A\u0001A_mat_chr3_r009": [
+51,
+291,
+152,
+1000,
+217,
+1291
+],
+"A\u0001A_mat_chr3_r010": [
+30,
+231,
+138,
+1000,
+206,
+1231
+],
+"A\u0001A_mat_chr3_r011": [
+19,
+181,
+190,
+1000,
+53,
+1181
+],
+"A\u0001A_mat_chr3_r012": [
+36,
+223,
+146,
+1000,
+56,
+1223
+],
+"A\u0001A_mat_chr3_r013": [
+35,
+226,
+93,
+1000,
+207,
+1226
+],
+"A\u0001A_mat_chr3_r014": [
+44,
+172,
+50,
+1000,
+65,
+1172
+],
+"A\u0001A_mat_chr3_r015": [
+33,
+181,
+5,
+1000,
+46,
+1181
+],
+"A\u0001A_mat_chr3_r016": [
+35,
+197,
+156,
+1000,
+197,
+1197
+],
+"A\u0001A_mat_chr3_r017": [
+22,
+199,
+25,
+1000,
+121,
+1199
+],
+"A\u0001A_mat_chr3_r018": [
+70,
+281,
+98,
+1000,
+153,
+1281
+],
+"A\u0001A_mat_chr3_r019": [
+22,
+196,
+88,
+1000,
+197,
+1196
+],
+"A\u0001A_mat_chr3_r020": [
+32,
+239,
+133,
+1000,
+63,
+1239
+],
+"A\u0001A_mat_chr3_r021": [
+25,
+150,
+152,
+1000,
+188,
+1150
+],
+"A\u0001A_mat_chr3_r022": [
+10,
+129,
+14,
+1000,
+191,
+1129
+],
+"A\u0001A_mat_chr3_r023": [
+29,
+232,
+107,
+1000,
+214,
+1232
+],
+"A\u0001A_mat_chr3_r024": [
+24,
+160,
+97,
+1000,
+90,
+1160
+],
+"A\u0001A_mat_chr3_r025": [
+26,
+219,
+46,
+1000,
+69,
+1219
+],
+"A\u0001A_mat_chr3_r026": [
+54,
+285,
+65,
+1000,
+113,
+1285
+],
+"A\u0001A_mat_chr3_r027": [
+36,
+121,
+5,
+1000,
+186,
+1121
+],
+"A\u0001A_mat_chr3_r028": [
+26,
+168,
+73,
+1000,
+185,
+1168
+],
+"A\u0001A_mat_chr3_r029": [
+27,
+131,
+81,
+1000,
+134,
+1131
+],
+"A\u0001A_mat_chr3_r030": [
+41,
+310,
+64,
+1000,
+153,
+1310
+],
+"A\u0001A_mat_chr3_r031": [
+32,
+214,
+158,
+1000,
+137,
+1214
+],
+"A\u0001A_mat_chr3_r032": [
+19,
+139,
+62,
+1000,
+31,
+1139
+],
+"A\u0001A_mat_chr3_r033": [
+64,
+302,
+185,
+1000,
+203,
+1302
+],
+"A\u0001A_mat_chr3_r034": [
+66,
+299,
+124,
+1000,
+219,
+1299
+],
+"A\u0001A_mat_chr3_r035": [
+30,
+270,
+12,
+1000,
+39,
+1270
+],
+"A\u0001A_mat_chr3_r036": [
+6,
+268,
+85,
+1000,
+187,
+1268
+],
+"A\u0001A_mat_chr3_r037": [
+8,
+134,
+191,
+1000,
+103,
+1134
+],
+"A\u0001A_mat_chr3_r038": [
+5,
+218,
+133,
+1000,
+183,
+1218
+],
+"A\u0001A_mat_chr3_r039": [
+89,
+276,
+140,
+1000,
+243,
+1276
+],
+"A\u0001A_mat_chr3_r040": [
+60,
+305,
+102,
+1000,
+253,
+1305
+],
+"A\u0001A_mat_chr3_r041": [
+0,
+189,
+4,
+1000,
+156,
+1189
+],
+"A\u0001A_mat_chr3_r042": [
+15,
+135,
+177,
+1000,
+185,
+1135
+],
+"A\u0001A_pat_chr3_r000": [
+31,
+175,
+167,
+1000,
+72,
+1175
+],
+"A\u0001A_pat_chr3_r001": [
+52,
+291,
+23,
+1000,
+189,
+1291
+],
+"A\u0001A_pat_chr3_r002": [
+49,
+276,
+152,
+1000,
+112,
+1276
+],
+"A\u0001A_pat_chr3_r003": [
+21,
+286,
+55,
+1000,
+73,
+1286
+],
+"A\u0001A_pat_chr3_r004": [
+24,
+252,
+100,
+1000,
+64,
+1252
+],
+"A\u0001A_pat_chr3_r005": [
+10,
+237,
+188,
+1000,
+98,
+1237
+],
+"A\u0001A_pat_chr3_r006": [
+2,
+157,
+159,
+1000,
+133,
+1157
+],
+"A\u0001A_pat_chr3_r007": [
+2,
+238,
+2,
+1000,
+153,
+1238
+],
+"A\u0001A_pat_chr3_r008": [
+29,
+259,
+22,
+1000,
+133,
+1259
+],
+"A\u0001A_pat_chr3_r009": [
+29,
+124,
+64,
+1000,
+139,
+1124
+],
+"A\u0001A_pat_chr3_r010": [
+21,
+157,
+116,
+1000,
+158,
+1157
+],
+"A\u0001A_pat_chr3_r011": [
+44,
+263,
+127,
+1000,
+174,
+1263
+],
+"A\u0001A_pat_chr3_r012": [
+9,
+129,
+160,
+1000,
+100,
+1129
+],
+"A\u0001A_pat_chr3_r013": [
+14,
+131,
+129,
+1000,
+73,
+1131
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+180,
+17,
+1000,
+17,
+1180
+],
+"A\u0001A_pat_chr3_r015": [
+0,
+209,
+155,
+1000,
+198,
+1209
+],
+"A\u0001A_pat_chr3_r016": [
+32,
+231,
+152,
+1000,
+92,
+1231
+],
+"A\u0001A_pat_chr3_r017": [
+30,
+298,
+140,
+1000,
+189,
+1298
+],
+"A\u0001A_pat_chr3_r018": [
+15,
+134,
+180,
+1000,
+119,
+1134
+],
+"A\u0001A_pat_chr3_r019": [
+31,
+166,
+192,
+1000,
+106,
+1166
+],
+"A\u0001A_pat_chr3_r020": [
+42,
+160,
+184,
+1000,
+220,
+1160
+],
+"A\u0001A_pat_chr3_r021": [
+84,
+310,
+30,
+1000,
+191,
+1310
+],
+"A\u0001A_pat_chr3_r022": [
+17,
+175,
+148,
+1000,
+215,
+1175
+],
+"A\u0001A_pat_chr3_r023": [
+5,
+223,
+39,
+1000,
+19,
+1223
+],
+"A\u0001A_pat_chr3_r024": [
+17,
+301,
+105,
+1000,
+95,
+1301
+],
+"A\u0001A_pat_chr3_r025": [
+34,
+291,
+89,
+1000,
+174,
+1291
+],
+"A\u0001A_pat_chr3_r026": [
+18,
+137,
+120,
+1000,
+148,
+1137
+],
+"A\u0001A_pat_chr3_r027": [
+20,
+176,
+102,
+1000,
+133,
+1176
+],
+"A\u0001A_pat_chr3_r028": [
+50,
+271,
+25,
+1000,
+88,
+1271
+],
+"A\u0001A_pat_chr3_r029": [
+0,
+120,
+184,
+1000,
+39,
+1120
+],
+"A\u0001A_pat_chr3_r030": [
+10,
+203,
+144,
+1000,
+157,
+1203
+],
+"A\u0001A_pat_chr3_r031": [
+23,
+166,
+182,
+1000,
+142,
+1166
+],
+"A\u0001A_pat_chr3_r032": [
+56,
+195,
+15,
+1000,
+202,
+1195
+],
+"A\u0001A_pat_chr3_r033": [
+35,
+294,
+112,
+1000,
+203,
+1294
+],
+"A\u0001A_pat_chr3_r034": [
+20,
+130,
+39,
+1000,
+178,
+1130
+],
+"A\u0001A_pat_chr3_r035": [
+0,
+177,
+38,
+1000,
+153,
+1177
+],
+"A\u0001A_pat_chr3_r036": [
+14,
+202,
+72,
+1000,
+57,
+1202
+],
+"A\u0001A_pat_chr3_r037": [
+17,
+174,
+197,
+1000,
+179,
+1174
+],
+"A\u0001A_pat_chr3_r038": [
+14,
+260,
+69,
+1000,
+20,
+1260
+],
+"B\u0001B_grch38_chr3_r000": [
+0,
+164,
+156,
+1000,
+144,
+1164
+],
+"B\u0001B_grch38_chr3_r001": [
+23,
+195,
+41,
+1000,
+133,
+1195
+],
+"B\u0001B_grch38_chr3_r002": [
+51,
+303,
+189,
+1000,
+113,
+1303
+],
+"B\u0001B_grch38_chr3_r003": [
+0,
+176,
+168,
+1000,
+134,
+1176
+],
+"B\u0001B_grch38_chr3_r004": [
+25,
+296,
+184,
+1000,
+37,
+1296
+],
+"B\u0001B_grch38_chr3_r005": [
+68,
+238,
+83,
+1000,
+112,
+1238
+],
+"B\u0001B_grch38_chr3_r006": [
+28,
+133,
+54,
+1000,
+46,
+1133
+],
+"B\u0001B_grch38_chr3_r007": [
+37,
+176,
+76,
+1000,
+80,
+1176
+],
+"B\u0001B_grch38_chr3_r008": [
+58,
+276,
+129,
+1000,
+76,
+1276
+],
+"B\u0001B_grch38_chr3_r009": [
+16,
+304,
+128,
+1000,
+119,
+1304
+],
+"B\u0001B_grch38_chr3_r010": [
+7,
+174,
+89,
+1000,
+66,
+1174
+],
+"B\u0001B_grch38_chr3_r011": [
+35,
+182,
+8,
+1000,
+127,
+1182
+],
+"B\u0001B_grch38_chr3_r012": [
+29,
+295,
+165,
+1000,
+144,
+1295
+],
+"B\u0001B_grch38_chr3_r013": [
+0,
+232,
+163,
+1000,
+99,
+1232
+],
+"B\u0001B_grch38_chr3_r014": [
+38,
+303,
+168,
+1000,
+100,
+1303
+],
+"B\u0001B_grch38_chr3_r015": [
+19,
+207,
+93,
+1000,
+107,
+1207
+],
+"B\u0001B_grch38_chr3_r016": [
+0,
+230,
+135,
+1000,
+193,
+1230
+],
+"B\u0001B_grch38_chr3_r017": [
+17,
+144,
+20,
+1000,
+181,
+1144
+],
+"B\u0001B_grch38_chr3_r018": [
+9,
+136,
+8,
+1000,
+68,
+1136
+],
+"B\u0001B_grch38_chr3_r019": [
+10,
+278,
+110,
+1000,
+113,
+1278
+],
+"B\u0001B_grch38_chr3_r020": [
+37,
+279,
+198,
+1000,
+84,
+1279
+],
+"B\u0001B_grch38_chr3_r021": [
+0,
+286,
+107,
+1000,
+16,
+1286
+],
+"B\u0001B_grch38_chr3_r022": [
+17,
+241,
+56,
+1000,
+191,
+1241
+],
+"B\u0001B_grch38_chr3_r023": [
+6,
+231,
+120,
+1000,
+101,
+1231
+],
+"B\u0001B_grch38_chr3_r024": [
+9,
+277,
+59,
+1000,
+119,
+1277
+],
+"B\u0001B_grch38_chr3_r025": [
+8,
+206,
+85,
+1000,
+198,
+1206
+],
+"B\u0001B_grch38_chr3_r026": [
+12,
+208,
+174,
+1000,
+173,
+1208
+],
+"B\u0001B_grch38_chr3_r027": [
+26,
+240,
+171,
+1000,
+147,
+1240
+],
+"B\u0001B_grch38_chr3_r028": [
+6,
+166,
+89,
+1000,
+25,
+1166
+],
+"B\u0001B_grch38_chr3_r029": [
+33,
+278,
+156,
+1000,
+214,
+1278
+],
+"B\u0001B_grch38_chr3_r030": [
+28,
+220,
+62,
+1000,
+73,
+1220
+],
+"B\u0001B_grch38_chr3_r031": [
+10,
+185,
+183,
+1000,
+128,
+1185
+],
+"B\u0001B_grch38_chr3_r032": [
+24,
+304,
+81,
+1000,
+38,
+1304
+],
+"B\u0001B_grch38_chr3_r033": [
+41,
+305,
+24,
+1000,
+92,
+1305
+],
+"B\u0001B_grch38_chr3_r034": [
+10,
+122,
+127,
+1000,
+155,
+1122
+],
+"B\u0001B_grch38_chr3_r035": [
+13,
+130,
+140,
+1000,
+131,
+1130
+],
+"B\u0001B_grch38_chr3_r036": [
+17,
+261,
+145,
+1000,
+122,
+1261
+],
+"B\u0001B_grch38_chr3_r037": [
+57,
+280,
+161,
+1000,
+111,
+1280
+],
+"B\u0001B_grch38_chr3_r038": [
+42,
+278,
+131,
+1000,
+95,
+1278
+],
+"B\u0001B_grch38_chr3_r039": [
+20,
+175,
+126,
+1000,
+175,
+1175
+],
+"B\u0001B_grch38_chr3_r040": [
+11,
+229,
+106,
+1000,
+19,
+1229
+]
+},
+"size:band": {
+"A\u0001A_mat_chr3_r000": [
+0,
+2,
+1,
+3,
+1,
+5
+],
+"A\u0001A_mat_chr3_r001": [
+3,
+3,
+3,
+3,
+5,
+6
+],
+"A\u0001A_mat_chr3_r002": [
+2,
+2,
+3,
+3,
+0,
+5
+],
+"A\u0001A_mat_chr3_r003": [
+1,
+3,
+1,
+3,
+6,
+6
+],
+"A\u0001A_mat_chr3_r004": [
+0,
+4,
+1,
+3,
+7,
+7
+],
+"A\u0001A_mat_chr3_r005": [
+1,
+3,
+1,
+3,
+0,
+6
+],
+"A\u0001A_mat_chr3_r006": [
+0,
+1,
+3,
+3,
+2,
+4
+],
+"A\u0001A_mat_chr3_r009": [
+0,
+3,
+1,
+3,
+1,
+6
+],
+"A\u0001A_mat_chr3_r012": [
+3,
+3,
+1,
+3,
+0,
+6
+],
+"A\u0001A_mat_chr3_r013": [
+0,
+4,
+1,
+3,
+2,
+7
+],
+"A\u0001A_mat_chr3_r016": [
+0,
+1,
+2,
+3,
+3,
+4
+],
+"A\u0001A_mat_chr3_r018": [
+0,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_mat_chr3_r019": [
+2,
+3,
+1,
+3,
+5,
+6
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+4,
+1,
+3,
+5,
+7
+],
+"A\u0001A_mat_chr3_r022": [
+2,
+4,
+0,
+3,
+3,
+7
+],
+"A\u0001A_mat_chr3_r023": [
+1,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_mat_chr3_r024": [
+0,
+4,
+3,
+3,
+4,
+7
+],
+"A\u0001A_mat_chr3_r025": [
+2,
+3,
+1,
+3,
+4,
+6
+],
+"A\u0001A_mat_chr3_r026": [
+1,
+3,
+1,
+3,
+4,
+6
+],
+"A\u0001A_mat_chr3_r027": [
+0,
+3,
+1,
+3,
+1,
+6
+],
+"A\u0001A_mat_chr3_r028": [
+1,
+1,
+3,
+3,
+3,
+4
+],
+"A\u0001A_mat_chr3_r029": [
+1,
+3,
+2,
+3,
+2,
+6
+],
+"A\u0001A_mat_chr3_r030": [
+1,
+1,
+2,
+3,
+1,
+4
+],
+"A\u0001A_mat_chr3_r031": [
+0,
+1,
+1,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r033": [
+1,
+3,
+0,
+3,
+3,
+6
+],
+"A\u0001A_mat_chr3_r034": [
+0,
+1,
+0,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r035": [
+1,
+4,
+2,
+3,
+3,
+7
+],
+"A\u0001A_mat_chr3_r036": [
+2,
+3,
+0,
+3,
+0,
+6
+],
+"A\u0001A_mat_chr3_r037": [
+3,
+4,
+3,
+3,
+0,
+7
+],
+"A\u0001A_mat_chr3_r038": [
+2,
+3,
+1,
+3,
+5,
+6
+],
+"A\u0001A_mat_chr3_r039": [
+0,
+1,
+1,
+3,
+4,
+4
+],
+"A\u0001A_mat_chr3_r040": [
+1,
+2,
+1,
+3,
+4,
+5
+],
+"A\u0001A_mat_chr3_r041": [
+1,
+1,
+2,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r042": [
+3,
+3,
+2,
+3,
+1,
+6
+],
+"A\u0001A_pat_chr3_r000": [
+0,
+3,
+2,
+3,
+6,
+6
+],
+"A\u0001A_pat_chr3_r001": [
+0,
+1,
+1,
+3,
+4,
+4
+],
+"A\u0001A_pat_chr3_r002": [
+2,
+2,
+1,
+3,
+1,
+5
+],
+"A\u0001A_pat_chr3_r004": [
+0,
+3,
+3,
+3,
+3,
+6
+],
+"A\u0001A_pat_chr3_r005": [
+1,
+3,
+0,
+3,
+3,
+6
+],
+"A\u0001A_pat_chr3_r006": [
+0,
+3,
+0,
+3,
+2,
+6
+],
+"A\u0001A_pat_chr3_r007": [
+1,
+3,
+1,
+3,
+2,
+6
+],
+"A\u0001A_pat_chr3_r008": [
+2,
+3,
+1,
+3,
+5,
+6
+],
+"A\u0001A_pat_chr3_r009": [
+1,
+3,
+2,
+3,
+3,
+6
+],
+"A\u0001A_pat_chr3_r011": [
+0,
+1,
+0,
+3,
+0,
+4
+],
+"A\u0001A_pat_chr3_r013": [
+1,
+1,
+1,
+3,
+2,
+4
+],
+"A\u0001A_pat_chr3_r015": [
+2,
+4,
+0,
+3,
+3,
+7
+],
+"A\u0001A_pat_chr3_r016": [
+3,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_pat_chr3_r017": [
+2,
+3,
+1,
+3,
+1,
+6
+],
+"A\u0001A_pat_chr3_r018": [
+0,
+4,
+3,
+3,
+7,
+7
+],
+"A\u0001A_pat_chr3_r020": [
+0,
+1,
+0,
+3,
+4,
+4
+],
+"A\u0001A_pat_chr3_r021": [
+0,
+3,
+2,
+3,
+0,
+6
+],
+"A\u0001A_pat_chr3_r023": [
+1,
+1,
+3,
+3,
+3,
+4
+],
+"A\u0001A_pat_chr3_r024": [
+1,
+2,
+0,
+3,
+4,
+5
+],
+"A\u0001A_pat_chr3_r025": [
+1,
+2,
+2,
+3,
+4,
+5
+],
+"A\u0001A_pat_chr3_r026": [
+2,
+4,
+2,
+3,
+6,
+7
+],
+"A\u0001A_pat_chr3_r028": [
+0,
+4,
+3,
+3,
+5,
+7
+],
+"A\u0001A_pat_chr3_r029": [
+1,
+1,
+2,
+3,
+4,
+4
+],
+"A\u0001A_pat_chr3_r030": [
+2,
+4,
+1,
+3,
+0,
+7
+],
+"A\u0001A_pat_chr3_r031": [
+0,
+2,
+2,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r032": [
+0,
+4,
+3,
+3,
+1,
+7
+],
+"A\u0001A_pat_chr3_r035": [
+1,
+3,
+0,
+3,
+4,
+6
+],
+"A\u0001A_pat_chr3_r036": [
+2,
+3,
+1,
+3,
+4,
+6
+],
+"B\u0001B_grch38_chr3_r000": [
+0,
+1,
+0,
+3,
+3,
+4
+],
+"B\u0001B_grch38_chr3_r001": [
+2,
+3,
+2,
+3,
+3,
+6
+],
+"B\u0001B_grch38_chr3_r002": [
+0,
+3,
+0,
+3,
+4,
+6
+],
+"B\u0001B_grch38_chr3_r003": [
+4,
+4,
+1,
+3,
+3,
+7
+],
+"B\u0001B_grch38_chr3_r005": [
+0,
+4,
+0,
+3,
+3,
+7
+],
+"B\u0001B_grch38_chr3_r007": [
+1,
+3,
+0,
+3,
+6,
+6
+],
+"B\u0001B_grch38_chr3_r009": [
+0,
+2,
+2,
+3,
+4,
+5
+],
+"B\u0001B_grch38_chr3_r011": [
+2,
+2,
+2,
+3,
+2,
+5
+],
+"B\u0001B_grch38_chr3_r012": [
+0,
+2,
+3,
+3,
+2,
+5
+],
+"B\u0001B_grch38_chr3_r013": [
+1,
+1,
+0,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r016": [
+3,
+3,
+1,
+3,
+2,
+6
+],
+"B\u0001B_grch38_chr3_r019": [
+0,
+2,
+2,
+3,
+3,
+5
+],
+"B\u0001B_grch38_chr3_r020": [
+0,
+4,
+1,
+3,
+7,
+7
+],
+"B\u0001B_grch38_chr3_r021": [
+2,
+2,
+1,
+3,
+3,
+5
+],
+"B\u0001B_grch38_chr3_r023": [
+1,
+2,
+2,
+3,
+5,
+5
+],
+"B\u0001B_grch38_chr3_r024": [
+1,
+1,
+2,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r025": [
+1,
+1,
+0,
+3,
+3,
+4
+],
+"B\u0001B_grch38_chr3_r026": [
+0,
+1,
+1,
+3,
+4,
+4
+],
+"B\u0001B_grch38_chr3_r027": [
+4,
+4,
+2,
+3,
+6,
+7
+],
+"B\u0001B_grch38_chr3_r028": [
+2,
+4,
+0,
+3,
+7,
+7
+],
+"B\u0001B_grch38_chr3_r029": [
+0,
+2,
+0,
+3,
+3,
+5
+],
+"B\u0001B_grch38_chr3_r030": [
+1,
+2,
+1,
+3,
+0,
+5
+],
+"B\u0001B_grch38_chr3_r032": [
+4,
+4,
+0,
+3,
+2,
+7
+],
+"B\u0001B_grch38_chr3_r033": [
+2,
+2,
+1,
+3,
+0,
+5
+],
+"B\u0001B_grch38_chr3_r037": [
+2,
+2,
+0,
+3,
+0,
+5
+],
+"B\u0001B_grch38_chr3_r038": [
+2,
+3,
+1,
+3,
+2,
+6
+],
+"B\u0001B_grch38_chr3_r040": [
+2,
+4,
+2,
+3,
+4,
+7
+],
+"B\u0001B_grch38_chr3_r006": [
+1,
+1,
+2,
+3,
+4,
+4
+],
+"B\u0001B_grch38_chr3_r008": [
+2,
+4,
+3,
+3,
+3,
+7
+]
+}
+},
+"groups": [
+{
+"id": "gc:all:carrier",
+"title": "carriers",
+"color": "#b45309",
+"dataset": null,
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-carriers|A",
+"cluster": 1
+},
+{
+"dataset": "B",
+"panelKey": "graph-carriers|B",
+"cluster": 1
+}
+]
+},
+{
+"id": "gc:all:non-carrier",
+"title": "non-carriers",
+"color": "#475569",
+"dataset": null,
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-carriers|A",
+"cluster": 0
+},
+{
+"dataset": "B",
+"panelKey": "graph-carriers|B",
+"cluster": 0
+}
+]
+}
+],
+"assignments": {
+"graph-carriers|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 0,
+"A_pat_chr3_r001": 0,
+"A_pat_chr3_r002": 0,
+"A_pat_chr3_r003": 0,
+"A_pat_chr3_r004": 0,
+"A_pat_chr3_r005": 0,
+"A_pat_chr3_r006": 0,
+"A_pat_chr3_r007": 0,
+"A_pat_chr3_r008": 0,
+"A_pat_chr3_r009": 0,
+"A_pat_chr3_r010": 0,
+"A_pat_chr3_r011": 0,
+"A_pat_chr3_r012": 0,
+"A_pat_chr3_r013": 0,
+"A_pat_chr3_r014": 0,
+"A_pat_chr3_r015": 0,
+"A_pat_chr3_r016": 0,
+"A_pat_chr3_r017": 0,
+"A_pat_chr3_r018": 0,
+"A_pat_chr3_r019": 0,
+"A_pat_chr3_r020": 0,
+"A_pat_chr3_r021": 0,
+"A_pat_chr3_r022": 0,
+"A_pat_chr3_r023": 0,
+"A_pat_chr3_r024": 0,
+"A_pat_chr3_r025": 0,
+"A_pat_chr3_r026": 0,
+"A_pat_chr3_r027": 0,
+"A_pat_chr3_r028": 0,
+"A_pat_chr3_r029": 0,
+"A_pat_chr3_r030": 0,
+"A_pat_chr3_r031": 0,
+"A_pat_chr3_r032": 0,
+"A_pat_chr3_r033": 0,
+"A_pat_chr3_r034": 0,
+"A_pat_chr3_r035": 0,
+"A_pat_chr3_r036": 0,
+"A_pat_chr3_r037": 0,
+"A_pat_chr3_r038": 0
+},
+"graph-carriers|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 1,
+"B_grch38_chr3_r013": 1,
+"B_grch38_chr3_r014": 1,
+"B_grch38_chr3_r015": 1,
+"B_grch38_chr3_r016": 1,
+"B_grch38_chr3_r017": 1,
+"B_grch38_chr3_r018": 1,
+"B_grch38_chr3_r019": 1,
+"B_grch38_chr3_r020": 1,
+"B_grch38_chr3_r021": 1,
+"B_grch38_chr3_r022": 1,
+"B_grch38_chr3_r023": 1,
+"B_grch38_chr3_r024": 1,
+"B_grch38_chr3_r025": 1,
+"B_grch38_chr3_r026": 1,
+"B_grch38_chr3_r027": 1,
+"B_grch38_chr3_r028": 1,
+"B_grch38_chr3_r029": 1,
+"B_grch38_chr3_r030": 1,
+"B_grch38_chr3_r031": 1,
+"B_grch38_chr3_r032": 1,
+"B_grch38_chr3_r033": 1,
+"B_grch38_chr3_r034": 1,
+"B_grch38_chr3_r035": 1,
+"B_grch38_chr3_r036": 1,
+"B_grch38_chr3_r037": 1,
+"B_grch38_chr3_r038": 1,
+"B_grch38_chr3_r039": 1,
+"B_grch38_chr3_r040": 1
+},
+"graph-hap|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 2,
+"A_pat_chr3_r001": 2,
+"A_pat_chr3_r002": 2,
+"A_pat_chr3_r003": 2,
+"A_pat_chr3_r004": 2,
+"A_pat_chr3_r005": 2,
+"A_pat_chr3_r006": 2,
+"A_pat_chr3_r007": 2,
+"A_pat_chr3_r008": 2,
+"A_pat_chr3_r009": 2,
+"A_pat_chr3_r010": 2,
+"A_pat_chr3_r011": 2,
+"A_pat_chr3_r012": 2,
+"A_pat_chr3_r013": 2,
+"A_pat_chr3_r014": 2,
+"A_pat_chr3_r015": 2,
+"A_pat_chr3_r016": 2,
+"A_pat_chr3_r017": 2,
+"A_pat_chr3_r018": 2,
+"A_pat_chr3_r019": 2,
+"A_pat_chr3_r020": 2,
+"A_pat_chr3_r021": 2,
+"A_pat_chr3_r022": 2,
+"A_pat_chr3_r023": 2,
+"A_pat_chr3_r024": 2,
+"A_pat_chr3_r025": 2,
+"A_pat_chr3_r026": 2,
+"A_pat_chr3_r027": 2,
+"A_pat_chr3_r028": 2,
+"A_pat_chr3_r029": 2,
+"A_pat_chr3_r030": 2,
+"A_pat_chr3_r031": 2,
+"A_pat_chr3_r032": 2,
+"A_pat_chr3_r033": 2,
+"A_pat_chr3_r034": 2,
+"A_pat_chr3_r035": 2,
+"A_pat_chr3_r036": 2,
+"A_pat_chr3_r037": 2,
+"A_pat_chr3_r038": 2
+},
+"graph-hap|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 0,
+"B_grch38_chr3_r013": 0,
+"B_grch38_chr3_r014": 0,
+"B_grch38_chr3_r015": 0,
+"B_grch38_chr3_r016": 0,
+"B_grch38_chr3_r017": 0,
+"B_grch38_chr3_r018": 0,
+"B_grch38_chr3_r019": 0,
+"B_grch38_chr3_r020": 0,
+"B_grch38_chr3_r021": 0,
+"B_grch38_chr3_r022": 0,
+"B_grch38_chr3_r023": 0,
+"B_grch38_chr3_r024": 0,
+"B_grch38_chr3_r025": 0,
+"B_grch38_chr3_r026": 0,
+"B_grch38_chr3_r027": 0,
+"B_grch38_chr3_r028": 0,
+"B_grch38_chr3_r029": 0,
+"B_grch38_chr3_r030": 0,
+"B_grch38_chr3_r031": 0,
+"B_grch38_chr3_r032": 0,
+"B_grch38_chr3_r033": 0,
+"B_grch38_chr3_r034": 0,
+"B_grch38_chr3_r035": 0,
+"B_grch38_chr3_r036": 0,
+"B_grch38_chr3_r037": 0,
+"B_grch38_chr3_r038": 0,
+"B_grch38_chr3_r039": 0,
+"B_grch38_chr3_r040": 0
+}
+},
+"boundsBp": 310,
+"spec": {
+"seed": 11,
+"value": "enrichment",
+"baseline": "flank",
+"compare": "diff",
+"resamples": 400
+}
+},
+{
+"name": "haplotype_datasets_log2",
+"comparison": "haplotype-datasets",
+"options": {},
+"observations": [
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "mat_chr3",
+"hap": "MAT",
+"path_status": "carrier",
+"bound": {
+"words": "interior",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "pat_chr3",
+"hap": "PAT",
+"path_status": "non-carrier",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "B",
+"label": "sample A (GRCh38)",
+"kind": "linear",
+"binding": "grch38_chr3",
+"hap": null,
+"path_status": "native",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+}
+],
+"reads": {
+"A\u0001A_mat_chr3_r000": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r001": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r002": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r003": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r004": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r005": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r006": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r007": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r008": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r009": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r010": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r011": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r012": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r013": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r014": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r015": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r016": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r017": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r018": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r019": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r020": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r021": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r022": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r023": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r024": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r025": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r026": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r027": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r028": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r029": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r030": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r031": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r032": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r033": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r034": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r035": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r036": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r037": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r038": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r039": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r040": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r041": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r042": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_pat_chr3_r000": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r001": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r002": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r003": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r004": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r005": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r006": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r007": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r008": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r009": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r010": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r011": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r012": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r013": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r014": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r015": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r016": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r017": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r018": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r019": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r020": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r021": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r022": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r023": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r024": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r025": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r026": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r027": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r028": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r029": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r030": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r031": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r032": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r033": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r034": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r035": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r036": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r037": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r038": [
+"non-carrier",
+"pat_chr3"
+],
+"B\u0001B_grch38_chr3_r000": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r001": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r002": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r003": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r004": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r005": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r006": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r007": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r008": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r009": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r010": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r011": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r012": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r013": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r014": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r015": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r016": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r017": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r018": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r019": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r020": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r021": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r022": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r023": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r024": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r025": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r026": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r027": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r028": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r029": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r030": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r031": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r032": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r033": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r034": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r035": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r036": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r037": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r038": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r039": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r040": [
+"carrier",
+"grch38_chr3"
+]
+},
+"measures": [
+"graph:opening",
+"layer:fire",
+"size:band"
+],
+"defs": [
+{
+"id": "graph:opening",
+"label": "Opening ≥ 150 bp",
+"source": "graph",
+"kind": "share",
+"unit": "share of reads",
+"enrichment": true,
+"windowed": true,
+"note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+},
+{
+"id": "layer:fire",
+"label": "Accessibility",
+"source": "layers",
+"kind": "fraction",
+"unit": "fraction of covered bp",
+"enrichment": true,
+"windowed": true
+},
+{
+"id": "size:band",
+"label": "Footprints 0–90 bp",
+"source": "size-band",
+"kind": "ratio",
+"unit": "share of footprints in the size band",
+"enrichment": true,
+"windowed": true,
+"note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+}
+],
+"units": {
+"graph:opening": {
+"A\u0001A_mat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r002": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r004": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r005": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r008": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r011": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r014": [
+1,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r019": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r022": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r031": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r038": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r039": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r041": [
+1,
+1,
+1,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r042": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r010": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r017": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r027": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r029": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r031": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r037": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r038": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r012": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r014": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r017": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r025": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r031": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r033": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r035": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r039": [
+1,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+]
+},
+"layer:fire": {
+"A\u0001A_mat_chr3_r000": [
+40,
+304,
+2,
+1000,
+75,
+1304
+],
+"A\u0001A_mat_chr3_r001": [
+14,
+130,
+98,
+1000,
+201,
+1130
+],
+"A\u0001A_mat_chr3_r002": [
+29,
+173,
+117,
+1000,
+188,
+1173
+],
+"A\u0001A_mat_chr3_r003": [
+85,
+295,
+130,
+1000,
+142,
+1295
+],
+"A\u0001A_mat_chr3_r004": [
+75,
+292,
+69,
+1000,
+186,
+1292
+],
+"A\u0001A_mat_chr3_r005": [
+14,
+205,
+117,
+1000,
+69,
+1205
+],
+"A\u0001A_mat_chr3_r006": [
+60,
+273,
+137,
+1000,
+93,
+1273
+],
+"A\u0001A_mat_chr3_r007": [
+14,
+164,
+116,
+1000,
+146,
+1164
+],
+"A\u0001A_mat_chr3_r008": [
+29,
+134,
+60,
+1000,
+204,
+1134
+],
+"A\u0001A_mat_chr3_r009": [
+24,
+149,
+143,
+1000,
+69,
+1149
+],
+"A\u0001A_mat_chr3_r010": [
+29,
+278,
+124,
+1000,
+217,
+1278
+],
+"A\u0001A_mat_chr3_r011": [
+67,
+295,
+118,
+1000,
+92,
+1295
+],
+"A\u0001A_mat_chr3_r012": [
+38,
+201,
+156,
+1000,
+197,
+1201
+],
+"A\u0001A_mat_chr3_r013": [
+11,
+159,
+130,
+1000,
+30,
+1159
+],
+"A\u0001A_mat_chr3_r014": [
+3,
+132,
+117,
+1000,
+120,
+1132
+],
+"A\u0001A_mat_chr3_r015": [
+23,
+189,
+50,
+1000,
+32,
+1189
+],
+"A\u0001A_mat_chr3_r016": [
+44,
+290,
+200,
+1000,
+55,
+1290
+],
+"A\u0001A_mat_chr3_r017": [
+13,
+173,
+171,
+1000,
+46,
+1173
+],
+"A\u0001A_mat_chr3_r018": [
+24,
+134,
+111,
+1000,
+183,
+1134
+],
+"A\u0001A_mat_chr3_r019": [
+14,
+159,
+18,
+1000,
+22,
+1159
+],
+"A\u0001A_mat_chr3_r020": [
+29,
+155,
+159,
+1000,
+84,
+1155
+],
+"A\u0001A_mat_chr3_r021": [
+2,
+199,
+96,
+1000,
+148,
+1199
+],
+"A\u0001A_mat_chr3_r022": [
+14,
+128,
+107,
+1000,
+196,
+1128
+],
+"A\u0001A_mat_chr3_r023": [
+29,
+195,
+59,
+1000,
+196,
+1195
+],
+"A\u0001A_mat_chr3_r024": [
+52,
+225,
+63,
+1000,
+181,
+1225
+],
+"A\u0001A_mat_chr3_r025": [
+59,
+240,
+65,
+1000,
+110,
+1240
+],
+"A\u0001A_mat_chr3_r026": [
+37,
+184,
+140,
+1000,
+131,
+1184
+],
+"A\u0001A_mat_chr3_r027": [
+3,
+138,
+17,
+1000,
+147,
+1138
+],
+"A\u0001A_mat_chr3_r028": [
+20,
+186,
+141,
+1000,
+31,
+1186
+],
+"A\u0001A_mat_chr3_r029": [
+38,
+297,
+110,
+1000,
+172,
+1297
+],
+"A\u0001A_mat_chr3_r030": [
+16,
+244,
+110,
+1000,
+153,
+1244
+],
+"A\u0001A_mat_chr3_r031": [
+53,
+216,
+36,
+1000,
+232,
+1216
+],
+"A\u0001A_mat_chr3_r032": [
+24,
+218,
+17,
+1000,
+149,
+1218
+],
+"A\u0001A_mat_chr3_r033": [
+46,
+274,
+76,
+1000,
+100,
+1274
+],
+"A\u0001A_mat_chr3_r034": [
+47,
+276,
+157,
+1000,
+131,
+1276
+],
+"A\u0001A_mat_chr3_r035": [
+23,
+218,
+108,
+1000,
+162,
+1218
+],
+"A\u0001A_mat_chr3_r036": [
+23,
+294,
+177,
+1000,
+158,
+1294
+],
+"A\u0001A_mat_chr3_r037": [
+7,
+137,
+189,
+1000,
+83,
+1137
+],
+"A\u0001A_mat_chr3_r038": [
+64,
+296,
+142,
+1000,
+151,
+1296
+],
+"A\u0001A_mat_chr3_r039": [
+24,
+148,
+153,
+1000,
+105,
+1148
+],
+"A\u0001A_mat_chr3_r040": [
+38,
+218,
+20,
+1000,
+204,
+1218
+],
+"A\u0001A_mat_chr3_r041": [
+23,
+236,
+28,
+1000,
+60,
+1236
+],
+"A\u0001A_mat_chr3_r042": [
+18,
+160,
+150,
+1000,
+18,
+1160
+],
+"A\u0001A_pat_chr3_r000": [
+2,
+215,
+170,
+1000,
+173,
+1215
+],
+"A\u0001A_pat_chr3_r001": [
+6,
+240,
+80,
+1000,
+152,
+1240
+],
+"A\u0001A_pat_chr3_r002": [
+43,
+258,
+109,
+1000,
+240,
+1258
+],
+"A\u0001A_pat_chr3_r003": [
+30,
+227,
+143,
+1000,
+48,
+1227
+],
+"A\u0001A_pat_chr3_r004": [
+11,
+209,
+97,
+1000,
+94,
+1209
+],
+"A\u0001A_pat_chr3_r005": [
+17,
+276,
+4,
+1000,
+92,
+1276
+],
+"A\u0001A_pat_chr3_r006": [
+26,
+248,
+188,
+1000,
+126,
+1248
+],
+"A\u0001A_pat_chr3_r007": [
+35,
+304,
+183,
+1000,
+171,
+1304
+],
+"A\u0001A_pat_chr3_r008": [
+7,
+240,
+184,
+1000,
+169,
+1240
+],
+"A\u0001A_pat_chr3_r009": [
+44,
+251,
+27,
+1000,
+85,
+1251
+],
+"A\u0001A_pat_chr3_r010": [
+24,
+164,
+148,
+1000,
+117,
+1164
+],
+"A\u0001A_pat_chr3_r011": [
+13,
+272,
+198,
+1000,
+180,
+1272
+],
+"A\u0001A_pat_chr3_r012": [
+48,
+214,
+81,
+1000,
+150,
+1214
+],
+"A\u0001A_pat_chr3_r013": [
+18,
+129,
+176,
+1000,
+25,
+1129
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+246,
+83,
+1000,
+166,
+1246
+],
+"A\u0001A_pat_chr3_r015": [
+23,
+306,
+182,
+1000,
+214,
+1306
+],
+"A\u0001A_pat_chr3_r016": [
+19,
+283,
+96,
+1000,
+116,
+1283
+],
+"A\u0001A_pat_chr3_r017": [
+25,
+301,
+29,
+1000,
+120,
+1301
+],
+"A\u0001A_pat_chr3_r018": [
+24,
+185,
+25,
+1000,
+49,
+1185
+],
+"A\u0001A_pat_chr3_r019": [
+46,
+252,
+40,
+1000,
+214,
+1252
+],
+"A\u0001A_pat_chr3_r020": [
+30,
+199,
+17,
+1000,
+114,
+1199
+],
+"A\u0001A_pat_chr3_r021": [
+21,
+181,
+15,
+1000,
+48,
+1181
+],
+"A\u0001A_pat_chr3_r022": [
+24,
+217,
+155,
+1000,
+96,
+1217
+],
+"A\u0001A_pat_chr3_r023": [
+52,
+257,
+72,
+1000,
+102,
+1257
+],
+"A\u0001A_pat_chr3_r024": [
+16,
+297,
+137,
+1000,
+187,
+1297
+],
+"A\u0001A_pat_chr3_r025": [
+22,
+285,
+111,
+1000,
+177,
+1285
+],
+"A\u0001A_pat_chr3_r026": [
+24,
+199,
+136,
+1000,
+126,
+1199
+],
+"A\u0001A_pat_chr3_r027": [
+57,
+287,
+176,
+1000,
+141,
+1287
+],
+"A\u0001A_pat_chr3_r028": [
+45,
+247,
+175,
+1000,
+183,
+1247
+],
+"A\u0001A_pat_chr3_r029": [
+26,
+169,
+50,
+1000,
+90,
+1169
+],
+"A\u0001A_pat_chr3_r030": [
+7,
+264,
+137,
+1000,
+57,
+1264
+],
+"A\u0001A_pat_chr3_r031": [
+28,
+230,
+133,
+1000,
+225,
+1230
+],
+"A\u0001A_pat_chr3_r032": [
+11,
+217,
+145,
+1000,
+119,
+1217
+],
+"A\u0001A_pat_chr3_r033": [
+0,
+227,
+139,
+1000,
+165,
+1227
+],
+"A\u0001A_pat_chr3_r034": [
+20,
+206,
+21,
+1000,
+104,
+1206
+],
+"A\u0001A_pat_chr3_r035": [
+40,
+269,
+106,
+1000,
+144,
+1269
+],
+"A\u0001A_pat_chr3_r036": [
+6,
+188,
+24,
+1000,
+202,
+1188
+],
+"A\u0001A_pat_chr3_r037": [
+23,
+177,
+54,
+1000,
+104,
+1177
+],
+"A\u0001A_pat_chr3_r038": [
+33,
+273,
+28,
+1000,
+124,
+1273
+],
+"B\u0001B_grch38_chr3_r000": [
+29,
+157,
+123,
+1000,
+208,
+1157
+],
+"B\u0001B_grch38_chr3_r001": [
+28,
+265,
+3,
+1000,
+165,
+1265
+],
+"B\u0001B_grch38_chr3_r002": [
+4,
+261,
+76,
+1000,
+106,
+1261
+],
+"B\u0001B_grch38_chr3_r003": [
+0,
+171,
+97,
+1000,
+7,
+1171
+],
+"B\u0001B_grch38_chr3_r004": [
+4,
+131,
+102,
+1000,
+22,
+1131
+],
+"B\u0001B_grch38_chr3_r005": [
+3,
+217,
+21,
+1000,
+47,
+1217
+],
+"B\u0001B_grch38_chr3_r006": [
+30,
+181,
+114,
+1000,
+127,
+1181
+],
+"B\u0001B_grch38_chr3_r007": [
+5,
+256,
+7,
+1000,
+164,
+1256
+],
+"B\u0001B_grch38_chr3_r008": [
+14,
+143,
+0,
+1000,
+80,
+1143
+],
+"B\u0001B_grch38_chr3_r009": [
+9,
+143,
+54,
+1000,
+77,
+1143
+],
+"B\u0001B_grch38_chr3_r010": [
+12,
+309,
+50,
+1000,
+150,
+1309
+],
+"B\u0001B_grch38_chr3_r011": [
+4,
+215,
+168,
+1000,
+61,
+1215
+],
+"B\u0001B_grch38_chr3_r012": [
+0,
+125,
+127,
+1000,
+7,
+1125
+],
+"B\u0001B_grch38_chr3_r013": [
+8,
+211,
+59,
+1000,
+136,
+1211
+],
+"B\u0001B_grch38_chr3_r014": [
+1,
+179,
+152,
+1000,
+188,
+1179
+],
+"B\u0001B_grch38_chr3_r015": [
+34,
+198,
+165,
+1000,
+185,
+1198
+],
+"B\u0001B_grch38_chr3_r016": [
+0,
+237,
+62,
+1000,
+139,
+1237
+],
+"B\u0001B_grch38_chr3_r017": [
+45,
+256,
+28,
+1000,
+96,
+1256
+],
+"B\u0001B_grch38_chr3_r018": [
+0,
+228,
+8,
+1000,
+30,
+1228
+],
+"B\u0001B_grch38_chr3_r019": [
+15,
+120,
+69,
+1000,
+54,
+1120
+],
+"B\u0001B_grch38_chr3_r020": [
+21,
+237,
+3,
+1000,
+202,
+1237
+],
+"B\u0001B_grch38_chr3_r021": [
+0,
+253,
+131,
+1000,
+130,
+1253
+],
+"B\u0001B_grch38_chr3_r022": [
+6,
+243,
+103,
+1000,
+116,
+1243
+],
+"B\u0001B_grch38_chr3_r023": [
+11,
+279,
+88,
+1000,
+188,
+1279
+],
+"B\u0001B_grch38_chr3_r024": [
+25,
+136,
+19,
+1000,
+108,
+1136
+],
+"B\u0001B_grch38_chr3_r025": [
+31,
+264,
+108,
+1000,
+33,
+1264
+],
+"B\u0001B_grch38_chr3_r026": [
+5,
+120,
+47,
+1000,
+47,
+1120
+],
+"B\u0001B_grch38_chr3_r027": [
+36,
+292,
+196,
+1000,
+116,
+1292
+],
+"B\u0001B_grch38_chr3_r028": [
+36,
+130,
+102,
+1000,
+175,
+1130
+],
+"B\u0001B_grch38_chr3_r029": [
+9,
+122,
+110,
+1000,
+49,
+1122
+],
+"B\u0001B_grch38_chr3_r030": [
+10,
+161,
+145,
+1000,
+129,
+1161
+],
+"B\u0001B_grch38_chr3_r031": [
+5,
+214,
+138,
+1000,
+114,
+1214
+],
+"B\u0001B_grch38_chr3_r032": [
+0,
+238,
+130,
+1000,
+197,
+1238
+],
+"B\u0001B_grch38_chr3_r033": [
+21,
+263,
+98,
+1000,
+170,
+1263
+],
+"B\u0001B_grch38_chr3_r034": [
+17,
+246,
+22,
+1000,
+58,
+1246
+],
+"B\u0001B_grch38_chr3_r035": [
+4,
+191,
+109,
+1000,
+76,
+1191
+],
+"B\u0001B_grch38_chr3_r036": [
+28,
+261,
+140,
+1000,
+214,
+1261
+],
+"B\u0001B_grch38_chr3_r037": [
+8,
+193,
+179,
+1000,
+38,
+1193
+],
+"B\u0001B_grch38_chr3_r038": [
+24,
+152,
+185,
+1000,
+105,
+1152
+],
+"B\u0001B_grch38_chr3_r039": [
+0,
+189,
+122,
+1000,
+68,
+1189
+],
+"B\u0001B_grch38_chr3_r040": [
+16,
+184,
+78,
+1000,
+63,
+1184
+]
+},
+"size:band": {
+"A\u0001A_mat_chr3_r000": [
+3,
+4,
+3,
+3,
+0,
+7
+],
+"A\u0001A_mat_chr3_r001": [
+2,
+2,
+2,
+3,
+0,
+5
+],
+"A\u0001A_mat_chr3_r002": [
+3,
+3,
+2,
+3,
+3,
+6
+],
+"A\u0001A_mat_chr3_r003": [
+1,
+2,
+1,
+3,
+5,
+5
+],
+"A\u0001A_mat_chr3_r004": [
+0,
+2,
+3,
+3,
+4,
+5
+],
+"A\u0001A_mat_chr3_r006": [
+0,
+4,
+3,
+3,
+3,
+7
+],
+"A\u0001A_mat_chr3_r008": [
+1,
+3,
+1,
+3,
+6,
+6
+],
+"A\u0001A_mat_chr3_r009": [
+1,
+4,
+0,
+3,
+4,
+7
+],
+"A\u0001A_mat_chr3_r010": [
+0,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_mat_chr3_r011": [
+1,
+2,
+2,
+3,
+0,
+5
+],
+"A\u0001A_mat_chr3_r013": [
+1,
+1,
+0,
+3,
+1,
+4
+],
+"A\u0001A_mat_chr3_r014": [
+1,
+2,
+3,
+3,
+1,
+5
+],
+"A\u0001A_mat_chr3_r015": [
+3,
+3,
+0,
+3,
+5,
+6
+],
+"A\u0001A_mat_chr3_r016": [
+1,
+2,
+1,
+3,
+0,
+5
+],
+"A\u0001A_mat_chr3_r017": [
+1,
+4,
+1,
+3,
+3,
+7
+],
+"A\u0001A_mat_chr3_r018": [
+3,
+4,
+0,
+3,
+2,
+7
+],
+"A\u0001A_mat_chr3_r019": [
+0,
+2,
+0,
+3,
+1,
+5
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+2,
+0,
+3,
+4,
+5
+],
+"A\u0001A_mat_chr3_r021": [
+2,
+2,
+0,
+3,
+1,
+5
+],
+"A\u0001A_mat_chr3_r023": [
+1,
+1,
+2,
+3,
+1,
+4
+],
+"A\u0001A_mat_chr3_r024": [
+0,
+3,
+0,
+3,
+5,
+6
+],
+"A\u0001A_mat_chr3_r025": [
+0,
+1,
+2,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r026": [
+0,
+2,
+2,
+3,
+2,
+5
+],
+"A\u0001A_mat_chr3_r027": [
+0,
+1,
+3,
+3,
+1,
+4
+],
+"A\u0001A_mat_chr3_r029": [
+2,
+2,
+2,
+3,
+4,
+5
+],
+"A\u0001A_mat_chr3_r032": [
+1,
+2,
+0,
+3,
+3,
+5
+],
+"A\u0001A_mat_chr3_r033": [
+2,
+3,
+1,
+3,
+4,
+6
+],
+"A\u0001A_mat_chr3_r034": [
+1,
+2,
+2,
+3,
+2,
+5
+],
+"A\u0001A_mat_chr3_r035": [
+2,
+2,
+0,
+3,
+2,
+5
+],
+"A\u0001A_mat_chr3_r037": [
+2,
+2,
+3,
+3,
+0,
+5
+],
+"A\u0001A_mat_chr3_r039": [
+1,
+3,
+3,
+3,
+0,
+6
+],
+"A\u0001A_mat_chr3_r040": [
+2,
+4,
+1,
+3,
+3,
+7
+],
+"A\u0001A_mat_chr3_r041": [
+4,
+4,
+2,
+3,
+7,
+7
+],
+"A\u0001A_pat_chr3_r002": [
+2,
+3,
+3,
+3,
+0,
+6
+],
+"A\u0001A_pat_chr3_r003": [
+0,
+4,
+1,
+3,
+2,
+7
+],
+"A\u0001A_pat_chr3_r005": [
+1,
+2,
+1,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r006": [
+2,
+2,
+0,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r007": [
+0,
+2,
+1,
+3,
+1,
+5
+],
+"A\u0001A_pat_chr3_r010": [
+3,
+3,
+2,
+3,
+1,
+6
+],
+"A\u0001A_pat_chr3_r012": [
+1,
+4,
+0,
+3,
+0,
+7
+],
+"A\u0001A_pat_chr3_r013": [
+2,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_pat_chr3_r014": [
+1,
+3,
+3,
+3,
+1,
+6
+],
+"A\u0001A_pat_chr3_r015": [
+2,
+2,
+3,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r016": [
+4,
+4,
+0,
+3,
+0,
+7
+],
+"A\u0001A_pat_chr3_r017": [
+1,
+2,
+2,
+3,
+2,
+5
+],
+"A\u0001A_pat_chr3_r018": [
+1,
+1,
+0,
+3,
+2,
+4
+],
+"A\u0001A_pat_chr3_r019": [
+1,
+1,
+1,
+3,
+2,
+4
+],
+"A\u0001A_pat_chr3_r020": [
+4,
+4,
+3,
+3,
+3,
+7
+],
+"A\u0001A_pat_chr3_r021": [
+1,
+2,
+1,
+3,
+4,
+5
+],
+"A\u0001A_pat_chr3_r022": [
+0,
+4,
+1,
+3,
+5,
+7
+],
+"A\u0001A_pat_chr3_r023": [
+1,
+4,
+3,
+3,
+0,
+7
+],
+"A\u0001A_pat_chr3_r024": [
+0,
+1,
+2,
+3,
+0,
+4
+],
+"A\u0001A_pat_chr3_r025": [
+4,
+4,
+0,
+3,
+7,
+7
+],
+"A\u0001A_pat_chr3_r026": [
+1,
+1,
+3,
+3,
+0,
+4
+],
+"A\u0001A_pat_chr3_r027": [
+0,
+2,
+3,
+3,
+0,
+5
+],
+"A\u0001A_pat_chr3_r028": [
+3,
+3,
+0,
+3,
+2,
+6
+],
+"A\u0001A_pat_chr3_r031": [
+3,
+3,
+3,
+3,
+4,
+6
+],
+"A\u0001A_pat_chr3_r032": [
+0,
+1,
+2,
+3,
+3,
+4
+],
+"A\u0001A_pat_chr3_r034": [
+0,
+3,
+0,
+3,
+0,
+6
+],
+"A\u0001A_pat_chr3_r035": [
+1,
+2,
+1,
+3,
+1,
+5
+],
+"A\u0001A_pat_chr3_r037": [
+0,
+1,
+2,
+3,
+3,
+4
+],
+"A\u0001A_pat_chr3_r038": [
+1,
+3,
+0,
+3,
+3,
+6
+],
+"B\u0001B_grch38_chr3_r000": [
+1,
+1,
+1,
+3,
+4,
+4
+],
+"B\u0001B_grch38_chr3_r001": [
+1,
+4,
+3,
+3,
+4,
+7
+],
+"B\u0001B_grch38_chr3_r002": [
+0,
+1,
+0,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r005": [
+1,
+1,
+1,
+3,
+3,
+4
+],
+"B\u0001B_grch38_chr3_r006": [
+2,
+2,
+2,
+3,
+5,
+5
+],
+"B\u0001B_grch38_chr3_r008": [
+3,
+4,
+1,
+3,
+4,
+7
+],
+"B\u0001B_grch38_chr3_r009": [
+0,
+1,
+3,
+3,
+0,
+4
+],
+"B\u0001B_grch38_chr3_r010": [
+2,
+2,
+3,
+3,
+3,
+5
+],
+"B\u0001B_grch38_chr3_r011": [
+1,
+2,
+0,
+3,
+4,
+5
+],
+"B\u0001B_grch38_chr3_r012": [
+0,
+3,
+1,
+3,
+3,
+6
+],
+"B\u0001B_grch38_chr3_r013": [
+3,
+3,
+1,
+3,
+2,
+6
+],
+"B\u0001B_grch38_chr3_r015": [
+1,
+1,
+0,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r016": [
+1,
+1,
+2,
+3,
+0,
+4
+],
+"B\u0001B_grch38_chr3_r017": [
+0,
+2,
+3,
+3,
+0,
+5
+],
+"B\u0001B_grch38_chr3_r018": [
+0,
+3,
+2,
+3,
+0,
+6
+],
+"B\u0001B_grch38_chr3_r019": [
+3,
+3,
+0,
+3,
+1,
+6
+],
+"B\u0001B_grch38_chr3_r020": [
+1,
+3,
+0,
+3,
+6,
+6
+],
+"B\u0001B_grch38_chr3_r022": [
+2,
+3,
+2,
+3,
+3,
+6
+],
+"B\u0001B_grch38_chr3_r023": [
+2,
+2,
+1,
+3,
+5,
+5
+],
+"B\u0001B_grch38_chr3_r025": [
+2,
+3,
+2,
+3,
+5,
+6
+],
+"B\u0001B_grch38_chr3_r026": [
+0,
+1,
+3,
+3,
+2,
+4
+],
+"B\u0001B_grch38_chr3_r027": [
+1,
+3,
+1,
+3,
+4,
+6
+],
+"B\u0001B_grch38_chr3_r028": [
+0,
+1,
+3,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r029": [
+2,
+3,
+2,
+3,
+1,
+6
+],
+"B\u0001B_grch38_chr3_r030": [
+0,
+3,
+1,
+3,
+4,
+6
+],
+"B\u0001B_grch38_chr3_r031": [
+1,
+3,
+0,
+3,
+4,
+6
+],
+"B\u0001B_grch38_chr3_r032": [
+1,
+1,
+0,
+3,
+0,
+4
+],
+"B\u0001B_grch38_chr3_r033": [
+3,
+4,
+0,
+3,
+2,
+7
+],
+"B\u0001B_grch38_chr3_r034": [
+0,
+4,
+2,
+3,
+1,
+7
+],
+"B\u0001B_grch38_chr3_r035": [
+0,
+3,
+3,
+3,
+3,
+6
+],
+"B\u0001B_grch38_chr3_r039": [
+1,
+1,
+3,
+3,
+1,
+4
+],
+"B\u0001B_grch38_chr3_r040": [
+0,
+1,
+3,
+3,
+4,
+4
+],
+"B\u0001B_grch38_chr3_r003": [
+2,
+3,
+1,
+3,
+3,
+6
+],
+"B\u0001B_grch38_chr3_r004": [
+0,
+2,
+2,
+3,
+5,
+5
+],
+"B\u0001B_grch38_chr3_r007": [
+4,
+4,
+3,
+3,
+7,
+7
+]
+}
+},
+"groups": [
+{
+"id": "gh:A:mat_chr3",
+"title": "sample A (lifted) · MAT",
+"color": "#2563eb",
+"dataset": "A",
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-hap|A",
+"cluster": 1
+}
+]
+},
+{
+"id": "gh:A:pat_chr3",
+"title": "sample A (lifted) · PAT",
+"color": "#7c3aed",
+"dataset": "A",
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-hap|A",
+"cluster": 2
+}
+]
+},
+{
+"id": "gh:B:grch38_chr3",
+"title": "sample A (GRCh38) · target",
+"color": "#be123c",
+"dataset": "B",
+"match": [
+{
+"dataset": "B",
+"panelKey": "graph-hap|B",
+"cluster": 0
+}
+]
+}
+],
+"assignments": {
+"graph-carriers|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 0,
+"A_pat_chr3_r001": 0,
+"A_pat_chr3_r002": 0,
+"A_pat_chr3_r003": 0,
+"A_pat_chr3_r004": 0,
+"A_pat_chr3_r005": 0,
+"A_pat_chr3_r006": 0,
+"A_pat_chr3_r007": 0,
+"A_pat_chr3_r008": 0,
+"A_pat_chr3_r009": 0,
+"A_pat_chr3_r010": 0,
+"A_pat_chr3_r011": 0,
+"A_pat_chr3_r012": 0,
+"A_pat_chr3_r013": 0,
+"A_pat_chr3_r014": 0,
+"A_pat_chr3_r015": 0,
+"A_pat_chr3_r016": 0,
+"A_pat_chr3_r017": 0,
+"A_pat_chr3_r018": 0,
+"A_pat_chr3_r019": 0,
+"A_pat_chr3_r020": 0,
+"A_pat_chr3_r021": 0,
+"A_pat_chr3_r022": 0,
+"A_pat_chr3_r023": 0,
+"A_pat_chr3_r024": 0,
+"A_pat_chr3_r025": 0,
+"A_pat_chr3_r026": 0,
+"A_pat_chr3_r027": 0,
+"A_pat_chr3_r028": 0,
+"A_pat_chr3_r029": 0,
+"A_pat_chr3_r030": 0,
+"A_pat_chr3_r031": 0,
+"A_pat_chr3_r032": 0,
+"A_pat_chr3_r033": 0,
+"A_pat_chr3_r034": 0,
+"A_pat_chr3_r035": 0,
+"A_pat_chr3_r036": 0,
+"A_pat_chr3_r037": 0,
+"A_pat_chr3_r038": 0
+},
+"graph-carriers|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 1,
+"B_grch38_chr3_r013": 1,
+"B_grch38_chr3_r014": 1,
+"B_grch38_chr3_r015": 1,
+"B_grch38_chr3_r016": 1,
+"B_grch38_chr3_r017": 1,
+"B_grch38_chr3_r018": 1,
+"B_grch38_chr3_r019": 1,
+"B_grch38_chr3_r020": 1,
+"B_grch38_chr3_r021": 1,
+"B_grch38_chr3_r022": 1,
+"B_grch38_chr3_r023": 1,
+"B_grch38_chr3_r024": 1,
+"B_grch38_chr3_r025": 1,
+"B_grch38_chr3_r026": 1,
+"B_grch38_chr3_r027": 1,
+"B_grch38_chr3_r028": 1,
+"B_grch38_chr3_r029": 1,
+"B_grch38_chr3_r030": 1,
+"B_grch38_chr3_r031": 1,
+"B_grch38_chr3_r032": 1,
+"B_grch38_chr3_r033": 1,
+"B_grch38_chr3_r034": 1,
+"B_grch38_chr3_r035": 1,
+"B_grch38_chr3_r036": 1,
+"B_grch38_chr3_r037": 1,
+"B_grch38_chr3_r038": 1,
+"B_grch38_chr3_r039": 1,
+"B_grch38_chr3_r040": 1
+},
+"graph-hap|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 2,
+"A_pat_chr3_r001": 2,
+"A_pat_chr3_r002": 2,
+"A_pat_chr3_r003": 2,
+"A_pat_chr3_r004": 2,
+"A_pat_chr3_r005": 2,
+"A_pat_chr3_r006": 2,
+"A_pat_chr3_r007": 2,
+"A_pat_chr3_r008": 2,
+"A_pat_chr3_r009": 2,
+"A_pat_chr3_r010": 2,
+"A_pat_chr3_r011": 2,
+"A_pat_chr3_r012": 2,
+"A_pat_chr3_r013": 2,
+"A_pat_chr3_r014": 2,
+"A_pat_chr3_r015": 2,
+"A_pat_chr3_r016": 2,
+"A_pat_chr3_r017": 2,
+"A_pat_chr3_r018": 2,
+"A_pat_chr3_r019": 2,
+"A_pat_chr3_r020": 2,
+"A_pat_chr3_r021": 2,
+"A_pat_chr3_r022": 2,
+"A_pat_chr3_r023": 2,
+"A_pat_chr3_r024": 2,
+"A_pat_chr3_r025": 2,
+"A_pat_chr3_r026": 2,
+"A_pat_chr3_r027": 2,
+"A_pat_chr3_r028": 2,
+"A_pat_chr3_r029": 2,
+"A_pat_chr3_r030": 2,
+"A_pat_chr3_r031": 2,
+"A_pat_chr3_r032": 2,
+"A_pat_chr3_r033": 2,
+"A_pat_chr3_r034": 2,
+"A_pat_chr3_r035": 2,
+"A_pat_chr3_r036": 2,
+"A_pat_chr3_r037": 2,
+"A_pat_chr3_r038": 2
+},
+"graph-hap|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 0,
+"B_grch38_chr3_r013": 0,
+"B_grch38_chr3_r014": 0,
+"B_grch38_chr3_r015": 0,
+"B_grch38_chr3_r016": 0,
+"B_grch38_chr3_r017": 0,
+"B_grch38_chr3_r018": 0,
+"B_grch38_chr3_r019": 0,
+"B_grch38_chr3_r020": 0,
+"B_grch38_chr3_r021": 0,
+"B_grch38_chr3_r022": 0,
+"B_grch38_chr3_r023": 0,
+"B_grch38_chr3_r024": 0,
+"B_grch38_chr3_r025": 0,
+"B_grch38_chr3_r026": 0,
+"B_grch38_chr3_r027": 0,
+"B_grch38_chr3_r028": 0,
+"B_grch38_chr3_r029": 0,
+"B_grch38_chr3_r030": 0,
+"B_grch38_chr3_r031": 0,
+"B_grch38_chr3_r032": 0,
+"B_grch38_chr3_r033": 0,
+"B_grch38_chr3_r034": 0,
+"B_grch38_chr3_r035": 0,
+"B_grch38_chr3_r036": 0,
+"B_grch38_chr3_r037": 0,
+"B_grch38_chr3_r038": 0,
+"B_grch38_chr3_r039": 0,
+"B_grch38_chr3_r040": 0
+}
+},
+"boundsBp": 310,
+"spec": {
+"seed": 3,
+"compare": "log2ratio",
+"resamples": 300,
+"ci": "bootstrap"
+}
+},
+{
+"name": "homozygous_carriers_only",
+"comparison": "carriers-datasets",
+"options": {},
+"observations": [
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "mat_chr3",
+"hap": "MAT",
+"path_status": "carrier",
+"bound": {
+"words": "interior",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "pat_chr3",
+"hap": "PAT",
+"path_status": "carrier",
+"bound": {
+"words": "interior",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+}
+],
+"reads": {
+"A\u0001A_mat_chr3_r000": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r001": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r002": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r003": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r004": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r005": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r006": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r007": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r008": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r009": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r010": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r011": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r012": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r013": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r014": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r015": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r016": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r017": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r018": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r019": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r020": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r021": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r022": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r023": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r024": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r025": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r026": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r027": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r028": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r029": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_pat_chr3_r000": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r001": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r002": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r003": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r004": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r005": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r006": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r007": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r008": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r009": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r010": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r011": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r012": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r013": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r014": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r015": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r016": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r017": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r018": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r019": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r020": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r021": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r022": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r023": [
+"carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r024": [
+"carrier",
+"pat_chr3"
+]
+},
+"measures": [
+"graph:opening",
+"layer:fire",
+"size:band"
+],
+"defs": [
+{
+"id": "graph:opening",
+"label": "Opening ≥ 150 bp",
+"source": "graph",
+"kind": "share",
+"unit": "share of reads",
+"enrichment": true,
+"windowed": true,
+"note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+},
+{
+"id": "layer:fire",
+"label": "Accessibility",
+"source": "layers",
+"kind": "fraction",
+"unit": "fraction of covered bp",
+"enrichment": true,
+"windowed": true
+},
+{
+"id": "size:band",
+"label": "Footprints 0–90 bp",
+"source": "size-band",
+"kind": "ratio",
+"unit": "share of footprints in the size band",
+"enrichment": true,
+"windowed": true,
+"note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options"
+}
+],
+"units": {
+"graph:opening": {
+"A\u0001A_mat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r001": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r006": [
+1,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r007": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r010": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r012": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r016": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r023": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r027": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r028": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r029": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r002": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r003": [
+1,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r005": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r006": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r007": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r009": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r012": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+]
+},
+"layer:fire": {
+"A\u0001A_mat_chr3_r000": [
+24,
+250,
+87,
+1000,
+105,
+1250
+],
+"A\u0001A_mat_chr3_r001": [
+51,
+223,
+146,
+1000,
+81,
+1223
+],
+"A\u0001A_mat_chr3_r002": [
+21,
+213,
+98,
+1000,
+61,
+1213
+],
+"A\u0001A_mat_chr3_r003": [
+19,
+164,
+43,
+1000,
+180,
+1164
+],
+"A\u0001A_mat_chr3_r004": [
+6,
+210,
+66,
+1000,
+145,
+1210
+],
+"A\u0001A_mat_chr3_r005": [
+28,
+226,
+22,
+1000,
+138,
+1226
+],
+"A\u0001A_mat_chr3_r006": [
+13,
+179,
+137,
+1000,
+160,
+1179
+],
+"A\u0001A_mat_chr3_r007": [
+1,
+193,
+17,
+1000,
+121,
+1193
+],
+"A\u0001A_mat_chr3_r008": [
+42,
+231,
+198,
+1000,
+127,
+1231
+],
+"A\u0001A_mat_chr3_r009": [
+51,
+269,
+76,
+1000,
+108,
+1269
+],
+"A\u0001A_mat_chr3_r010": [
+60,
+292,
+33,
+1000,
+258,
+1292
+],
+"A\u0001A_mat_chr3_r011": [
+70,
+289,
+121,
+1000,
+198,
+1289
+],
+"A\u0001A_mat_chr3_r012": [
+63,
+273,
+74,
+1000,
+165,
+1273
+],
+"A\u0001A_mat_chr3_r013": [
+31,
+272,
+46,
+1000,
+131,
+1272
+],
+"A\u0001A_mat_chr3_r014": [
+25,
+134,
+5,
+1000,
+76,
+1134
+],
+"A\u0001A_mat_chr3_r015": [
+23,
+183,
+157,
+1000,
+218,
+1183
+],
+"A\u0001A_mat_chr3_r016": [
+12,
+264,
+193,
+1000,
+184,
+1264
+],
+"A\u0001A_mat_chr3_r017": [
+29,
+256,
+31,
+1000,
+215,
+1256
+],
+"A\u0001A_mat_chr3_r018": [
+17,
+272,
+188,
+1000,
+114,
+1272
+],
+"A\u0001A_mat_chr3_r019": [
+45,
+235,
+91,
+1000,
+127,
+1235
+],
+"A\u0001A_mat_chr3_r020": [
+5,
+130,
+63,
+1000,
+25,
+1130
+],
+"A\u0001A_mat_chr3_r021": [
+38,
+148,
+8,
+1000,
+181,
+1148
+],
+"A\u0001A_mat_chr3_r022": [
+52,
+302,
+181,
+1000,
+218,
+1302
+],
+"A\u0001A_mat_chr3_r023": [
+20,
+189,
+107,
+1000,
+216,
+1189
+],
+"A\u0001A_mat_chr3_r024": [
+9,
+151,
+151,
+1000,
+54,
+1151
+],
+"A\u0001A_mat_chr3_r025": [
+33,
+230,
+35,
+1000,
+77,
+1230
+],
+"A\u0001A_mat_chr3_r026": [
+19,
+188,
+75,
+1000,
+210,
+1188
+],
+"A\u0001A_mat_chr3_r027": [
+18,
+124,
+185,
+1000,
+128,
+1124
+],
+"A\u0001A_mat_chr3_r028": [
+31,
+290,
+81,
+1000,
+156,
+1290
+],
+"A\u0001A_mat_chr3_r029": [
+5,
+172,
+96,
+1000,
+102,
+1172
+],
+"A\u0001A_pat_chr3_r000": [
+16,
+138,
+107,
+1000,
+104,
+1138
+],
+"A\u0001A_pat_chr3_r001": [
+22,
+264,
+114,
+1000,
+92,
+1264
+],
+"A\u0001A_pat_chr3_r002": [
+29,
+233,
+97,
+1000,
+174,
+1233
+],
+"A\u0001A_pat_chr3_r003": [
+54,
+216,
+155,
+1000,
+203,
+1216
+],
+"A\u0001A_pat_chr3_r004": [
+13,
+208,
+46,
+1000,
+162,
+1208
+],
+"A\u0001A_pat_chr3_r005": [
+1,
+141,
+101,
+1000,
+18,
+1141
+],
+"A\u0001A_pat_chr3_r006": [
+0,
+122,
+11,
+1000,
+156,
+1122
+],
+"A\u0001A_pat_chr3_r007": [
+12,
+121,
+64,
+1000,
+73,
+1121
+],
+"A\u0001A_pat_chr3_r008": [
+20,
+291,
+71,
+1000,
+48,
+1291
+],
+"A\u0001A_pat_chr3_r009": [
+56,
+308,
+195,
+1000,
+134,
+1308
+],
+"A\u0001A_pat_chr3_r010": [
+58,
+303,
+104,
+1000,
+215,
+1303
+],
+"A\u0001A_pat_chr3_r011": [
+0,
+247,
+18,
+1000,
+23,
+1247
+],
+"A\u0001A_pat_chr3_r012": [
+12,
+250,
+149,
+1000,
+29,
+1250
+],
+"A\u0001A_pat_chr3_r013": [
+23,
+242,
+31,
+1000,
+96,
+1242
+],
+"A\u0001A_pat_chr3_r014": [
+40,
+272,
+107,
+1000,
+122,
+1272
+],
+"A\u0001A_pat_chr3_r015": [
+3,
+265,
+69,
+1000,
+72,
+1265
+],
+"A\u0001A_pat_chr3_r016": [
+32,
+172,
+99,
+1000,
+163,
+1172
+],
+"A\u0001A_pat_chr3_r017": [
+16,
+161,
+32,
+1000,
+58,
+1161
+],
+"A\u0001A_pat_chr3_r018": [
+1,
+239,
+174,
+1000,
+155,
+1239
+],
+"A\u0001A_pat_chr3_r019": [
+11,
+179,
+110,
+1000,
+201,
+1179
+],
+"A\u0001A_pat_chr3_r020": [
+33,
+269,
+151,
+1000,
+151,
+1269
+],
+"A\u0001A_pat_chr3_r021": [
+7,
+214,
+18,
+1000,
+96,
+1214
+],
+"A\u0001A_pat_chr3_r022": [
+28,
+308,
+52,
+1000,
+68,
+1308
+],
+"A\u0001A_pat_chr3_r023": [
+0,
+147,
+178,
+1000,
+167,
+1147
+],
+"A\u0001A_pat_chr3_r024": [
+14,
+121,
+56,
+1000,
+39,
+1121
+]
+},
+"size:band": {
+"A\u0001A_mat_chr3_r000": [
+0,
+2,
+3,
+3,
+2,
+5
+],
+"A\u0001A_mat_chr3_r001": [
+3,
+4,
+2,
+3,
+2,
+7
+],
+"A\u0001A_mat_chr3_r003": [
+2,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_mat_chr3_r004": [
+0,
+2,
+3,
+3,
+1,
+5
+],
+"A\u0001A_mat_chr3_r007": [
+1,
+2,
+3,
+3,
+2,
+5
+],
+"A\u0001A_mat_chr3_r008": [
+0,
+3,
+0,
+3,
+1,
+6
+],
+"A\u0001A_mat_chr3_r009": [
+1,
+1,
+0,
+3,
+2,
+4
+],
+"A\u0001A_mat_chr3_r010": [
+2,
+3,
+0,
+3,
+2,
+6
+],
+"A\u0001A_mat_chr3_r011": [
+1,
+1,
+3,
+3,
+3,
+4
+],
+"A\u0001A_mat_chr3_r012": [
+1,
+1,
+2,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r013": [
+2,
+3,
+2,
+3,
+0,
+6
+],
+"A\u0001A_mat_chr3_r014": [
+4,
+4,
+2,
+3,
+1,
+7
+],
+"A\u0001A_mat_chr3_r015": [
+4,
+4,
+3,
+3,
+0,
+7
+],
+"A\u0001A_mat_chr3_r016": [
+3,
+3,
+1,
+3,
+2,
+6
+],
+"A\u0001A_mat_chr3_r017": [
+1,
+1,
+3,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r018": [
+2,
+2,
+2,
+3,
+3,
+5
+],
+"A\u0001A_mat_chr3_r020": [
+2,
+3,
+3,
+3,
+2,
+6
+],
+"A\u0001A_mat_chr3_r022": [
+1,
+1,
+3,
+3,
+3,
+4
+],
+"A\u0001A_mat_chr3_r023": [
+0,
+1,
+0,
+3,
+3,
+4
+],
+"A\u0001A_mat_chr3_r024": [
+3,
+4,
+3,
+3,
+7,
+7
+],
+"A\u0001A_mat_chr3_r027": [
+2,
+4,
+0,
+3,
+5,
+7
+],
+"A\u0001A_mat_chr3_r028": [
+1,
+1,
+3,
+3,
+0,
+4
+],
+"A\u0001A_mat_chr3_r029": [
+2,
+3,
+2,
+3,
+2,
+6
+],
+"A\u0001A_pat_chr3_r002": [
+2,
+2,
+0,
+3,
+0,
+5
+],
+"A\u0001A_pat_chr3_r004": [
+2,
+2,
+3,
+3,
+0,
+5
+],
+"A\u0001A_pat_chr3_r005": [
+2,
+2,
+0,
+3,
+5,
+5
+],
+"A\u0001A_pat_chr3_r006": [
+2,
+2,
+0,
+3,
+1,
+5
+],
+"A\u0001A_pat_chr3_r008": [
+3,
+4,
+2,
+3,
+7,
+7
+],
+"A\u0001A_pat_chr3_r009": [
+1,
+3,
+2,
+3,
+5,
+6
+],
+"A\u0001A_pat_chr3_r010": [
+0,
+4,
+2,
+3,
+1,
+7
+],
+"A\u0001A_pat_chr3_r012": [
+2,
+3,
+3,
+3,
+6,
+6
+],
+"A\u0001A_pat_chr3_r014": [
+1,
+2,
+2,
+3,
+0,
+5
+],
+"A\u0001A_pat_chr3_r016": [
+4,
+4,
+1,
+3,
+5,
+7
+],
+"A\u0001A_pat_chr3_r017": [
+4,
+4,
+2,
+3,
+7,
+7
+],
+"A\u0001A_pat_chr3_r018": [
+1,
+1,
+3,
+3,
+4,
+4
+],
+"A\u0001A_pat_chr3_r020": [
+1,
+2,
+3,
+3,
+4,
+5
+],
+"A\u0001A_pat_chr3_r022": [
+0,
+1,
+0,
+3,
+4,
+4
+],
+"A\u0001A_pat_chr3_r024": [
+0,
+3,
+1,
+3,
+5,
+6
+]
+}
+},
+"groups": [
+{
+"id": "gc:A:carrier",
+"title": "sample A (lifted) · carriers (interior)",
+"color": "#b45309",
+"dataset": "A",
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-carriers|A",
+"cluster": 1
+}
+]
+}
+],
+"assignments": {
+"graph-carriers|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_pat_chr3_r000": 1,
+"A_pat_chr3_r001": 1,
+"A_pat_chr3_r002": 1,
+"A_pat_chr3_r003": 1,
+"A_pat_chr3_r004": 1,
+"A_pat_chr3_r005": 1,
+"A_pat_chr3_r006": 1,
+"A_pat_chr3_r007": 1,
+"A_pat_chr3_r008": 1,
+"A_pat_chr3_r009": 1,
+"A_pat_chr3_r010": 1,
+"A_pat_chr3_r011": 1,
+"A_pat_chr3_r012": 1,
+"A_pat_chr3_r013": 1,
+"A_pat_chr3_r014": 1,
+"A_pat_chr3_r015": 1,
+"A_pat_chr3_r016": 1,
+"A_pat_chr3_r017": 1,
+"A_pat_chr3_r018": 1,
+"A_pat_chr3_r019": 1,
+"A_pat_chr3_r020": 1,
+"A_pat_chr3_r021": 1,
+"A_pat_chr3_r022": 1,
+"A_pat_chr3_r023": 1,
+"A_pat_chr3_r024": 1
+},
+"graph-hap|A": {
+"A_mat_chr3_r000": 0,
+"A_mat_chr3_r001": 0,
+"A_mat_chr3_r002": 0,
+"A_mat_chr3_r003": 0,
+"A_mat_chr3_r004": 0,
+"A_mat_chr3_r005": 0,
+"A_mat_chr3_r006": 0,
+"A_mat_chr3_r007": 0,
+"A_mat_chr3_r008": 0,
+"A_mat_chr3_r009": 0,
+"A_mat_chr3_r010": 0,
+"A_mat_chr3_r011": 0,
+"A_mat_chr3_r012": 0,
+"A_mat_chr3_r013": 0,
+"A_mat_chr3_r014": 0,
+"A_mat_chr3_r015": 0,
+"A_mat_chr3_r016": 0,
+"A_mat_chr3_r017": 0,
+"A_mat_chr3_r018": 0,
+"A_mat_chr3_r019": 0,
+"A_mat_chr3_r020": 0,
+"A_mat_chr3_r021": 0,
+"A_mat_chr3_r022": 0,
+"A_mat_chr3_r023": 0,
+"A_mat_chr3_r024": 0,
+"A_mat_chr3_r025": 0,
+"A_mat_chr3_r026": 0,
+"A_mat_chr3_r027": 0,
+"A_mat_chr3_r028": 0,
+"A_mat_chr3_r029": 0,
+"A_pat_chr3_r000": 1,
+"A_pat_chr3_r001": 1,
+"A_pat_chr3_r002": 1,
+"A_pat_chr3_r003": 1,
+"A_pat_chr3_r004": 1,
+"A_pat_chr3_r005": 1,
+"A_pat_chr3_r006": 1,
+"A_pat_chr3_r007": 1,
+"A_pat_chr3_r008": 1,
+"A_pat_chr3_r009": 1,
+"A_pat_chr3_r010": 1,
+"A_pat_chr3_r011": 1,
+"A_pat_chr3_r012": 1,
+"A_pat_chr3_r013": 1,
+"A_pat_chr3_r014": 1,
+"A_pat_chr3_r015": 1,
+"A_pat_chr3_r016": 1,
+"A_pat_chr3_r017": 1,
+"A_pat_chr3_r018": 1,
+"A_pat_chr3_r019": 1,
+"A_pat_chr3_r020": 1,
+"A_pat_chr3_r021": 1,
+"A_pat_chr3_r022": 1,
+"A_pat_chr3_r023": 1,
+"A_pat_chr3_r024": 1
+}
+},
+"boundsBp": 310,
+"spec": {
+"seed": 5,
+"minReads": 26
+}
+},
+{
+"name": "datasets_pooled_reads",
+"comparison": "datasets",
+"options": {},
+"observations": [
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "mat_chr3",
+"hap": "MAT",
+"path_status": "carrier",
+"bound": {
+"words": "interior",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "A",
+"label": "sample A (lifted)",
+"kind": "graph",
+"binding": "pat_chr3",
+"hap": "PAT",
+"path_status": "non-carrier",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+},
+{
+"dataset": "B",
+"label": "sample A (GRCh38)",
+"kind": "linear",
+"binding": "grch38_chr3",
+"hap": null,
+"path_status": "native",
+"bound": {
+"words": "junction ± 150 bp",
+"bp": 310
+},
+"counts": {
+"carrier": 0,
+"non-carrier": 0,
+"not covering": 0
+}
+}
+],
+"reads": {
+"A\u0001A_mat_chr3_r000": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r001": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r002": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r003": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r004": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r005": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r006": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r007": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r008": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r009": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r010": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r011": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r012": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r013": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r014": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r015": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r016": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r017": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r018": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r019": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r020": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r021": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r022": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r023": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r024": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r025": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r026": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r027": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r028": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r029": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r030": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r031": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r032": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r033": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r034": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r035": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r036": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r037": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r038": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r039": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r040": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r041": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_mat_chr3_r042": [
+"carrier",
+"mat_chr3"
+],
+"A\u0001A_pat_chr3_r000": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r001": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r002": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r003": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r004": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r005": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r006": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r007": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r008": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r009": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r010": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r011": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r012": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r013": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r014": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r015": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r016": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r017": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r018": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r019": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r020": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r021": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r022": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r023": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r024": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r025": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r026": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r027": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r028": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r029": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r030": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r031": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r032": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r033": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r034": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r035": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r036": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r037": [
+"non-carrier",
+"pat_chr3"
+],
+"A\u0001A_pat_chr3_r038": [
+"non-carrier",
+"pat_chr3"
+],
+"B\u0001B_grch38_chr3_r000": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r001": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r002": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r003": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r004": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r005": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r006": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r007": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r008": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r009": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r010": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r011": [
+"non-carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r012": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r013": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r014": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r015": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r016": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r017": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r018": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r019": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r020": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r021": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r022": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r023": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r024": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r025": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r026": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r027": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r028": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r029": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r030": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r031": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r032": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r033": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r034": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r035": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r036": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r037": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r038": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r039": [
+"carrier",
+"grch38_chr3"
+],
+"B\u0001B_grch38_chr3_r040": [
+"carrier",
+"grch38_chr3"
+]
+},
+"measures": [
+"graph:opening",
+"layer:fire"
+],
+"defs": [
+{
+"id": "graph:opening",
+"label": "Opening ≥ 150 bp",
+"source": "graph",
+"kind": "share",
+"unit": "share of reads",
+"enrichment": true,
+"windowed": true,
+"note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound"
+},
+{
+"id": "layer:fire",
+"label": "Accessibility",
+"source": "layers",
+"kind": "fraction",
+"unit": "fraction of covered bp",
+"enrichment": true,
+"windowed": true
+}
+],
+"units": {
+"graph:opening": {
+"A\u0001A_mat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r001": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r006": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r007": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r008": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r013": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r016": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r019": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r025": [
+1,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r026": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r027": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r029": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r031": [
+1,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r032": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r034": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r036": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r039": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_mat_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r041": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_mat_chr3_r042": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r000": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r001": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r002": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r016": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r017": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r019": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"A\u0001A_pat_chr3_r020": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r022": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r023": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r024": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r025": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r026": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r028": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r031": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r034": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"A\u0001A_pat_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r000": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r001": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r002": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r003": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r004": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r005": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r006": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r007": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r008": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r009": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r010": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r011": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r012": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r013": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r014": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r015": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r016": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r017": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r018": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r019": [
+1,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r020": [
+0,
+1,
+1,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r021": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r022": [
+0,
+1,
+1,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r023": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r024": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r025": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r026": [
+1,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r027": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r028": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r029": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r030": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r031": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r032": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r033": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r034": [
+0,
+1,
+0,
+1,
+1,
+1
+],
+"B\u0001B_grch38_chr3_r035": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r036": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r037": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r038": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r039": [
+0,
+1,
+0,
+1,
+0,
+1
+],
+"B\u0001B_grch38_chr3_r040": [
+0,
+1,
+0,
+1,
+0,
+1
+]
+},
+"layer:fire": {
+"A\u0001A_mat_chr3_r000": [
+39,
+220,
+108,
+1000,
+62,
+1220
+],
+"A\u0001A_mat_chr3_r001": [
+43,
+179,
+5,
+1000,
+79,
+1179
+],
+"A\u0001A_mat_chr3_r002": [
+63,
+220,
+128,
+1000,
+131,
+1220
+],
+"A\u0001A_mat_chr3_r003": [
+20,
+123,
+103,
+1000,
+23,
+1123
+],
+"A\u0001A_mat_chr3_r004": [
+8,
+165,
+133,
+1000,
+116,
+1165
+],
+"A\u0001A_mat_chr3_r005": [
+34,
+169,
+65,
+1000,
+166,
+1169
+],
+"A\u0001A_mat_chr3_r006": [
+45,
+308,
+85,
+1000,
+120,
+1308
+],
+"A\u0001A_mat_chr3_r007": [
+81,
+250,
+35,
+1000,
+124,
+1250
+],
+"A\u0001A_mat_chr3_r008": [
+27,
+246,
+39,
+1000,
+66,
+1246
+],
+"A\u0001A_mat_chr3_r009": [
+57,
+227,
+27,
+1000,
+252,
+1227
+],
+"A\u0001A_mat_chr3_r010": [
+51,
+172,
+12,
+1000,
+110,
+1172
+],
+"A\u0001A_mat_chr3_r011": [
+48,
+170,
+31,
+1000,
+113,
+1170
+],
+"A\u0001A_mat_chr3_r012": [
+46,
+224,
+4,
+1000,
+186,
+1224
+],
+"A\u0001A_mat_chr3_r013": [
+55,
+296,
+98,
+1000,
+140,
+1296
+],
+"A\u0001A_mat_chr3_r014": [
+31,
+171,
+150,
+1000,
+102,
+1171
+],
+"A\u0001A_mat_chr3_r015": [
+27,
+120,
+5,
+1000,
+226,
+1120
+],
+"A\u0001A_mat_chr3_r016": [
+46,
+270,
+149,
+1000,
+235,
+1270
+],
+"A\u0001A_mat_chr3_r017": [
+53,
+197,
+17,
+1000,
+219,
+1197
+],
+"A\u0001A_mat_chr3_r018": [
+6,
+146,
+55,
+1000,
+129,
+1146
+],
+"A\u0001A_mat_chr3_r019": [
+61,
+193,
+103,
+1000,
+99,
+1193
+],
+"A\u0001A_mat_chr3_r020": [
+32,
+228,
+98,
+1000,
+135,
+1228
+],
+"A\u0001A_mat_chr3_r021": [
+29,
+286,
+113,
+1000,
+148,
+1286
+],
+"A\u0001A_mat_chr3_r022": [
+76,
+268,
+68,
+1000,
+270,
+1268
+],
+"A\u0001A_mat_chr3_r023": [
+55,
+299,
+69,
+1000,
+60,
+1299
+],
+"A\u0001A_mat_chr3_r024": [
+30,
+285,
+47,
+1000,
+137,
+1285
+],
+"A\u0001A_mat_chr3_r025": [
+37,
+142,
+20,
+1000,
+160,
+1142
+],
+"A\u0001A_mat_chr3_r026": [
+44,
+299,
+114,
+1000,
+59,
+1299
+],
+"A\u0001A_mat_chr3_r027": [
+95,
+260,
+57,
+1000,
+198,
+1260
+],
+"A\u0001A_mat_chr3_r028": [
+38,
+232,
+71,
+1000,
+163,
+1232
+],
+"A\u0001A_mat_chr3_r029": [
+4,
+175,
+104,
+1000,
+54,
+1175
+],
+"A\u0001A_mat_chr3_r030": [
+55,
+287,
+131,
+1000,
+175,
+1287
+],
+"A\u0001A_mat_chr3_r031": [
+44,
+301,
+85,
+1000,
+233,
+1301
+],
+"A\u0001A_mat_chr3_r032": [
+24,
+201,
+121,
+1000,
+25,
+1201
+],
+"A\u0001A_mat_chr3_r033": [
+41,
+167,
+9,
+1000,
+97,
+1167
+],
+"A\u0001A_mat_chr3_r034": [
+25,
+192,
+159,
+1000,
+179,
+1192
+],
+"A\u0001A_mat_chr3_r035": [
+29,
+151,
+35,
+1000,
+217,
+1151
+],
+"A\u0001A_mat_chr3_r036": [
+8,
+209,
+121,
+1000,
+163,
+1209
+],
+"A\u0001A_mat_chr3_r037": [
+61,
+298,
+106,
+1000,
+139,
+1298
+],
+"A\u0001A_mat_chr3_r038": [
+18,
+135,
+148,
+1000,
+103,
+1135
+],
+"A\u0001A_mat_chr3_r039": [
+34,
+202,
+19,
+1000,
+228,
+1202
+],
+"A\u0001A_mat_chr3_r040": [
+14,
+151,
+67,
+1000,
+15,
+1151
+],
+"A\u0001A_mat_chr3_r041": [
+17,
+148,
+15,
+1000,
+217,
+1148
+],
+"A\u0001A_mat_chr3_r042": [
+21,
+233,
+24,
+1000,
+214,
+1233
+],
+"A\u0001A_pat_chr3_r000": [
+44,
+259,
+19,
+1000,
+208,
+1259
+],
+"A\u0001A_pat_chr3_r001": [
+20,
+154,
+49,
+1000,
+28,
+1154
+],
+"A\u0001A_pat_chr3_r002": [
+43,
+240,
+136,
+1000,
+236,
+1240
+],
+"A\u0001A_pat_chr3_r003": [
+14,
+203,
+152,
+1000,
+157,
+1203
+],
+"A\u0001A_pat_chr3_r004": [
+2,
+149,
+179,
+1000,
+202,
+1149
+],
+"A\u0001A_pat_chr3_r005": [
+24,
+196,
+86,
+1000,
+68,
+1196
+],
+"A\u0001A_pat_chr3_r006": [
+31,
+205,
+124,
+1000,
+90,
+1205
+],
+"A\u0001A_pat_chr3_r007": [
+20,
+192,
+38,
+1000,
+94,
+1192
+],
+"A\u0001A_pat_chr3_r008": [
+6,
+131,
+76,
+1000,
+134,
+1131
+],
+"A\u0001A_pat_chr3_r009": [
+12,
+259,
+96,
+1000,
+88,
+1259
+],
+"A\u0001A_pat_chr3_r010": [
+21,
+173,
+45,
+1000,
+42,
+1173
+],
+"A\u0001A_pat_chr3_r011": [
+7,
+178,
+84,
+1000,
+58,
+1178
+],
+"A\u0001A_pat_chr3_r012": [
+18,
+201,
+2,
+1000,
+175,
+1201
+],
+"A\u0001A_pat_chr3_r013": [
+18,
+270,
+125,
+1000,
+29,
+1270
+],
+"A\u0001A_pat_chr3_r014": [
+12,
+164,
+111,
+1000,
+107,
+1164
+],
+"A\u0001A_pat_chr3_r015": [
+17,
+181,
+154,
+1000,
+144,
+1181
+],
+"A\u0001A_pat_chr3_r016": [
+14,
+168,
+117,
+1000,
+54,
+1168
+],
+"A\u0001A_pat_chr3_r017": [
+30,
+281,
+123,
+1000,
+123,
+1281
+],
+"A\u0001A_pat_chr3_r018": [
+28,
+254,
+194,
+1000,
+39,
+1254
+],
+"A\u0001A_pat_chr3_r019": [
+39,
+246,
+133,
+1000,
+203,
+1246
+],
+"A\u0001A_pat_chr3_r020": [
+16,
+179,
+73,
+1000,
+180,
+1179
+],
+"A\u0001A_pat_chr3_r021": [
+27,
+163,
+7,
+1000,
+36,
+1163
+],
+"A\u0001A_pat_chr3_r022": [
+59,
+308,
+136,
+1000,
+112,
+1308
+],
+"A\u0001A_pat_chr3_r023": [
+0,
+192,
+82,
+1000,
+161,
+1192
+],
+"A\u0001A_pat_chr3_r024": [
+60,
+303,
+82,
+1000,
+83,
+1303
+],
+"A\u0001A_pat_chr3_r025": [
+26,
+207,
+74,
+1000,
+143,
+1207
+],
+"A\u0001A_pat_chr3_r026": [
+21,
+280,
+57,
+1000,
+153,
+1280
+],
+"A\u0001A_pat_chr3_r027": [
+2,
+120,
+155,
+1000,
+51,
+1120
+],
+"A\u0001A_pat_chr3_r028": [
+21,
+184,
+42,
+1000,
+129,
+1184
+],
+"A\u0001A_pat_chr3_r029": [
+13,
+137,
+153,
+1000,
+152,
+1137
+],
+"A\u0001A_pat_chr3_r030": [
+25,
+140,
+176,
+1000,
+119,
+1140
+],
+"A\u0001A_pat_chr3_r031": [
+20,
+151,
+199,
+1000,
+127,
+1151
+],
+"A\u0001A_pat_chr3_r032": [
+0,
+297,
+162,
+1000,
+108,
+1297
+],
+"A\u0001A_pat_chr3_r033": [
+14,
+274,
+46,
+1000,
+134,
+1274
+],
+"A\u0001A_pat_chr3_r034": [
+7,
+153,
+51,
+1000,
+160,
+1153
+],
+"A\u0001A_pat_chr3_r035": [
+7,
+156,
+74,
+1000,
+187,
+1156
+],
+"A\u0001A_pat_chr3_r036": [
+15,
+212,
+4,
+1000,
+134,
+1212
+],
+"A\u0001A_pat_chr3_r037": [
+20,
+201,
+31,
+1000,
+85,
+1201
+],
+"A\u0001A_pat_chr3_r038": [
+48,
+288,
+186,
+1000,
+193,
+1288
+],
+"B\u0001B_grch38_chr3_r000": [
+23,
+154,
+181,
+1000,
+99,
+1154
+],
+"B\u0001B_grch38_chr3_r001": [
+24,
+276,
+11,
+1000,
+216,
+1276
+],
+"B\u0001B_grch38_chr3_r002": [
+43,
+283,
+179,
+1000,
+189,
+1283
+],
+"B\u0001B_grch38_chr3_r003": [
+20,
+182,
+51,
+1000,
+165,
+1182
+],
+"B\u0001B_grch38_chr3_r004": [
+0,
+292,
+92,
+1000,
+70,
+1292
+],
+"B\u0001B_grch38_chr3_r005": [
+39,
+307,
+87,
+1000,
+44,
+1307
+],
+"B\u0001B_grch38_chr3_r006": [
+24,
+253,
+84,
+1000,
+199,
+1253
+],
+"B\u0001B_grch38_chr3_r007": [
+3,
+151,
+63,
+1000,
+118,
+1151
+],
+"B\u0001B_grch38_chr3_r008": [
+68,
+241,
+60,
+1000,
+228,
+1241
+],
+"B\u0001B_grch38_chr3_r009": [
+28,
+253,
+59,
+1000,
+209,
+1253
+],
+"B\u0001B_grch38_chr3_r010": [
+23,
+245,
+24,
+1000,
+191,
+1245
+],
+"B\u0001B_grch38_chr3_r011": [
+8,
+128,
+158,
+1000,
+166,
+1128
+],
+"B\u0001B_grch38_chr3_r012": [
+33,
+156,
+188,
+1000,
+199,
+1156
+],
+"B\u0001B_grch38_chr3_r013": [
+25,
+288,
+68,
+1000,
+26,
+1288
+],
+"B\u0001B_grch38_chr3_r014": [
+20,
+203,
+92,
+1000,
+49,
+1203
+],
+"B\u0001B_grch38_chr3_r015": [
+26,
+285,
+143,
+1000,
+184,
+1285
+],
+"B\u0001B_grch38_chr3_r016": [
+16,
+237,
+164,
+1000,
+88,
+1237
+],
+"B\u0001B_grch38_chr3_r017": [
+16,
+172,
+129,
+1000,
+117,
+1172
+],
+"B\u0001B_grch38_chr3_r018": [
+52,
+219,
+14,
+1000,
+233,
+1219
+],
+"B\u0001B_grch38_chr3_r019": [
+29,
+288,
+107,
+1000,
+163,
+1288
+],
+"B\u0001B_grch38_chr3_r020": [
+18,
+155,
+168,
+1000,
+92,
+1155
+],
+"B\u0001B_grch38_chr3_r021": [
+23,
+168,
+26,
+1000,
+134,
+1168
+],
+"B\u0001B_grch38_chr3_r022": [
+0,
+182,
+46,
+1000,
+158,
+1182
+],
+"B\u0001B_grch38_chr3_r023": [
+47,
+245,
+184,
+1000,
+229,
+1245
+],
+"B\u0001B_grch38_chr3_r024": [
+9,
+278,
+52,
+1000,
+51,
+1278
+],
+"B\u0001B_grch38_chr3_r025": [
+40,
+210,
+133,
+1000,
+167,
+1210
+],
+"B\u0001B_grch38_chr3_r026": [
+14,
+153,
+10,
+1000,
+194,
+1153
+],
+"B\u0001B_grch38_chr3_r027": [
+4,
+239,
+12,
+1000,
+25,
+1239
+],
+"B\u0001B_grch38_chr3_r028": [
+44,
+301,
+100,
+1000,
+225,
+1301
+],
+"B\u0001B_grch38_chr3_r029": [
+24,
+266,
+30,
+1000,
+216,
+1266
+],
+"B\u0001B_grch38_chr3_r030": [
+6,
+194,
+75,
+1000,
+188,
+1194
+],
+"B\u0001B_grch38_chr3_r031": [
+14,
+166,
+97,
+1000,
+80,
+1166
+],
+"B\u0001B_grch38_chr3_r032": [
+11,
+151,
+47,
+1000,
+82,
+1151
+],
+"B\u0001B_grch38_chr3_r033": [
+18,
+155,
+156,
+1000,
+175,
+1155
+],
+"B\u0001B_grch38_chr3_r034": [
+31,
+212,
+22,
+1000,
+191,
+1212
+],
+"B\u0001B_grch38_chr3_r035": [
+7,
+129,
+126,
+1000,
+199,
+1129
+],
+"B\u0001B_grch38_chr3_r036": [
+0,
+276,
+84,
+1000,
+186,
+1276
+],
+"B\u0001B_grch38_chr3_r037": [
+42,
+263,
+53,
+1000,
+204,
+1263
+],
+"B\u0001B_grch38_chr3_r038": [
+19,
+292,
+69,
+1000,
+39,
+1292
+],
+"B\u0001B_grch38_chr3_r039": [
+6,
+271,
+154,
+1000,
+97,
+1271
+],
+"B\u0001B_grch38_chr3_r040": [
+12,
+297,
+176,
+1000,
+182,
+1297
+]
+}
+},
+"groups": [
+{
+"id": "ds:A",
+"title": "sample A (lifted)",
+"color": "#be123c",
+"dataset": "A",
+"match": [
+{
+"dataset": "A",
+"panelKey": "graph-carriers|A",
+"cluster": null
+}
+]
+},
+{
+"id": "ds:B",
+"title": "sample A (GRCh38)",
+"color": "#2563eb",
+"dataset": "B",
+"match": [
+{
+"dataset": "B",
+"panelKey": "graph-carriers|B",
+"cluster": null
+}
+]
+}
+],
+"assignments": {
+"graph-carriers|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 0,
+"A_pat_chr3_r001": 0,
+"A_pat_chr3_r002": 0,
+"A_pat_chr3_r003": 0,
+"A_pat_chr3_r004": 0,
+"A_pat_chr3_r005": 0,
+"A_pat_chr3_r006": 0,
+"A_pat_chr3_r007": 0,
+"A_pat_chr3_r008": 0,
+"A_pat_chr3_r009": 0,
+"A_pat_chr3_r010": 0,
+"A_pat_chr3_r011": 0,
+"A_pat_chr3_r012": 0,
+"A_pat_chr3_r013": 0,
+"A_pat_chr3_r014": 0,
+"A_pat_chr3_r015": 0,
+"A_pat_chr3_r016": 0,
+"A_pat_chr3_r017": 0,
+"A_pat_chr3_r018": 0,
+"A_pat_chr3_r019": 0,
+"A_pat_chr3_r020": 0,
+"A_pat_chr3_r021": 0,
+"A_pat_chr3_r022": 0,
+"A_pat_chr3_r023": 0,
+"A_pat_chr3_r024": 0,
+"A_pat_chr3_r025": 0,
+"A_pat_chr3_r026": 0,
+"A_pat_chr3_r027": 0,
+"A_pat_chr3_r028": 0,
+"A_pat_chr3_r029": 0,
+"A_pat_chr3_r030": 0,
+"A_pat_chr3_r031": 0,
+"A_pat_chr3_r032": 0,
+"A_pat_chr3_r033": 0,
+"A_pat_chr3_r034": 0,
+"A_pat_chr3_r035": 0,
+"A_pat_chr3_r036": 0,
+"A_pat_chr3_r037": 0,
+"A_pat_chr3_r038": 0
+},
+"graph-carriers|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 1,
+"B_grch38_chr3_r013": 1,
+"B_grch38_chr3_r014": 1,
+"B_grch38_chr3_r015": 1,
+"B_grch38_chr3_r016": 1,
+"B_grch38_chr3_r017": 1,
+"B_grch38_chr3_r018": 1,
+"B_grch38_chr3_r019": 1,
+"B_grch38_chr3_r020": 1,
+"B_grch38_chr3_r021": 1,
+"B_grch38_chr3_r022": 1,
+"B_grch38_chr3_r023": 1,
+"B_grch38_chr3_r024": 1,
+"B_grch38_chr3_r025": 1,
+"B_grch38_chr3_r026": 1,
+"B_grch38_chr3_r027": 1,
+"B_grch38_chr3_r028": 1,
+"B_grch38_chr3_r029": 1,
+"B_grch38_chr3_r030": 1,
+"B_grch38_chr3_r031": 1,
+"B_grch38_chr3_r032": 1,
+"B_grch38_chr3_r033": 1,
+"B_grch38_chr3_r034": 1,
+"B_grch38_chr3_r035": 1,
+"B_grch38_chr3_r036": 1,
+"B_grch38_chr3_r037": 1,
+"B_grch38_chr3_r038": 1,
+"B_grch38_chr3_r039": 1,
+"B_grch38_chr3_r040": 1
+},
+"graph-hap|A": {
+"A_mat_chr3_r000": 1,
+"A_mat_chr3_r001": 1,
+"A_mat_chr3_r002": 1,
+"A_mat_chr3_r003": 1,
+"A_mat_chr3_r004": 1,
+"A_mat_chr3_r005": 1,
+"A_mat_chr3_r006": 1,
+"A_mat_chr3_r007": 1,
+"A_mat_chr3_r008": 1,
+"A_mat_chr3_r009": 1,
+"A_mat_chr3_r010": 1,
+"A_mat_chr3_r011": 1,
+"A_mat_chr3_r012": 1,
+"A_mat_chr3_r013": 1,
+"A_mat_chr3_r014": 1,
+"A_mat_chr3_r015": 1,
+"A_mat_chr3_r016": 1,
+"A_mat_chr3_r017": 1,
+"A_mat_chr3_r018": 1,
+"A_mat_chr3_r019": 1,
+"A_mat_chr3_r020": 1,
+"A_mat_chr3_r021": 1,
+"A_mat_chr3_r022": 1,
+"A_mat_chr3_r023": 1,
+"A_mat_chr3_r024": 1,
+"A_mat_chr3_r025": 1,
+"A_mat_chr3_r026": 1,
+"A_mat_chr3_r027": 1,
+"A_mat_chr3_r028": 1,
+"A_mat_chr3_r029": 1,
+"A_mat_chr3_r030": 1,
+"A_mat_chr3_r031": 1,
+"A_mat_chr3_r032": 1,
+"A_mat_chr3_r033": 1,
+"A_mat_chr3_r034": 1,
+"A_mat_chr3_r035": 1,
+"A_mat_chr3_r036": 1,
+"A_mat_chr3_r037": 1,
+"A_mat_chr3_r038": 1,
+"A_mat_chr3_r039": 1,
+"A_mat_chr3_r040": 1,
+"A_mat_chr3_r041": 1,
+"A_mat_chr3_r042": 1,
+"A_pat_chr3_r000": 2,
+"A_pat_chr3_r001": 2,
+"A_pat_chr3_r002": 2,
+"A_pat_chr3_r003": 2,
+"A_pat_chr3_r004": 2,
+"A_pat_chr3_r005": 2,
+"A_pat_chr3_r006": 2,
+"A_pat_chr3_r007": 2,
+"A_pat_chr3_r008": 2,
+"A_pat_chr3_r009": 2,
+"A_pat_chr3_r010": 2,
+"A_pat_chr3_r011": 2,
+"A_pat_chr3_r012": 2,
+"A_pat_chr3_r013": 2,
+"A_pat_chr3_r014": 2,
+"A_pat_chr3_r015": 2,
+"A_pat_chr3_r016": 2,
+"A_pat_chr3_r017": 2,
+"A_pat_chr3_r018": 2,
+"A_pat_chr3_r019": 2,
+"A_pat_chr3_r020": 2,
+"A_pat_chr3_r021": 2,
+"A_pat_chr3_r022": 2,
+"A_pat_chr3_r023": 2,
+"A_pat_chr3_r024": 2,
+"A_pat_chr3_r025": 2,
+"A_pat_chr3_r026": 2,
+"A_pat_chr3_r027": 2,
+"A_pat_chr3_r028": 2,
+"A_pat_chr3_r029": 2,
+"A_pat_chr3_r030": 2,
+"A_pat_chr3_r031": 2,
+"A_pat_chr3_r032": 2,
+"A_pat_chr3_r033": 2,
+"A_pat_chr3_r034": 2,
+"A_pat_chr3_r035": 2,
+"A_pat_chr3_r036": 2,
+"A_pat_chr3_r037": 2,
+"A_pat_chr3_r038": 2
+},
+"graph-hap|B": {
+"B_grch38_chr3_r000": 0,
+"B_grch38_chr3_r001": 0,
+"B_grch38_chr3_r002": 0,
+"B_grch38_chr3_r003": 0,
+"B_grch38_chr3_r004": 0,
+"B_grch38_chr3_r005": 0,
+"B_grch38_chr3_r006": 0,
+"B_grch38_chr3_r007": 0,
+"B_grch38_chr3_r008": 0,
+"B_grch38_chr3_r009": 0,
+"B_grch38_chr3_r010": 0,
+"B_grch38_chr3_r011": 0,
+"B_grch38_chr3_r012": 0,
+"B_grch38_chr3_r013": 0,
+"B_grch38_chr3_r014": 0,
+"B_grch38_chr3_r015": 0,
+"B_grch38_chr3_r016": 0,
+"B_grch38_chr3_r017": 0,
+"B_grch38_chr3_r018": 0,
+"B_grch38_chr3_r019": 0,
+"B_grch38_chr3_r020": 0,
+"B_grch38_chr3_r021": 0,
+"B_grch38_chr3_r022": 0,
+"B_grch38_chr3_r023": 0,
+"B_grch38_chr3_r024": 0,
+"B_grch38_chr3_r025": 0,
+"B_grch38_chr3_r026": 0,
+"B_grch38_chr3_r027": 0,
+"B_grch38_chr3_r028": 0,
+"B_grch38_chr3_r029": 0,
+"B_grch38_chr3_r030": 0,
+"B_grch38_chr3_r031": 0,
+"B_grch38_chr3_r032": 0,
+"B_grch38_chr3_r033": 0,
+"B_grch38_chr3_r034": 0,
+"B_grch38_chr3_r035": 0,
+"B_grch38_chr3_r036": 0,
+"B_grch38_chr3_r037": 0,
+"B_grch38_chr3_r038": 0,
+"B_grch38_chr3_r039": 0,
+"B_grch38_chr3_r040": 0
+}
+},
+"boundsBp": 310,
+"spec": {
+"seed": 9,
+"test": "g"
+}
+}
+]
+}

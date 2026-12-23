@@ -34,6 +34,9 @@ import { DisclosureChevron } from '../../ui/Disclosure';
 import { CartEntryInspect } from './CartEntryInspect';
 import type { FootprintGroup } from '../../../types';
 import { useFillHeight } from '../../../hooks/useFillHeight';
+import { useFindDeltaQ, type FindFeature } from '../../../features/hub/findDeltaQ';
+import { DeltaQCell, DeltaQHeader } from '../../../features/hub/findDeltaQCell';
+import { useHubWorkspaceFlagStore } from '../../../features/plots/hubWorkspaceFlag';
 
 const pct = (v: number | null | undefined) => (v == null ? '—' : `${(100 * v).toFixed(1)}%`);
 const cssId = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -499,6 +502,27 @@ function RecallerClassList({ jobId, catalog, datasetLabels, runLabel = '', analy
   // Features: shift-click a class to select it (in each of its datasets) for the main toolbar's Cluster / Sort / Filter.
   const selectedFeatureKeys = useBrowserStore(useShallow(s => s.selectedFeatures.map(featureKey)));
   const featuresOf = (row: RecallerClassRow) => row.datasets.map(ds => classFeature(jobId, ds, row.family, row.start, row.end, catalog.region?.chrom, name(row)));
+  // Δ and q per dataset against the first open one (HUB_32 P5, mock 02): the hub's Differential over this run's classes,
+  // in the hub only (with the hub workspace off the list is as in 3.1), and only with two or more datasets open.
+  const hubOn = useHubWorkspaceFlagStore(s => s.enabled);
+  const openDatasets = useBrowserStore(useShallow(s => s.datasets.map(d => d.id)));
+  const openLabels = useBrowserStore(useShallow(s => Object.fromEntries(s.datasets.map(d => [d.id, d.label || d.id]))));
+  const dqFeatures = useMemo<FindFeature[]>(() => rows.map(row => ({ key: row.family, label: classLabel(row.family), kind: 'fp.class',
+    chrom: catalog.region?.chrom ?? useBrowserStore.getState().chrom, start: row.start, end: row.end,
+    refs: row.datasets.map(ds => classFeature(jobId, ds, row.family, row.start, row.end, catalog.region?.chrom, classLabel(row.family))) })), [rows, catalog, jobId]);
+  // The open datasets this run covers (in panel order): a run over one of two open datasets has no columns.
+  const runDatasets = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [key, d] of Object.entries(catalog.datasets ?? {})) if ((d as { catalog?: unknown[] }).catalog?.length) ids.add(key);
+    for (const src of Object.values((catalog as { region_sources?: Record<string, { dataset_id?: string }> }).region_sources ?? {})) if (src?.dataset_id) ids.add(src.dataset_id);
+    return openDatasets.filter(id => ids.has(id));
+  }, [catalog, openDatasets]);
+  const dq = useFindDeltaQ(jobId, dqFeatures, { enabled: hubOn, datasets: runDatasets });
+  const showDq = hubOn && dq.available && rows.length > 0;
+  const dqReference = dq.result?.reference ?? runDatasets[0];
+  const dqDatasets = dq.result?.datasets ?? runDatasets.slice(1);
+  const dsName = (id: string) => openLabels[id] ?? datasetLabels[id] ?? id;
+  const dqMissing = dq.error ? `Not computed this time: ${dq.error}` : 'Not in the Differential’s answer';
 
   return (
     <div data-testid="recaller-class-table" className="space-y-1.5 text-[11px]">
@@ -517,6 +541,12 @@ function RecallerClassList({ jobId, catalog, datasetLabels, runLabel = '', analy
       <CompactPrevalenceLegend flagged={rows.some(row => discrepancyFlags(row, channels).some(f => f.strong))} />
       <div className={`${fillHeight == null ? 'max-h-96' : ''} overflow-auto rounded border border-gray-200 dark:border-gray-700`} ref={listRef}
         style={fillHeight == null ? undefined : { maxHeight: fillHeight }} data-testid="recaller-class-list" data-layout={narrow ? 'narrow' : 'wide'}>
+        {showDq && (
+          <div className="sticky top-0 z-[1] flex items-end gap-x-2 border-b border-gray-200 bg-gray-50 px-2 py-0.5 text-[11px] dark:border-gray-700 dark:bg-gray-900" data-testid="recaller-delta-q-head">
+            <span className="flex-1 text-[10px] text-ink-muted">Δ and q against {dsName(dqReference)}</span>
+            {dqDatasets.map(ds => <DeltaQHeader key={ds} as="span" datasetLabel={dsName(ds)} referenceLabel={dsName(dqReference)} />)}
+          </div>
+        )}
         {rows.map(row => {
           const color = consensusFamilyColor(row.family);
           const saved = isSaved(row.family);
@@ -583,12 +613,19 @@ function RecallerClassList({ jobId, catalog, datasetLabels, runLabel = '', analy
                   : 'border-emerald-600 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40'}`}>
                 {saved ? <><Check size={11} strokeWidth={2.5} aria-hidden="true" />Remove</> : 'Add to Saved'}
               </button>
+              {showDq && dqDatasets.map(ds => <DeltaQCell key={ds} as="span" dataset={ds} value={dq.cellsFor(row.family)[ds]} pending={dq.loading} missing={dqMissing} />)}
               {narrow && stats}
             </div>
             </div>
           );
         })}
       </div>
+      {showDq && (
+        <p className="text-[11px] text-ink-muted" data-testid="recaller-delta-q-note">
+          Δ and q come from the hub’s Differential: each dataset against {dsName(dqReference)}, Fisher’s exact test per class, q adjusted across this run’s classes.
+          {dq.error ? <span data-testid="recaller-delta-q-error"> Not computed this time: {dq.error}</span> : null}
+        </p>
+      )}
       {/* Inspect opens under the list, at the panel's width, not inside the list's scroll box (FP-3). */}
       {inspectRow && (
         <div className="min-w-0 space-y-1 rounded border border-cyan-200 bg-gray-50/70 px-2 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-cyan-900 dark:bg-white/[0.03]"

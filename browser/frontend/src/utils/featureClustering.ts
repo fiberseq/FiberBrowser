@@ -9,7 +9,7 @@ import { assignmentsInScope, panelDisplayScope, unionScope } from './panelDispla
  */
 import { getFeatureStates, type FeatureStates } from '../api/features';
 import { getStateKeyMap, getTargetDatasetIds, useBrowserStore } from '../stores/browserStore';
-import { featureKindDef, featureKindWithActions, featureRegionMode, featureShortName, listedFeatureKinds, type FeatureRef } from '../stores/featureStore';
+import { featureHere, featureKindDef, featureKindWithActions, featureRegionMode, featureShortName, listedFeatureKinds, type FeatureRef } from '../stores/featureStore';
 import { seedHistoryBaseline } from '../stores/historySlice';
 import { useReadActionsStore } from '../stores/readActionsStore';
 import { useSplitPanelStore, type SplitSource } from '../stores/splitPanelStore';
@@ -20,6 +20,7 @@ import { idSetHas, recordKey } from './recordKeys';
 import { nextSortRequest, isCurrentSortRequest } from './sortRequests';
 import { drawsNotebookOrder, mergeScopedSortOrder, resolveSortRequestScope, sortStateStillCurrent } from './sortScope';
 import { captureRunViews, runViewsStillCurrent } from './panelRunScope';
+import { readPolicyKeyOf } from './readPolicyKey';
 
 export const MAX_COMBINED_FEATURES = 8;
 
@@ -75,8 +76,18 @@ export interface PatternGroup { id: number; key: string; label: string; count: n
  * dataset (a class applies to its own dataset only, as the Cart's co-occupancy does); the rest "Not informative".
  * Groups are numbered by size (largest 0), as the combination split numbers its patterns.
  */
-export function patternGroups(states: FeatureStates, features: FeatureRef[]): ReadGroupsInput & { groups: PatternGroup[] } {
-  const short = features.map(featureShortName);
+export interface PatternGroupOptions {
+  /** Reads not callable for some feature that applies to their dataset: their own group (default), or left out of the
+   * groups (never counted as absent either way). */
+  notCovered?: 'separate' | 'exclude';
+  /** That group's name (default "Not informative"). */
+  naLabel?: string;
+  /** Short names for the labels, per feature (default: each kind's short name). */
+  shortNames?: string[];
+}
+
+export function patternGroups(states: FeatureStates, features: FeatureRef[], options: PatternGroupOptions = {}): ReadGroupsInput & { groups: PatternGroup[] } {
+  const short = options.shortNames ?? features.map(featureShortName);
   const counts = new Map<string, number>();
   const patternOf: Record<string, Record<string, string>> = {};
   const na: Record<string, string[]> = {};
@@ -99,12 +110,13 @@ export function patternGroups(states: FeatureStates, features: FeatureRef[]): Re
     id, key, count: counts.get(key)!, pattern: [...key].map(c => (c === '1' ? 1 : 0)),
     label: [...key].map((c, i) => (c === '.' ? '' : `${short[i]}${c === '1' ? '+' : '−'}`)).filter(Boolean).join(' '),
   }));
-  if (naCount) groups.push({ id: naId, key: 'na', count: naCount, pattern: null, label: 'Not informative' });
+  const keepNa = options.notCovered !== 'exclude';
+  if (naCount && keepNa) groups.push({ id: naId, key: 'na', count: naCount, pattern: null, label: options.naLabel ?? 'Not informative' });
   const byDataset: Record<string, Record<string, number>> = {};
   for (const [dataset, reads] of Object.entries(patternOf)) {
     byDataset[dataset] = Object.fromEntries(Object.entries(reads).map(([name, key]) => [name, idOf.get(key)!]));
   }
-  for (const [dataset, names] of Object.entries(na)) for (const name of names) (byDataset[dataset] ??= {})[name] = naId;
+  if (keepNa) for (const [dataset, names] of Object.entries(na)) for (const name of names) (byDataset[dataset] ??= {})[name] = naId;
   return {
     byDataset, groups,
     order: groups.map(g => g.id),
@@ -122,10 +134,10 @@ export function toolbarStateKeyMap(): Record<string, string[]> {
   return getStateKeyMap(s.selectedDatasets, s.panels, s.datasets);
 }
 
-/** The selected features on the main view's chromosome (a feature elsewhere is kept selected but not used). */
+/** The selected features usable in the main view: on its chromosome and not marked not available (a feature elsewhere is kept selected but not used). */
 export function featuresInView(): { features: FeatureRef[]; elsewhere: number } {
   const s = useBrowserStore.getState();
-  const features = s.selectedFeatures.filter(f => !f.chrom || sameChrom(f.chrom, s.chrom));
+  const features = s.selectedFeatures.filter(f => featureHere(f, s.chrom, sameChrom));
   return { features, elsewhere: s.selectedFeatures.length - features.length };
 }
 
@@ -156,17 +168,34 @@ export function featureKindNotes(field: 'stateNote' | 'layerNote' | 'groupingNot
  * when the request was sent (undo / redo / navigation meanwhile put other reads or groups there), and no newer
  * request of the same kind.
  */
+/** The states of the reads not hidden with Hide read (the selection's rule, windowQuant/selectionSource.ts
+ *  withoutHiddenReads over every read panel), so a class action never groups, counts or keeps a hidden read
+ *  (merge audit 63 Codex r2 #4). Loaded lazily: selectionSource imports this module through selection.ts. */
+export async function shownFeatureStates(states: Promise<FeatureStates> | FeatureStates): Promise<FeatureStates> {
+  const [st, m] = await Promise.all([states, import('../features/windowQuant/selectionSource')]);
+  return m.withoutHiddenReads(st, m.allReadPanels());
+}
+
 const latest: Record<string, number> = {};
-export function requestGuard(kind: string): () => boolean {
+/** `view: false`: a request that does not read the view (a graph feature's carriers) is not stale when the view or the
+ *  undo pointer moves; `inputs`: the request's own inputs as one key, compared too. */
+export function requestGuard(kind: string, o: { view?: boolean; inputs?: () => string } = {}): () => boolean {
   const n = (latest[kind] = (latest[kind] ?? 0) + 1);
   const sortRequest = kind === 'sort' ? nextSortRequest() : null;
   // The session: an import bumps the split panels' generation (api/session.ts).
   const a = useSplitPanelStore.getState().generation;
   const s = useBrowserStore.getState();
   const at = `${s.chrom}:${s.start}-${s.end}|${s._historyPointer}`;
+  // The read filters as one key (Max gap, Min footprints, duplicates, QC-fail, Spanning...: merge audit 63 Codex r1
+  // #15): an answer computed under others is not applied (a saved filter would keep reads the view no longer shows).
+  const policy = readPolicyKeyOf(s);
+  // The reads hidden with Hide read, by identity (a full undo history keeps the pointer where it was: Codex r2 #15).
+  const excluded = useReadActionsStore.getState().excludedReadIds;
+  const inputs = o.inputs?.();
   return () => {
     const now = useBrowserStore.getState();
-    return now.signalFilters === s.signalFilters && (sortRequest == null || isCurrentSortRequest(sortRequest)) && latest[kind] === n && useSplitPanelStore.getState().generation === a && `${now.chrom}:${now.start}-${now.end}|${now._historyPointer}` === at;
+    return now.signalFilters === s.signalFilters && readPolicyKeyOf(now) === policy && useReadActionsStore.getState().excludedReadIds === excluded && (sortRequest == null || isCurrentSortRequest(sortRequest)) && latest[kind] === n && useSplitPanelStore.getState().generation === a
+      && (o.view === false || `${now.chrom}:${now.start}-${now.end}|${now._historyPointer}` === at) && (o.inputs == null || o.inputs() === inputs);
   };
 }
 export const STALE = 'The view, the session or the undo history changed while this was computed, so it was not applied. Run it again.';
@@ -175,7 +204,7 @@ export const STALE = 'The view, the session or the undo history changed while th
 export async function clusterSelectedFeatures(): Promise<string | null> {
   const { features, elsewhere } = featuresInView();
   if (!features.length) {
-    return elsewhere ? 'The selected features are on another chromosome.' : `Select ${selectableKindsPhrase()} first.`;
+    return elsewhere ? 'The selected features are not available in this view (another chromosome, or not found again here).' : `Select ${selectableKindsPhrase()} first.`;
   }
   // A kind with actions of its own (a plugin pack's): its Cluster, on its features alone.
   const own = featureKindWithActions(features);
@@ -194,7 +223,9 @@ export async function clusterSelectedFeatures(): Promise<string | null> {
       const outcome = planner.cluster(features, keyMap, current);
       if (outcome) return await outcome;
     }
-    const fetched = await getFeatureStates(features);
+    // (the reads hidden with Hide read in any panel leave first, merge audit 63 Codex r2 #4; then each panel's shown
+    // reads, Codex round 4 #9)
+    const fetched = await shownFeatureStates(getFeatureStates(features));
     if (!current()) return STALE;
     // Only the reads the panels show number the groups (Codex round 4 #9): a hidden or filtered-out population must
     // not take C0 or reorder the shown patterns.
@@ -303,7 +334,7 @@ export async function filterBySelectedFeatures(mode: FeatureFilterMode,
   const targets = getTargetDatasetIds(s0.selectedDatasets, s0.panels, s0.datasets);
   const current = requestGuard('filter');
   try {
-    const states = await getFeatureStates(features);
+    const states = await shownFeatureStates(getFeatureStates(features));
     if (!current()) return STALE;
     const writes: [string, Set<string>][] = [];
     for (const ds of targets) {

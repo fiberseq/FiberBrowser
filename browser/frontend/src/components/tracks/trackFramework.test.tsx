@@ -5,7 +5,7 @@
  */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useTrackMenuStore } from '../../stores/trackMenuStore';
 import { createDefaultSubTracks, ensureBuiltinSubTracks, migratePanelTracks, SV_COLLAPSED_MIGRATION_HEIGHT } from '../../stores/utils';
@@ -278,6 +278,24 @@ describe('the right-click menu every track gets', () => {
     expect(document.querySelector('[data-testid="track-height-box"]')!.textContent).toContain('→ 400');
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="track-height-apply"]')!.click());
     expect(track('composite-meta')!.heightOverride).toBe(trackKind('composite-meta').maxHeight);
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('a bare menu (opened from a class list, not a track row) draws only its own items', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(<TrackContextMenuHost />));
+    const onOwn = vi.fn();
+    act(() => useTrackMenuStore.getState().openMenu({ panelId: 'p1', type: 'composite-meta', x: 20, y: 20, bare: true, onOwn,
+      own: [{ kind: 'item', action: 'cs:clear', label: 'Clear the selection', icon: 'x' }] }));
+    const menu = document.querySelector('[data-testid="track-context-menu"]')!;
+    expect(menu.querySelector('[data-action="cs:clear"]')).not.toBeNull();
+    expect(menu.querySelector('[data-action^="track:"]')).toBeNull();
+    expect(menu.textContent).not.toContain('Rules');
+    act(() => menu.querySelector<HTMLButtonElement>('[data-action="cs:clear"]')!.click());
+    expect(onOwn).toHaveBeenCalledWith('cs:clear');
     act(() => root.unmount());
     container.remove();
   });

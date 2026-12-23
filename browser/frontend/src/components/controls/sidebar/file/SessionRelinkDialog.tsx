@@ -17,8 +17,9 @@ const KIND_LABELS: Record<string, string> = {
 interface SessionRelinkDialogProps {
   session: Record<string, unknown>;
   initialCheck: SessionFileCheck;
+  initialImportCheckpoints?: boolean;
   onCancel: () => void;
-  onRestore: (mapping: Record<string, string>) => void;
+  onRestore: (mapping: Record<string, string>, options?: { importCheckpoints?: boolean }) => void;
 }
 
 /**
@@ -27,11 +28,18 @@ interface SessionRelinkDialogProps {
  * file relinks the others that moved the same way; a folder search finds the
  * rest by name. Nothing is cleared until the user presses Restore.
  */
-export function SessionRelinkDialog({ session, initialCheck, onCancel, onRestore }: SessionRelinkDialogProps) {
+export function SessionRelinkDialog({
+  session,
+  initialCheck,
+  initialImportCheckpoints = true,
+  onCancel,
+  onRestore,
+}: SessionRelinkDialogProps) {
   const [check, setCheck] = useState(initialCheck);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [typedPaths, setTypedPaths] = useState<Record<string, string>>({});
+  const [importCheckpoints, setImportCheckpoints] = useState(initialImportCheckpoints);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -142,7 +150,20 @@ export function SessionRelinkDialog({ session, initialCheck, onCancel, onRestore
           ))}
         </div>
 
-        <div className="flex items-center gap-2 border-t border-gray-200 px-4 py-3 dark:border-white/10">
+        <div className="flex flex-wrap items-center gap-2 border-t border-gray-200 px-4 py-3 dark:border-white/10">
+          {(check.checkpoint_count ?? 0) > 0 && (
+            <label className="flex items-center gap-1.5 text-[12px] text-gray-700 dark:text-gray-200">
+              <input
+                type="checkbox"
+                checked={importCheckpoints}
+                onChange={e => setImportCheckpoints(e.target.checked)}
+                data-testid="session-relink-import-checkpoints"
+              />
+              <span>
+                Import {check.checkpoint_count} bundled checkpoint{check.checkpoint_count === 1 ? '' : 's'}
+              </span>
+            </label>
+          )}
           <span className="text-[12px] text-gray-500 dark:text-gray-400">
             {busy ? 'Checking…' : error ?? (relinkedCount > 0 ? `${relinkedCount} relinked. Save the session afterwards to keep the new locations.` : '')}
           </span>
@@ -155,7 +176,7 @@ export function SessionRelinkDialog({ session, initialCheck, onCancel, onRestore
           </button>
           <button
             type="button"
-            onClick={() => onRestore(check.mapping)}
+            onClick={() => onRestore(check.mapping, (check.checkpoint_count ?? 0) > 0 ? { importCheckpoints } : undefined)}
             disabled={busy}
             data-testid="session-relink-restore"
             className="rounded bg-blue-600 px-3 py-1 text-[13px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"

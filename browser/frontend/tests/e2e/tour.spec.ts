@@ -165,6 +165,16 @@ test('the guided tour walks every step in its sandbox tab', async ({ page, conte
       expect(alt!.sorted).toBeGreaterThan(20);
       expect(alt!.svShown).toBe(false);
     }
+    if (title === TOUR_CHECKED.hubFind) {
+      // The full-window hub in the tour tab, at its Find tabs: it loads its sets without an error line (it showed
+      // "API error 403: This action is disabled on a public FiberBrowser server" from /api/hub/hits/query and
+      // /api/scan/list).
+      await expect(tour.getByTestId('hub-nav-footprints')).toBeVisible();
+      await tour.getByTestId('hub-nav-sets').click();
+      await expect(tour.getByTestId('hub-sets')).toBeVisible();
+      await expect(tour.getByText(/API error 403|disabled on a public FiberBrowser server/), `refused so far: ${refused.join(', ')}`).toHaveCount(0);
+      await tour.getByTestId('hub-nav-footprints').click();
+    }
     if (title === TOUR_CHECKED.tutorialPanel) {
       // Its step list has the texts this tour shows (on the demo).
       await expect(tour.locator('[data-testid="tutorial-step"][data-step-id="welcome"]'))

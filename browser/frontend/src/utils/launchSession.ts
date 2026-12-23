@@ -21,6 +21,8 @@ import { loadAutoSave } from '../stores/historyStorage';
 import { isPublicMode } from './publicMode';
 import { isPublicServerPage } from './publicServerFlag';
 import { isSandboxPage } from './sandbox';
+import { isLabServerPage, labMember } from './labServer';
+import { deploymentScope } from './rootPath';
 
 export type PreviousExit = 'none' | 'clean' | 'crash' | 'unknown';
 
@@ -55,17 +57,32 @@ export type LastSessionPreference = 'ask' | 'reopen' | 'fresh';
 const PREFERENCE_KEY = 'fiberbrowser.lastSessionOnLaunch';
 const UPDATE_REOPEN_KEY = 'fiberbrowser.updateReopen';
 
+function scopedLaunchKey(base: string): string | null {
+  const dep = deploymentScope();
+  const depSuffix = dep ? `.${dep}` : '';
+  if (isLabServerPage()) {
+    const member = labMember();
+    if (!member) return null;
+    return `${base}${depSuffix}.lab.${encodeURIComponent(member)}`;
+  }
+  return depSuffix ? `${base}${depSuffix}` : base;
+}
+
 /** One restart only; preserve the person's usual launch preference. */
 export async function markUpdateRestart(pending: boolean): Promise<void> {
-  if (!pending) { localStorage.removeItem(UPDATE_REOPEN_KEY); return; }
+  const key = scopedLaunchKey(UPDATE_REOPEN_KEY);
+  if (!key) return;
+  if (!pending) { localStorage.removeItem(key); return; }
   const saved = await loadAutoSave();
   if (!saved?.bootId) throw new Error('Could not prepare the saved session to reopen.');
-  localStorage.setItem(UPDATE_REOPEN_KEY, saved.bootId);
+  localStorage.setItem(key, saved.bootId);
 }
 
 export function getLastSessionPreference(): LastSessionPreference {
+  const key = scopedLaunchKey(PREFERENCE_KEY);
+  if (!key) return 'ask';
   try {
-    const value = localStorage.getItem(PREFERENCE_KEY);
+    const value = localStorage.getItem(key);
     return value === 'reopen' || value === 'fresh' ? value : 'ask';
   } catch {
     return 'ask';
@@ -73,9 +90,11 @@ export function getLastSessionPreference(): LastSessionPreference {
 }
 
 export function setLastSessionPreference(value: LastSessionPreference): void {
+  const key = scopedLaunchKey(PREFERENCE_KEY);
+  if (!key) return;
   try {
-    if (value === 'ask') localStorage.removeItem(PREFERENCE_KEY);
-    else localStorage.setItem(PREFERENCE_KEY, value);
+    if (value === 'ask') localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
   } catch { /* storage blocked: ask next time */ }
 }
 
@@ -108,17 +127,30 @@ export function decideLaunchOffer(
   const fromEarlierRun = Boolean(entry.bootId && launch && entry.bootId !== launch.boot_id);
   // Saved in this run by a page that is still open (a new tab next to it): that page's live session, not a crash.
   if (!fromEarlierRun && entry.bootId && launch && options.otherTabLive) return null;
+  const prevBootId = launch?.previous_boot_id ?? null;
+  // Clean exit describes ONLY the immediately preceding server boot (`previous_boot_id`).
+  // An older snapshot from an earlier boot (before a subsequent clean run) MUST NEVER be
+  // auto-discarded under `fresh` or auto-reopened under `reopen` / update-restart.
+  const matchesPreviousBoot = !prevBootId || (entry.bootId !== null && entry.bootId !== undefined && entry.bootId === prevBootId);
   if (fromEarlierRun && launch?.previous_exit === 'clean') {
-    try {
-      if (localStorage.getItem(UPDATE_REOPEN_KEY) === entry.bootId) {
-        localStorage.removeItem(UPDATE_REOPEN_KEY);
-        return 'auto-reopen';
-      }
-    } catch { /* use the normal launch preference */ }
+    if (matchesPreviousBoot) {
+      try {
+        const updateKey = scopedLaunchKey(UPDATE_REOPEN_KEY);
+        if (updateKey && localStorage.getItem(updateKey) === entry.bootId) {
+          localStorage.removeItem(updateKey);
+          return 'auto-reopen';
+        }
+      } catch { /* use the normal launch preference */ }
+    }
     // A normal quit: anything that was open is worth offering back.
     const datasets = entry.state.datasets?.length ?? 0;
     if (datasets === 0 && !entry.acted && !options.hasWork(entry.state)) return null;
     const preference = options.preference ?? 'ask';
+    if (!matchesPreviousBoot) {
+      // Mismatched boot under clean exit: never discard (`fresh` -> `recover`), never auto-reopen (`reopen` -> `reopen`).
+      if (preference === 'fresh') return entry.acted || options.hasWork(entry.state) ? 'recover' : null;
+      return 'reopen';
+    }
     if (preference === 'fresh') return 'discard';
     return preference === 'reopen' ? 'auto-reopen' : 'reopen';
   }

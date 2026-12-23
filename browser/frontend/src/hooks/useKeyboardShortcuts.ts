@@ -5,6 +5,8 @@ import { findChromInfo } from '../utils/chromAliases';
 import { useEphemeralStore } from '../stores/ephemeralStore';
 import { resetViewUndoably } from '../utils/resetView';
 import { runWorkspaceKeyAction, useWorkspaceStore, workspaceKeyAction } from '../features/plots/workspace';
+import { useCheckpointStore } from '../stores/checkpointStore';
+import { checkpointsEnabledHere } from '../features/checkpoints/summary';
 
 interface KeyboardShortcutsOptions {
   onScanPeaks?: () => void;
@@ -32,6 +34,13 @@ function isShown(el: Element): boolean {
   // display: contents has no box of its own, so checkVisibility says no: ask its parent.
   const parent = el.parentElement;
   return Boolean(parent) && getComputedStyle(el).display === 'contents' && isShown(parent!);
+}
+
+function hasVisibleDialog(root: ParentNode = document): boolean {
+  for (const el of root.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
+    if (isShown(el)) return true;
+  }
+  return false;
 }
 
 /** What is open in the page: a modal dialog (blocks every shortcut) or any menu/popover/dialog (Escape is its own). */
@@ -221,6 +230,21 @@ export function useKeyboardShortcuts(options: KeyboardShortcutsOptions = {}) {
         e.preventDefault();
         runWorkspaceKeyAction(workspaceAction);
         return;
+      }
+
+      // Checkpoints: C opens/toggles the drawer, Shift+C opens Save checkpoint (accessible from Browser, Plots, and Hub).
+      // Keep Cmd/Ctrl+C (copy) and Cmd/Ctrl+Shift+C (copy locus) untouched, and suppress behind any visible dialog
+      // (both modal and nonmodal role="dialog" popovers such as SubTrackMenu).
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'c' || e.key === 'C')) {
+        if (checkpointsEnabledHere() && !hasVisibleDialog()) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            useCheckpointStore.getState().openSaveForm();
+          } else {
+            useCheckpointStore.getState().toggleDrawer();
+          }
+          return;
+        }
       }
       // In a workspace (Plots, the hub), ← / → pan the shared locus directly (the read tracks are covered, so no drag offset to wait on).
       if (workspace !== 'browser' && !e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {

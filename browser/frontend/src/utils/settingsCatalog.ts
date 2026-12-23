@@ -46,6 +46,7 @@ export const SIDEBAR_SUBSECTIONS: Record<string, { label: string; section: Sideb
   'file.library': { label: 'Library', section: 'file' },
   'file.dafrun': { label: 'DAF-seq runs', section: 'file' },
   'file.panels': { label: 'Loaded Datasets', section: 'file' },
+  'file.popout_tree': { label: 'Pop-out tree', section: 'file' },
   'file.session': { label: 'Session', section: 'file' },
   'genome.reference': { label: 'Reference Files', section: 'genome' },
   'genome.recent': { label: 'Recent genomes', section: 'genome' },

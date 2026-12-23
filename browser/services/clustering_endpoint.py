@@ -3,10 +3,24 @@ from __future__ import annotations
 
 from services.scoped_read_analysis import scoped_analysis
 
+import contextvars
+import json
+import threading
 import uuid
 import hashlib
 import time
+from collections import OrderedDict
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence
+
+_QUEUED_CLUSTER_GEN: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
+    "_QUEUED_CLUSTER_GEN", default=None
+)
+
+
+def _start_cluster_generation(state) -> int:
+    from services.workspace_generation import workspace_generation
+    queued = _QUEUED_CLUSTER_GEN.get()
+    return int(queued) if queued is not None else workspace_generation(state)
 
 import numpy as np
 import pandas as pd
@@ -383,8 +397,15 @@ def _compute_scan_counts_from_broad_cache(
     read_id_set = set(read_ids) if read_ids is not None else None
     scan_reads: list[dict[str, Any]] = []
 
-    from services.packed_reads import select_read_ids
+    from services.packed_reads import PackedReads, compact_read_bounds, select_read_ids
+    from services.read_columns import IntColumn
     from services.read_selection import ordinary_filter_aliases, read_id_keys, read_matches_ordinary_filter, with_graph_record_keys
+    exact_view = (
+        read_id_set is None
+        and int(broad_key[2]) == query.start
+        and int(broad_key[3]) == query.end
+        and not isinstance(broad_reads, PackedReads)
+    )
     if read_id_set is not None:
         expanded_select = (
             set(with_graph_record_keys(read_id_set))
@@ -394,6 +415,10 @@ def _compute_scan_counts_from_broad_cache(
         candidates = select_read_ids(broad_reads, expanded_select, aliases=(not exact_ids and not used_sampled_cache))
         exact_allowed = set(with_graph_record_keys(read_id_set))
         ord_aliases = None if exact_ids else ordinary_filter_aliases(exact_allowed)
+    elif exact_view:
+        candidates = broad_reads
+        exact_allowed = None
+        ord_aliases = None
     else:
         candidates = iter_broad_reads_overlapping_viewport(state, broad_reads, viewport_offset, viewport_offset + region_width)
         exact_allowed = None
@@ -408,13 +433,28 @@ def _compute_scan_counts_from_broad_cache(
                     continue
             elif not read_matches_ordinary_filter(read, exact_allowed, ord_aliases):
                 continue
-            from services.packed_reads import compact_read_bounds
             bounds = compact_read_bounds(read)
             if bounds is None or bounds[1] <= viewport_offset or bounds[0] >= viewport_offset + region_width:
                 continue
+        elif exact_view:
+            if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 2:
+                arr = intervals.array
+                if int(arr[:, 1].max()) <= 0 or int(arr[:, 0].min()) >= region_width:
+                    bounds = compact_read_bounds(read)
+                    if bounds is None or bounds[1] <= 0 or bounds[0] >= region_width:
+                        continue
+            else:
+                bounds = compact_read_bounds(read)
+                if bounds is None or bounds[1] <= 0 or bounds[0] >= region_width:
+                    continue
         if query.spanning:
-            read_start = int(intervals[0][0]) - viewport_offset
-            read_end = int(intervals[-1][1]) - viewport_offset
+            if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 2:
+                arr = intervals.array
+                read_start = int(arr[0, 0]) - viewport_offset
+                read_end = int(arr[-1, 1]) - viewport_offset
+            else:
+                read_start = int(intervals[0][0]) - viewport_offset
+                read_end = int(intervals[-1][1]) - viewport_offset
             if read_start > 0 or read_end < region_width:
                 continue
         scan_reads.append(read)
@@ -917,6 +957,7 @@ def _leave_out_stripped(results: dict, stripped: dict, state) -> None:
         dataset = state.get_dataset(ds_id) if state is not None else None
         if dataset is not None:
             dataset.cluster_assignments = kept
+            dataset.cluster_fit_revision = uuid.uuid4().hex
 
 
 def run_dissolve_cluster_endpoint(
@@ -944,6 +985,9 @@ def _run_dissolve_cluster_tracked(
     end: int,
     spanning: bool,
 ) -> Dict[str, Any]:
+    from services.genome_loading import state_lock
+    from services.workspace_generation import check_expected_generation
+    start_gen = _start_cluster_generation(state)
     t0 = time.time()
     sample_seed = normalize_sample_seed(req.sample_seed)
     dissolve_id = req.cluster_to_dissolve
@@ -1002,6 +1046,7 @@ def _run_dissolve_cluster_tracked(
     edited_ds_ids = [ds_id for ds_id in dataset_ids if ds_id in current_assignments]
     with state_lock(root):
         checkpoint()
+        check_expected_generation(state, start_gen, context="Dissolve cluster")
         if any(
             root.get_dataset(ds_id) is None or _dataset_scope_publish_token(root, ds_id) != initial_tokens.get(ds_id)
             for ds_id in edited_ds_ids
@@ -1075,6 +1120,9 @@ def _run_auto_cull_clusters_tracked(
     end: int,
     spanning: bool,
 ) -> Dict[str, Any]:
+    from services.genome_loading import state_lock
+    from services.workspace_generation import check_expected_generation
+    start_gen = _start_cluster_generation(state)
     t0 = time.time()
     sample_seed = normalize_sample_seed(req.sample_seed)
     root = _staged_fits_root(state)
@@ -1123,6 +1171,7 @@ def _run_auto_cull_clusters_tracked(
     edited_ds_ids = [ds_id for ds_id in dataset_ids if ds_id in current_assignments]
     with state_lock(root):
         checkpoint()
+        check_expected_generation(state, start_gen, context="Merge clusters")
         if any(
             root.get_dataset(ds_id) is None or _dataset_scope_publish_token(root, ds_id) != initial_tokens.get(ds_id)
             for ds_id in edited_ds_ids
@@ -1650,6 +1699,10 @@ _DATASET_CLUSTER_SNAPSHOT_FIELDS = (
     "cluster_feature_settings",
     "cluster_preparation_sampling",
     "cluster_refill_added",
+    "cluster_refill_meta",
+    "cluster_model",
+    "cluster_is_preview",
+    "cluster_fit_sampled",
 )
 
 
@@ -2175,9 +2228,13 @@ def _clear_dataset_cluster_fit(
     dataset.cluster_fit_revision = int(getattr(dataset, "cluster_fit_revision", 0) or 0) + 1
     if hasattr(dataset, "sorted_indices"):
         dataset.sorted_indices = None
-    for field in ("cluster_element_info", "cluster_feature_settings", "cluster_preparation_sampling", "cluster_refill_added"):
+    for field in ("cluster_element_info", "cluster_feature_settings", "cluster_preparation_sampling", "cluster_refill_added", "cluster_refill_meta", "cluster_model"):
         if hasattr(dataset, field):
             setattr(dataset, field, None)
+    if hasattr(dataset, "cluster_is_preview"):
+        dataset.cluster_is_preview = False
+    if hasattr(dataset, "cluster_fit_sampled"):
+        dataset.cluster_fit_sampled = False
     if hasattr(dataset, "cluster_peak_regions"):
         dataset.cluster_peak_regions = peak_regions
 
@@ -2187,8 +2244,12 @@ def _publish_empty_fit(
     publish: bool = True,
     initial_tokens: Optional[dict] = None,
     preparation_samples: Optional[dict] = None,
+    start_gen: Optional[int] = None,
+    expected_datasets: Optional[dict] = None,
 ) -> tuple[dict, Optional[str], bool]:
     from services.background_work import checkpoint
+    from services.genome_loading import state_lock
+    from services.workspace_generation import check_expected_generation
     checkpoint()  # A cancelled fit must not replace the workspace's clustering (Codex round 4 #15).
     keys = list(viewports) if viewports else list(dataset_ids)
     fit_id = getattr(req, "label_space", None) or uuid.uuid4().hex
@@ -2199,16 +2260,17 @@ def _publish_empty_fit(
             view = viewports.get(key) if viewports else None
             ds_id = getattr(view, "dataset_id", key) if view is not None else key
             dataset = state.get_dataset(ds_id) if key == ds_id else None
-            if dataset is not None:
+            if dataset is not None and (expected_datasets is None or expected_datasets.get(ds_id) is dataset):
                 _clear_dataset_cluster_fit(dataset, fit_id=fit_id, peak_regions=[])
                 if key in prep_samples:
                     dataset.cluster_preparation_sampling = {**prep_samples[key], "used": 0}
 
     if publish:
-        from services.genome_loading import state_lock
         root = _staged_fits_root(state)
         with state_lock(root):
             checkpoint()
+            if start_gen is not None:
+                check_expected_generation(state, start_gen, context="Empty cluster fit")
             if initial_tokens and any(
                 _dataset_scope_publish_token(root, ds_id) != expected_tok
                 for ds_id, expected_tok in initial_tokens.items()
@@ -2329,6 +2391,10 @@ def _run_cluster_all_tracked(
     sample_seed, cluster_random_state, activity, publish=True, initial_tokens=None,
     nb_snapshot=None,
 ) -> Dict[str, Any]:
+    from services.genome_loading import state_lock
+    from services.workspace_generation import check_expected_generation
+    start_gen = _start_cluster_generation(state)
+    expected_datasets = {did: state.get_dataset(did) for did in dataset_ids}
     # Validate viewports and extra_chroms BEFORE checking empty peaks so invalid viewport
     # requests ALWAYS return HTTP 400 and never erase valid fits (Round 29 H4 + M12).
     req_viewports_list = list(getattr(req, 'viewports', None) or [])
@@ -2390,7 +2456,11 @@ def _run_cluster_all_tracked(
 
     if not peaks:
         # No active peak: a fit of nothing, published as one (Codex round 4 #15).
-        empty_res, staged_id, stale = _publish_empty_fit(state, req, validated_viewports, dataset_ids, publish=publish, initial_tokens=initial_tokens)
+        empty_res, staged_id, stale = _publish_empty_fit(
+            state, req, validated_viewports, dataset_ids,
+            publish=publish, initial_tokens=initial_tokens,
+            start_gen=start_gen, expected_datasets=expected_datasets,
+        )
         if stale:
             return timings.attach({"results": {}, "published": False, "stale": True})
         return timings.attach({"results": empty_res, **({"staged_fit_id": staged_id} if staged_id else {})})
@@ -2450,6 +2520,7 @@ def _run_cluster_all_tracked(
     dataset_read_stats = {}
     working_totals = {}
     preparation_samples = {}
+    capped_by_max_reads = set()
     cohort_descriptions = {}
     joint_report = {}
 
@@ -2464,12 +2535,24 @@ def _run_cluster_all_tracked(
                 result['preparation_sampling'] = {
                     **preparation_samples[key], 'used': len(result.get('assignments', {})),
                 }
+            if key in capped_by_max_reads:
+                result['analysis_capped'] = True
             if update_state and publish:
                 view = viewports.get(key) if viewports else None
                 own_ds_id = (view.dataset_id if view is not None else key)
                 dataset = state.get_dataset(own_ds_id) if (key == own_ds_id and key in dataset_ids) else None
-                if dataset is not None:
+                if dataset is not None and expected_datasets.get(own_ds_id) is dataset:
                     dataset.cluster_preparation_sampling = result.get('preparation_sampling')
+                    dataset.cluster_is_preview = bool(getattr(req, 'is_preview', False))
+                    prep_info = result.get('preparation_sampling')
+                    prep_sampled = bool(
+                        isinstance(prep_info, dict)
+                        and (
+                            prep_info.get('method') == 'displayed_reads_v1'
+                            or int(prep_info.get('total_alignments') or 0) > int(prep_info.get('selected_names') or 0)
+                        )
+                    )
+                    dataset.cluster_fit_sampled = bool(prep_sampled or (key in capped_by_max_reads))
         if getattr(state, 'performance', {}).get('effective') == 'low':
             for key, result in payload.get('results', {}).items():
                 result['performance_sampling'] = {
@@ -2709,6 +2792,7 @@ def _run_cluster_all_tracked(
         if analysis_query.max_reads and len(reads_for_job) > analysis_query.max_reads:
             phase_start = time.perf_counter()
             pre_sample_count = len(reads_for_job)
+            capped_by_max_reads.add(result_key)
             reads_for_job = analysis_query.cap_reads(
                 reads_for_job,
                 namespace="cluster_all",
@@ -2785,6 +2869,7 @@ def _run_cluster_all_tracked(
             empty_res, staged_id, stale = _publish_empty_fit(
                 state, req, viewports, dataset_ids, publish=publish,
                 initial_tokens=initial_tokens, preparation_samples=preparation_samples,
+                start_gen=start_gen, expected_datasets=expected_datasets,
             )
             if stale:
                 return timings.attach({"results": {}, "published": False, "stale": True})
@@ -2798,6 +2883,7 @@ def _run_cluster_all_tracked(
             empty_res, staged_id, stale = _publish_empty_fit(
                 state, req, viewports, dataset_ids, publish=publish,
                 initial_tokens=initial_tokens, preparation_samples=preparation_samples,
+                start_gen=start_gen, expected_datasets=expected_datasets,
             )
             if stale:
                 return timings.attach({"results": {}, "published": False, "stale": True})
@@ -2827,6 +2913,7 @@ def _run_cluster_all_tracked(
             empty_res, staged_id, stale = _publish_empty_fit(
                 state, req, viewports, dataset_ids, publish=publish,
                 initial_tokens=initial_tokens, preparation_samples=preparation_samples,
+                start_gen=start_gen, expected_datasets=expected_datasets,
             )
             if stale:
                 return timings.attach({"results": {}, "published": False, "stale": True})
@@ -2939,6 +3026,19 @@ def _run_cluster_all_tracked(
             }
     from services.background_work import checkpoint
     checkpoint()  # A cancelled fit must not replace the workspace's clustering.
+    cluster_model_meta = {
+        "chrom": chrom,
+        "start": int(start),
+        "end": int(end),
+        "patterns": response.get("cluster_patterns") or {},
+        "centroids": response.get("cluster_centroids") or {},
+        "peak_widths": response.get("cluster_peak_widths"),
+        "peak_regions": response.get("peak_regions") or _peak_region_payload(),
+        "subnucleosomal_threshold": int(req.subnucleosomal_threshold),
+        "accessibility_threshold": float(req.accessibility_threshold),
+        "feature_rules": req.cluster_feature_rules,
+        "metric_cohort": metric_cohort,
+    }
     fit_id_resolved = (req.reference.label_space if label_map else getattr(req, "label_space", None)) or uuid.uuid4().hex
     feature_settings_payload = {
         "subnucleosomal_threshold": req.subnucleosomal_threshold,
@@ -2961,10 +3061,10 @@ def _run_cluster_all_tracked(
     )
     if publish:
         from services.analysis_query import notebook_filter_lock, notebook_read_filters
-        from services.genome_loading import state_lock
         root = _staged_fits_root(state)
         with state_lock(root), notebook_filter_lock():
             checkpoint()
+            check_expected_generation(state, start_gen, context="Cluster fit")
             pub_nb_snapshot = notebook_read_filters()
             # Validate EVERY dataset token AND notebook-filter digest of the joint fit against ONE
             # atomic snapshot under state_lock + notebook_filter_lock BEFORE mutating any dataset
@@ -2978,6 +3078,7 @@ def _run_cluster_all_tracked(
                 fit_id=fit_id_resolved,
                 assignments=assignments,
                 dataset_read_ids=dataset_read_ids,
+                cluster_model=cluster_model_meta,
                 dataset_read_stats=dataset_read_stats,
                 dataset_ids=dataset_ids,
                 state=state,
@@ -3030,6 +3131,7 @@ def _run_cluster_all_tracked(
         def apply_staged(commit_label_map=None):
             eff_assignments = assignments
             eff_element_info = element_info
+            eff_cluster_model = dict(cluster_model_meta)
             if commit_label_map:
                 eff_assignments = {
                     rid: (commit_label_map.get(int(c), int(c)) if int(c) >= 0 else int(c))
@@ -3043,10 +3145,17 @@ def _run_cluster_all_tracked(
                                 commit_label_map.get(int(k), int(k)): v
                                 for k, v in eff_element_info[map_key].items()
                             }
+                for m_key in ("patterns", "centroids"):
+                    if isinstance(eff_cluster_model.get(m_key), dict):
+                        eff_cluster_model[m_key] = {
+                            commit_label_map.get(int(k), int(k)): v
+                            for k, v in eff_cluster_model[m_key].items()
+                        }
             assemble_cluster_all_results(
                 fit_id=fit_id_resolved,
                 assignments=eff_assignments,
                 dataset_read_ids=dataset_read_ids,
+                cluster_model=eff_cluster_model,
                 dataset_read_stats=dataset_read_stats,
                 dataset_ids=dataset_ids,
                 state=state,
@@ -3062,6 +3171,15 @@ def _run_cluster_all_tracked(
                 ds_obj = state.get_dataset(ds_key)
                 if ds_obj is not None:
                     ds_obj.cluster_preparation_sampling = prep_val
+                    ds_obj.cluster_is_preview = bool(getattr(req, 'is_preview', False))
+                    prep_sampled = bool(
+                        isinstance(prep_val, dict)
+                        and (
+                            prep_val.get('method') == 'displayed_reads_v1'
+                            or int(prep_val.get('total_alignments') or 0) > int(prep_val.get('selected_names') or 0)
+                        )
+                    )
+                    ds_obj.cluster_fit_sampled = bool(prep_sampled or (ds_key in capped_by_max_reads))
 
         staged_present_labels = {int(c) for c in assignments.values() if int(c) >= 0}
         if isinstance(element_info, dict):
@@ -3118,6 +3236,37 @@ def fit_assignments(dataset) -> dict:
     if written is not getattr(dataset, "cluster_assignments", None) or not added:
         return stored
     return {rid: label for rid, label in stored.items() if not (rid in added and added[rid] == label)}
+
+
+def refill_snapshot(dataset) -> Optional[dict]:
+    """Portable snapshot of a dataset's active cluster refill layer, or None if no refill is live.
+
+    Preserves the exact added assignments, working-set read IDs and metadata separately
+    from ``fit_assignments(dataset)`` so sessions and checkpoints restore completed refill
+    results without refitting while keeping fit-only exports and refill-off exact.
+    """
+    stored = getattr(dataset, "cluster_assignments", None)
+    if not isinstance(stored, dict):
+        return None
+    written, added = getattr(dataset, "cluster_refill_added", None) or (None, None)
+    meta = getattr(dataset, "cluster_refill_meta", None)
+    if written is not stored or not isinstance(added, dict):
+        return None
+    if not added and not isinstance(meta, dict):
+        return None
+    meta_dict = dict(meta) if isinstance(meta, dict) else {}
+    raw_wids = meta_dict.get("working_read_ids")
+    working_ids = list(raw_wids) if isinstance(raw_wids, list) else sorted(stored.keys())
+    return {
+        "added_assignments": {str(k): int(v) for k, v in added.items()},
+        "working_read_ids": working_ids,
+        "working_count": int(meta_dict.get("working_count", len(working_ids))),
+        "max_distance": meta_dict.get("max_distance"),
+        "chrom": meta_dict.get("chrom"),
+        "start": meta_dict.get("start"),
+        "end": meta_dict.get("end"),
+        "label_space": meta_dict.get("label_space") or getattr(dataset, "cluster_fit_id", None),
+    }
 
 
 import hashlib
@@ -3605,11 +3754,95 @@ def run_assign_to_clusters_endpoint(
         )
 
 
+_REFILL_CACHE_MAX = 16
+_REFILL_CACHE_INIT_LOCK = threading.Lock()
+
+
+def _refill_assign_cache(state) -> tuple[threading.RLock, OrderedDict]:
+    if not hasattr(state, "_refill_assign_cache_lock"):
+        with _REFILL_CACHE_INIT_LOCK:
+            if not hasattr(state, "_refill_assign_cache_lock"):
+                state._refill_assign_cache_lock = threading.RLock()
+                state._refill_assign_cache = OrderedDict()
+    return state._refill_assign_cache_lock, state._refill_assign_cache
+
+
+def _refill_cache_key(
+    *,
+    state,
+    ds_id: str,
+    job_chrom: str,
+    job_start: int,
+    job_end: int,
+    spanning: bool,
+    use_centroids: bool,
+    job_peaks,
+    job_modes,
+    req,
+    metric_cohort,
+    max_distance,
+    sample_seed: str,
+    read_ids,
+    dataset_read_ids,
+    exclude_read_ids,
+    lift_hap,
+    strand,
+) -> tuple:
+    from services.dataset_generation import dataset_generation
+    from services.nuc.store import nuc_identity
+    from services.read_policy import ReadPolicy
+    from services.working_sets import read_load_token
+
+    ds = state.get_dataset(ds_id)
+    gen = dataset_generation(state, ds_id)
+    policy_key = ReadPolicy.capture(state).key()
+    load_token = read_load_token(state, job_chrom)
+    nuc_key = nuc_identity(ds) if ds is not None else ()
+    model_payload = {
+        "peaks": [[int(a), int(b)] for a, b in job_peaks],
+        "modes": list(job_modes),
+        "use_centroids": bool(use_centroids),
+        "centroids": {str(k): v for k, v in sorted((getattr(req, "cluster_centroids", None) or {}).items(), key=lambda kv: str(kv[0]))}
+        if use_centroids else None,
+        "peak_widths": list(getattr(req, "cluster_peak_widths", None) or []) if use_centroids else None,
+        "patterns": {str(k): v for k, v in sorted((getattr(req, "cluster_patterns", None) or {}).items(), key=lambda kv: str(kv[0]))}
+        if not use_centroids else None,
+        "subnuc": int(req.subnucleosomal_threshold),
+        "acc": float(req.accessibility_threshold),
+        "overlap_mode": str(getattr(req, "overlap_mode", "aggressive") or "aggressive"),
+        "max_distance": max_distance,
+        "feature_rules": req.cluster_feature_rules or [],
+        "metric_cohort": metric_cohort or None,
+    }
+    model_digest = hashlib.sha256(
+        json.dumps(model_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    scope_payload = {
+        "read_ids": sorted({str(x) for x in read_ids}) if read_ids is not None else None,
+        "dataset_read_ids": sorted({str(x) for x in dataset_read_ids}) if dataset_read_ids is not None else None,
+        "exclude": sorted({str(x) for x in exclude_read_ids}) if exclude_read_ids else None,
+        "lift_hap": lift_hap,
+        "strand": strand,
+        "seed": sample_seed,
+    }
+    scope_digest = hashlib.sha256(
+        json.dumps(scope_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    perf_mode = (getattr(state, "performance", None) or {}).get("effective")
+    max_working = getattr(state, "max_working_reads", None)
+    return (
+        ds_id, gen, job_chrom, int(job_start), int(job_end), bool(spanning),
+        policy_key, load_token, nuc_key, perf_mode, max_working, model_digest, scope_digest,
+    )
+
+
 def _run_assign_to_clusters_tracked(
     *, state, req, chrom, start, end, spanning, publish, max_distance, refill, t0,
     sample_seed, metric_cohort, query, dataset_ids, cluster_rule_context,
     use_centroids, jobs, results, activity, initial_tokens=None, shared_peaks=None, shared_peak_modes=None,
 ) -> Dict[str, Any]:
+    from services.workspace_generation import check_expected_generation
+    start_gen = _start_cluster_generation(state)
     from services.circular_genome import circular_chrom_size, circular_region_wraps
     from services.compact_read_loader import short_terminal_footprint_bp_for
     from services.consensus_workflow import active as consensus_active
@@ -3653,6 +3886,13 @@ def _run_assign_to_clusters_tracked(
         shared_peaks, shared_peak_modes = active_peak_regions(req.peak_regions, start)
     outer_filter_groups = conjunctive_filter_groups.get()
     scored_keys: set[str] = set()
+    cache_lock, assign_cache = _refill_assign_cache(state)
+    refill_rules_cacheable = bool(refill) and not any(
+        t.get("source") in ("footprint_class", "footprint_group")
+        for r in (req.cluster_feature_rules or [])
+        for t in (r.get("terms") or [])
+        if isinstance(r, dict) and isinstance(t, dict)
+    )
     req_rids_by_ds: dict[str, list[str]] = _normalize_prequeue_ds_map(state, getattr(req, "read_ids", None)) or {}
     req_excl_by_ds: dict[str, list[str]] = {
         k: list(v) for k, v in (getattr(query, "exclude_read_ids_by_dataset", None) or {}).items() if v
@@ -3705,6 +3945,69 @@ def _run_assign_to_clusters_tracked(
             compiled_assign_structured = compile_scope_predicate(assign_structured_scope)
             ignore_query_ids_assign = True
         ds_full_working_set = req_full_working_set or (ds_id in req_full_datasets)
+        if view is not None and getattr(view, "peak_regions", None):
+            job_peaks, job_modes = active_peak_regions(view.peak_regions, job_start)
+            if not use_centroids and "tf" in job_modes:
+                job_modes = ["accessibility" if m == "tf" else m for m in job_modes]
+        else:
+            # Shared req.peak_regions are offsets from main `start`, applied at each window's
+            # `job_start` — identical to cluster_all's window_groups contract (Round 30 M6).
+            job_peaks, job_modes = shared_peaks, shared_peak_modes
+        if not job_peaks:
+            continue
+        view_exact = bool(getattr(view, "exact_read_ids", False)) if view is not None else False
+        job_cache_key = None
+        if (
+            refill_rules_cacheable
+            and effective_filter_groups is None
+            and assign_structured_scope is None
+            and not view_exact
+            and not int(getattr(state, "max_working_reads", 0) or 0)
+            and not req_pin_ids
+            and "build_working_set" not in state.__dict__
+            and "build_working_set" not in query.__dict__
+        ):
+            job_cache_key = _refill_cache_key(
+                state=state,
+                ds_id=ds_id,
+                job_chrom=job_chrom,
+                job_start=job_start,
+                job_end=job_end,
+                spanning=spanning,
+                use_centroids=use_centroids,
+                job_peaks=job_peaks,
+                job_modes=job_modes,
+                req=req,
+                metric_cohort=metric_cohort,
+                max_distance=max_distance,
+                sample_seed=sample_seed,
+                read_ids=job_read_ids,
+                dataset_read_ids=query.read_ids_for_dataset(ds_id),
+                exclude_read_ids=hidden_here_assign,
+                lift_hap=job_lift_hap,
+                strand=job_strand,
+            )
+            with cache_lock:
+                cached_entry = assign_cache.get(job_cache_key)
+                if cached_entry is not None:
+                    assign_cache.move_to_end(job_cache_key)
+            if cached_entry is not None:
+                results[result_key] = {
+                    "assignments": dict(cached_entry["assignments"]),
+                    "cluster_counts": dict(cached_entry["cluster_counts"]),
+                    "filtered_read_ids": list(cached_entry["filtered_read_ids"]),
+                    "working_count": int(cached_entry["working_count"]),
+                    **({"record_sources": dict(cached_entry["record_sources"])} if cached_entry.get("record_sources") else {}),
+                    **({"cohort": dict(cached_entry["cohort"])} if cached_entry.get("cohort") else {}),
+                }
+                activity.set_progress(
+                    int(cached_entry["working_count"]),
+                    int(cached_entry["working_count"]),
+                    unit="reads",
+                    force=True,
+                )
+                scored_keys.add(result_key)
+                continue
         working_set = None
         full_exact_hit = False
         # Regular dynamic pan reassignment (not a subcluster refill) only needs the
@@ -3806,7 +4109,6 @@ def _run_assign_to_clusters_tracked(
                             )
         hidden_here = hidden_here_assign
         hidden_drop = with_graph_record_keys(list(hidden_here)) if hidden_here else None
-        view_exact = bool(getattr(view, "exact_read_ids", False)) if view is not None else False
         if working_set is None:
             ws_read_ids = view.read_ids if (view is not None and view.read_ids is not None) else (None if ignore_query_ids_assign else query.read_ids_for_dataset(ds_id))
             if ws_read_ids is not None and hidden_drop and view_exact:
@@ -3855,16 +4157,6 @@ def _run_assign_to_clusters_tracked(
                 preserving_structured_read_scope(assign_structured_scope) if assign_structured_scope is not None else preserving_conjunctive_filter_groups(effective_filter_groups),
             ):
                 working_set = query.build_working_set(state, ds_id, **ws_kwargs)
-        if view is not None and getattr(view, "peak_regions", None):
-            job_peaks, job_modes = active_peak_regions(view.peak_regions, job_start)
-            if not use_centroids and "tf" in job_modes:
-                job_modes = ["accessibility" if m == "tf" else m for m in job_modes]
-        else:
-            # Shared req.peak_regions are offsets from main `start`, applied at each window's
-            # `job_start` — identical to cluster_all's window_groups contract (Round 30 M6).
-            job_peaks, job_modes = shared_peaks, shared_peak_modes
-        if not job_peaks:
-            continue
         if not working_set.reads:
             if refill:
                 results[result_key] = {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": [], "working_count": 0}
@@ -3948,6 +4240,19 @@ def _run_assign_to_clusters_tracked(
         results[result_key]["working_count"] = len(reads)
         activity.set_progress(len(reads), len(reads), unit="reads", force=True)
         scored_keys.add(result_key)
+        if job_cache_key is not None:
+            with cache_lock:
+                assign_cache[job_cache_key] = {
+                    "assignments": dict(results[result_key]["assignments"]),
+                    "cluster_counts": dict(results[result_key]["cluster_counts"]),
+                    "filtered_read_ids": list(results[result_key]["filtered_read_ids"]),
+                    "working_count": int(results[result_key]["working_count"]),
+                    **({"record_sources": dict(results[result_key]["record_sources"])} if results[result_key].get("record_sources") else {}),
+                    **({"cohort": dict(results[result_key]["cohort"])} if results[result_key].get("cohort") else {}),
+                }
+                assign_cache.move_to_end(job_cache_key)
+                while len(assign_cache) > _REFILL_CACHE_MAX:
+                    assign_cache.popitem(last=False)
 
     from services.genome_loading import state_lock
     model_fit = getattr(req, "label_space", None)
@@ -3957,6 +4262,7 @@ def _run_assign_to_clusters_tracked(
         from services.background_work import checkpoint
         with state_lock(root), notebook_filter_lock():
             checkpoint()
+            check_expected_generation(state, start_gen, context="Cluster refill")
             pub_nb = notebook_read_filters()
             # Snapshot token validity across every dataset in the request BEFORE mutating
             # any dataset so mid-flight dataset replacement or re-fit never corrupts the
@@ -3994,14 +4300,28 @@ def _run_assign_to_clusters_tracked(
                             dataset.cluster_assignments,
                             {rid: label for rid, label in new_labels.items() if rid not in fit},
                         )
+                        dataset.cluster_refill_meta = {
+                            "max_distance": max_distance,
+                            "working_read_ids": sorted(new_labels.keys()),
+                            "working_count": int(results[result_key].get("working_count", len(new_labels))),
+                            "chrom": _view.chrom if _view else query.chrom,
+                            "start": int(_view.start if _view else start),
+                            "end": int(_view.end if _view else end),
+                            "label_space": model_fit or getattr(dataset, "cluster_fit_id", None),
+                        }
                     else:
                         fit = {rid: label for rid, label in stored.items() if not (rid in prior and prior[rid] == label)}
-                        dataset.cluster_assignments = {**stored, **new_labels, **fit}
+                        # A navigation projection (no cutoff) never relabels a read a live refill added:
+                        # it stays the refill's, never the fit's (3.1.4 merge Codex #3); the next refill replaces it.
+                        projected = {rid: label for rid, label in new_labels.items() if rid not in prior}
+                        dataset.cluster_assignments = {**stored, **projected, **fit}
                         next_prior = {
-                            **{rid: label for rid, label in prior.items() if rid not in new_labels},
-                            **{rid: label for rid, label in new_labels.items() if rid not in fit},
+                            **dict(prior),
+                            **{rid: label for rid, label in projected.items() if rid not in fit},
                         }
                         dataset.cluster_refill_added = (dataset.cluster_assignments, next_prior) if next_prior else None
+                        if not next_prior:
+                            dataset.cluster_refill_meta = None
                     if model_fit and not stored_fit:
                         dataset.cluster_fit_id = model_fit
                     dataset.cluster_fit_revision = int(getattr(dataset, "cluster_fit_revision", 0) or 0) + 1
@@ -4100,11 +4420,42 @@ def run_cluster_endpoint(
         )
 
 
+def _publish_single_dataset_fit(
+    state,
+    dataset_id: str,
+    expected_ds,
+    start_gen: int,
+    *,
+    assignments: dict,
+    sorted_idx,
+    peak_regions,
+) -> None:
+    from services.genome_loading import state_lock
+    from services.workspace_generation import check_expected_generation
+    with state_lock(state):
+        check_expected_generation(state, start_gen, context="Cluster")
+        dataset = state.get_dataset(dataset_id)
+        if dataset is None or dataset is not expected_ds:
+            return
+        dataset.cluster_assignments = assignments
+        dataset.cluster_fit_id = uuid.uuid4().hex
+        dataset.cluster_fit_revision = uuid.uuid4().hex
+        dataset.cluster_refill_added = None
+        dataset.cluster_refill_meta = None
+        dataset.cluster_model = None
+        dataset.sorted_indices = sorted_idx
+        dataset.cluster_element_info = None
+        dataset.cluster_feature_settings = None
+        dataset.cluster_peak_regions = peak_regions
+
+
 def _run_cluster_endpoint_tracked(
     *, state, req, chrom, start, end, spanning, dataset_id, query, sample_seed, cluster_compact_reads_impl,
     initial_tokens=None,
 ) -> Dict[str, Any]:
     from services.genome_loading import state_lock
+    from services.workspace_generation import check_expected_generation
+    start_gen = _start_cluster_generation(state)
     cluster_random_state = random_state_from_seed(sample_seed, "cluster", "kmeans")
     root = _staged_fits_root(state)
     if initial_tokens is None:
@@ -4122,6 +4473,7 @@ def _run_cluster_endpoint_tracked(
     reads = query.filter_reads_for_dataset(dataset_id, working_set.reads) if working_set.reads else []
     if not reads:
         with state_lock(root):
+            check_expected_generation(state, start_gen, context="Cluster")
             if _dataset_scope_publish_token(root, dataset_id) != initial_token:
                 return {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": [], "published": False, "stale": True}
             ds_now = root.get_dataset(dataset_id)
@@ -4148,6 +4500,7 @@ def _run_cluster_endpoint_tracked(
         ]
         if not reads:
             with state_lock(root):
+                check_expected_generation(state, start_gen, context="Cluster")
                 if _dataset_scope_publish_token(root, dataset_id) != initial_token:
                     return {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": [], "published": False, "stale": True}
                 ds_now = root.get_dataset(dataset_id)
@@ -4166,6 +4519,7 @@ def _run_cluster_endpoint_tracked(
     )
 
     with state_lock(root):
+        check_expected_generation(state, start_gen, context="Cluster")
         if _dataset_scope_publish_token(root, dataset_id) != initial_token:
             return {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": [], "published": False, "stale": True}
         ds_now = root.get_dataset(dataset_id)
@@ -4182,6 +4536,8 @@ def _run_cluster_endpoint_tracked(
         ds_now.cluster_feature_settings = None
         ds_now.cluster_preparation_sampling = None
         ds_now.cluster_refill_added = None
+        ds_now.cluster_refill_meta = None
+        ds_now.cluster_model = None
         ds_now.cluster_peak_regions = [
             {"start": start + int(peak[0]), "end": start + int(peak[1]), "mode": "accessibility"}
             for peak in peaks

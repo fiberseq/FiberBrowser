@@ -3,15 +3,22 @@ from __future__ import annotations
 
 import os
 import bisect
+import copy
 import hashlib
 import random
 import re
+import threading
 import traceback
+from collections import OrderedDict
 from typing import Optional
 
 from utils.chrom import get_chrom_variants
 from utils.validation import is_url
 from services.bam_tags import ma_tag_is_spec
+
+_DIAGNOSE_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_DIAGNOSE_CACHE_LOCK = threading.Lock()
+_DIAGNOSE_CACHE_MAX = 64
 
 # Cheap tag-name scan cap for the sparse-tag rescue pass (see diagnose_bam_tags).
 # Large enough to reach the tagged minority in DAF recall BAMs where only the
@@ -240,9 +247,44 @@ def diagnose_bam_tags(
     if not is_url(bam_path) and not os.path.exists(bam_path):
         return {"error": f"BAM file not found: {bam_path}"}
     from services.remote_sources import is_source_ref
+    remote = is_url(bam_path) or is_source_ref(bam_path)
     if is_source_ref(bam_path):
         limit = min(limit, REMOTE_SAMPLE_LIMIT)
         tag_scan_limit = min(tag_scan_limit, REMOTE_SPARSE_TAG_SCAN_LIMIT)
+
+    cache_key = None
+    if not remote:
+        from services.remote_sources import opening as _opening
+        from services import fire_quality as _fq
+        from services.bam_handles import bam_index_candidates
+        from services.file_handles import file_stamp
+        if (getattr(_opening.open_alignment_file, "__module__", "") == "services.remote_sources.opening"
+                and getattr(_fq.file_fire_status, "__module__", "") == "services.fire_quality"):
+            try:
+                abs_path = os.path.abspath(bam_path)
+                real = os.path.realpath(bam_path)
+                sidecars = list(bam_index_candidates(abs_path))
+                if real != abs_path:
+                    for cand in bam_index_candidates(real):
+                        if cand not in sidecars:
+                            sidecars.append(cand)
+                cache_key = (
+                    abs_path,
+                    real,
+                    file_stamp(abs_path, tuple(sidecars)),
+                    chrom,
+                    int(limit),
+                    int(tag_scan_limit),
+                )
+                with _DIAGNOSE_CACHE_LOCK:
+                    hit = _DIAGNOSE_CACHE.get(cache_key)
+                    if hit is not None:
+                        _DIAGNOSE_CACHE.move_to_end(cache_key)
+                        out = copy.deepcopy(hit)
+                        out["bam_path"] = bam_path
+                        return out
+            except OSError:
+                cache_key = None
 
     try:
         tag_counts = {}
@@ -483,7 +525,7 @@ def diagnose_bam_tags(
             elif tag not in covered_by_ma:
                 missing_tags.append(f"{tag} ({desc})")
 
-        return {
+        result = {
             "bam_path": bam_path,
             "chromosomes": chroms[:10],
             "reads_checked": reads_checked,
@@ -540,5 +582,12 @@ def diagnose_bam_tags(
             # A pangenome-graph lift (services/graph_lift.lift_summary), or None.
             "graph_lift": graph_lift,
         }
+        if cache_key is not None:
+            with _DIAGNOSE_CACHE_LOCK:
+                _DIAGNOSE_CACHE[cache_key] = copy.deepcopy(result)
+                _DIAGNOSE_CACHE.move_to_end(cache_key)
+                while len(_DIAGNOSE_CACHE) > _DIAGNOSE_CACHE_MAX:
+                    _DIAGNOSE_CACHE.popitem(last=False)
+        return result
     except Exception as exc:
         return {"error": str(exc), "traceback": traceback.format_exc()}

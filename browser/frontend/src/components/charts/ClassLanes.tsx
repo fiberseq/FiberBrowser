@@ -36,7 +36,7 @@ export function labelWidth(name: string): number {
   return Math.ceil(name.length * 5.4);
 }
 
-export function ClassLanes({ lanes, width, region, highlight, onPick, picked, testId = 'class-lanes', ariaLabel, format,
+export function ClassLanes({ lanes, width, region, highlight, onPick, onContext, picked, testId = 'class-lanes', ariaLabel, format,
   tintClassName = 'fill-fuchsia-50 dark:fill-fuchsia-900/20' }: {
   lanes: ClassLane[];
   width: number;
@@ -46,6 +46,8 @@ export function ClassLanes({ lanes, width, region, highlight, onPick, picked, te
   highlight?: string | null;
   /** Click on a lane (a class's row action). */
   onPick?: (id: string, additive: boolean) => void;
+  /** Right-click on a lane (a class's menu). */
+  onContext?: (id: string, e: import('react').MouseEvent) => void;
   /** Classes marked as selected (ringed). */
   picked?: ReadonlySet<string>;
   testId?: string;
@@ -73,7 +75,8 @@ export function ClassLanes({ lanes, width, region, highlight, onPick, picked, te
         return (
           <g key={v.id} opacity={dim ? 0.35 : 1} data-testid={`${testId}-lane`} data-class={v.id}
             style={onPick ? { cursor: 'pointer' } : undefined}
-            onClick={onPick ? e => onPick(v.id, e.metaKey || e.ctrlKey || e.shiftKey) : undefined}>
+            onClick={onPick ? e => onPick(v.id, e.metaKey || e.ctrlKey || e.shiftKey) : undefined}
+            onContextMenu={onContext ? e => onContext(v.id, e) : undefined}>
             {v.Lsd != null && !v.openLeft && <line x1={x(v.L - v.Lsd)} x2={x(v.L + v.Lsd)} y1={y + 4.5} y2={y + 4.5} stroke={v.color} strokeOpacity={0.45} strokeWidth={1} />}
             {v.Rsd != null && !v.openRight && <line x1={x(v.R - v.Rsd)} x2={x(v.R + v.Rsd)} y1={y + 4.5} y2={y + 4.5} stroke={v.color} strokeOpacity={0.45} strokeWidth={1} />}
             <rect x={x(v.L)} y={y} width={Math.max(2, x(v.R) - x(v.L))} height={9} rx={2} fill={v.color}

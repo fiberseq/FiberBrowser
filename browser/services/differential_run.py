@@ -125,8 +125,17 @@ def run_differential(state, body: dict, cancelled: Callable[[], bool] = lambda: 
                 cols.append(len(refs))
                 refs.append(r)
         columns.append(cols)
-    by_dataset_lists, errors = _states_for(state, refs, cancelled)
+    # With Spanning reads only, the browser's view (body ``view``): class states keep the run's reads spanning it.
+    from services.feature_states import states_view
+    with states_view(body.get('view')):
+        by_dataset_lists, errors = _states_for(state, refs, cancelled)
     by_dataset = {ds: {read: ''.join(chars) for read, chars in reads.items()} for ds, reads in by_dataset_lists.items()}
+    # The reads hidden with Hide read (body hidden_reads {dataset: [ids]}: hidden in every panel of the dataset, B-H9)
+    # are in neither group (merge audit 63 Codex r1 #5), matched as Quantify by selection matches them.
+    hidden = body.get('hidden_reads')
+    if isinstance(hidden, dict) and hidden:
+        from services.window_quant_selection import without_hidden_reads
+        by_dataset = without_hidden_reads({'by_dataset': by_dataset}, hidden)['by_dataset']
 
     members = {side: ({ds: set(map(str, ids)) for ds, ids in (g.get('reads') or {}).items()} if g.get('reads') is not None else None)
                for side, g in (('A', A), ('B', B))}

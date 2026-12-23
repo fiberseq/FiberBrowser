@@ -46,7 +46,7 @@ describe('quantification card text', () => {
     expect(line.endsWith('.')).toBe(true);
     const fetched = measuresLine(result([m({})]), normalizeQuantSpec({ ...DEFAULT_QUANT_SPEC, stat: 'area' }), {
       boundsText: 'x', sampled: { ds: { used: 5 } }, datasetLabel: d => d, readSource: 'fetch' });
-    expect(fetched.startsWith('Area over x')).toBe(true);
+    expect(fetched.startsWith('Sum over x')).toBe(true);
     expect(fetched).toMatch(/reads used: ds 5 \(up to [\d,]+ per dataset, seed \d+\)/);
   });
 });

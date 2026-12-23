@@ -23,6 +23,10 @@ import { clearSvSplit, splitBySv, splitIntoPanelsBySv } from '../../../utils/svA
 import { copyInsertedSequence } from '../../../utils/svInsertedSequence';
 import type { ReadContextTarget } from './useReadTrackMouse';
 import { readBodyExtent as readExtent } from './readExtent';
+import { UNASSIGNED_CLUSTER_ID } from './constants';
+import { popoutUnsupportedReason } from '../../../features/clusterPopout/membership';
+import { executeClusterPopout } from '../../../features/clusterPopout/popOutAction';
+import { useClusterPopoutStore } from '../../../features/clusterPopout/popOutStore';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
 const HINT_MS = 12_000;
@@ -145,6 +149,19 @@ export function ReadTrackActions(props: ReadTrackActionsProps) {
       splitActive: svSplitActive,
       ...(inSplitPanel ? { splitPanelsBlocked: SPLIT_IN_SPLIT } : {}),
     } : undefined;
+    const storeNow = useBrowserStore.getState();
+    const curPanel = storeNow.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === stateKey);
+    const curDataset = storeNow.datasets.find(d => d.id === datasetId);
+    const groupLabels = storeNow.clusterGroupLabels?.[stateKey] ?? {};
+    const clusterName = (cid: number) => groupLabels[cid] || (cid === UNASSIGNED_CLUSTER_ID ? 'Unassigned' : `Cluster ${cid}`);
+    const popoutBlocked = linked ? 'Linked pair panels cannot be popped out as cluster datasets.' : popoutUnsupportedReason(curDataset, curPanel, chrom);
+    const clusterBar = target.inClusterBar && target.clusterBarId != null
+      ? { clusterId: target.clusterBarId, label: clusterName(target.clusterBarId), unsupported: popoutBlocked }
+      : null;
+    const readCid = target.read ? storeNow.clusterAssignments[stateKey]?.[target.read.id] : undefined;
+    const readCluster = !clusterBar && readCid != null
+      ? { clusterId: readCid, label: clusterName(readCid), unsupported: popoutBlocked }
+      : null;
     return buildReadMenu({
       readId: target.read?.id ?? null,
       footprint: fp ? { label: `${Math.abs(fp.interval[2] ?? (fp.interval[1] - fp.interval[0])).toLocaleString()} bp${fp.layer ? `, ${fp.layer}` : ''}` } : null,
@@ -158,6 +175,8 @@ export function ReadTrackActions(props: ReadTrackActionsProps) {
       filtersUnavailable: linked ? 'Not in a linked pair panel: its reads are the pair\'s' : undefined,
       sv,
       bamReads: isBam && !linked,
+      clusterBar,
+      readCluster,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, selected, hasReadFilter, excluded, highlight, linked, isBam, svEnabled, svTarget, svSplitActive, inSplitPanel, chrom]);
@@ -353,6 +372,28 @@ export function ReadTrackActions(props: ReadTrackActionsProps) {
         // The allele groups this panel shows, one panel each (their read names: SV groups belong to this view).
         const panel = store.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === stateKey);
         if (panel) useSplitPanelStore.getState().request({ kind: 'frozen', panelId: panel.id, title: store.svSplits[stateKey]?.label ?? 'SV alleles' }, [panel.id]);
+        break;
+      }
+      case 'pop-out-cluster-now': {
+        const panel = store.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === stateKey);
+        const cid = t.clusterBarId ?? (t.read ? store.clusterAssignments[stateKey]?.[t.read.id] : undefined);
+        if (panel && cid != null) {
+          try {
+            const res = await executeClusterPopout({ invokedPanelId: panel.id, clusterIds: [cid] });
+            say(`Popped out ${res.datasets.map(d => d.label).join(', ')}`);
+          } catch (err) {
+            store.setError(err instanceof Error ? err.message : String(err));
+          }
+        }
+        break;
+      }
+      case 'pop-out-cluster-picker': {
+        const panel = store.panels.find(p => p.contentType === 'dataset' && (p.stateKey ?? p.datasetId) === stateKey);
+        const cid = t.clusterBarId ?? (t.read ? store.clusterAssignments[stateKey]?.[t.read.id] : undefined);
+        useClusterPopoutStore.getState().openPicker({
+          invokedPanelId: panel?.id ?? null,
+          clusterIds: cid != null ? [cid] : null,
+        });
         break;
       }
       default: {

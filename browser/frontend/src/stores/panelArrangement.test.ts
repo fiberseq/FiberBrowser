@@ -6,7 +6,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useBrowserStore } from './browserStore';
-import { rowColumns } from './panelArrangement';
+import { groupByColumns, placeInRowBefore, rowColumns } from './panelArrangement';
 
 const dataset = (id: string) => ({ id, label: id, data_type: 'bam', paths: [`/${id}.bam`] }) as any;
 const columns = () => rowColumns(useBrowserStore.getState().panels, 0).map(col => col.map(p => p.datasetId));
@@ -91,5 +91,32 @@ describe('minimized panels keep their own column', () => {
     const restored = after.map((p: any) => ({ ...p, collapsed: false }));
     const cols = rowColumns(restored, 0).map(col => col.map(p => p.id));
     expect(cols).toEqual([['a'], ['b', 'd'], ['c']]);
+  });
+});
+
+describe('placeInRowBefore (a drop between columns; Codex minbar r1)', () => {
+  const p = (id: string, extra: Record<string, unknown> = {}) =>
+    ({ id, contentType: 'dataset', datasetId: id, subTracks: [], collapsed: false, linkGroup: null, layoutRow: 0, ...extra }) as never;
+  const cols = (panels: ReturnType<typeof placeInRowBefore>) =>
+    groupByColumns(panels.filter(x => (x.layoutRow ?? 0) === 0 && !x.collapsed)).map(c => c.panels.map(x => x.id).join('/'));
+  // A over B in one column, C beside them; D minimized (its label is dragged).
+  const start = [p('A', { layoutColumn: 0 }), p('B', { layoutColumn: 0 }), p('C', { layoutColumn: 1 }), p('D', { collapsed: true })];
+
+  it("right of C (the row's end) lands after C, not inside the stack", () => {
+    const out = placeInRowBefore(start, 'D', 0, null).map(x => (x.id === 'D' ? { ...x, collapsed: false } : x));
+    expect(cols(out)).toEqual(['A/B', 'C', 'D']);
+  });
+
+  it('between the stack and C lands between them; before the stack lands first', () => {
+    let out = placeInRowBefore(start, 'D', 0, 'C').map(x => (x.id === 'D' ? { ...x, collapsed: false } : x));
+    expect(cols(out)).toEqual(['A/B', 'D', 'C']);
+    out = placeInRowBefore(start, 'D', 0, 'A').map(x => (x.id === 'D' ? { ...x, collapsed: false } : x));
+    expect(cols(out)).toEqual(['D', 'A/B', 'C']);
+  });
+
+  it('into another row: its own column there, the others untouched', () => {
+    const out = placeInRowBefore([...start, p('E', { layoutRow: 1 })], 'D', 1, null);
+    expect(out.find(x => x.id === 'D')).toMatchObject({ layoutRow: 1, layoutColumn: undefined });
+    expect(out.filter(x => x.id !== 'D')).toEqual([...start, p('E', { layoutRow: 1 })].filter(x => (x as { id: string }).id !== 'D'));
   });
 });

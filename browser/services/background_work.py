@@ -714,8 +714,14 @@ def dataset_identity(state, dataset_ids) -> tuple:
     out = []
     for dataset_id in dataset_ids or ():
         dataset = state.get_dataset(dataset_id) if hasattr(state, "get_dataset") else None
-        paths = list(getattr(dataset, "paths", None) or ([getattr(dataset, "path", None)] if getattr(dataset, "path", None) else []))
         from collections.abc import Mapping as _Mapping
+        pool = getattr(dataset, "read_pool", None) if dataset is not None else None
+        if isinstance(pool, dict) and hasattr(dataset, "logical_paths"):
+            paths = list(pool.get("source_paths") or dataset.logical_paths())
+            pool_sig = (pool.get("membership_digest"), pool.get("generation"))
+        else:
+            paths = list(getattr(dataset, "paths", None) or ([getattr(dataset, "path", None)] if getattr(dataset, "path", None) else []))
+            pool_sig = ()
         from services.lift.reads import lift_identity
         mg_raw = getattr(dataset, "molecule_groups", None) or ()
         if isinstance(mg_raw, _Mapping):
@@ -724,5 +730,5 @@ def dataset_identity(state, dataset_ids) -> tuple:
             mg_id = tuple(tuple(p) if isinstance(p, (list, tuple)) else (str(p),) for p in mg_raw)
         out.append((str(dataset_id), dataset_generation(state, dataset_id), file_identity(paths),
                     *lift_identity(dataset), mg_id,
-                    getattr(dataset, "joint_dedup", "off")))
+                    getattr(dataset, "joint_dedup", "off"), *pool_sig))
     return tuple(out)

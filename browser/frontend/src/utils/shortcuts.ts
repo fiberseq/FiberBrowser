@@ -1,4 +1,5 @@
 import { hubWorkspaceEnabled } from '../features/plots/hubWorkspaceFlag';
+import { checkpointsEnabledHere } from '../features/checkpoints/summary';
 import type { AppCommandName } from './appCommands';
 
 const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
@@ -67,10 +68,13 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { key: 'H', description: 'Feature hub, full window: open it, or go back to the browser', category: 'View', commands: { 'toggle-feature-hub': 'H' }, available: () => hubWorkspaceEnabled() },
   { key: 'Esc (in Plots or the hub)', description: 'Back to the browser (reads keep their scroll, filters and clusters)', category: 'View', commands: { 'back-to-browser': 'Esc' } },
   { key: `${MOD}+K`, description: 'Search commands and settings', category: 'View', commands: { 'command-palette': `${MOD}+K` } },
+  { key: `${MOD}+J`, description: 'Ask Copilot (floating guide bubble)', category: 'View', commands: { 'ask-copilot': `${MOD}+J` } },
 
   // History
   { key: `${MOD}+Z`, description: 'Undo', category: 'History', commands: { undo: `${MOD}+Z` } },
   { key: `${MOD}+Shift+Z`, description: 'Redo', category: 'History', commands: { redo: `${MOD}+Shift+Z` } },
+  { key: 'C', description: 'Open Checkpoints drawer', category: 'History', commands: { 'open-checkpoints': 'C' }, available: () => checkpointsEnabledHere() },
+  { key: 'Shift+C', description: 'Save a checkpoint', category: 'History', commands: { 'save-checkpoint': 'Shift+C' }, available: () => checkpointsEnabledHere() },
 
   { key: EXPORT_DATA_SHORTCUT, description: 'Export data: every table, BED, BAM subset and session file', category: 'App', commands: { 'export-data': EXPORT_DATA_SHORTCUT } },
   // App menu (FiberBrowser.app only: fiberbrowser/app_menu.py)

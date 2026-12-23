@@ -387,15 +387,24 @@ def main() -> int:
     parser.add_argument("--legacy-operator", action="store_true",
                         help="Build/validate an old operator-style corpus instead (operation actions "
                              "allowed, operator system prompt).")
+    parser.add_argument("--dual-mode", action="store_true",
+                        help="Build/validate BOTH teach-only records (with teach system prompt) AND "
+                             "action-mode records from records_act.py (with compact action system prompt).")
     args = parser.parse_args()
     args.teach_only = not args.legacy_operator
 
     from data.copilot_dataset.records import RECORDS, category_counts
+    act_records = []
+    if args.dual_mode:
+        from data.copilot_dataset.records_act import ACT_RECORDS
+        act_records = list(ACT_RECORDS)
 
     if args.summary_only:
         for cat, count in sorted(category_counts().items()):
             print(f"  {cat:14s} {count:4d}")
-        print(f"  {'TOTAL':14s} {len(RECORDS):4d}")
+        if act_records:
+            print(f"  {'act_records':14s} {len(act_records):4d}")
+        print(f"  {'TOTAL':14s} {len(RECORDS) + len(act_records):4d}")
         return 0
 
     nlc, app = _load_runtime()
@@ -407,8 +416,12 @@ def main() -> int:
         errors = _validate_record(nlc, record, real_routes, route_schemas, teach_only=args.teach_only)
         if errors:
             failures.append((record["id"], errors))
+    for record in act_records:
+        errors = _validate_record(nlc, record, real_routes, route_schemas, teach_only=False)
+        if errors:
+            failures.append((record["id"], errors))
 
-    print(f"Records: {len(RECORDS)}")
+    print(f"Records: {len(RECORDS)} teach" + (f" + {len(act_records)} act = {len(RECORDS) + len(act_records)}" if act_records else ""))
     for cat, count in sorted(category_counts().items()):
         print(f"  {cat:14s} {count:4d}")
 
@@ -437,6 +450,18 @@ def main() -> int:
                                         command_override=command,
                                         phrasing_index=phrasing_idx,
                                         teach_only=args.teach_only)
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                written += 1
+                if phrasing_idx == 0:
+                    canonical_count += 1
+                else:
+                    phrasing_count += 1
+        for record in act_records:
+            for command, phrasing_idx in _expand_record(record):
+                entry = _build_messages(nlc, app, record,
+                                        command_override=command,
+                                        phrasing_index=phrasing_idx,
+                                        teach_only=False)
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
                 written += 1
                 if phrasing_idx == 0:

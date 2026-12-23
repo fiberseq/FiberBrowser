@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from './fixtures/server';
 import { makeSyntheticData } from './fixtures/syntheticData';
+import { hubFlagOn } from './fixtures/panelActions';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASE = 128_602_000;
@@ -88,12 +89,23 @@ test('nucleosome panel: auto-analyse, geometries, charts, a column per panel, la
   const geoRows = page.getByTestId('nuc-geo-row');
   await expect.poll(() => geoRows.count(), { timeout: 60_000 }).toBeGreaterThan(0);
   await expect(page.getByTestId('nuc-geo-series-line').first()).toBeVisible();
+  if (await hubFlagOn(page)) {
+    // Δ and q (HUB_32 P5): Dataset B against the first dataset, from the hub's Differential over the geometries; every
+    // cell settles (no lasting "…") and at least one carries the Differential's numbers.
+    const dq = page.getByTestId('nuc-geo-classes').locator('[data-testid="find-delta-q"]');
+    await expect(page.getByTestId('nuc-geo-classes').getByTestId('find-delta-q-head')).toHaveCount(1);
+    await expect.poll(() => dq.count(), { timeout: 30_000 }).toBe(await geoRows.count());
+    await expect.poll(() => dq.evaluateAll(els => els.filter(e => (e as HTMLElement).dataset.pending).length), { timeout: 120_000 }).toBe(0);
+    expect(await dq.evaluateAll(els => els.filter(e => (e as HTMLElement).dataset.delta != null).length)).toBeGreaterThan(0);
+  }
   expect(await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().enabledModTypes.nucpatch)).toBe(true);
   await info.attach('nucleosome-geometries', { body: await page.getByTestId('nuc-panel').screenshot(), contentType: 'image/png' });
 
-  // Charts: a scored row per dataset, the score chart and each dataset's random-packing reference.
-  await tab('Charts');
-  await page.getByTestId('nuc-tables').locator('summary').click();      // the detail tables (collapsed)
+  // Charts (3.2 hub tab: Regularity, Patches, Spacing): a scored row per dataset, the score chart and each dataset's
+  // random-packing reference.
+  const inHub = await hubFlagOn(page);
+  await tab(inHub ? 'Regularity' : 'Charts');
+  await page.getByTestId(inHub ? 'nuc-tables-regularity' : 'nuc-tables').locator('summary').click();      // the detail tables (collapsed)
   const regRows = page.getByTestId('nuc-reg-row');
   await expect(regRows).toHaveCount(2, { timeout: 120_000 });
   for (const i of [0, 1]) await expect(regRows.nth(i).locator('td').nth(1)).toHaveText(/^[1-9]\d*$/);
@@ -101,6 +113,15 @@ test('nucleosome panel: auto-analyse, geometries, charts, a column per panel, la
   await expect(page.getByTestId('nuc-reg-reference')).toHaveCount(2);
   await expect(page.getByTestId('nuc-reg-reference').first()).toContainText(/random packing median [\d.]+/);
   await expect(page.getByTestId('nuc-reg-reference').first()).toHaveAttribute('title', /[\d,]+ windows from \d+ molecules/);
+  if (inHub) {
+    await info.attach('nucleosome-regularity', { body: await page.getByTestId('nuc-panel').screenshot(), contentType: 'image/png' });
+    await tab('Spacing');
+    await expect(page.getByTestId('nuc-reg-periods-chart')).toBeVisible();
+    await expect(page.getByTestId('nuc-reg-acf-chart')).toBeVisible();
+    await expect(page.getByTestId('nuc-reg-scores-chart')).toHaveCount(0);
+    await tab('Patches');
+    await page.getByTestId('nuc-tables-patches').locator('summary').click();
+  }
   await expect(page.getByTestId('nuc-patch-summary-row').first()).toBeVisible();
   await info.attach('nucleosome-charts', { body: await page.getByTestId('nuc-panel').screenshot(), contentType: 'image/png' });
 

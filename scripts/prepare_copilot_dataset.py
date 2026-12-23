@@ -102,6 +102,12 @@ def main() -> int:
                         help="Output dir (gets train.jsonl + valid.jsonl)")
     parser.add_argument("--val-fraction", type=float, default=0.10)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--act-repeat", type=int, default=1,
+                        help="Oversample factor for act_* categories in train.jsonl only (default 1; "
+                             "valid.jsonl is never duplicated).")
+    parser.add_argument("--max-phrasings-per-record", type=int, default=0,
+                        help="Cap examples per canonical record in train.jsonl (0 = unlimited; e.g. 1 keeps "
+                             "only the canonical phrasing so 1 epoch sees every unique record).")
     args = parser.parse_args()
 
     in_path = Path(args.input)
@@ -114,6 +120,29 @@ def main() -> int:
 
     records = _load_records(in_path)
     train, valid = _stratified_split(records, args.val_fraction, args.seed)
+    if args.max_phrasings_per_record > 0:
+        kept: list[dict] = []
+        per_id: dict[str, int] = defaultdict(int)
+        # Keep canonical (phrasing_index == 0 / absent) first, then variants up to cap.
+        ordered = sorted(
+            train,
+            key=lambda r: int((r.get("metadata") or {}).get("phrasing_index") or 0),
+        )
+        for rec in ordered:
+            rid = str((rec.get("metadata") or {}).get("id") or "")
+            if per_id[rid] < args.max_phrasings_per_record:
+                kept.append(rec)
+                per_id[rid] += 1
+        train = kept
+        random.Random(args.seed + 2).shuffle(train)
+    if args.act_repeat > 1:
+        extra = [
+            rec for rec in train
+            if str((rec.get("metadata") or {}).get("category", "")).startswith("act_")
+        ]
+        for _ in range(args.act_repeat - 1):
+            train.extend(extra)
+        random.Random(args.seed + 1).shuffle(train)
 
     train_path = out_dir / "train.jsonl"
     valid_path = out_dir / "valid.jsonl"

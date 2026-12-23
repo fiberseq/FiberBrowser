@@ -18,13 +18,26 @@
   "require_population_comparable": false,
   "show_quality_outlines": true
  },
+ "group_labels": {
+  "comparability": "Older engine: CT/GA strand comparison",
+  "compute": "Speed and memory",
+  "cr": "Engine",
+  "cross": "Older engine: matching classes across datasets",
+  "families": "Older engine: class building",
+  "input": "Reads and footprint calls",
+  "recaller": "Class search and read scoring",
+  "rescue": "Older engine: adding missed footprints",
+  "split": "Older engine: splitting nucleosome-sized footprints",
+  "sr": "Older engine: strand edge matching"
+ },
  "groups": {
   "comparability": [
    {
+    "advanced": true,
     "choices": null,
     "default": false,
     "help": "Conditional population comparison from native evidence only; no balancing or deletion of calls.",
-    "label": "Score CT/GA comparability",
+    "label": "Compare CT and GA strands",
     "maximum": null,
     "minimum": null,
     "name": "enabled",
@@ -32,10 +45,11 @@
     "type": "bool"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 0.1,
     "help": "Absolute CT\u2013GA margin for comparability, separate from existence and testability.",
-    "label": "Allowed population fraction difference",
+    "label": "Allowed fraction difference",
     "maximum": 0.99999,
     "minimum": 0.001,
     "name": "equivalence_margin",
@@ -43,10 +57,11 @@
     "type": "float"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 0.01,
     "help": "Both conditional fractions must exceed this floor for comparative support.",
-    "label": "Population existence floor",
+    "label": "Minimum fraction",
     "maximum": 0.99,
     "minimum": 1e-06,
     "name": "existence_floor",
@@ -56,10 +71,11 @@
   ],
   "compute": [
    {
+    "advanced": true,
     "choices": null,
     "default": false,
-    "help": "Start at consolidation: fail on a missing or incompatible native-fit checkpoint instead of fitting again.",
-    "label": "Require saved native fits",
+    "help": "Staged engine only: start at consolidation and stop if saved fits are missing, instead of fitting again. `require_native_cache`",
+    "label": "Older engine: require saved fits",
     "maximum": null,
     "minimum": null,
     "name": "require_native_cache",
@@ -67,14 +83,15 @@
     "type": "bool"
    },
    {
+    "advanced": true,
     "choices": [
      "cpu",
      "vectorized",
      "cuda"
     ],
     "default": "cpu",
-    "help": "CPU reference or opt-in CUDA/MPS interval scoring. Same CPU random draws and probabilities; numerically borderline device results are rechecked on CPU. Unavailable devices fall back explicitly.",
-    "label": "Predictive scoring backend (vectorized = counter-based generator, declared versioned kernel)",
+    "help": "Legacy engines only (the staged engine needs cpu): CPU (reference) or an opt-in vectorized, CUDA or MPS scorer; borderline device results are rechecked on CPU. `predictive_backend`",
+    "label": "Older engine: scoring device",
     "maximum": null,
     "minimum": null,
     "name": "predictive_backend",
@@ -82,10 +99,11 @@
     "type": "str"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": "0",
-    "help": "Only with predictive_backend=vectorized. 0 = plain Monte Carlo with the counter-based generator; a fraction in (0,1) mixes the generating-projection law with uniform; threshold:M spends draws on projections whose penalty could reach the observed loss within M nats. Unbiased for the same tail in every case; only the variance changes.",
-    "label": "Vectorized predictive importance tilt",
+    "help": "Vectorized scorer only: 0 = plain Monte Carlo; other values change only the variance, not the tail being estimated. `predictive_tilt`",
+    "label": "Older engine: importance tilt",
     "maximum": null,
     "minimum": null,
     "name": "predictive_tilt",
@@ -95,14 +113,22 @@
   ],
   "cr": [
    {
+    "advanced": true,
+    "choice_labels": {
+     "call_harmonization": "Call overlap grouping (older)",
+     "lattice_recaller": "Class finder (default)",
+     "legacy_lattice": "Legacy (older)",
+     "native_family_distribution": "Family distributions (older)",
+     "staged_native_families": "Staged Monte Carlo (deprecated)"
+    },
     "choices": [
      "lattice_recaller",
      "staged_native_families",
      "call_harmonization"
     ],
     "default": "lattice_recaller",
-    "help": "Lattice recaller (the default) finds class geometries by k-means on confident calls and scores every molecule's lattice against them with EM (no Monte Carlo). Staged native families (deprecated) uses lattice-aware Monte Carlo fits and shared-geometry consolidation. Call harmonization is the separate lightweight overlap method. Saved historical engines remain available.",
-    "label": "Consensus algorithm",
+    "help": "The class finder (default) finds class shapes from confident calls and scores every read against them. Staged Monte Carlo is deprecated and kept for older analyses. `engine`, `--engine`",
+    "label": "Engine",
     "maximum": null,
     "minimum": null,
     "name": "engine",
@@ -110,10 +136,11 @@
     "type": "str"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 0.5,
     "help": "Average-linkage cut on overlap of the shorter footprint. Larger values merge more similar geometries.",
-    "label": "Native-call clustering distance",
+    "label": "Call grouping distance",
     "maximum": 0.99,
     "minimum": 0,
     "name": "harmonization_cut",
@@ -121,10 +148,11 @@
     "type": "float"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 0.7,
     "help": "Direct non-transitive overlap required to fold a recurrent family into an anchor.",
-    "label": "Family folding overlap",
+    "label": "Folding overlap",
     "maximum": 1,
     "minimum": 0.01,
     "name": "harmonization_fold_overlap",
@@ -134,10 +162,11 @@
   ],
   "cross": [
    {
+    "advanced": true,
     "choices": null,
     "default": false,
     "help": "All plausible cross-dataset pairs; native nodes and both intervals stay unchanged. At least two datasets required.",
-    "label": "Build XCR relationship graph",
+    "label": "Match classes across datasets",
     "maximum": null,
     "minimum": null,
     "name": "enabled",
@@ -145,10 +174,11 @@
     "type": "bool"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": true,
     "help": "Keep fine native classes and additionally report bounded, non-transitive broad-anchor groups. Count each molecule once, even if it carries multiple children. No detection is added.",
-    "label": "Report coarser ANY-child comparisons",
+    "label": "Also report broader groups",
     "maximum": null,
     "minimum": null,
     "name": "coarse_native_events",
@@ -156,10 +186,11 @@
     "type": "bool"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 0.8,
     "help": "Flag comparison as lattice-limited below this fraction of span-covered units able to reach the native threshold. Necessary reachability only, not sensitivity or a fit to observed agreement.",
-    "label": "Minimum lattice-capable fraction",
+    "label": "Minimum testable read fraction",
     "maximum": 1,
     "minimum": 0,
     "name": "lattice_capable_fraction",
@@ -169,10 +200,11 @@
   ],
   "families": [
    {
+    "advanced": true,
     "choices": null,
     "default": 99.9,
     "help": "50 is strict; 99.9 accepts any state compatible under the native predictive test. Uses the upper predictive-tail interval bound, not a posterior probability. Never forces a rejected or unassessed match. Does not refit models.",
-    "label": "Assignment compatibility reference (%)",
+    "label": "Assignment stringency (%)",
     "maximum": 99.9,
     "minimum": 50,
     "name": "assignment_reference_percent",
@@ -180,10 +212,11 @@
     "type": "float"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 2,
     "help": "Retain a tested alternative when recurring physical molecules distinguish it from every proposed replacement in both directions. Does not veto promotion or rerun Monte Carlo. 0 reproduces historical retirement.",
-    "label": "Alternative retention: witnesses per direction",
+    "label": "Keep alternatives seen in",
     "maximum": 100000,
     "minimum": 0,
     "name": "minimum_retention_groups",
@@ -191,10 +224,11 @@
     "type": "int"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 3,
     "help": "Show a fitted population state only when it is the primary explanation for at least this many independent evidence units. All fitted alternatives remain in the frozen audit evidence.",
-    "label": "Minimum recurrent-state molecules",
+    "label": "Minimum reads per state",
     "maximum": 100000,
     "minimum": 1,
     "name": "minimum_display_primary_units",
@@ -204,10 +238,11 @@
   ],
   "input": [
    {
+    "advanced": true,
     "choices": null,
     "default": "",
-    "help": "Optional reference-coordinate BED of sites excluded from DAF evidence and native replay. Reuse the BED from fiberhmm-call or fiberhmm-daf-snps. Applies to BAM preparation only; saved evidence already fixes its observations.",
-    "label": "DAF SNP mask BED",
+    "help": "A BED file of sites to ignore in deaminase (DAF) reads, such as known SNPs where a C/T or G/A change is genetic, not a mark. Use the same file as fiberhmm-call or fiberhmm-daf-snps. Applies only when reading BAMs. `daf_snp_mask`, `--daf-snp-mask`",
+    "label": "Exclude SNP sites (BED)",
     "maximum": null,
     "minimum": null,
     "name": "daf_snp_mask",
@@ -215,14 +250,20 @@
     "type": "str"
    },
    {
+    "advanced": true,
+    "choice_labels": {
+     "disabled": "Detect automatically",
+     "molecular": "Molecule orientation",
+     "seq": "As stored (SEQ)"
+    },
     "choices": [
      "disabled",
      "seq",
      "molecular"
     ],
     "default": "disabled",
-    "help": "Only for BAMs without MA/Ma: explicitly declare whether as/al and ns/nl coordinates use stored SEQ or molecular orientation. Disabled uses molecular when the header shows fibertools wrote the tags (a fibertools nucleosome command with no later FiberHMM caller), otherwise stops; it never guesses or flips REV from the data. The verified ind 2\u20134 h input uses seq.",
-    "label": "Legacy Hia5 MSP/nucleosome tag frame",
+    "help": "Only for old Hia5 BAMs without MA tags: which orientation the as/al and ns/nl coordinates use. Detect automatically trusts the header when fibertools wrote the tags and otherwise stops with an error; it never guesses from the data. `legacy_hia5_annotation_frame`",
+    "label": "Old Hia5 tag orientation",
     "maximum": null,
     "minimum": null,
     "name": "legacy_hia5_annotation_frame",
@@ -230,10 +271,11 @@
     "type": "str"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": true,
-    "help": "Re-score fixed MSPs with the multi-interval decoder. Original BAM calls remain untouched in the native layer.",
-    "label": "Replay corrected native TF decoder",
+    "help": "Run the FiberHMM footprint caller again on each read before finding classes, so every read is called the same way. The calls stored in the BAM are not changed. The class finder needs this on. `correct_native`",
+    "label": "Re-call footprints first",
     "maximum": null,
     "minimum": null,
     "name": "correct_native",
@@ -243,10 +285,11 @@
   ],
   "recaller": [
    {
+    "advanced": true,
     "choices": null,
     "default": 0,
-    "help": "0 = all molecules; 2000 is a good cap for deep data (thousands of reads per site). Stable hash sample per dataset and chemical channel, independently in each discovery tile, after evidence filters and duplicate collapse.",
-    "label": "Discovery molecules per channel (0 = all)",
+    "help": "Cap on reads per dataset and strand used to find classes; 0 uses every read. 2,000 is a good cap at sites with thousands of reads. The same reads are picked every time. `max_discovery_molecules`",
+    "label": "Reads used to find classes (0 = all)",
     "maximum": null,
     "minimum": 0,
     "name": "max_discovery_molecules",
@@ -254,10 +297,11 @@
     "type": "int"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 0,
-    "help": "0 = all molecules; 2000 is a good cap for deep data (thousands of reads per site). Score the same discovered catalogue on a stable sample per dataset and chemical channel in each scoring window. Prevalence uses the selected eligible molecules.",
-    "label": "Quantification molecules per channel (0 = all)",
+    "help": "Cap on reads per dataset and strand scored against the classes to give the fractions; 0 uses every read. `max_quantification_molecules`",
+    "label": "Reads used to count classes (0 = all)",
     "maximum": null,
     "minimum": 0,
     "name": "max_quantification_molecules",
@@ -265,10 +309,11 @@
     "type": "int"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 1,
-    "help": "Stable molecule hash seed shared across overlapping tiles; independent of the discovery initialization seed.",
-    "label": "Molecule sampling seed",
+    "help": "Fixes which reads the caps above pick, so reruns use the same reads. `sample_seed`",
+    "label": "Read sampling seed",
     "maximum": null,
     "minimum": 0,
     "name": "sample_seed",
@@ -278,10 +323,11 @@
   ],
   "rescue": [
    {
+    "advanced": true,
     "choices": null,
     "default": false,
     "help": "Separate opt-in layer. Existing TFs and nucleosomes are obstacles. Fold-excluded source geometry must support each addition.",
-    "label": "Add strictly supported uncalled footprints",
+    "label": "Add missed footprints",
     "maximum": null,
     "minimum": null,
     "name": "enabled",
@@ -289,10 +335,11 @@
     "type": "bool"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 10,
     "help": "Bounded proposal grid for the explicitly named strict-detection auxiliary only. Not native CR variation, assay resolution, or an SR tolerance. Every addition also needs an independently trained full-grid native shape check with zero extra bp allowance.",
-    "label": "Strict auxiliary proposal radius (\u00b1bp/edge)",
+    "label": "Proposal edge radius (\u00b1 bp)",
     "maximum": 100,
     "minimum": 0,
     "name": "proposal_edge_radius_bp",
@@ -300,6 +347,7 @@
     "type": "int"
    },
    {
+    "advanced": true,
     "choices": [
      "opposite_strand",
      "same_strand",
@@ -307,7 +355,7 @@
     ],
     "default": "opposite_strand",
     "help": "Opposite strand is meaningful only for strand-resolved chemistries; pooled enables within-dataset CR recall.",
-    "label": "Rescue source population",
+    "label": "Learn from",
     "maximum": null,
     "minimum": null,
     "name": "source_mode",
@@ -317,10 +365,11 @@
   ],
   "split": [
    {
+    "advanced": true,
     "choices": null,
     "default": false,
     "help": "Retain original outer spans. Compare intact spans with internal accessible separators and CR-like protected pieces.",
-    "label": "Test CR-supported nucleosome splits",
+    "label": "Split nucleosome-sized footprints",
     "maximum": null,
     "minimum": null,
     "name": "enabled",
@@ -328,10 +377,11 @@
     "type": "bool"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 10,
     "help": "Both ends of a proposed protected piece must match a supported CR class.",
-    "label": "CR matching edge allowance (\u00b1bp)",
+    "label": "Class edge match (\u00b1 bp)",
     "maximum": 100,
     "minimum": 0,
     "name": "ambiguity_bp",
@@ -339,10 +389,11 @@
     "type": "int"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 30,
     "help": "No cap on the number of compatible separators or protected pieces.",
-    "label": "Maximum internal separator width",
+    "label": "Widest internal gap (bp)",
     "maximum": 1000,
     "minimum": 1,
     "name": "maximum_gap_bp",
@@ -352,10 +403,11 @@
   ],
   "sr": [
    {
+    "advanced": true,
     "choices": null,
     "default": true,
     "help": "Current harmonization changes only measurement-equivalent native edges. Historical fitted engines retain their original strand-specific rules.",
-    "label": "Normalize boundaries with SR",
+    "label": "Match edges across strands",
     "maximum": null,
     "minimum": null,
     "name": "enabled",
@@ -363,10 +415,11 @@
     "type": "bool"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": 3.0,
     "help": "Each edge and their joint change must pass this native-likelihood loss budget.",
-    "label": "Maximum native edge-loss odds",
+    "label": "Edge change limit (odds)",
     "maximum": 10000,
     "minimum": 1,
     "name": "loss_odds",
@@ -374,10 +427,11 @@
     "type": "float"
    },
    {
+    "advanced": true,
     "choices": null,
     "default": false,
     "help": "Do not change which recipient opportunities are protected.",
-    "label": "Only projection-equivalent changes",
+    "label": "Only equivalent changes",
     "maximum": null,
     "minimum": null,
     "name": "projection_only",
@@ -388,35 +442,35 @@
  },
  "layers": {
   "cr_split_gap": [
-   "Internal accessible separators",
+   "Gaps inside split nucleosomes",
    "#f59e0b"
   ],
   "msp_native_replay": [
-   "Native replay \u00b7 MSPs",
+   "Accessible DNA (re-called)",
    "#a7c7bd"
   ],
   "nuc_cr_split": [
-   "Alternative protected pieces",
+   "Split nucleosome pieces",
    "#14b8a6"
   ],
   "nuc_native_replay": [
-   "Native replay \u00b7 nucleosomes",
+   "Nucleosomes (re-called)",
    "#64748b"
   ],
   "tf_cr": [
-   "Population footprint states",
+   "Footprint classes",
    "#0891b2"
   ],
   "tf_cr_manual": [
-   "Manual footprint groups",
+   "Footprint classes (edited)",
    "#d97706"
   ],
   "tf_cr_recalled": [
-   "CR \u00b7 including new-call hypotheses",
+   "Footprint classes with added footprints",
    "#0d9488"
   ],
   "tf_native_replay": [
-   "Native \u00b7 analysis baseline",
+   "TF footprints (re-called)",
    "#94a3b8"
   ],
   "tf_rc": [
@@ -424,20 +478,20 @@
    "#7c3aed"
   ],
   "tf_recall": [
-   "Recall \u00b7 new footprint hypotheses",
+   "Added footprints",
    "#db2777"
   ],
   "tf_sr_lattice": [
-   "Cross-strand footprint states",
+   "TF footprints (strand edges matched)",
    "#8b5cf6"
   ],
   "tf_xcr": [
-   "Cross-dataset state relationships",
+   "Cross-dataset class links",
    "#06b6d4"
   ]
  },
  "runtime": {
-  "source_root": "/data/fiberhmm",
+  "source_root": "/data/fh330_site",
   "workflow_path": "/data/workflow.py"
  },
  "schema": "fiberhmm.consensus.v1"

@@ -1,4 +1,6 @@
 import { fitAssignments } from '../features/clusterRefill/clusterRefill';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { assignmentsInScope, panelDisplayScope, unionScope, type DisplayScopeState } from './panelDisplayScope';
 /**
  * The data exports themselves, as functions of the store: the Export dialog's
  * Data tab, the Export data… dialog and the panels call these, so each file is
@@ -400,20 +402,61 @@ function workingSetParams(state: BrowserState, view: PanelView, datasetIds: stri
 }
 
 /**
- * Every read admitted by the span and read filters of each view on screen
+ * One request per view and strand (3.1.4 merge Codex #8): a DAF panel showing one strand (CT / GA) asks for that
+ * strand's reads, as its read track; a dataset with an unstranded panel at the view is asked once, for every read.
+ */
+export function viewStrandRequests(state: BrowserState, view: PanelView, keep: (datasetId: string) => boolean = () => true):
+  Array<{ strand: 'CT' | 'GA' | null; datasetIds: string[]; view: PanelView }> {
+  const panels = view.panelIds.map(id => state.panels.find(p => p.id === id))
+    .filter((p): p is NonNullable<typeof p> => !!p?.datasetId && keep(p.datasetId));
+  const unstranded = new Set(panels.filter(p => p.strand !== 'CT' && p.strand !== 'GA').map(p => p.datasetId!));
+  const groups = new Map<string, { strand: 'CT' | 'GA' | null; datasetIds: Set<string>; panelIds: string[] }>();
+  for (const p of panels) {
+    const strand = unstranded.has(p.datasetId!) ? null : (p.strand as 'CT' | 'GA');
+    const g = groups.get(strand ?? '') ?? { strand, datasetIds: new Set<string>(), panelIds: [] };
+    g.datasetIds.add(p.datasetId!); g.panelIds.push(p.id);
+    groups.set(strand ?? '', g);
+  }
+  return [...groups.values()].map(g => ({ strand: g.strand, datasetIds: [...g.datasetIds], view: { ...view, panelIds: g.panelIds } }));
+}
+
+/**
+ * A view's response kept to the reads its panels show (3.1.4 merge Codex #8): per dataset, the reads any of its panels
+ * at this view shows (Keep only, a focused cluster, a notebook filter, a split) less those hidden with Hide read there.
+ */
+export function shownInView(state: BrowserState, view: PanelView, datasets: Record<string, { reads?: Array<any> }>):
+  Record<string, { reads?: Array<any> }> {
+  const hidden = useReadActionsStore.getState().excludedReadIds;
+  const out: Record<string, { reads?: Array<any> }> = {};
+  for (const [ds, payload] of Object.entries(datasets)) {
+    const keys = [...new Set(view.panelIds.map(id => state.panels.find(p => p.id === id))
+      .filter(p => p?.datasetId === ds).map(p => p!.stateKey ?? ds))];
+    const scope = unionScope((keys.length ? keys : [ds]).map(key => panelDisplayScope(state as unknown as DisplayScopeState,
+      hidden, key, { datasetId: ds, viewport: { chrom: view.chrom, start: view.start, end: view.end } })));
+    if (!scope.read_ids && !scope.exclude_read_ids?.length) { out[ds] = payload; continue; }
+    // (the scope's id sets built once: assignmentsInScope, not inScope per read)
+    const reads = payload.reads ?? [];
+    const kept = new Set(Object.keys(assignmentsInScope(Object.fromEntries(reads.map(r => [String(r?.id), 0])), scope)));
+    out[ds] = { ...payload, reads: reads.filter(r => kept.has(String(r?.id))) };
+  }
+  return out;
+}
+
+/**
+ * Every read the panels show at each view on screen (the span and read filters, then each panel's own reads: shownInView)
  * (each panel locus and reference: one request each), with its intervals,
  * qualities and marks; every row names its reference and chromosome.
  */
 export async function downloadWorkingSetTsv(state: BrowserState): Promise<string> {
   const views = shownPanelViews(state, { scope: 'all' });
   const blocks: WorkingSetBlock[] = [];
-  for (const view of views) {
-    const datasetIds = [...new Set(view.panelIds
-      .map(id => state.panels.find(p => p.id === id)?.datasetId)
-      .filter((id): id is string => !!id))];
-    if (datasetIds.length === 0) continue;
-    const response = await getCompactReadsAll<{ datasets: Record<string, { reads?: Array<any> }> }>(workingSetParams(state, view, datasetIds));
-    blocks.push({ datasets: response.datasets ?? {}, chrom: view.chrom, regionStart: view.start, reference: view.genomeKey });
+  for (const at of views) {
+    for (const { strand, datasetIds, view } of viewStrandRequests(state, at)) {
+      const params = workingSetParams(state, view, datasetIds);
+      if (strand) params.set('strand', strand);
+      const response = await getCompactReadsAll<{ datasets: Record<string, { reads?: Array<any> }> }>(params);
+      blocks.push({ datasets: shownInView(state, view, response.datasets ?? {}), chrom: view.chrom, regionStart: view.start, reference: view.genomeKey });
+    }
   }
   if (blocks.length === 0) throw new Error('No dataset panel on screen');
   downloadTextFile(
@@ -488,13 +531,13 @@ export async function downloadNucFootprintsTsv(state: BrowserState): Promise<str
   const withLayer = nucFootprintDatasetIds(state);
   const views = shownPanelViews(state);
   const blocks: WorkingSetBlock[] = [];
-  for (const view of views) {
-    const datasetIds = [...new Set(view.panelIds
-      .map(id => state.panels.find(p => p.id === id)?.datasetId)
-      .filter((id): id is string => !!id && withLayer.has(id)))];
-    if (datasetIds.length === 0) continue;
-    const response = await getCompactReadsAll<{ datasets: Record<string, { reads?: Array<any> }> }>(workingSetParams(state, view, datasetIds));
-    blocks.push({ datasets: response.datasets ?? {}, chrom: view.chrom, regionStart: view.start, reference: view.genomeKey });
+  for (const at of views) {
+    for (const { strand, datasetIds, view } of viewStrandRequests(state, at, id => withLayer.has(id))) {
+      const params = workingSetParams(state, view, datasetIds);
+      if (strand) params.set('strand', strand);
+      const response = await getCompactReadsAll<{ datasets: Record<string, { reads?: Array<any> }> }>(params);
+      blocks.push({ datasets: shownInView(state, view, response.datasets ?? {}), chrom: view.chrom, regionStart: view.start, reference: view.genomeKey });
+    }
   }
   if (blocks.length === 0) throw new Error('No panel on screen shows a dataset with nucleosome size classes');
   const table = formatNucFootprintsTsv(blocks);

@@ -226,6 +226,21 @@ def _no_leaked_count_helper():
 
 
 @pytest.fixture(autouse=True)
+def _no_leaked_decode_pool():
+    """Keep the warm parallel-decode worker pool off by default during unit tests, and reap it if a test
+    explicitly enables it, so ``multiprocessing.active_children()`` stays empty across tests."""
+    from services import parallel_reads
+    saved = parallel_reads.USE_WARM_POOL
+    parallel_reads.USE_WARM_POOL = False
+    try:
+        yield
+    finally:
+        parallel_reads.USE_WARM_POOL = saved
+        if parallel_reads._warm_pool is not None:
+            parallel_reads.shutdown_warm_pool()
+
+
+@pytest.fixture(autouse=True)
 def _restore_copilot_backend():
     """A test that runs Copilot setup switches the active backend (env vars and
     the planner's module global); put both back so later tests see the default."""

@@ -388,6 +388,13 @@ def test_python_client_plans_with_its_max_gap_through_the_real_request_path(bams
     assert client.get_read_policy()['max_terminal_gap'] == 500
     fp = client.plan_scan(sorted(st.datasets), ['fp'], CONTIG, 20_000, 60_000)['coverage']['fp']
     assert fp['toCompute'] == 0 and fp['reuse']
+    # 3.1.4 merge Codex #2: a client policy with Spanning on, and a call's explicit spanning=False, plans (the URL says
+    # false; the server does not refuse it); without it the client's Spanning is refused, as before.
+    client.set_read_policy(spanning=True)
+    fp = client.plan_scan(sorted(st.datasets), ['fp'], CONTIG, 20_000, 60_000, spanning=False)['coverage']['fp']
+    assert fp['toCompute'] == 0 and fp['reuse']
+    with pytest.raises(Exception, match='[Ss]panning'):
+        client.plan_scan(sorted(st.datasets), ['fp'], CONTIG, 20_000, 60_000)
 
 
 def test_every_receipt_records_the_reuse_decision(bams, cli_default, cache, tmp_path):
@@ -475,9 +482,36 @@ def test_python_client_sends_explicit_off_values_of_a_call(bams, cli_default, ca
     client = BrowserClient.__new__(BrowserClient)
     client.url = 'http://testserver'
     client.set_read_policy(min_fp_quality=30, signal_filters={'hideBackground': True}, include_duplicates=True)
-    body, params = client._scan_request(['a'], ['fp'], CONTIG, 0, 100, min_fp_quality=0, signal_filters={},
+    body, params = client._scan_request(['a'], ['fp'], region=(CONTIG, 0, 100), min_fp_quality=0, signal_filters={},
                                         include_duplicates=False, max_terminal_gap=500)
     url, params, body = client._with_read_policy('http://testserver/api/scan/jobs', params, body)
-    assert params['min_fp_quality'] == '0' and params['include_duplicates'] == 'false'
-    assert json.loads(params['signal_filters']) == {} and params['max_terminal_gap'] == '500'
+    # (3.2's hub request spells numbers as ints until the request is sent; the values are what matter)
+    assert str(params['min_fp_quality']) == '0' and params['include_duplicates'] == 'false'
+    assert not any(json.loads(params['signal_filters']).values()) and str(params['max_terminal_gap']) == '500'   # (no filter on; 3.2 spells all four)
     assert client.get_read_policy()['min_fp_quality'] == 30
+
+
+def test_the_published_scan_signature_and_an_explicit_spanning_off(tmp_path):
+    """3.1.4 merge Codex #2: plan_scan / start_scan keep 3.1.4's positional and chrom/start/end forms on 3.2's API, a
+    call's Max gap goes on the URL, and an explicit spanning=False is sent over a client policy with Spanning on."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from browser_client import BrowserClient
+    sent = []
+
+    class C(BrowserClient):
+        def __init__(self):
+            self.url = 'http://testserver'
+
+        def _hub_request(self, method, path, body=None, params=None, **kw):
+            sent.append((path, body, dict(params or {})))
+            return {"job_id": "j"}
+    c = C()
+    c.set_read_policy(spanning=True, max_terminal_gap=500)
+    c.plan_scan(['a'], ['fp'], CONTIG, 0, 100, max_terminal_gap=50, spanning=False)
+    c.plan_scan(['a'], ['fp'], chrom=CONTIG, start=0, end=100)
+    c.start_scan(['a'], ['fp'], CONTIG, 0, 100)
+    (p1, b1, q1), (p2, b2, _q2), (p3, b3, _q3) = sent
+    assert (b1["chrom"], b1["start"], b1["end"]) == (CONTIG, 0, 100) == (b2["chrom"], b2["start"], b2["end"])
+    assert str(q1["max_terminal_gap"]) == "50" and q1["spanning"] == "false" and "max_terminal_gap" not in b1
+    assert p3 == "/api/scan/jobs" and b3["chrom"] == CONTIG

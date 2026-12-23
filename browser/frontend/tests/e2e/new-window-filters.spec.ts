@@ -58,7 +58,8 @@ test('a second window and a reload keep the workspace read filters; a session fi
   await open(page, server.baseUrl);
   // A session saved with the page's default filters (for the last step).
   const defaults = await serverFilters(page);
-  await page.getByTestId('settings-rail-file').click();
+  await page.getByTestId('settings-rail-toggle').click();
+  await page.getByTestId('settings-tab-file').click();
   const savedDefaults = page.waitForEvent('download');
   await page.getByTestId('settings-sidebar').getByRole('button', { name: 'Save session' }).click();
   const defaultsFile = testInfo.outputPath('defaults-session.json');
@@ -100,7 +101,8 @@ test('a second window and a reload keep the workspace read filters; a session fi
 
   // A session saved with zq >= 200, opened in a new page after the workspace moved to zq >= 150, applies its own
   // filters: the page first joins (zq >= 150), then the session's are an explicit change and are sent.
-  await page.getByTestId('settings-rail-file').click();
+  await page.getByTestId('settings-rail-toggle').click();
+  await page.getByTestId('settings-tab-file').click();
   const download = page.waitForEvent('download');
   await page.getByTestId('settings-sidebar').getByRole('button', { name: 'Save session' }).click();
   const file = testInfo.outputPath('session.json');
@@ -110,7 +112,8 @@ test('a second window and a reload keep the workspace read filters; a session fi
   const third = await page.context().newPage();
   await open(third, server.baseUrl);
   await expect.poll(() => storeFilters(third), { timeout: 30_000 }).toEqual([OTHER]);
-  await third.getByTestId('settings-rail-file').click();
+  await third.getByTestId('settings-rail-toggle').click();
+  await third.getByTestId('settings-tab-file').click();
   const imported = third.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await third.getByTestId('restore-session-file-input').setInputFiles(file);
   expect((await (await imported).json()).success).toBe(true);
@@ -124,7 +127,8 @@ test('a second window and a reload keep the workspace read filters; a session fi
   const fourth = await page.context().newPage();
   await fourth.route('**/api/read_settings/join', async route => { await held; await route.continue(); });
   await fourth.goto(server.baseUrl);
-  await fourth.getByTestId('settings-rail-file').click();
+  await fourth.getByTestId('settings-rail-toggle').click();
+  await fourth.getByTestId('settings-tab-file').click();
   const restored = fourth.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await fourth.getByTestId('restore-session-file-input').setInputFiles(defaultsFile);
   expect((await (await restored).json()).success).toBe(true);

@@ -23,6 +23,7 @@ import { fetchApiResponse, readIdleToken } from '../api/sharedFetch';
 import { invalidateFilterRequests } from '../utils/filterRequests';
 import { clearLoadedReadRegions } from '../api/loadedReadRegion';
 import { useBrowserStore } from '../stores/browserStore';
+import { getWorkspaceGeneration, WORKSPACE_GENERATION_HEADER } from '../features/checkpoints/workspaceGeneration';
 
 export type ReadSetting = 'quality_filters' | 'legacy_layer_inference' | 'read_end_footprints';
 
@@ -103,29 +104,60 @@ function noteAnswer(answer: any): void {
   if (baseline === null || before < baseline) baseline = before;
 }
 
-/** Run writes of one setting in the order made (a later answer never lands under an earlier one). */
+let restoreEpoch = 0;
+
+export function readSettingsRestoreEpoch(): number {
+  return restoreEpoch;
+}
+
+export function hasPendingReadSettingsWrites(): boolean {
+  return inflight > 0;
+}
+
+/** Run writes of one setting in the order made (a later answer never lands under an earlier one).
+ *  Writes queued before a checkpoint/session restore are cancelled before hitting the server. */
 export function serialWrites(): (write: () => Promise<Response>) => Promise<Response> {
   let chain: Promise<unknown> = Promise.resolve();
   return write => {
-    const run = chain.then(write, write);
+    const queuedRestoreEpoch = restoreEpoch;
+    const queuedWsGen = getWorkspaceGeneration();
+    const guarded = () => {
+      if (restoreEpoch !== queuedRestoreEpoch || (queuedWsGen !== null && getWorkspaceGeneration() !== queuedWsGen)) {
+        return Promise.resolve(new Response(JSON.stringify({ error: 'workspace_replaced' }), { status: 409 }));
+      }
+      return write();
+    };
+    const run = chain.then(guarded, guarded);
     chain = run.catch(() => undefined);
     return run;
   };
 }
 
-/** A read-setting write (POST, or a join) from this page; its answer's revision is noted as this page's own. */
-export async function settingsWrite(path: string, body: unknown, options?: { signal?: AbortSignal }): Promise<Response> {
+/** A read-setting write (POST, or a join) from this page; its answer's revision is noted as this page's own.
+ *  Carries X-FiberBrowser-Workspace-Generation and aborts cleanly if a restore superseded the originating epoch. */
+export async function settingsWrite(
+  path: string,
+  body: unknown,
+  origin?: { restoreEpoch?: number; workspaceGeneration?: number | null; signal?: AbortSignal },
+): Promise<Response> {
+  const originEpoch = origin?.restoreEpoch ?? restoreEpoch;
+  const originGen = origin?.workspaceGeneration !== undefined ? origin.workspaceGeneration : getWorkspaceGeneration();
+  if (restoreEpoch !== originEpoch || (originGen !== null && getWorkspaceGeneration() !== originGen)) {
+    return new Response(JSON.stringify({ error: 'workspace_replaced' }), { status: 409 });
+  }
   inflight++;
   writeGeneration++;
   epoch++;
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (originGen !== null) headers[WORKSPACE_GENERATION_HEADER] = String(originGen);
     const response = await fetchApiResponse(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body),
-      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(origin?.signal ? { signal: origin.signal } : {}),
     });
-    if (response.ok) {
+    if (response.ok && restoreEpoch === originEpoch) {
       try { noteAnswer(await response.clone().json()); } catch { /* no body: nothing to note */ }
     }
     return response;
@@ -147,6 +179,8 @@ export interface ServerReadSettings {
   quality_filters?: { filters?: Array<{ layer?: unknown; quality_name?: unknown; min_value?: unknown }>; set?: boolean };
   legacy_layer_inference?: { enabled?: boolean; nuc_min_size?: number; set?: boolean };
   read_end_footprints?: { hide_short?: boolean; set?: boolean };
+  /** Internal marker: settings already committed by a checkpoint or session restore on the server. */
+  _restored?: boolean;
 }
 /** A sync hook's adoption: takes its setting's server value, answers whether this page's value changed.
  *  ``invalidate``: the workspace changed since this page last saw it (its confirmed state moves on regardless). */
@@ -232,19 +266,32 @@ export const READ_SETTINGS_POLL_MS = 5000;
 export const JOIN_RETRIES = 3;
 export const JOIN_ATTEMPT_TIMEOUT_MS = 5_000;
 
-/** Join one setting: the server's answer for it, or null when every attempt failed (warned). */
+/** Join one setting: the server's answer for it, or null when every attempt failed (warned).
+ *  Stops retrying immediately if a checkpoint/session restore supersedes the originating epoch. */
 export async function joinReadSetting<T>(setting: ReadSetting, value: unknown, retries = JOIN_RETRIES,
   delayMs = 1000, attemptTimeoutMs = JOIN_ATTEMPT_TIMEOUT_MS): Promise<(T & { adopted?: boolean; changed?: boolean }) | null> {
+  const originEpoch = restoreEpoch;
+  const originGen = getWorkspaceGeneration();
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (restoreEpoch !== originEpoch || (originGen !== null && getWorkspaceGeneration() !== originGen)) {
+      return null;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
-      const response = await settingsWrite('/api/read_settings/join', { [setting]: value }, { signal: controller.signal });
+      const response = await settingsWrite('/api/read_settings/join', { [setting]: value }, {
+        restoreEpoch: originEpoch,
+        workspaceGeneration: originGen,
+        signal: controller.signal,
+      });
+      if (response.status === 409) return null;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (restoreEpoch !== originEpoch) return null;
       const answer = (await response.json())?.[setting];
       if (answer && typeof answer === 'object') return answer;
       throw new Error('no answer for the setting');
     } catch (error) {
+      if (restoreEpoch !== originEpoch) return null;
       if (attempt === retries) {
         console.error(`Could not join the workspace's ${setting}:`, error);
         warnJoinFailed();
@@ -256,6 +303,26 @@ export async function joinReadSetting<T>(setting: ReadSetting, value: unknown, r
     }
   }
   return null;
+}
+
+/**
+ * Adopt confirmed server read settings returned by a checkpoint or session restore without
+ * counting them as explicit client writes or sending stale values back to the server.
+ * Increments `restoreEpoch` to cancel any queued writes or join retries from the replaced workspace.
+ */
+export function adoptRestoredReadSettings(server: ServerReadSettings | null | undefined): void {
+  if (!server || typeof server !== 'object' || typeof server.revision !== 'number') return;
+  restoreEpoch++;
+  baseline = server.revision;
+  ownChanges.clear();
+  epoch++;
+  const payload: ServerReadSettings = { ...server, _restored: true };
+  quiet++;
+  try {
+    listeners.forEach(listener => { listener(payload, true); });
+  } finally {
+    quiet--;
+  }
 }
 
 /** Tests: start as a page that has just loaded. */

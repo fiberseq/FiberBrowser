@@ -15,6 +15,7 @@ import type { FeatureHit, FeatureSet, GroupDecl, HitValue } from './types';
 import { fetchJson } from '../../api/sharedFetch';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { loadProviderInputs } from './providerInputs';
+import { useReadActionsStore } from '../../stores/readActionsStore';
 import { useGraphStatusStore } from '../graphPanel/statusStore';
 import { clearHubSv } from '../variants/hubProvider';
 import { clearDifferenceCache } from '../liveLift/differenceCache';
@@ -296,6 +297,7 @@ export function useProviderSets(view: HubView): FeatureSet[] {
   const inputKey = state.datasets.map(d => `${d.id}:${d.path}:${d.live_lift?.key ?? ''}`).join('|');
   const refresh = useBrowserStore(s => s.refreshGeneration);
   const policyKey = useBrowserStore(readPolicyKeyOf);   // the hub SV feed reloads on any read-filter change (C-17)
+  const hidden = useReadActionsStore(s => s.excludedReadIds);   // and on Hide read (merge audit 63 Codex 321 r1 #17)
   const epoch = useHubData(s => s.epoch);
   useEffect(() => {
     const controller = new AbortController(), born = generation;
@@ -306,7 +308,7 @@ export function useProviderSets(view: HubView): FeatureSet[] {
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.chrom, view.start, view.end, inputKey, refresh, epoch, policyKey]);
+  }, [view.chrom, view.start, view.end, inputKey, refresh, epoch, policyKey, hidden]);
   useEffect(() => {
     void refreshLegacyRuns();
     const bump = () => setVersion(v => v + 1);

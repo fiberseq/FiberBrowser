@@ -75,7 +75,7 @@ describe('zero width (DESIGN §5.3)', () => {
 });
 
 describe('featureHub session state', () => {
-  beforeEach(() => useBrowserStore.setState({ featureHub: EMPTY_HUB }));
+  beforeEach(() => useBrowserStore.setState({ featureHub: EMPTY_HUB, selectedFeatures: [] }));
   it('round-trips through the session extension; old sessions get the empty hub', () => {
     const s = useBrowserStore.getState();
     s.setFeatureHub({
@@ -87,11 +87,17 @@ describe('featureHub session state', () => {
     const saved = JSON.parse(JSON.stringify(serializeExtensions(useBrowserStore.getState())));
     const ext = storeExtensions().find(e => e.id === 'featureHub')!;
     const restored = ext.importSession!(saved, useBrowserStore.getState()) as { featureHub: typeof EMPTY_HUB };
-    expect(restored.featureHub).toEqual(useBrowserStore.getState().featureHub);
+    // One selection (HUB_32 P2): the hub's selection is written to selectedFeatures; the hub state saves its view
+    // empty (undo steps carry selectedFeatures only) and the mirror derives it again.
+    const { selected: _sel, selectedFeatures: _refs, ...hubNow } = useBrowserStore.getState().featureHub;
+    expect({ ...restored.featureHub, selected: undefined, selectedFeatures: undefined }).toEqual({ ...hubNow, selected: undefined, selectedFeatures: undefined });
+    expect(restored.featureHub.selected).toEqual([]);
     expect(restored.featureHub.anchors[0].anchors[0]).toMatchObject({ chrom: 'chr3', pos: 15, hitId: 'h1' });
     expect(ext.importSession!(undefined, useBrowserStore.getState())).toEqual({ featureHub: EMPTY_HUB });
-    // Hub refs never enter the legacy selection.
-    expect(useBrowserStore.getState().selectedFeatures).toEqual([]);
+    const refs = useBrowserStore.getState().selectedFeatures;
+    expect(refs.map(r => [r.kind, r.source, r.id])).toEqual([['fp-class', 'hub:1', 'h1']]);
+    expect(refs[0].hubHit).toMatchObject({ setId: 'hub:1', hitId: 'h1', datasets: ['ds'] });
+    expect(useBrowserStore.getState().featureHub.selected.map(h => h.hitId)).toEqual(['h1']);
   });
   it('drops malformed entries', () => {
     expect(normalizeHub({ scans: [{ path: '' }], anchors: [{ id: 'a', anchors: [{ chrom: 'chr1' }] }], selected: [{ setId: 's' }] }))

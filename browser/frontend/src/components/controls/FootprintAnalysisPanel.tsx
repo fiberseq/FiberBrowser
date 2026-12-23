@@ -6,7 +6,9 @@ import { useState, useEffect, useRef, useMemo, useCallback, type ReactNode } fro
 import { ChevronRight, CoOccupancy, FootprintClasses, Star } from '../ui/Icons';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
+import { useReadActionsStore } from '../../stores/readActionsStore';
 import { useConsensusViewStore } from '../../stores/consensusViewStore';
+import { datasetDisplayScopes, type DisplayScopeState, type HiddenReads } from '../../utils/panelDisplayScope';
 import { analyzeFootprints, type FootprintAnalysisResult } from '../../api/footprints';
 import {
   FOOTPRINT_ANALYSIS_TAB_STORAGE_KEY,
@@ -346,7 +348,20 @@ export function FootprintAnalysisPanel({ isFullView }: Props) {
   );
   const settingsKey = useAnalysisSettingsKey();
   useSplitPanelStore(s => s.reads);
+  const excludedReadIds = useReadActionsStore(s => s.excludedReadIds);
   const sourceScopesKey = useBrowserStore(s => JSON.stringify(footprintScopes.map(scope => footprintSource(s, { sourceIndex: scope.indices[0] } as FootprintGroup, targetDatasetIds))));
+  const cooccDisplayScopes = useBrowserStore(s => {
+    const keysByDs: Record<string, string[]> = {};
+    for (const dsId of targetDatasetIds) {
+      const keys = stateKeyMap[dsId]?.length ? stateKeyMap[dsId] : [dsId];
+      keysByDs[dsId] = keys;
+    }
+    return JSON.stringify(datasetDisplayScopes(s as unknown as DisplayScopeState, excludedReadIds as HiddenReads, keysByDs).readScopes);
+  });
+  const cooccReadScopesByDataset = useMemo(() => {
+    const parsed = JSON.parse(cooccDisplayScopes) as Record<string, import('../../utils/panelDisplayScope').PanelScope>;
+    return Object.keys(parsed).length > 0 ? parsed : undefined;
+  }, [cooccDisplayScopes]);
   const footprintScopesKey = sourceScopesKey + footprintScopes.map(sc => `${sc.genome ?? ""}|${sc.chrom}:${sc.start}-${sc.end}=${sc.indices.join(',')}`).join(';');
   const analysisRequestKey = useMemo(() => buildFootprintAnalysisRequestKey({
     chrom,
@@ -445,11 +460,11 @@ export function FootprintAnalysisPanel({ isFullView }: Props) {
   [cooccFootprintGroups, consensusRevision]);
   // Everything a co-occupancy result depends on.
   const cooccSignature = useMemo(() => JSON.stringify([
-    cooccGroupKey, coRegionUnresolved, coLocus?.genome ?? null, coChrom, coStart, coEnd, spanningOnly, targetDatasetIds, focusedReadIdArrays ?? null, layer,
+    cooccGroupKey, coRegionUnresolved, coLocus?.genome ?? null, coChrom, coStart, coEnd, spanningOnly, targetDatasetIds, focusedReadIdArrays ?? null, cooccDisplayScopes, layer,
     analysisSampleCount ?? null, analysisSampleSeed, strandKey,
     selectedFootprints.map(fp => `${fp.datasetId}:${fp.readId}:${fp.absStart}-${fp.absEnd}`),
     settingsKey,
-  ]), [cooccGroupKey, coRegionUnresolved, coLocus?.genome, coChrom, coStart, coEnd, spanningOnly, targetDatasetIds, focusedReadIdArrays, layer,
+  ]), [cooccGroupKey, coRegionUnresolved, coLocus?.genome, coChrom, coStart, coEnd, spanningOnly, targetDatasetIds, focusedReadIdArrays, cooccDisplayScopes, layer,
     analysisSampleCount, analysisSampleSeed, strandKey, selectedFootprints, settingsKey]);
 
   // Re-analyze co-occupancy when groups change (2+ groups)
@@ -481,6 +496,16 @@ export function FootprintAnalysisPanel({ isFullView }: Props) {
       ? (familyGroup.layer ?? 'tf_sr')
       : layer;
 
+    const cooccFlatReadIds = focusedReadIdArrays
+      ? (() => {
+          const out: Record<string, string[]> = {};
+          for (const [dsId, ids] of Object.entries(focusedReadIdArrays)) {
+            if (!cooccReadScopesByDataset?.[dsId]) out[dsId] = ids;
+          }
+          return Object.keys(out).length > 0 ? out : undefined;
+        })()
+      : undefined;
+
     analyzeFootprints(coChrom, coStart, coEnd, spanningOnly, fps, targetDatasetIds, {
       panelGenome: coLocus?.genome,
       autoMotifs: false,
@@ -491,7 +516,8 @@ export function FootprintAnalysisPanel({ isFullView }: Props) {
       vplot: false,
       coocc: true,
       groups: groupParams,
-      readIdsByDataset: focusedReadIdArrays ?? undefined,
+      readIdsByDataset: cooccFlatReadIds,
+      readScopesByDataset: cooccReadScopesByDataset,
       strandByDataset,
       layer: cooccLayer,
       maxReads: analysisSampleCount ?? undefined,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCoaccMatrixData } from '../../../api/coaccessibility';
 import type { Dataset } from '../../../types';
+import type { PanelScope } from '../../../utils/panelDisplayScope';
 import { getDatasetDisplayLabel } from '../../../utils/datasetLabels';
 import { divergingColor, referenceMismatch, subtractCoacc, type CoaccDifference } from '../../../utils/coaccDifference';
 import { AnalysisStatus } from '../shared';
@@ -27,9 +28,11 @@ export function scopeSignature(ids: string[] | undefined): string {
  * for on A's bins), with a diverging colour scale centred on 0 (red: higher in A, blue: higher in B) and each one's
  * read count. Datasets on different references, or matrices on different grids, are refused in plain words.
  */
-export function CoaccDifferenceView({ datasets, chrom, start, end, settings, readIdsForDataset, sampleSeed, size, reversed = false }: {
+export function CoaccDifferenceView({ datasets, chrom, start, end, settings, readIdsForDataset, readScopeForDataset, sampleSeed, size, reversed = false }: {
   datasets: DiffDataset[]; chrom: string; start: number; end: number; settings: CoaccMatrixSettings;
-  readIdsForDataset: (datasetId: string) => string[] | undefined; sampleSeed?: string; size: number; reversed?: boolean;
+  readIdsForDataset: (datasetId: string) => string[] | undefined;
+  readScopeForDataset?: (datasetId: string) => PanelScope | undefined;
+  sampleSeed?: string; size: number; reversed?: boolean;
 }) {
   const ids = datasets.map(d => d.dataset.id);
   const [a, setA] = useState<string>(ids[0] ?? '');
@@ -44,8 +47,9 @@ export function CoaccDifferenceView({ datasets, chrom, start, end, settings, rea
   const dsA = datasets.find(d => d.dataset.id === a), dsB = datasets.find(d => d.dataset.id === b);
   const labelA = dsA ? getDatasetDisplayLabel(dsA.dataset) : 'A', labelB = dsB ? getDatasetDisplayLabel(dsB.dataset) : 'B';
   const scopeA = a ? readIdsForDataset(a) : undefined, scopeB = b ? readIdsForDataset(b) : undefined;
-  // every read id counts: a filter that swaps one read asks again
-  const scopeKey = `${scopeSignature(scopeA)}|${scopeSignature(scopeB)}`;
+  const structA = a ? readScopeForDataset?.(a) : undefined, structB = b ? readScopeForDataset?.(b) : undefined;
+  // every read id counts: a filter or menu exclusion that changes one read asks again
+  const scopeKey = `${scopeSignature(scopeA)}|${scopeSignature(scopeB)}|${JSON.stringify(structA ?? null)}|${JSON.stringify(structB ?? null)}`;
   const refusal = datasets.length < 2 ? 'Open two datasets to subtract one matrix from the other.'
     : !dsA || !dsB ? 'Pick two datasets.'
     : a === b ? 'Pick two different datasets.'
@@ -55,14 +59,16 @@ export function CoaccDifferenceView({ datasets, chrom, start, end, settings, rea
     let live = true;
     // the previous difference goes at once: its labels would no longer match it (after Swap: B − A drawn as A − B)
     setState({ loading: true, error: null, diff: null });
-    const options = (id: string, scope: string[] | undefined, binSize: number) => ({
+    const options = (id: string, scope: string[] | undefined, struct: PanelScope | undefined, binSize: number) => ({
       panelGenome: datasets.find(d => d.dataset.id === id)?.reference, binSize: binSize || undefined, datasetIds: [id], normalization: settings.normalization, minCoverage: settings.minCoverage,
-      readIdsByDataset: scope !== undefined ? { [id]: scope } : undefined, signalType: settings.signalType, layer: settings.layer, sampleSeed,
+      readIdsByDataset: scope !== undefined ? { [id]: scope } : undefined,
+      ...(struct ? { readScopesByDataset: { [id]: struct } } : {}),
+      signalType: settings.signalType, layer: settings.layer, sampleSeed,
     });
     (async () => {
-      const ma = await getCoaccMatrixData(chrom, start, end, options(a, scopeA, settings.binSize));
+      const ma = await getCoaccMatrixData(chrom, start, end, options(a, scopeA, structA, settings.binSize));
       // B on A's bins: the same position grid (checked again below)
-      const mb = await getCoaccMatrixData(chrom, start, end, options(b, scopeB, ma.bin_size));
+      const mb = await getCoaccMatrixData(chrom, start, end, options(b, scopeB, structB, ma.bin_size));
       if (!live) return;
       const diff = subtractCoacc(ma, mb);
       setState('error' in diff ? { loading: false, error: diff.error, diff: null } : { loading: false, error: null, diff });

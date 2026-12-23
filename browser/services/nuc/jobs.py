@@ -51,6 +51,12 @@ class ActiveConfig:
         cal = self.calibrations.get(path) or self.calibrations.get(real(path))
         return output_config(cal, self.policy) if cal is not None else None
 
+    def config_for_canonical(self, real_path: str):
+        """Pure in-memory lookup using an already-canonicalized path (ZERO os.path.realpath under locks, R14-M12)."""
+        from .inputs import output_config
+        cal = self.calibrations.get(real_path)
+        return output_config(cal, self.policy) if cal is not None else None
+
     def summary(self) -> dict:
         digests = {c.digest for c in self.calibrations.values()}
         return dict(settingsHash=self.settings_hash, calibration=self.calibration.summary(),
@@ -65,7 +71,8 @@ def _session(state):
             state.nuc_active = {}
             # Moved by dispose_session (a session import): work planned under an older generation never registers
             # a job nor installs a configuration in the replacement session.
-            state.nuc_session_generation = 0
+            # R18-H08: Never reset an already-advanced nuc_session_generation back to 0 on lazy re-init!
+            state.__dict__.setdefault('nuc_session_generation', 0)
     return state.nuc_jobs, state.nuc_jobs_lock
 
 
@@ -109,8 +116,17 @@ def _cores(request: dict) -> int:
 def ensure_config(state, source, settings: dict, settings_hash: str, policy: dict, *, cores: int = 1,
                   progress=None, cancel=None, generation: Optional[int] = None) -> ActiveConfig:
     """The dataset's active configuration for these settings: a stored calibration, else one computed now."""
+    from services.genome_loading import state_lock
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        workspace_generation,
+    )
     from .calibration import compute_calibration, find_calibration
     from .engine import module_version
+    from .inputs import real
+    init_ws_gen = workspace_generation(state)
+    init_nuc_gen = int(getattr(state, 'nuc_session_generation', 0))
     version = module_version()
     filters = policy.get('filters') or {}
     cals = find_calibration(state, source, settings_hash, version, filters)
@@ -118,22 +134,37 @@ def ensure_config(state, source, settings: dict, settings_hash: str, policy: dic
         cal = compute_calibration(source, settings, settings_hash, version, policy, cores=cores, progress=progress,
                                   cancel=cancel)
         cals = {p: cal for p in source.paths}
-    cfg = ActiveConfig(settings, settings_hash, cals, policy)
+    # Pre-canonicalize ALL paths strictly OUTSIDE state_lock / nuc_jobs_lock (R14-M12)!
+    canon_cals = {real(p): cal for p, cal in cals.items()}
+    canon_paths = tuple(real(p) for p in source.paths)
+    cfg = ActiveConfig(settings, settings_hash, canon_cals, policy)
     _jobs, lock = _session(state)
-    with lock:
-        # a job cancelled meanwhile (replaced, or its session disposed) never installs its configuration
-        if cancel is not None and getattr(cancel, 'is_set', None) is not None and cancel.is_set():
-            raise InterruptedError('cancelled')
-        if generation is not None and generation != state.nuc_session_generation:
-            raise InterruptedError('cancelled')
-        state.nuc_active[source.browser_id] = cfg
+    # Serialize calibration publication with workspace replacement using the canonical lock order:
+    # state_lock(state) -> nuc jobs lock, verifying generation & advancing mutation_rev atomically (R13-H05, R14-M12).
+    with state_lock(state):
+        with lock:
+            # a job cancelled meanwhile (replaced, or its session disposed) never installs its configuration
+            if cancel is not None and getattr(cancel, 'is_set', None) is not None and cancel.is_set():
+                raise InterruptedError('cancelled')
+            if generation is not None and generation != state.nuc_session_generation:
+                raise InterruptedError('cancelled')
+            if workspace_generation(state) != init_ws_gen or int(getattr(state, 'nuc_session_generation', 0)) != init_nuc_gen:
+                raise InterruptedError('cancelled')
+            assert_workspace_not_publishing(state, context='Nucleosome calibration')
+            state.nuc_active[source.browser_id] = cfg
+            bump_workspace_mutation_rev(state)
+            # Another dataset reading one of these files under another configuration loses its outputs there (the store
+            # holds one configuration per file): pure in-memory canonical lookups ONLY (zero realpath under locks!).
+            my_configs = None
+            for other, ocfg in list(state.nuc_active.items()):
+                if other != source.browser_id:
+                    if my_configs is None:
+                        my_configs = {cp: cfg.config_for_canonical(cp) for cp in canon_paths}
+                    if any(ocfg.config_for_canonical(cp) not in (None, my_configs[cp]) for cp in canon_paths):
+                        state.nuc_active.pop(other, None)
+                        bump_workspace_mutation_rev(state)
     from .reference import watch
     watch(state)
-    # Another dataset reading one of these files under another configuration loses its outputs there (the store
-    # holds one configuration per file): it no longer has an active configuration (Compute again).
-    for other, ocfg in list(state.nuc_active.items()):
-        if other != source.browser_id and any(ocfg.config_for(p) not in (None, cfg.config_for(p)) for p in source.paths):
-            state.nuc_active.pop(other, None)
     return cfg
 
 
@@ -496,14 +527,16 @@ def dispose_session(state) -> None:
     new session reuses starts without the old one's calibration."""
     jobs, lock = _session(state)
     with lock:
-        state.nuc_session_generation += 1
+        state.nuc_session_generation = int(getattr(state, 'nuc_session_generation', 0) or 0) + 1
         for job in jobs.values():
             if job['status'] in ('queued', 'running', 'cancelling'):
                 job['_cancel'].set()
                 job['_disposed'] = True
                 job['_cancel_message'] = job['message'] = 'Cancelled: another session was opened'
                 job['status'] = 'cancelling'
-        state.nuc_active.clear()
+        nuc_active = getattr(state, 'nuc_active', None)
+        if isinstance(nuc_active, dict):
+            nuc_active.clear()
     from .observations import _COHORT_LOCK
     with _COHORT_LOCK:
         state.__dict__.pop('_nuc_cohorts', None)

@@ -1,4 +1,4 @@
-import { useEffect,useMemo } from 'react';
+import React, { useEffect,useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { usePanelDisplayStore as useBrowserStore } from '../../hooks/usePanelDisplayStore';
 import { useConsensusViewStore } from '../../stores/consensusViewStore';
@@ -7,7 +7,8 @@ import { sameChrom } from '../../utils/chromAliases';
 import { HoverHint, HoverLabel, useTrackLabels } from './TrackLabels';
 import { FootprintClasses } from '../ui/Icons';
 import { TRACK_BACKGROUND } from './TrackContainerConstants';
-import { classFeature, hoverFeature, toggleClassFeatures } from '../../utils/classFeatures';
+import { classFeature, hoverFeature } from '../../utils/classFeatures';
+import { openClassMenu, toggleOnModifier } from '../../features/classSelect/menu';
 import { featureKey, useFeatureStore } from '../../stores/featureStore';
 import { familyCount,packFamilies,relatedFamilyRefs,comparableFamilyRefs,familyRefKey,trackX,displayFamilies,stateDisplayName } from '../../utils/consensusTrack';
 
@@ -51,13 +52,23 @@ export function ConsensusFamilyTrack({width,height,datasetId,jobId,sidebarWidth=
   const hoveredKey=hoveredFeature?featureKey(hoveredFeature):null;
   const refOf=(f:{family:string;consensus_start:number;consensus_end:number})=>classFeature(jobId,datasetId,f.family,f.consensus_start,f.consensus_end,
     catalog?.region?.chrom??chrom,stateDisplayName(catalog?.datasets[datasetId],f.family,{jobId,datasetId}));
+  // The class as the selection keeps it: this dataset's family, and (fpPartners 'family', the default) the same family
+  // in the run's other datasets, as the feature hub lists it (one class across datasets).
+  const fpPartners=useBrowserStore(s=>s.classSelectParams?.fpPartners??'family');
+  const refsOf=(f:{family:string;consensus_start:number;consensus_end:number})=>{
+    const own=refOf(f);
+    if(fpPartners!=='family'||!catalog)return [own];
+    const others=Object.keys(catalog.datasets).filter(ds=>ds!==datasetId&&displayFamilies(catalog.datasets[ds]).some(x=>x.family===f.family))
+      .map(ds=>classFeature(jobId,ds,f.family,f.consensus_start,f.consensus_end,catalog.region?.chrom??chrom,stateDisplayName(catalog.datasets[ds],f.family,{jobId,datasetId:ds})));
+    return [own,...others];};
   const select=(family:string,additive=false,shift=false)=>{
     const f=visible.find(v=>v.family===family);
-    // Only shift selects it as a feature; a click and ctrl/cmd-click inspect, as before.
-    if(f&&shift)toggleClassFeatures([refOf(f)]);
+    // Shift / ctrl / cmd selects it as a class (toolbar, hub, right-click menu); a plain click inspects, as before.
+    if(f&&(shift||additive))toggleOnModifier({shiftKey:shift,metaKey:additive,ctrlKey:false},refsOf(f));
     useConsensusViewStore.getState().select({jobId,datasetId,family},additive||shift);
-    if(!shift)useBrowserStore.getState().openAnalysisPanel('footprint-analysis');};
-  const classTitle=`Click a class to inspect it${native ? '; Ctrl/⌘-click to select several' : ''}; shift-click to select classes for Cluster, Sort and Filter (main toolbar)`;
+    if(!shift&&!additive)useBrowserStore.getState().openAnalysisPanel('footprint-analysis');};
+  const menu=(e:React.MouseEvent,family:string)=>{const f=visible.find(v=>v.family===family);if(f)openClassMenu(e,{type:'consensus'},refsOf(f));};
+  const classTitle=`Click a class to inspect it; shift- or ⌘-click to select classes for Cluster, Sort and Filter; right-click for the class actions (filter, combinations, the feature hub)`;
   // The read canvas stays light in dark mode, and so does this row (no dark band between light rows).
   const labelText=`Footprint classes (${visible.length})`;
   const emptyText=`No population classes in this view${trackMinimumCount>0||trackComparableOnly?' passing the track filters':''}.`;
@@ -77,7 +88,7 @@ export function ConsensusFamilyTrack({width,height,datasetId,jobId,sidebarWidth=
             {paintOrder.filter(f=>!f.manual).map(f=>{
               const y=(laneIndex.get(f.lane)??0)*lane+3;
               return <g key={f.family} data-boundary-family-id={f.family} className="cursor-pointer"
-                onClick={e=>select(f.family,e.ctrlKey||e.metaKey,e.shiftKey)}>
+                onClick={e=>select(f.family,e.ctrlKey||e.metaKey,e.shiftKey)} onContextMenu={e=>menu(e,f.family)}>
                 {(f.edge_uncertainty?[f.edge_uncertainty.left,f.edge_uncertainty.right]:[]).map((range,i)=>{
                   const p=trackX(Math.max(start,range[0]),start,end,width,sidebarWidth,isReversed),q=trackX(Math.min(end,range[1]),start,end,width,sidebarWidth,isReversed);
                   return range[0]<end&&range[1]>start?<rect key={i} data-testid="family-edge-uncertainty" x={Math.min(p,q)} y={y-1} width={Math.max(1,Math.abs(q-p))} height={lane-5} fill={consensusFamilyColor(f.family)} opacity={.2}><title>{stateDisplayName(catalog?.datasets[datasetId],f.family,{jobId,datasetId})} — conditional 95% edge uncertainty: {range.join('–')} bp</title></rect>:null;
@@ -97,6 +108,7 @@ export function ConsensusFamilyTrack({width,height,datasetId,jobId,sidebarWidth=
             return <g key={f.family} role="button" tabIndex={0} aria-label={label} aria-pressed={selected}
               data-family-id={f.family} data-family-start={f.consensus_start} data-family-end={f.consensus_end}
               className="cursor-pointer focus:outline focus:outline-2 focus:outline-slate-900" onClick={e=>select(f.family,e.ctrlKey||e.metaKey,e.shiftKey)}
+              onContextMenu={e=>menu(e,f.family)}
               data-feature-key={featureKey(refOf(f))} data-feature-selected={featureKeys.has(featureKey(refOf(f)))||undefined}
               onMouseEnter={()=>hoverFeature(refOf(f))} onMouseLeave={()=>hoverFeature(null)}
               onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(f.family,e.ctrlKey||e.metaKey,e.shiftKey);}}}>

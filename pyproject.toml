@@ -85,6 +85,7 @@ all = [
 
 [project.scripts]
 fiberbrowser = "fiberbrowser.cli:main"
+fiberbrowser-mcp = "fiberbrowser.mcp_server:main"
 
 [project.gui-scripts]
 fiberbrowser-app = "fiberbrowser.cli:app_main"

@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from './fixtures/server';
+import { showRailTile } from './fixtures/panelActions';
 import type { Page } from '@playwright/test';
 
 const SHOTS = process.env.FIBERBROWSER_RAIL_SCREENSHOTS?.trim();
@@ -94,7 +95,8 @@ for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 700 }])
     expect(await railOffscreen(page)).toEqual([]);
     const list = page.getByTestId('panel-rail-launchers');
     const { scrollable } = await list.evaluate(el => ({ scrollable: el.scrollHeight > el.clientHeight + 1 }));
-    if (size.height <= 700) expect(scrollable, 'launchers scroll in a 700 px window').toBe(true);
+    // (Rail layout A folds Compare, View, Tools and, under 960 px, Data: the launchers may fit without scrolling.)
+    await expect(page.getByTestId('panel-rail-group-data-strip')).toBeVisible();
     if (scrollable) await expect(page.getByTestId('panel-rail-fade-bottom')).toBeVisible();
     // The last launcher can be reached and named (its tooltip inside the window).
     const tiles = page.locator('[data-testid="panel-rail-launchers"] [data-rail-tile]');
@@ -111,7 +113,8 @@ for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 700 }])
     await page.mouse.move(size.width / 2, size.height / 2);
     await expect(tip).toHaveCount(0);
 
-    // Library sits right after Tracks.
+    // Library sits right after Tracks (in Data, folded at this height: its strip unfolds it).
+    await showRailTile(page, 'track-browser');
     const order = await tiles.evaluateAll(els => els.map(el => el.getAttribute('data-panel-launcher')));
     expect(order[order.indexOf('track-browser') + 1]).toBe('library');
 
@@ -121,12 +124,13 @@ for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 700 }])
     await clusters.click();
     await expect(page.locator('[data-panel-content-type="cluster-detail"]').first()).toBeVisible();
     await expect(clusters).toHaveAttribute('aria-pressed', 'true');
-    // Footprints too: both stay beside the reads (usability round 1: nothing goes to the drawer by itself); the row
-    // scrolls sideways when they don't fit, and the new panel is scrolled into view.
-    await page.getByTestId('panel-rail-footprint-analysis').click();
-    await expect(page.locator('[data-panel-content-type="footprint-analysis"]').first()).toBeVisible();
+    // Read Stats too (3.2: Footprints is a hub tab; Reads starts folded): unfold Reads first, then open it.
+    const readsStrip = page.getByTestId('panel-rail-group-reads-strip');
+    if (await readsStrip.count()) await readsStrip.click();
+    await page.getByTestId('panel-rail-read-stats').click();
+    await expect(page.locator('[data-panel-content-type="read-stats"]').first()).toBeVisible();
     await expect(page.getByTestId('analysis-overlay')).toHaveCount(0);
-    await expect(page.locator('[data-panel-content-type="footprint-analysis"]').first()).toBeInViewport();
+    await expect(page.locator('[data-panel-content-type="read-stats"]').first()).toBeInViewport();
     // Clusters, scrolled out of view or not, comes into view from the rail; a click when in view closes it.
     if (!(await page.locator('[data-panel-content-type="cluster-detail"]').first().evaluate(el => {
       const a = el.getBoundingClientRect(), row = el.closest('[data-testid="panel-row-scroll"]')?.getBoundingClientRect();
@@ -153,7 +157,8 @@ test('the setting: found by search and the palette, switches live, kept for the 
   await expect(page.getByTestId('command-palette').locator('[data-palette-item="setting:view.panel-launcher"]')).toBeVisible();
   await page.keyboard.press('Escape');
   // In Settings › Reads & Display.
-  await page.getByTestId('settings-rail-view').click();
+  await page.getByTestId('settings-rail-toggle').click();
+  await page.getByTestId('settings-tab-view').click();
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fiberbrowser:open-sidebar-section', { detail: { sectionId: 'view', subsectionId: 'view.display' } })));
   const railChoice = page.getByTestId('panel-launcher-rail');
   await railChoice.scrollIntoViewIfNeeded();
@@ -162,8 +167,12 @@ test('the setting: found by search and the palette, switches live, kept for the 
   // The settings stay open, with the rail (and its launchers) beside them.
   await expect(page.getByTestId('settings-sidebar')).toBeVisible();
   await expect(page.getByTestId('panel-rail')).toBeVisible();
-  await expect(page.getByTestId('settings-rail-view')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByTestId('panel-rail-history').click();
+  await expect(page.getByTestId('settings-rail-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('settings-tab-view')).toHaveAttribute('aria-selected', 'true');
+  // Tutorial has no tile (3.2): the ⋮ menu (and the Help menu, ⌘K) opens it.
+  await expect(page.getByTestId('panel-rail-history')).toHaveCount(0);
+  await page.getByTestId('toolbar-more-button').click();
+  await page.getByTestId('tutorial-menu-button').click();
   await expect(page.locator('[data-panel-content-type="history"]').first()).toBeVisible();
   await page.reload();
   await expect(page.locator('canvas[data-copilot-track="reads"]').first()).toBeVisible({ timeout: 30_000 });
@@ -178,18 +187,12 @@ test('the setting: found by search and the palette, switches live, kept for the 
   await expect(page.getByTestId('panel-rail')).toHaveCount(0);
 });
 
-test('rail mode: keyboard reaches and names the launchers; dark mode and UI size 150% stay tidy; coach mark once', async ({ server, page }) => {
+test('rail mode: keyboard reaches and names the launchers; dark mode and UI size 150% stay tidy; no floating coach popup', async ({ server, page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1024, height: 700 });
   await openApp(page, server.baseUrl, { mode: 'rail', dark: true, coach: true });
-  const coach = page.getByTestId('panel-rail-coach');
-  await expect(coach).toBeVisible();
-  await page.getByTestId('panel-rail-coach-dismiss').click();
-  await expect(coach).toHaveCount(0);
-  await page.reload();
-  await expect(page.locator('canvas[data-copilot-track="reads"]').first()).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId('panel-rail')).toBeVisible();
-  await expect(coach).toHaveCount(0);
+  // Floating coach popup is retired in 3.2 so the reads stay unobstructed.
+  await expect(page.getByTestId('panel-rail-coach')).toHaveCount(0);
 
   // Keyboard: Tab onto the first launcher shows its name at once; arrows move along the rail.
   const tiles = page.locator('[data-testid="panel-rail-launchers"] [data-rail-tile]');
@@ -208,10 +211,12 @@ test('rail mode: keyboard reaches and names the launchers; dark mode and UI size
   expect(await railOffscreen(page)).toEqual([]);
   expect(await page.getByTestId('sidebar-rail').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(40);
   await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().setUiScale(1));
-  // Per panel navigation keeps the rail working.
+  // Per panel navigation keeps the rail working (unfold Reads group first since it starts folded in 3.2).
   await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().setNavigationMode('perPanel'));
-  await page.getByTestId('panel-rail-cluster-detail').click();
-  await expect(page.locator('[data-panel-content-type="cluster-detail"]').first()).toBeVisible();
+  const readsStrip = page.getByTestId('panel-rail-group-reads-strip');
+  if (await readsStrip.count()) await readsStrip.click();
+  await page.getByTestId('panel-rail-read-stats').click();
+  await expect(page.locator('[data-panel-content-type="read-stats"]').first()).toBeVisible();
   expect(await railOffscreen(page)).toEqual([]);
 });
 
@@ -238,7 +243,11 @@ test('screenshots: strip vs rail (FIBERBROWSER_RAIL_SCREENSHOTS)', async ({ serv
         // With Clusters open (from the strip chip or the rail tile).
         await page.getByTestId(mode === 'rail' ? 'panel-rail-cluster-detail' : 'analysis-strip-button-cluster-detail').click();
         await expect(page.locator('[data-panel-content-type="cluster-detail"]').first()).toBeVisible();
-        if (mode === 'rail') await page.getByTestId('panel-rail-footprint-analysis').hover();
+        if (mode === 'rail') {
+          const rs = page.getByTestId('panel-rail-group-reads-strip');
+          if (await rs.count()) await rs.click();
+          await page.getByTestId('panel-rail-read-stats').hover();
+        }
         await page.waitForTimeout(500);
         await shot(page, `${tag}_clusters.png`);
         await page.mouse.move(10, size.height / 2);

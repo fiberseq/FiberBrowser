@@ -5,8 +5,9 @@
  * panels leave the reads a usable width, and the read canvas is one light
  * ground in dark mode. (FiberBrowser 3.0 UI audit: H2, M1-M3, M7, M19, M23, M29.)
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
+import { openRailTile } from './fixtures/panelActions';
 
 const SIZES = [
   { width: 1024, height: 700 },
@@ -122,8 +123,9 @@ for (const dark of [false, true]) {
     // M7: two side panels never leave the reads less than 480 px; below that the row scrolls (usability round 1).
     for (const size of SIZES) {
       await page.setViewportSize(size);
-      for (const id of ['cluster-detail', 'footprint-analysis']) {
-        if (!(await page.locator(`[data-panel-content-type="${id}"]`).count())) await panelButton(page, id).click();
+      // (3.2: Footprints is a hub tab; Variants is the second side panel.)
+      for (const id of ['cluster-detail', 'variants']) {
+        if (!(await page.locator(`[data-panel-content-type="${id}"]`).count())) await openRailTile(page, id);
       }
       await page.waitForTimeout(500);
       const reads = (await page.locator('canvas[data-copilot-track="reads"]').first().boundingBox())!;
@@ -177,7 +179,7 @@ test('stacked datasets with the side-panel drawer: every header reachable, Edit 
   for (const size of SIZES) {
     await page.setViewportSize(size);
     for (const id of ['colormap', 'cluster-detail']) {
-      if (!(await page.locator(`[data-panel-content-type="${id}"]`).count())) await panelButton(page, id).click();
+      if (!(await page.locator(`[data-panel-content-type="${id}"]`).count())) await openRailTile(page, id);
     }
     // Usability round 1: only a pinned side panel is a drawer over the reads; pin both (this checks the drawer).
     await page.evaluate(() => {
@@ -257,7 +259,7 @@ test('two dataset columns with a stack on the right: the lower header stays reac
   for (const size of SIZES) {
     await page.setViewportSize(size);
     for (const id of ['colormap', 'cluster-detail']) {
-      if (!(await page.locator(`[data-panel-content-type="${id}"]`).count())) await panelButton(page, id).click();
+      if (!(await page.locator(`[data-panel-content-type="${id}"]`).count())) await openRailTile(page, id);
     }
     // Usability round 1: only a pinned side panel is a drawer over the reads; pin both (this checks the drawer).
     await page.evaluate(() => {

@@ -48,6 +48,7 @@ import { ElementMatrix } from './accessibility/ElementMatrix';
 import { PairDetail } from './accessibility/PairDetail';
 import { type SavedReadActions } from './accessibility/SavedVariants';
 import { LiveNfrCard, StoredNfrCard, type CardCommon } from './accessibility/NfrCard';
+import { useNfrDeltaQ } from './accessibility/nfrDeltaQ';
 import { DisclosureChevron } from '../../components/ui/Disclosure';
 import { PooledMotifs } from './accessibility/PooledMotifs';
 import { NfrFilterStrip } from './accessibility/NfrFilterStrip';
@@ -115,19 +116,19 @@ export const MIN_FRACTION_RANGE = [0.01, 0.3] as const;
 
 /** The engine knobs of the Advanced settings: [key, engine name, label, min, max, step, one-line help]. */
 export const ENGINE_KNOBS: [keyof NfrSettings, string, string, number, number, number, string][] = [
-  ['minGapBp', 'min_gap_bp', 'Minimum gap (bp)', 20, 300, 5, 'Smallest nucleosome-free stretch counted as an opening; linkers below it are ignored.'],
+  ['minGapBp', 'min_gap_bp', 'Shortest opening (bp)', 20, 300, 5, 'Smallest nucleosome-free stretch counted as an opening; linkers below it are ignored.'],
   ['minReads', 'min_reads', 'Minimum reads', 2, 500, 1, 'Expected member reads a variant needs to be kept.'],
-  ['opennessPadBp', 'openness_pad_bp', 'Openness pad (bp)', 0, 200, 5, 'Extra bp masked around both tested elements when measuring a read\'s openness (pair tests).'],
-  ['openThreshold', 'open_threshold', 'Member at P ≥', 0.5, 0.99, 0.01, 'A read is a member of (open for) a variant when P(variant in its configuration) is at least this.'],
-  ['shiftBp', 'shift_bp', 'Shift tolerance (bp)', 5, 100, 1, 'Edges within this of the reference count as the same in the labels (full, extended, shifted…).'],
-  ['robust', 'robust', 'Robustness reruns', 0, 10, 1, 'Re-run discovery on reordered reads this many times; variants found in most reruns are marked robust.'],
-  ['bootstrap', 'bootstrap', 'Bootstrap', 20, 2000, 10, 'Read bootstrap replicates for the prevalence intervals.'],
+  ['opennessPadBp', 'openness_pad_bp', 'Mask around tested elements (bp)', 0, 200, 5, 'Extra bp masked around both tested elements when measuring a read\'s openness (pair tests).'],
+  ['openThreshold', 'open_threshold', 'Open if probability ≥', 0.5, 0.99, 0.01, 'A read is a member of (open for) a variant when P(variant in its configuration) is at least this.'],
+  ['shiftBp', 'shift_bp', 'Same-edge tolerance (bp)', 5, 100, 1, 'Edges within this of the reference count as the same in the labels (full, extended, shifted…).'],
+  ['robust', 'robust', 'Read-order reruns', 0, 10, 1, 'Re-run discovery on reordered reads this many times; variants found in most reruns are marked robust.'],
+  ['bootstrap', 'bootstrap', 'Bootstrap resamples', 20, 2000, 10, 'Read bootstrap replicates for the prevalence intervals.'],
 ];
 
 /** NFR detection knobs of the Advanced settings (the Rarest NFR share is the main-row slider); same layout as ENGINE_KNOBS. */
 export const DETECTION_KNOBS: [keyof NfrSettings, string, string, number, number, number, string][] = [
   ['minFold', 'min_fold', 'Fold over background', 1, 10, 0.1, 'An NFR\'s share must be at least this many times the view\'s background (the share at its quietest 20% of positions).'],
-  ['detectQ', 'detect_q', 'Detection q', 0.0001, 0.2, 0.0001, 'False discovery rate of the test that a position\'s share is above the background (Benjamini-Hochberg over the view).'],
+  ['detectQ', 'detect_q', 'Detection q (FDR)', 0.0001, 0.2, 0.0001, 'False discovery rate of the test that a position\'s share is above the background (Benjamini-Hochberg over the view).'],
   ['minOpenReads', 'min_open_reads', 'Minimum open reads', 1, 500, 1, 'Reads inside a ≥ 175-bp gap an NFR needs at its positions.'],
   ['detectThreshold', 'detect_threshold', 'Fixed rule: share above', 0.05, 0.6, 0.01, 'The fixed rule only: share of reads with a ≥ 175-bp gap that marks an NFR.'],
 ];
@@ -630,6 +631,8 @@ export function AccessibilityPanel({ isFullView }: { isFullView?: boolean }) {
 
   // ---------------------------------------------------------------- the list
   const runDatasetIds = result?.datasets.map(d => d.dataset_id) ?? [];
+  // Δ and q per variant and dataset (the hub's Differential over this run's variants; HUB_32 P5).
+  const nfrDeltaQ = useNfrDeltaQ(jobId, result);
   const { here: starredHere, earlier } = useMemo(() => starredSplit(saved, jobId), [saved, jobId]);
   const findAgain = (e: SavedNfr) => {
     useBrowserStore.getState().setViewport(e.chrom, Math.max(0, e.region.start), e.region.end);
@@ -673,7 +676,7 @@ export function AccessibilityPanel({ isFullView }: { isFullView?: boolean }) {
   const selectedPair = detailSplit?.kind === 'pair' ? `${detailSplit.a}|${detailSplit.b}` : null;
   const focusKeys = useMemo(() => Object.keys(last?.grouping.written ?? {}), [last]);
   const datasetLabel = (id: string) => { const d = label(id); return d ? getDatasetDisplayLabel(d) : id; };
-  const cardCommon: CardCommon = { actions: savedActions, stateKeyMap, isFullView, datasetLabel };
+  const cardCommon: CardCommon = { actions: savedActions, stateKeyMap, isFullView, datasetLabel, deltaQ: nfrDeltaQ };
   const pairsOf = (nfrId: string) => { setFilter({ focus: nfrId }); setPanelView({ pairsMode: 'elements' }); setTab('coaccess'); };
   const scrollRef = usePanelScrollMemory(tab === 'nfrs' && !!openCard);
 
@@ -728,7 +731,7 @@ export function AccessibilityPanel({ isFullView }: { isFullView?: boolean }) {
             </select>
           </label>
           <label className="flex items-center gap-2" title="What NFR pairs compare: each variant as its own element (default), or each NFR as a whole (open when any opening is there).">
-            Elements
+            Pairs compare
             <select value={settings.elements} onChange={e => setSettings({ elements: e.target.value as NfrSettings['elements'] })} className="rounded border px-1 py-0.5 dark:border-gray-700 dark:bg-gray-900">
               <option value="variants">Each variant</option>
               <option value="nfrs">Whole NFRs</option>
@@ -736,7 +739,7 @@ export function AccessibilityPanel({ isFullView }: { isFullView?: boolean }) {
           </label>
           <label className="flex items-center gap-2" title="When the protection between two openings on a read matches a supported footprint class (from a Find classes run here), call it one NFR with a factor bound inside rather than two NFRs.">
             <input type="checkbox" checked={settings.internalFootprintLabels} onChange={e => setSettings({ internalFootprintLabels: e.target.checked })} />
-            Label splits with a footprint inside as “full NFR with internal footprint”
+            One NFR when a footprint splits it
           </label>
           <label className="flex items-center gap-2" title="Optional. Start-end positions of the NFRs to analyse, comma separated. Empty: found automatically from the reads in this view.">
             NFR regions
@@ -748,7 +751,7 @@ export function AccessibilityPanel({ isFullView }: { isFullView?: boolean }) {
             title="A gap spanning several NFRs can otherwise count in each. Assign it to the region with the largest overlap (ties go left), preserving its observed edges."
             description={!clipSupport ? 'Update FiberHMM to use this setting.' : undefined} />
           <details className="rounded border border-gray-100 px-1.5 py-1 dark:border-white/5" data-testid="nfr-engine-knobs">
-            <summary className="cursor-pointer text-gray-600 dark:text-gray-300" title="Fixed in FiberHMM: nucleosome calls are those of 90 bp or more, factor-sized protections never split an opening, and the Timer depth states are 175 / 300 / 500 bp.">Advanced (FiberHMM engine)</summary>
+            <summary className="cursor-pointer text-gray-600 dark:text-gray-300" title="Fixed in FiberHMM: nucleosome calls are those of 90 bp or more, factor-sized protections never split an opening, and the Timer depth states are 175 / 300 / 500 bp.">Advanced</summary>
             {depthSupport === null ? <p className="text-ink-muted">{schemaFailed ? depthPendingNote : 'Checking read-cap support…'}</p> : <ReadDepthControls prefix="nfr" values={settings} supported={depthSupport === true} onChange={(name,value)=>setSettings({[name]:value})}/>}
             <div className="mt-1 grid gap-1">
               {ENGINE_KNOBS.map(([key, name, label, min, max, step, help]) => (
@@ -763,7 +766,7 @@ export function AccessibilityPanel({ isFullView }: { isFullView?: boolean }) {
               <label className="grid grid-cols-[9rem_auto] items-center gap-2" title={detectSupport === false
                 ? 'This FiberHMM finds NFRs only with its older fixed rule; update FiberHMM for the enrichment rule.'
                 : 'Raw: the percentage of reads open, with read and width floors. Fold and q are information. Enrichment adds background and q gates. Fixed uses the older fixed level.'}>
-                <span>Method</span>
+                <span>How NFRs are found</span>
                 <select value={method} disabled={detectSupport !== true} data-testid="nfr-detect-method"
                   onChange={e => setSettings({ detectMethod: e.target.value as NfrSettings['detectMethod'] })} className="rounded border px-1 py-0.5 dark:border-gray-700 dark:bg-gray-900">
                   {rawSupport && <option value="raw">Raw percentage (default)</option>}
@@ -779,7 +782,7 @@ export function AccessibilityPanel({ isFullView }: { isFullView?: boolean }) {
                 </label>
               ))}
               <label className="grid grid-cols-[9rem_5rem] items-center gap-2" title="Which element pairs the NFR pairs test">
-                <span>Pairs</span>
+                <span>Pairs to test</span>
                 <select value={settings.pairs} onChange={e => setSettings({ pairs: e.target.value as NfrSettings['pairs'] })} className="rounded border px-1 py-0.5 dark:border-gray-700 dark:bg-gray-900">
                   <option value="nfr">with an NFR</option><option value="all">all (class × class too)</option>
                 </select>

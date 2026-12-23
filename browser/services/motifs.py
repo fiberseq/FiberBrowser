@@ -52,11 +52,26 @@ def genome_from_chroms(names) -> Optional[str]:
     return None
 
 
-def _declaration_key(path) -> Optional[str]:
+def _declaration_key(path, *, cwd: Optional[str] = None, home: Optional[str] = None) -> Optional[str]:
     if not path:
         return None
     text = str(path)
-    return text if "://" in text else os.path.abspath(os.path.expanduser(text))
+    if "://" in text:
+        return text
+    # R19-M03: When pre-resolved cwd/home are supplied, normalize purely in-memory with ZERO
+    # os.getcwd() / os.path.expanduser() syscalls under state_lock(state)!
+    if home is not None:
+        if text == "~":
+            text = home
+        elif text.startswith("~/"):
+            text = os.path.join(home, text[2:])
+    elif text.startswith("~"):
+        text = os.path.expanduser(text)
+    if os.path.isabs(text):
+        return os.path.normpath(text)
+    if cwd is not None:
+        return os.path.normpath(os.path.join(cwd, text))
+    return os.path.abspath(text)
 
 
 def declared_genome(state) -> Optional[str]:
@@ -80,37 +95,62 @@ def declaration_revision(state) -> int:
 
 def declare_genome(state, genome: Optional[str]) -> Optional[str]:
     from services.genome_loading import state_lock
+    import services.workspace_generation  # noqa: F401 - pre-import off-lock (R18-M02)
+    # R19-M03: Capture cwd & home strictly BEFORE state_lock so relative FASTA paths NEVER
+    # trigger os.getcwd() / expanduser() inside the lock!
+    cwd = os.getcwd()
+    home = os.path.expanduser("~")
+    base = _base_state(state)
     with state_lock(state):
-        return _declare_genome_locked(state, genome)
+        key = _declare_genome_locked(state, genome, cwd=cwd, home=home)
+    # R18-M02: Refresh inherited insert metadata files strictly OUTSIDE state_lock(state)!
+    if key is not None:
+        try:
+            from services.alt_allele import refresh_inherited_genomes
+            refresh_inherited_genomes(base)
+        except Exception:  # noqa: BLE001 - the declaration holds even if an insert's metadata can't be rewritten
+            pass
+    return key
 
 
-def _declare_genome_locked(state, genome: Optional[str]) -> Optional[str]:
+def _declare_genome_locked(
+    state,
+    genome: Optional[str],
+    *,
+    cwd: Optional[str] = None,
+    home: Optional[str] = None,
+) -> Optional[str]:
     """Record (or with None, clear) the genome of this state's FASTA; returns the FASTA path it is kept for.
 
-    The declaration revision is bumped, and expanded inserts built from a source on this FASTA take
-    the new identity (or lose it)."""
-    key = _declaration_key(getattr(state, "fasta_path", None))
+    Enforces publication exclusion & request generation under ``state_lock(state)`` (R18-H01) and performs
+    ZERO filesystem I/O under lock (R18-M02, R19-M03)."""
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+    )
+    base = _base_state(state)
+    check_request_generation(base, context="Declare genome")
+    assert_workspace_not_publishing(base, context="Declare genome")
+    key = _declaration_key(getattr(state, "fasta_path", None), cwd=cwd, home=home)
     if not key:
         return None
-    base = _base_state(state)
-    declarations = getattr(base, "genome_declarations", None)
-    if not isinstance(declarations, dict):
-        declarations = {}
-        base.genome_declarations = declarations
+    # Detach dict copy so rollback snapshots never share a mutated reference (R18-H01).
+    prev = getattr(base, "genome_declarations", None)
+    declarations = dict(prev) if isinstance(prev, dict) else {}
     if genome:
         declarations[key] = genome
     else:
         declarations.pop(key, None)
+    base.genome_declarations = declarations
     if base is not state:
         state.__dict__["genome_declarations"] = declarations
     base.genome_declaration_rev = declaration_revision(base) + 1
     if base is not state:
         state.__dict__["genome_declaration_rev"] = base.genome_declaration_rev
-    try:
-        from services.alt_allele import refresh_inherited_genomes
-        refresh_inherited_genomes(base)
-    except Exception:  # noqa: BLE001 - the declaration holds even if an insert's metadata can't be rewritten
-        pass
+    bump_workspace_mutation_rev(base)
+    bump_workspace_reference_rev(base)
     return key
 
 
@@ -122,29 +162,46 @@ def list_declarations(state) -> list[dict]:
 
 def restore_declarations(state, raw) -> bool:
     from services.genome_loading import state_lock
-    with state_lock(state):
-        return _restore_declarations_locked(state, raw)
-
-
-def _restore_declarations_locked(state, raw) -> bool:
-    """Put back saved declarations (``[{fasta_path, genome}]``) over the session's: saved ones are set, others
-    kept. Bumps the revision and refreshes inherited insert genomes once when anything changed."""
+    import services.workspace_generation  # noqa: F401 - pre-import off-lock (R18-M02)
+    # R19-M03: Normalize all declaration paths strictly BEFORE acquiring state_lock(state)!
     wanted = normalize_declarations(raw)
     base = _base_state(state)
-    declarations = getattr(base, "genome_declarations", None)
-    if not isinstance(declarations, dict):
-        declarations = {}
-        base.genome_declarations = declarations
+    with state_lock(state):
+        changed = _restore_declarations_locked(state, wanted, prenormalized=True)
+    # R18-M02: Refresh inherited insert metadata files strictly OUTSIDE state_lock(state)!
+    if changed:
+        try:
+            from services.alt_allele import refresh_inherited_genomes
+            refresh_inherited_genomes(base)
+        except Exception:  # noqa: BLE001
+            pass
+    return changed
+
+
+def _restore_declarations_locked(state, raw, *, prenormalized: bool = False) -> bool:
+    """Put back saved declarations (``[{fasta_path, genome}]``) over the session's: saved ones are set, others
+    kept. Enforces publication exclusion & request generation under ``state_lock(state)`` (R18-H01) and
+    performs ZERO filesystem I/O under lock (R18-M02, R19-M03)."""
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+    )
+    base = _base_state(state)
+    check_request_generation(base, context="Restore genome declarations")
+    assert_workspace_not_publishing(base, context="Restore genome declarations")
+    wanted = raw if (prenormalized and isinstance(raw, dict)) else normalize_declarations(raw)
+    prev = getattr(base, "genome_declarations", None)
+    declarations = dict(prev) if isinstance(prev, dict) else {}
     changed = {k: v for k, v in wanted.items() if declarations.get(k) != v}
     if not changed:
         return False
     declarations.update(changed)
+    base.genome_declarations = declarations
     base.genome_declaration_rev = declaration_revision(base) + 1
-    try:
-        from services.alt_allele import refresh_inherited_genomes
-        refresh_inherited_genomes(base)
-    except Exception:  # noqa: BLE001
-        pass
+    bump_workspace_mutation_rev(base)
+    bump_workspace_reference_rev(base)
     return True
 
 

@@ -86,6 +86,35 @@ LEGACY_TRACK_NAMES = {"axis": "axis", "peaks": "fire", "reads": "reads", "genes"
                       "sequence": "sequence", "meta": "composite", "consensus": "consensus"}
 
 
+def _request_read_filters(fe: dict, explicit: set) -> None:
+    """The read filters the view did not set (not saved, not the notebook's, not an override) take this request's
+    values where it gave them (the Python client's read policy, the browser's URL), over the defaults _merge_defaults
+    filled in: view_filters and the headless numbers then read what the request asked, as compose.view_filters
+    documents ("a setting the view did not save keeps the request's"; merge audit 63 Codex r1 #2). Outside a request
+    nothing is given and the defaults stand."""
+    from services import signal_evidence as se
+    mf = se.given_min_footprints()
+    hide = se._hide_uncalled.get()
+    if "minFootprints" not in explicit:
+        if hide is not None and not hide:
+            fe["minFootprints"] = -1                                    # All reads, including uncalled
+        elif mf is not None:
+            fe["minFootprints"] = mf
+    for key, var in (("showDuplicateReads", se._include_duplicates), ("showQcFailReads", se._include_qcfail),
+                     ("spanningOnly", se._spanning)):
+        if key not in explicit and var.get() is not None:
+            fe[key] = bool(var.get())
+    if "minFpQuality" not in explicit and se._min_fp_quality.get() is not None:
+        fe["minFpQuality"] = se.request_min_fp_quality()
+    gap = se.given_max_terminal_gap()
+    if gap is not None and not ({"hideTerminalGaps", "terminalGapThreshold"} & explicit):
+        fe["hideTerminalGaps"] = gap > 0
+        if gap > 0:
+            fe["terminalGapThreshold"] = gap
+    if "signalFilters" not in explicit and se._filters.get() is not None:
+        fe["signalFilters"] = dict(se._filters.get())
+
+
 def _merge_defaults(fe: dict) -> dict:
     d = defaults()
     merged = copy.deepcopy(d["settings"])
@@ -235,14 +264,21 @@ def resolve_spec(state, *, chrom: Optional[str] = None, start: Optional[int] = N
                  options: Optional[dict] = None) -> FigureSpec:
     fe_raw, viewport, used = resolve_frontend(state, source, session)
     fe = _merge_defaults(fe_raw)
+    explicit = {k for k, v in (fe_raw or {}).items() if v is not None}
     if used == "defaults":  # no tab, no session: what the notebook set (services/figure/notebook_settings.py)
         from services.figure.notebook_settings import apply as apply_notebook_settings
-        apply_notebook_settings(fe, state)
+        before = copy.deepcopy(fe)
+        assigned: set = set()
+        apply_notebook_settings(fe, state, assigned=assigned)
+        # What the notebook set, a value equal to the default too (merge audit 63 Codex r2 #11), and what it changed.
+        explicit |= assigned | {k for k in fe if fe.get(k) != before.get(k)}
     for key, value in (overrides or {}).items():
         if key == "_enableModTypes":  # turn layers on without dropping the rest
             fe["enabledModTypes"] = {**(fe.get("enabledModTypes") or {}), **value}
         else:
             fe[key] = value
+        explicit.add(key)
+    _request_read_filters(fe, explicit)
     # Region: explicit, else the view's, else the last region the server served.
     view_region = (viewport.get("chrom") or fe_raw.get("chrom"), viewport.get("start", fe_raw.get("start")),
                    viewport.get("end", fe_raw.get("end")))

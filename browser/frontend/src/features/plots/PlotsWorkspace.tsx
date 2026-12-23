@@ -9,7 +9,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useCoaccStore, type CoaccTrackMode } from '../../stores/coaccStore';
 import { PrereqButton } from './prereqActions';
-import { useHubWorkspaceEnabled } from './hubWorkspaceFlag';
 import { LayerSelector } from '../../components/controls/shared';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useContainerWidth } from '../../hooks/useContainerWidth';
@@ -32,6 +31,7 @@ import { HeatmapPlot, type HeatmapResult } from './HeatmapPlot';
 import { isReadGroupBy, useReadGroups } from './readGroups';
 import { BedPlot, type BedResult } from './BedPlot';
 import { DifferentialPlot, type DifferentialResult } from './DifferentialPlot';
+import { openDifferentialInHub } from '../hub/hubCompare';
 import { SuppliedPlot } from './SuppliedPlot';
 import { QuantPlot } from '../windowQuant/QuantPlot';
 import { PANEL_PLOTS, latestSuppliedCard, openPanelPlot, openPanelPlotCard } from './panelPlots';
@@ -46,9 +46,10 @@ import { getClusterColor } from '../../components/tracks/read-track/constants';
 import { MAX_STORED_DIFF_ROWS, packProfile } from './gallery';
 import { atLocus, liftedLeftOutNotice, locusOf, targetKey, usePlotTargets } from './usePlotTargets';
 import {
-  compareAvailable, groupAvailable, whereAvailable, whereBlockedReason, normalizeSampling, bandLabel, COACC_NORMALIZATIONS, normalizeCoaccSettings, type CoaccSettings, DIFF_FEATURES, normalizeDiffSettings, type DiffSettings, isLineType, normalizeHistogramSettings, HISTOGRAM_NORMALIZATIONS, HISTOGRAM_WEIGHTINGS, HISTOGRAM_INCLUSIONS, type HistogramSettings, normalizeHeatmapSettings, type HeatmapSettings, describePlot, followsView, formatLocus, isProfileType, isSizeType, normalizeProfileSettings, PROFILE_NORMALIZATIONS, type ProfileSettings, MARK_SOURCES, MAX_FOLLOW_DELAY_MS, PLOT_COMPARE, PLOT_GROUP_BY, PLOT_TYPES,
+  compareAvailable, groupAvailable, whereAvailable, whereBlockedReason, normalizeSampling, bandLabel, COACC_NORMALIZATIONS, normalizeCoaccSettings, type CoaccSettings, normalizeDiffSettings, type DiffSettings, isLineType, normalizeHistogramSettings, HISTOGRAM_NORMALIZATIONS, HISTOGRAM_WEIGHTINGS, HISTOGRAM_INCLUSIONS, type HistogramSettings, normalizeHeatmapSettings, type HeatmapSettings, describePlot, followsView, formatLocus, isProfileType, isSizeType, normalizeProfileSettings, PROFILE_NORMALIZATIONS, type ProfileSettings, MARK_SOURCES, MAX_FOLLOW_DELAY_MS, PLOT_COMPARE, PLOT_GROUP_BY, PLOT_TYPES,
   PLOT_WHERE, newPlot, plotDisplayName, plotTypeInfo, withType, type PlotLocus, type PlotSpec, COACC_SIGNAL_LABELS, HEATMAP_SORTS } from './plotModel';
 import { normalizeFollowDelay } from './plotsState';
+import { useRetiredPlotNotices } from './retiredPlotNotices';
 import { isMultiSourceType, plotSources, sourceLabel, sourceMixBlocker, toggleSource, withSources } from './plotModel';
 import { useFamilyOptions, type FamilyOption } from './useFamilySources';
 import type { FamilyKind } from '../hub/familySources';
@@ -546,7 +547,7 @@ function CoaccDisplay({ plot, onChange, onColormap }: { plot: PlotSpec; onChange
 }
 
 /** Differential features' own settings: the test, strata, minimum reads, thresholds and the feature cap. */
-function DiffDisplay({ settings, onChange }: { settings: DiffSettings; onChange: (patch: Partial<DiffSettings>) => void }) {
+export function DiffDisplay({ settings, onChange }: { settings: DiffSettings; onChange: (patch: Partial<DiffSettings>) => void }) {
   const check = 'flex items-center gap-1.5 text-[11px] text-gray-600 dark:text-gray-300';
   return (
     <div className="flex flex-col gap-1.5" data-testid="plots-diff-settings">
@@ -557,7 +558,7 @@ function DiffDisplay({ settings, onChange }: { settings: DiffSettings; onChange:
         </select>
       </Field>
       <label className={check} title="Compare A and B at matched marking density: CMH over equal-count bins of the reads' m6A per kb">
-        <input type="checkbox" data-testid="plots-diff-density" checked={settings.densityMatch} onChange={e => onChange({ densityMatch: e.target.checked })} /> Density match
+        <input type="checkbox" data-testid="plots-diff-density" checked={settings.densityMatch} onChange={e => onChange({ densityMatch: e.target.checked })} /> Match marking density
       </label>
       {settings.densityMatch && (
         <Field label="Density bins">
@@ -565,20 +566,20 @@ function DiffDisplay({ settings, onChange }: { settings: DiffSettings; onChange:
         </Field>
       )}
       <label className={check} title="CMH across replicates: A's i-th dataset with B's i-th (by dataset), or each dataset (clusters, read groups)">
-        <input type="checkbox" data-testid="plots-diff-replicates" checked={settings.replicateAware} onChange={e => onChange({ replicateAware: e.target.checked })} /> Replicate-aware (CMH)
+        <input type="checkbox" data-testid="plots-diff-replicates" checked={settings.replicateAware} onChange={e => onChange({ replicateAware: e.target.checked })} /> Pair replicates (CMH)
       </label>
-      <Field label="Min reads / side" title="Evaluated reads needed on each side to test a feature">
+      <Field label="Minimum reads per group" title="Evaluated reads needed on each side to test a feature">
         <CommitNumber value={settings.minReads} min={1} ariaLabel="Minimum reads per side" testId="plots-diff-min-reads" onCommit={v => onChange({ minReads: v })} className={FIELD_NUMBER} />
       </Field>
       <Field label="q ≤" title="Called when q is at most this (the volcano's horizontal line)">
         <input type="number" step="0.01" min="0" max="1" aria-label="q threshold" data-testid="plots-diff-q" defaultValue={settings.qMax}
           onBlur={e => onChange({ qMax: Number(e.target.value) })} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} className={FIELD_NUMBER} />
       </Field>
-      <Field label="|Δ| ≥" title="Called when the difference in share is at least this">
+      <Field label="Share difference ≥" title="Called when the difference in share is at least this">
         <input type="number" step="0.05" min="0" max="1" aria-label="Delta threshold" data-testid="plots-diff-delta" defaultValue={settings.deltaMin}
           onBlur={e => onChange({ deltaMin: Number(e.target.value) })} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} className={FIELD_NUMBER} />
       </Field>
-      <Field label="Max features" title="Features tested at most (by position)">
+      <Field label="Most features tested" title="Features tested at most (by position)">
         <CommitNumber value={settings.maxFeatures} min={1} ariaLabel="Features at most" testId="plots-diff-max" onCommit={v => onChange({ maxFeatures: v })} className={FIELD_NUMBER} />
       </Field>
     </div>
@@ -661,7 +662,6 @@ export function Builder({ plot, clustersLocus }: { plot: PlotSpec; clustersLocus
   // The source chips show the layers' colours (Labels → Layer colours).
   const layerColorVersion = useLayerColorVersion();
   const hasClusters = clustersLocus != null;
-  const hubAllowed = useHubWorkspaceEnabled();
   // More options opens by itself when something in it is not the default.
   const changed = plot.where !== 'view';
   // Compare: a primary choice next to Group by; with fewer than two groups (as drawn) its A − B / log2 pills say why.
@@ -681,6 +681,20 @@ export function Builder({ plot, clustersLocus }: { plot: PlotSpec; clustersLocus
     return [...opts.map(o => ({ ...o, disabled: false })), ...marks];
   }, [datasets, plot.source, plot.sources, plot.type, layerColorVersion]);
   const hidden = PLOT_WHERE.find(w => w.value === plot.where)?.label ?? '';
+  if (plot.type === 'differential') {
+    // 3.2: Differential features lives in the Feature hub (Compare › Differential). A kept card opened here shows its
+    // stored result read-only (the plot area); its settings open in the hub.
+    return (
+      <div className="flex flex-col gap-3" data-testid="plots-builder">
+        <Section title="Type" testId="plots-type">
+          {PLOT_TYPES.filter(t => t.type !== 'differential').map(t => (
+            <Pill key={t.type} value={t.type} on={false} disabled={!t.available} testId={`plots-type-${t.type}`} title={t.help} onClick={() => update(p => withType(p, t.type))}>{t.label}</Pill>
+          ))}
+        </Section>
+        <p className="text-[11px] text-gray-700 dark:text-gray-200" data-testid="plots-diff-builder-moved"><b>Differential features</b> ({describePlot(plot)}) is in the Feature hub since 3.2: open it there (Compare › Differential) to change or recompute it.</p>
+      </div>
+    );
+  }
   if (plot.supplied?.quant) {
     const q = plot.supplied.quant;
     return (
@@ -730,22 +744,15 @@ export function Builder({ plot, clustersLocus }: { plot: PlotSpec; clustersLocus
   return (
     <div className="flex flex-col gap-3" data-testid="plots-builder">
       <Section title="Type" testId="plots-type">
-        {/* Differential features waits for the Feature hub: hidden with the experimental flag off (an open one stays, read-only). */}
-        {PLOT_TYPES.filter(t => t.type !== 'differential' || hubAllowed || plot.type === 'differential').map(t => (
+        {/* Differential features moved to the Feature hub (3.2): no Type pill; a kept card opens read-only. */}
+        {PLOT_TYPES.filter(t => t.type !== 'differential').map(t => (
           <Pill key={t.type} value={t.type} on={plot.type === t.type} disabled={!t.available} testId={`plots-type-${t.type}`}
             title={t.available ? t.help : `${t.label}: ${soon(t.phase)}. ${t.help}`} onClick={() => update(p => withType(p, t.type))}>
             {t.label}{!t.available && <span className="text-[9px] uppercase">soon</span>}
           </Pill>
         ))}
       </Section>
-      {plot.type === 'differential' ? (
-        <Section title="Features" hint="per read: open, member or carrying" testId="plots-diff-features">
-          {DIFF_FEATURES.filter(f => f.value !== 'hub-selection' || hubAllowed || plot.diff.features === 'hub-selection').map(f => (
-            <Pill key={f.value} value={f.value} on={plot.diff.features === f.value} testId={`plots-diff-features-${f.value}`} title={f.help}
-              onClick={() => update(p => ({ ...p, diff: normalizeDiffSettings({ ...p.diff, features: f.value }) }))}>{f.label}</Pill>
-          ))}
-        </Section>
-      ) : plot.type === 'co-accessibility' ? null : (
+      {plot.type === 'co-accessibility' ? null : (
       <SourceSection plot={plot} layerOptions={sources} />
       )}
       <Section title="Group by" testId="plots-group">
@@ -901,12 +908,6 @@ export function Builder({ plot, clustersLocus }: { plot: PlotSpec; clustersLocus
                 onColormap={(slot, name) => update(p => ({ ...p, size: normalizeFootprintSizeSettings({ ...p.size, colormaps: { ...p.size.colormaps, [slot]: { ...p.size.colormaps[slot], name } } }) }))} />
             </section>
           )}
-          {plot.type === 'differential' && (
-            <section className="space-y-1">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Differential test</h3>
-              <DiffDisplay settings={plot.diff} onChange={patch => update(p => ({ ...p, diff: normalizeDiffSettings({ ...p.diff, ...patch }) }))} />
-            </section>
-          )}
           {plot.type === 'size-histogram' && (
             <section className="space-y-1">
               <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Display</h3>
@@ -956,6 +957,19 @@ export function Builder({ plot, clustersLocus }: { plot: PlotSpec; clustersLocus
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** A saved plot named a builder option retired in 3.2: what it shows instead, in one line (retiredPlotNotices). */
+function RetiredPlotNotice({ plotId }: { plotId: string }) {
+  const text = useRetiredPlotNotices(s => s.notices[plotId]);
+  const dismiss = useRetiredPlotNotices(s => s.dismiss);
+  if (!text) return null;
+  return (
+    <div className="mb-2 flex items-start gap-2 text-[11px] text-gray-600 dark:text-gray-300" role="status" data-testid="plots-retired-notice">
+      <span className="flex-1">{text}</span>
+      <button type="button" className="shrink-0 text-gray-400 hover:text-gray-700 dark:hover:text-gray-100" aria-label="Dismiss" data-testid="plots-retired-notice-dismiss" onClick={() => dismiss(plotId)}>×</button>
     </div>
   );
 }
@@ -1239,6 +1253,7 @@ export function PlotsWorkspace() {
             <div className="mb-2 text-[11px] text-gray-500 dark:text-gray-400">
               {plotTypeInfo(plot.type).help} {following ? 'Follows the browser: recomputes ' + delayMs + ' ms after you stop moving.' : plot.where === 'features' ? 'Pinned to the selected features (moving the view leaves it).' : plot.where === 'bed' ? 'Pinned to its BED region sets (moving the view leaves it).' : `Pinned to ${formatLocus(plot.pinned)}.`}
             </div>
+            <RetiredPlotNotice plotId={plot.id} />
             {!plot.supplied && (targets.liftedLeftOut?.length ?? 0) > 0 && (
               <div className="mb-2 text-[11px] text-amber-700 dark:text-amber-300" role="status" data-testid="plots-lifted-left-out">
                 {liftedLeftOutNotice(targets.liftedLeftOut)}
@@ -1264,7 +1279,8 @@ export function PlotsWorkspace() {
                 width={Math.max(500, width - 24)} settingsKey={settingsKey} wanted={pinnedTarget ?? live} seed={seeded ? diffSeed : null} onResult={onDiffResult}
                 onChange={patch => update(p => ({ ...p, ...(patch.compareAB !== undefined ? { compareAB: patch.compareAB } : {}), ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
                   ...(patch.diff ? { diff: normalizeDiffSettings({ ...p.diff, ...patch.diff }) } : {}) }))}
-                onLocus={goToFeature} readGroups={readGroups} groupsSig={groupProps.groupsSig} groupsBlocker={groupProps.groupsBlocker} />
+                onLocus={goToFeature} readGroups={readGroups} groupsSig={groupProps.groupsSig} groupsBlocker={groupProps.groupsBlocker}
+                readOnly onOpenInHub={() => { const why = openDifferentialInHub(plot, seeded ? diffSeed : null); if (why) setToast(why); }} />
             ) : isSizeType(plot.type) ? (
               <SizePlot plot={plot} target={target} clusters={byCluster && targets.clusters ? target as typeof targets.clusters : null} pending={pending}
                 width={Math.max(260, width - 24)} sampleSeed={sampleSeed} settingsKey={settingsKey} onPosition={moveTo}

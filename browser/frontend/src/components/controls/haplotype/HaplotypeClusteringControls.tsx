@@ -20,6 +20,9 @@ import {
   type ComparisonView,
 } from '../../../utils/haplotypeComparison';
 import { AnalysisButton } from '../shared';
+import { guardDestructiveActionWithContext } from '../../../features/checkpoints/autoCheckpoint';
+import { releaseProtectionToken } from '../../../api/checkpoints';
+import { workspaceHasExistingClustering } from '../../../features/checkpoints/summary';
 
 type ComparisonMode = 'separate' | 'joint';
 
@@ -175,6 +178,21 @@ export function HaplotypeClusteringControls() {
       setError('Select the same number of peaks in both views: feature 1 of View 1 is matched with feature 1 of View 2, left to right.');
       return;
     }
+    let protToken: string | null = null;
+    let protProj: string | null = null;
+    let protGen: number | null = null;
+    if (workspaceHasExistingClustering(useBrowserStore.getState())) {
+      const guard = await guardDestructiveActionWithContext({
+        reason: 'before_clustering_replace',
+        name: 'Before replacing comparison clustering',
+        actionLabel: 'replace the current clustering',
+        requireExistingClustering: true,
+      });
+      if (!guard.proceed) return;
+      protToken = guard.protectionToken;
+      protProj = guard.projectId;
+      protGen = guard.workspaceGeneration;
+    }
     const runId = ++runRef.current;
     const sentScopeKey = scopeKey;
     setRunning(mode);
@@ -212,6 +230,10 @@ export function HaplotypeClusteringControls() {
         sampleSeed: analysisSampleSeed,
         subnucleosomalThreshold,
         accessibilityThreshold,
+      }, {
+        ...(protToken ? { protectionToken: protToken } : {}),
+        ...(protProj ? { expectedProjectId: protProj } : {}),
+        ...(protGen !== null ? { expectedGeneration: protGen } : {}),
       });
       if (runId !== runRef.current) return; // the comparison changed while this ran
       if (scopeKeyRef.current !== sentScopeKey) {
@@ -226,16 +248,34 @@ export function HaplotypeClusteringControls() {
     } catch (caught) {
       if (runId === runRef.current) setError(caught instanceof Error ? caught.message : 'Clustering failed');
     } finally {
+      if (protToken) void releaseProtectionToken(protToken, protProj);
       if (runId === runRef.current) setRunning(null);
     }
   };
 
-  const show = (mode: ComparisonMode) => {
+  const show = async (mode: ComparisonMode) => {
     const cached = cache[mode];
     // (Computed on reads the panels no longer show, or not yet computed: run it.)
     if (!cached || (cached.scopeKey !== undefined && cached.scopeKey !== scopeKey)) return void run(mode);
-    apply(cached.response, mode);
-    setActiveMode(mode);
+    let protToken: string | null = null;
+    let protProj: string | null = null;
+    if (workspaceHasExistingClustering(useBrowserStore.getState())) {
+      const guard = await guardDestructiveActionWithContext({
+        reason: 'before_clustering_replace',
+        name: 'Before replacing comparison clustering',
+        actionLabel: 'replace the current clustering',
+        requireExistingClustering: true,
+      });
+      if (!guard.proceed) return;
+      protToken = guard.protectionToken;
+      protProj = guard.projectId;
+    }
+    try {
+      apply(cached.response, mode);
+      setActiveMode(mode);
+    } finally {
+      if (protToken) void releaseProtectionToken(protToken, protProj);
+    }
   };
 
   const shownMode = activeMode && cache[activeMode]?.scopeKey === scopeKey ? activeMode : null;

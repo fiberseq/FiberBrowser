@@ -7,11 +7,12 @@
  *   it names each region the panels show (and their references).
  * At 100% and 150% UI size (Match UI size on, the default), PNG and SVG.
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import { existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -46,7 +47,7 @@ async function readsSettled(page: Page) {
 
 /** A side panel in the drawer (pinned to the side), as in the audit's Regions case. */
 async function openDrawer(page: Page) {
-  await panelButton(page, SIDE).click();
+  await openRailTile(page, SIDE);
   const inDrawer = page.locator(`[data-testid="analysis-overlay"] [data-panel-content-type="${SIDE}"]`);
   if (!(await inDrawer.count())) await page.locator(`[data-testid="panel-dock-toggle-${SIDE}"]:visible`).click();
   await expect(inDrawer).toHaveCount(1);

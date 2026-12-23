@@ -810,7 +810,8 @@ def _chromatin(row, origin, pos, orientation):
                 orientation=orientation)
 
 
-def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=None, include_sequence=False, observation_sink=None):
+def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=None, include_sequence=False, observation_sink=None,
+                     hidden_reads=None, view=None):
     """Bounded source-record inspection; see the module docstring for JSON.
     An in-memory BAM adapter lets the ordinary display composer decode the
     same <=500 fetched records when a broad cache is absent. Primary metadata
@@ -820,7 +821,9 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
     import time
     from contextlib import ExitStack
     import pysam
-    from services.lift.reads import lifted_reads_for_region, filter_lift_display
+    from services.lift.reads import (lifted_reads_for_region, filter_lift_display, displayed_lift_options,
+                                     displayed_min_footprints)
+    from services.signal_evidence import request_spanning
     from services.bam_tags import record_passes_call_rule, record_passes_read_policy
     from services.signal_evidence import (record_keeps_signal, request_hide_uncalled, request_include_duplicates,
                                           request_include_qcfail, signal_header)
@@ -828,6 +831,11 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
     from services.read_auxiliary_endpoint import _cached_lift_rows
 
     config = dataset.live_lift
+    # Hide read (any panel of this dataset; merge audit 63 Codex 321 r2 #6): the QNAMEs its row ids name, a segment
+    # suffix stripped as the read track matches them. Never in the cohort nor its cap.
+    from services.lift.cohort import raw_qnames
+    from services.figure.tracks.reads import strip_segment_suffix
+    hidden = raw_qnames(hidden_reads, dataset) if hidden_reads else set()
     selected = next((d for d in assembly_items_for_region(config, chrom, pos, max(pos + 1, end))
                      if item_has_id(d, item_id)), None) if item_id else None
     if selected is not None:
@@ -843,6 +851,7 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
         from services.lift.live_lift import LiftRefused
         raise LiftRefused("Live lift: this reference span exceeds the 50 kb inspection limit")
     rows, capped = [], False
+    spanning_unjudged = False
     selected_sequence = None
     sequence_score = None
     view_start = max(0, pos - 50)
@@ -868,6 +877,10 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
         from services.lift.dataset import open_source_fasta
         source = stack.enter_context(open_source_fasta(config.source_fasta)) if config.source_fasta else None
         fetched, adapters = [], {}
+        # With Spanning reads only and the panel view given, records are judged on it before the 500-record cap (in a
+        # bounded raw batch), so short early records never take the cap from the spanning ones (Codex 321 r3 #12).
+        prejudge = view is not None and request_spanning()
+        limit = 5000 if prejudge else 500
         for path in dataset.paths:
             bam = stack.enter_context(pysam.AlignmentFile(path, "rb"))
             provenance = signal_header(bam.header)
@@ -887,12 +900,14 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
                     # The request's signal read filters (hide background, ...): never in the cohort nor its cap.
                     if not record_keeps_signal(record, provenance):
                         continue
+                    if hidden and (record.query_name in hidden or strip_segment_suffix(record.query_name) in hidden):
+                        continue
                     # A record may be returned by multiple source windows. The
                     # virtual offset distinguishes identical duplicate records.
                     identity = bam.tell()
                     if identity in seen:
                         continue
-                    if len(fetched) >= 500:
+                    if len(fetched) >= limit:
                         capped = True
                         break
                     seen.add(identity)
@@ -906,6 +921,21 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
             adapters[path] = _Records(bam, records)
             if capped:
                 break
+        if prejudge and fetched:
+            from services.lift.reads import displayed_lifted_rows
+            from services.lift.live_lift import LiftRefused
+            try:
+                cover = {str((r.get("live_lift") or {}).get("record") or "").split(":", 1)[0] for r in displayed_lifted_rows(
+                    dataset, chrom, view_start, view_end, span=view, names={rec.query_name for _p, rec, _r in fetched})}
+                fetched = [f for f in fetched if f[2].split(":", 1)[0] in cover]
+            except LiftRefused:
+                spanning_unjudged = True
+            # (capped: more than 500 spanning records, or the raw batch itself was cut short: incomplete either way)
+            if len(fetched) > 500:
+                fetched, capped = fetched[:500], True
+            for path in list(adapters):
+                keep = {id(rec) for p, rec, _r in fetched if p == path}
+                adapters[path] = _Records(adapters[path].bam, [rec for rec in adapters[path].records if id(rec) in keep])
         from services.lift.live_lift import resolve_primary_metadata, molecule_key
         from services.read_strand import record_strand_fields
         metadata_reads = [dict(id=r.query_name, source_path=path,
@@ -924,14 +954,30 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
             empty = _Records(next(iter(adapters.values())).bam, [])
             display = lifted_reads_for_region(dataset, chrom, view_start, view_end,
                                                dict(include_layers=True, include_methylation=True,
-                                                    hide_uncalled=request_hide_uncalled(),
-                                                    include_duplicates=request_include_duplicates(),
-                                                    include_qcfail=request_include_qcfail(),
+                                                    # (the read track's rules, Min footprint quality included:
+                                                    # Codex 32 r3 #6)
+                                                    **displayed_lift_options(),
                                                     insertion_ids=[s["id"] for s in spans
                                                                    if s["kind"] in ("insertion", "replacement")]),
                                                bam_handle_getter=lambda p: adapters.get(p, empty),
                                                primary_metadata=molecules)
-        display = filter_lift_display(display or [], dataset, None)
+        # (Min footprints on every lifted row, a QC-fail one shown by choice too, as the track's viewport step; the
+        # broad cache holds rows before it: merge audit 63 Codex 321 r3 #10)
+        display = filter_lift_display(displayed_min_footprints(display or []), dataset, None)
+        if view is not None and request_spanning() and display:
+            # Spanning reads only, judged on the panel's view (not this ±50 bp window): the records whose lifted row
+            # covers it, decoded over the view for these reads only (merge audit 63 Codex 32 r3 #12). A view the lift
+            # refuses (the track can't load it either) is left unjudged, and says so.
+            from services.lift.reads import displayed_lifted_rows
+            from services.lift.live_lift import LiftRefused
+            from services.figure.tracks.reads import strip_segment_suffix
+            try:
+                covering = {(r.get("source_path"), (r.get("live_lift") or {}).get("record")) for r in displayed_lifted_rows(
+                    dataset, chrom, view_start, view_end, span=view,
+                    names={n for r in display for n in (str(r.get("id") or ""), strip_segment_suffix(str(r.get("id") or ""))) if n})}
+                display = [r for r in display if (r.get("source_path"), (r.get("live_lift") or {}).get("record")) in covering]
+            except LiftRefused:
+                spanning_unjudged = True
         by_record = {}
         for row in display:
             ll = row.get("live_lift") or {}
@@ -956,11 +1002,18 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
                     value = next(iter(values)) if len(values) == 1 else None
             expected.setdefault(span["hap"], []).append(value)
         expected = {hap: values[0] if len(values) == 1 else None for hap, values in expected.items()}
+        not_displayed = 0
         for path, record, record_id in fetched:
             if len(rows) >= 500:
                 capped = True
                 break
             candidates = by_record.get((path, record_id), [])
+            if not candidates:
+                # The display decoded this exact cohort and left the record out: its projected runs fail the read
+                # track's rules (Max gap judged on each projected run, compose._run_filter), or none reaches the view.
+                # No observation without an admitted projected row (merge audit 63 Codex 321 r2 #3).
+                not_displayed += 1
+                continue
             for span in spans:
                 src = span["src"]
                 a, b = src["start"], src["end"]
@@ -1062,5 +1115,6 @@ def difference_reads(state, dataset, chrom, pos, end, *, lift_hap=None, item_id=
         counts[row["allele"]] = counts.get(row["allele"], 0) + 1
     return dict(dataset_id=dataset.id, lift_key=config.key(), chrom=chrom, pos=pos, end=end, rows=rows,
                 summary=summary, preferred_hap=preferred_label, capped=capped, max_records=500,
+                not_displayed=not_displayed, **({"spanning_unjudged": True} if spanning_unjudged else {}),
                 sequence=selected_sequence,
                 hap_status={s["hap_label"]: ("aligned" if s["kind"] == "inspection" else s["kind"]) for s in spans})

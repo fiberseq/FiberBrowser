@@ -40,7 +40,7 @@ export, sessions and workspaces.
 
 | Document | What it covers |
 |----------|----------------|
-| **[What's new in 3.1](whats-new.md)** | The Plots workspace, the meta-locus, live lift, Differences, graph mode, the hub, nucleosomes, sequence search, and what changed since 3.0. Start here when upgrading. |
+| **[What's new in 3.2](whats-new.md)** | The Feature hub workspace and State rules, cluster pop-outs and the Pop-out tree, durable checkpoints, toolbar Performance mode & Custom preset, fast displayed-reads clustering, SV display floor, and FiberHMM 3.3. Start here when upgrading. |
 | [Updates and the FiberHMM FiberBrowser runs](updates.md) | **Install and restart**, manual downloads, pip updates, which FiberHMM runs, update channels and private channels. |
 | [Installing FiberBrowser](install.md) | The Mac app, pip/pipx, extras, conda, Docker, the Chrome/Edge app, menu shortcuts, and releasing (maintainers). |
 | **[User guide](guide.md)** | The illustrated guide: every step of the guided tour on the bundled demos (DddA-seq reads at the NAPA promoter; H1 Fiber-seq reads around an insertion for the Variants steps) with a screenshot, then footprint classes and saved classes, co-occupancy, DAF-seq strands, haplotype comparison, figure export, sessions and workspaces. |
@@ -48,7 +48,7 @@ export, sessions and workspaces.
 | [Reference](reference.md) | Every CLI flag and environment variable, the access token and workspaces, supported file formats and remote files, BAM tags and layer toggles, the dataset catalog, screen layout, panels, online genomes, and keyboard shortcuts. |
 | [Deploying on a server](deployment/index.md) (optional) | One config file for a server; a shared lab server with sign-in; an Open OnDemand app for clusters; FiberBrowser on a cluster just for you. |
 | [A public server](deployment/public-server.md) | Publishing your datasets on the web for anyone (or reviewers): the catalog, BigBed and remote data, Docker Compose or systemd behind Caddy, sizing, limits, and the security design. |
-| [Changelog](../CHANGELOG.md) | Changes in 3.1, earlier releases and upgrading from 2.17. |
+| [Changelog](../CHANGELOG.md) | Changes in 3.2, 3.1, earlier releases and upgrading from 2.17. |
 | [What 3.1 includes](release-scope.md) | Supported features (including the Variants panel), and the Preview features (insert-expanded panels and the meta-locus behind **Show preview features**; the footprint-class section, labelled): their badges, known limitations and what graduates them. |
 | [Identify](identify.md) | What Identify reports about an insertion: candidates with their evidence, **Ambiguous** and **No confident match**, and the thresholds. |
 
@@ -73,12 +73,13 @@ export, sessions and workspaces.
 | [Live lift](workflows/live-lift.md) | Reads aligned to a sample's own assembly drawn on this genome without realigning: maps, **Add live lift…** and **View on another assembly…**, MAT/PAT panels, **Open as**, supplementaries, hatching, settings, exports. |
 | [Linked panels](workflows/linked-panels.md) | A lifted panel and its source view on the sample's assembly: the ribbon, shared hover, shared navigation, several matches. |
 | [Differences](workflows/differences.md) | The Differences row: click to expand an insertion, ⌘/Ctrl-click or right-click to inspect, the menu, the table, the inspector and the insertion lens. |
+| [Feature hub workspace](workflows/hub-workspace.md) | The 3.2 hub: rail groups and folds, Tutorial's new place, selecting classes (the class menu, the selection bar, one selection), the full-window hub (Overview, All feature sets, Combinations, Associate, Overlay, the selection tray), the docked hub and turning the workspace on. |
 | [Feature hub and scans](workflows/feature-hub.md) | Scan, open scans, choose scopes and page through hits. Lifted and graph hits, **Use as**, **Associate**, **Overlay**, embedded scans in sessions and read-only scans of other files. |
 | [Nucleosomes](workflows/nucleosome-panel.md) | Single-fibre regularity for every panel side by side: the score, high- and low-regularity patches, shared geometries (click to highlight, select, save), charts, the association with a site, layers and rule terms. |
 | [Structural variants](workflows/structural-variants.md) | Carrier evidence levels (confirmed, putative, conflicting, ambiguous), the SVs tab, the native Differences row, highlights and the conflicting-clip settings. |
 | [Graph mode](workflows/graph-mode.md) | Haplotype lanes, pop-outs, clustering and repeats, site sort, layers on graph rows, **Host only**, exports and the linear hand-off. |
 | [Opening sessions from 3.0.x](workflows/session-migration.md) | Saved analyses and curation, hub conversion, pinned carts, embedded scans, missing files and sharing with older builds. |
-| [Navigation and speed](workflows/navigation-speed.md) | Cached pans, **Performance mode**, display and analysis sampling, Back/Forward, retries and scan costs. |
+| [Navigation and speed](workflows/navigation-speed.md) | Cached pans, toolbar **Performance mode** & **Custom** preset, displayed-reads clustering & refill, SV display floor, Back/Forward, retries and scan costs. |
 | [Haplotype comparison](workflows/haplotype-comparison.md) | Compare two haplotypes/loci side by side; cluster each view separately or co-cluster matched domains. |
 | [Footprint classes](workflows/footprint-classes.md) | Short pointer to the Footprints panel's class-finding workflow (illustrated in the [guide](guide.md#24-footprint-classes)). |
 | [Motifs at NFR variants](lab/workflows/nfr-motifs.md) | NFR analysis: motif sites per NFR variant as nested evidence (open from NFR shape, footprinted given open from Find classes), p-value motif scoring shared with the Footprints panel, profiles, ChIP-Atlas, conservation, and analyses pooled over many NFRs. |
@@ -89,7 +90,8 @@ export, sessions and workspaces.
 |----------|----------------|
 | [Jupyter / Python API](jupyter-api.md) | `browser_client.py`: connecting to a running browser, headless servers, figures, and the method reference. |
 | [Plugins](plugins.md) | Adding a custom analysis panel with a Python plugin. |
-| [Local Copilot](copilot.md) | The optional on-device assistant in the Tutorial panel: setup, use, troubleshooting. |
+| [AI Assistant via MCP (Recommended)](mcp.md) | Connect Google Antigravity (`agy`), OpenAI Codex, Claude, or Cursor directly to a running FiberBrowser (`fiberbrowser mcp`) for live visual read inspection, TF/nucleosome quantification, biological interpretation, and browser control — uses your existing subscription with no extra API keys. |
+| [Local Copilot (Offline)](copilot.md) | Optional on-device 4B assistant (`⌘J` quick bubble & Tutorial panel) for 100%-offline **Guide me** walkthroughs and **Run actions**. |
 | [Browser API guide](browser_api_guide.md) | The browser's mental model, API safety model, HTTP endpoint cookbook and Python client map, shared by the UI, the Python client and the Copilot planner. |
 | [Documentation screenshots](images/README.md) | Images needed by each release workflow page and the coordinator's capture commands. |
 

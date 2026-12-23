@@ -14,7 +14,8 @@ import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
 
 const REGION = { chrom: 'chr19', start: 47514000, end: 47518000 };
-const TYPES = ['size-enrichment', 'vplot', 'metaprofile', 'heatmap', 'size-histogram', 'co-accessibility', 'differential'];
+// 3.2: Differential left the builder for the Feature hub (Compare › Differential); plots-types checks that its pill is gone.
+const TYPES = ['size-enrichment', 'vplot', 'metaprofile', 'heatmap', 'size-histogram', 'co-accessibility'];
 const SIZES: Array<[number, number]> = [[1280, 800], [1440, 900], [1920, 1080]];
 const SHOTS = process.env.PLOTS_FIT_SHOTS?.trim() || '';
 
@@ -26,8 +27,6 @@ async function open(page: Page, baseUrl: string, w: number, h: number) {
     localStorage.clear();
     sessionStorage.clear();
     sessionStorage.setItem('fiberhmm_welcome_dismissed', '1');
-    // Differential is behind the hub flag: on here so its builder is checked too.
-    localStorage.setItem('fiberbrowser_experimental_hub_workspace', 'true');
     // Every text a canvas draws, as a box in the canvas' pixels (reset when the canvas is painted over whole).
     const fill = CanvasRenderingContext2D.prototype.fillText;
     const rect = CanvasRenderingContext2D.prototype.fillRect;

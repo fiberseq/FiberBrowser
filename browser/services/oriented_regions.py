@@ -21,11 +21,75 @@ def validate_result(result):
     manifest = result.get('manifest', {})
     if not manifest.get('pooling') and manifest.get('region', {}).get('chrom') != 'oriented_BED':
         return
-    for ds in result.get('datasets', {}).values():
+    # Validate explicit pooling.windows schema, coordinates, strand, dataset correspondence,
+    # AND consistency with each molecule unit's genomic provenance (R10-M03, R11-M04).
+    from utils.chrom import normalize_chrom_name
+    pooling = manifest.get('pooling')
+    declared_by_ds: dict[str, set[tuple[str, int, int, str | None]]] = {}
+    declared_global: set[tuple[str, int, int, str | None]] = set()
+    has_declared_windows = False
+    has_any_ds = False
+    if pooling is not None:
+        if not isinstance(pooling, dict):
+            raise ValueError('Frozen pooled result manifest.pooling must be an object.')
+        raw_windows = pooling.get('windows')
+        if raw_windows is not None:
+            if not isinstance(raw_windows, list):
+                raise ValueError('Frozen pooled result manifest.pooling.windows must be a list.')
+            if raw_windows:
+                has_declared_windows = True
+                valid_sources = set(source_ids(result))
+                has_any_ds = any(isinstance(w, dict) and 'dataset_id' in w for w in raw_windows)
+                seen_ds: set[str] = set()
+                for idx, w in enumerate(raw_windows):
+                    if not isinstance(w, dict):
+                        raise ValueError(f'Frozen pooled window at index {idx} must be an object.')
+                    chrom = w.get('chrom')
+                    start = w.get('start')
+                    end = w.get('end')
+                    strand = w.get('strand')
+                    if not isinstance(chrom, str) or not chrom.strip():
+                        raise ValueError(f'Frozen pooled window at index {idx} is missing a valid chrom.')
+                    if isinstance(start, bool) or not isinstance(start, int) or isinstance(end, bool) or not isinstance(end, int) or start < 0 or end <= start:
+                        raise ValueError(f'Frozen pooled window at index {idx} has invalid start/end coordinates.')
+                    if strand is not None and strand not in ('+', '-'):
+                        raise ValueError(f'Frozen pooled window at index {idx} has invalid strand {strand!r}.')
+                    key_tuple = (normalize_chrom_name(chrom), int(start), int(end), strand)
+                    if has_any_ds:
+                        ds_id = w.get('dataset_id')
+                        if not isinstance(ds_id, str) or not ds_id.strip():
+                            raise ValueError(f'Frozen pooled window at index {idx} is missing dataset_id.')
+                        if valid_sources and ds_id not in valid_sources:
+                            raise ValueError(f'Frozen pooled window at index {idx} references dataset {ds_id!r} absent from result datasets {sorted(valid_sources)!r}.')
+                        seen_ds.add(ds_id)
+                        declared_by_ds.setdefault(ds_id, set()).add(key_tuple)
+                    else:
+                        declared_global.add(key_tuple)
+                if has_any_ds and valid_sources and not valid_sources.issubset(seen_ds):
+                    missing_ds = sorted(valid_sources - seen_ds)
+                    raise ValueError(f'Frozen pooled windows do not cover result dataset(s): {missing_ds!r}.')
+    mapping = manifest.get('region_datasets', {}) or {}
+    for ds_alias, ds in result.get('datasets', {}).items():
+        target_ds = mapping.get(ds_alias, ds_alias)
+        allowed_windows = declared_by_ds.get(target_ds, set()) if has_any_ds else declared_global
         for unit in ds.get('units', []):
             w = (unit.get('genomic_provenance') or {}).get('window', {})
-            if not w.get('chrom') or w.get('strand') not in ('+', '-') or not isinstance(w.get('start'), int) or not isinstance(w.get('end'), int) or w['start'] < 0 or w['end'] <= w['start']:
+            if not w.get('chrom') or w.get('strand') not in ('+', '-') or isinstance(w.get('start'), bool) or isinstance(w.get('end'), bool) or not isinstance(w.get('start'), int) or not isinstance(w.get('end'), int) or w['start'] < 0 or w['end'] <= w['start']:
                 raise ValueError('This result pools oriented BED windows but is missing each molecule’s genomic window. Export a frozen result with genomic_provenance from FiberHMM, or run Find classes on the selected regions here.')
+            if has_declared_windows:
+                norm_c = normalize_chrom_name(w['chrom'])
+                w_start = int(w['start'])
+                w_end = int(w['end'])
+                w_strand = w['strand']
+                matched = any(
+                    dc == norm_c and ds_s == w_start and ds_e == w_end and (d_st is None or d_st == w_strand)
+                    for dc, ds_s, ds_e, d_st in allowed_windows
+                )
+                if not matched:
+                    raise ValueError(
+                        f'Frozen pooled unit provenance window ({w["chrom"]}:{w_start}-{w_end} {w_strand}) '
+                        f'for dataset {target_ds!r} contradicts manifest.pooling.windows.'
+                    )
 
 
 def source_ids(result):

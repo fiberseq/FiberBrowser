@@ -22,9 +22,9 @@
  "has_gtf": false,
  "initial_position": {
   "chrom": "chr19",
-  "end": 47517640,
+  "end": 47516651,
   "gene_name": "",
-  "start": 47515640
+  "start": 47514651
  },
  "overlays": 0,
  "plasmids": {},
@@ -88,6 +88,13 @@
  },
  "primers_enabled": true,
  "public_mode": false,
+ "reference": {
+  "assembly": null,
+  "fasta": null,
+  "sequence": null
+ },
+ "reference_sequence_digest": null,
  "startup_reference": false,
- "track_count": 0
+ "track_count": 0,
+ "workspace_generation": 1
 }

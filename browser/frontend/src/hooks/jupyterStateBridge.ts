@@ -1,5 +1,7 @@
 import { isScannedRule, keepMatched } from '../utils/matchedRegions';
 import { useBrowserStore } from '../stores/browserStore';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { panelDisplayScope, type DisplayScopeState, type HiddenReads } from '../utils/panelDisplayScope';
 import { applyCoaccSettings, type SerializedCoaccSettings } from '../stores/coaccStore';
 import { executeBrowserActions } from '../actions/browserActions';
 import type { BrowserSettingsSnapshot, JupyterState } from '../api/jupyter';
@@ -57,6 +59,35 @@ export function buildJupyterBrowserSettingsPayload(
       layer: filter.layer === '*' ? '*' : normalizeAnnotationLayer(filter.layer) ?? '*',
     }));
 
+  const liveStore = useBrowserStore.getState();
+  const excludedMap = (useReadActionsStore.getState().excludedReadIds ?? {}) as HiddenReads;
+  const datasetPanels = liveStore.panels
+    .filter(p => p.contentType === 'dataset' && Boolean(p.datasetId))
+    .map(p => {
+      const stateKey = p.stateKey ?? p.datasetId!;
+      const locus = p.viewportOverride
+        ? { chrom: p.viewportOverride.chrom, start: Math.floor(p.viewportOverride.start), end: Math.ceil(p.viewportOverride.end) }
+        : null;
+      const scope = panelDisplayScope(liveStore as unknown as DisplayScopeState, excludedMap, stateKey, {
+        ...(locus ? { viewport: locus } : {}),
+        withFocus: false,
+        datasetId: p.datasetId!,
+      });
+      return {
+        panel_id: p.id,
+        dataset_id: p.datasetId!,
+        state_key: stateKey,
+        collapsed: Boolean(p.collapsed),
+        link_group: p.linkGroup ?? null,
+        label_space: liveStore.clusterLabelSpace?.[stateKey] ?? null,
+        pop_out_of: p.popOutOf ?? null,
+        locus,
+        strand: p.strand ?? null,
+        ...(scope.read_ids ? { read_ids: scope.read_ids } : {}),
+        ...(scope.exclude_read_ids ? { exclude_read_ids: scope.exclude_read_ids } : {}),
+      };
+    });
+
   return {
     ...snapshot,
     selected_peaks: [...selected_peaks_set],
@@ -64,10 +95,11 @@ export function buildJupyterBrowserSettingsPayload(
     selected_read_ids: serializeSelectedReadIds(selected_read_ids),
     active_quality_filters: activeQualityFilters,
     coacc_settings: coaccSettingsSnapshot,
-    session_manifest: buildSessionManifest(useBrowserStore.getState()),
+    session_manifest: buildSessionManifest(liveStore),
     active_panels: panels
       .filter(panel => isAnalysisPanel(panel.contentType) && !panel.collapsed)
       .map(panel => ({ id: panel.id, content_type: panel.contentType })),
+    dataset_panels: datasetPanels,
     hidden_strip_panels: normalizeAnalysisPanelContentTypes(hidden_strip_panels_set),
   };
 }

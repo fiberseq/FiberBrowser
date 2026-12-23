@@ -8,6 +8,21 @@ vi.mock('../utils/copilotAnchors', () => ({
   highlightForAction: vi.fn(async () => undefined),
   COPILOT_ANCHORS: {} as Record<string, unknown>,
 }));
+vi.mock('../features/checkpoints/autoCheckpoint', async () => {
+  const actual = await vi.importActual<typeof import('../features/checkpoints/autoCheckpoint')>('../features/checkpoints/autoCheckpoint');
+  const passGuard = {
+    proceed: true,
+    projectId: null,
+    workspaceGeneration: null,
+    backupCreated: false,
+    protectionToken: null,
+  };
+  return {
+    ...actual,
+    guardDestructiveActionWithContext: vi.fn(async () => passGuard),
+    withDestructiveActionGuard: vi.fn(async (_opts: unknown, fn: (g: typeof passGuard) => Promise<unknown>) => fn(passGuard)),
+  };
+});
 
 function okResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });

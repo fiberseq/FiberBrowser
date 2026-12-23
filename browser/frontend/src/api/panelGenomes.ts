@@ -1,4 +1,5 @@
 import { fetchJson } from './sharedFetch';
+import { trackGenomeRequest, withDownloadToken } from '../stores/genomeDownloadStore';
 import { confirmLargeDownload, formatDownloadSize, type LargeDownloadInfo } from '../utils/downloadSize';
 
 const API_BASE = '/api';
@@ -67,6 +68,8 @@ export interface AttachGenomeResponse {
   name?: string;
   /** Declined: why the reference has no genes. */
   annotation_error?: string;
+  /** The user cancelled the download (the download card's Cancel): nothing was attached. */
+  cancelled?: boolean;
 }
 
 export async function getPanelGenomes(options?: RequestInit): Promise<PanelGenomesResponse> {
@@ -74,11 +77,12 @@ export async function getPanelGenomes(options?: RequestInit): Promise<PanelGenom
 }
 
 function postAttach(request: AttachGenomeRequest): Promise<AttachGenomeResponse> {
-  return fetchJson(`${API_BASE}/panel_genomes/attach`, {
+  // A registry genome may download: the download card shows it (stores/genomeDownloadStore).
+  return trackGenomeRequest(request.genome_id, 'genome', token => fetchJson<AttachGenomeResponse>(withDownloadToken(`${API_BASE}/panel_genomes/attach`, token), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
-  });
+  }));
 }
 
 /** Give datasets a reference of their own. A registry download over the warning size (Settings → App) asks first,

@@ -269,6 +269,7 @@ function readSourceKey(dataset: Dataset): string {
   return JSON.stringify([
     dataset.source_identity ?? dataset.paths ?? dataset.path ?? dataset.id,
     dataset.data_type, dataset.layer_type, dataset.companion_layers, dataset.derived_layers,
+    dataset.read_pool?.membership_digest ?? null, dataset.read_pool?.generation ?? null,
   ]);
 }
 useBrowserStore.subscribe((state, previous) => {

@@ -58,6 +58,7 @@ ALLOWED = {
     "services/hub/layer_cohort.py::layer_cohort": "records chosen by the nucleosome policy (nuc.observations.resolve)",
     "services/scan/legacy_execution.py::native_inputs": "fiberhmm-scan inputs: its read policy (scan/planning)",
     "services/scan/live_evidence.py::run_live_units": "fiberhmm-scan live-lift inputs: the scan's read policy (scan/planning)",
+    "services/sv_endpoint.py::_filter_molecules_by_daf_strand": "classifies DAF strand of molecules already filtered by select_cohort and _drop_terminal_gap_molecules",
     "services/scan/live_evidence.py::provider": "fiberhmm-scan live-lift inputs: the scan's read policy (scan/planning)",
     "services/scan/states.py::_records_in": "a scan's own records (its read policy)",
     "services/scan/states.py::states_from_annotated": "a scan's own records (its read policy)",
@@ -209,3 +210,54 @@ def test_the_guard_flags_its_known_bypasses():
     # Codex r2 M10: an assigned or merely logged threshold applies nothing.
     assert _flags("def reader(self):\n    min_footprints = 0\n    return list(self.bam.fetch())\n")
     assert _flags("def reader(bam, min_footprints):\n    log(min_footprints)\n    return list(bam.fetch())\n")
+
+
+def test_cluster_popout_materializer_enforces_read_policy_and_excludes_parent_only(tmp_path, monkeypatch):
+    """Pop-out guard case (3.2): private BAM materialization applies the shared ReadPolicy gate
+    (excluding uncalled, duplicate, and QC-fail reads) and never writes parent-only reads."""
+    import pysam
+    from services.read_policy import ReadPolicy
+    from services.read_pools import materialize_read_pool_bams
+
+    monkeypatch.setenv("FIBERBROWSER_READ_POOL_DIR", str(tmp_path / "pools"))
+    bam_path = tmp_path / "src.bam"
+    header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chr1", "LN": 20_000}]}
+
+    def _rec(name, flag=0, called=True):
+        a = pysam.AlignedSegment()
+        a.query_name = name
+        a.query_sequence = "A" * 2000
+        a.flag = flag
+        a.reference_id = 0
+        a.reference_start = 1000
+        a.mapping_quality = 60
+        a.cigar = ((0, 2000),)
+        a.query_qualities = pysam.qualitystring_to_array("I" * 2000)
+        if called:
+            a.set_tag("ns", [100, 350, 600, 850, 1100, 1350, 1600, 1800])
+            a.set_tag("nl", [150, 150, 150, 150, 150, 150, 150, 150])
+        return a
+
+    with pysam.AlignmentFile(str(bam_path), "wb", header=header) as out:
+        for r in [
+            _rec("member_ok"),
+            _rec("member_dup", flag=0x400),
+            _rec("member_qcfail", flag=0x200),
+            _rec("member_uncalled", called=False),
+            _rec("parent_only_ok"),
+        ]:
+            out.write(r)
+    pysam.index(str(bam_path))
+
+    policy = ReadPolicy(hide_uncalled=True, min_footprints=5, include_duplicates=False, include_qcfail=False)
+    mat = materialize_read_pool_bams(
+        None,
+        [str(bam_path)],
+        [{"chrom": "chr1", "start": 1000, "end": 3000}],
+        ["member_ok", "member_dup", "member_qcfail", "member_uncalled"],
+        policy=policy,
+    )
+    with pysam.AlignmentFile(mat["paths"][0], "rb") as fh:
+        written = [r.query_name for r in fh.fetch(until_eof=True)]
+    assert written == ["member_ok"]
+    assert mat["matched_members"] == ["member_ok"]

@@ -1002,31 +1002,33 @@ def test_sv_summary_uncertainty_empty_evidence_special_prefilter_and_repeated_ho
     assert spans_calls == 0, f"distant multi-block reads called read_spans {spans_calls} times"
 
 
-def test_compact_all_query_read_ids_respected_and_sv_summary_isolated(tmp_path):
-    """AnalysisReadQuery.read_ids_for_dataset filters reads and isolates SV summaries."""
-    bam_path = _make_synthetic_bam(tmp_path / "query_rids.bam", n_reads=5)
+def test_compact_all_strand_sv_summary_isolated_and_query_read_ids_respected(tmp_path):
+    """MED #8 (CT vs GA SV summary memo isolation) and MED #9 (AnalysisReadQuery.read_ids_for_dataset)."""
+    bam_path = _make_synthetic_bam(tmp_path / "strand_qids.bam", n_reads=5)
     state = BrowserState(None, reference_only=True)
-    state.add_dataset("ds1", bam_path, label="QueryRids")
+    state.add_dataset("ds1", bam_path, label="StrandQids")
     state._broad_cache = ByteCache(64 * 1024 * 1024)
     state._working_set_cache = ByteCache(64 * 1024 * 1024)
     working_sets.ensure_broad_cache_schema(state)
 
     rows = [
         {
-            "id": "ins_read",
+            "id": "ct_ins",
             "intervals": [[0, 1000, 1000]],
             "reference_start": 1000,
             "reference_end": 2000,
             "aligned_blocks": [[1000, 2000]],
+            "strand": "CT",
             "sv": [{"t": "I", "ref": 1500, "len": 120, "q": 500}],
             "file_chrom": "chrS",
         },
         {
-            "id": "ref_read",
+            "id": "ga_ref",
             "intervals": [[0, 1000, 1000]],
             "reference_start": 1000,
             "reference_end": 2000,
             "aligned_blocks": [[1000, 2000]],
+            "strand": "GA",
             "file_chrom": "chrS",
         },
     ]
@@ -1036,7 +1038,7 @@ def test_compact_all_query_read_ids_respected_and_sv_summary_isolated(tmp_path):
     import time as _t
     state._broad_cache[("ds1", "chrS", 1000, 2000, False, lkey, False, True, 90, 0, topo, True)] = (packed, _t.time())
 
-    def _run(*, read_ids_by_dataset=None):
+    def _run(*, strand=None, read_ids_by_dataset=None):
         q = AnalysisReadQuery.from_request(
             state, capability="compact_all", chrom="chrS", start=1000, end=2000,
             dataset_id="ds1", dataset_ids=None, spanning=False, sample_seed="seed",
@@ -1053,18 +1055,22 @@ def test_compact_all_query_read_ids_respected_and_sv_summary_isolated(tmp_path):
             min_fp_quality=0, min_footprints=0, include_metaprofile=False, profile_max_reads=0,
             coverage_sample=True, hide_terminal_gaps=True, terminal_gap_threshold=500,
             infer_legacy_layers=True, legacy_nuc_min_size=90, sample_seed="seed",
-            include_sv_summary=True,
+            include_sv_summary=True, strand=strand,
         )[1]
 
-    # Separate named subsets with equal length must isolate their SV summaries, and [] returns 0 reads.
-    ins_res = _run(read_ids_by_dataset={"ds1": ["ins_read"]})
-    ref_res = _run(read_ids_by_dataset={"ds1": ["ref_read"]})
+    # MED #8: CT has insertion; GA (same length=1 on shared working set) must NOT inherit CT's SV summary.
+    ct_res = _run(strand="CT")
+    ga_res = _run(strand="GA")
+    assert [r["id"] for r in ct_res["reads"]] == ["ct_ins"]
+    assert [r["id"] for r in ga_res["reads"]] == ["ga_ref"]
+    assert ct_res.get("sv_summary") and ct_res["sv_summary"]["clusters"]
+    assert not ga_res.get("sv_summary")
+
+    # MED #9: read_ids_by_dataset=[] returns 0 reads; read_ids_by_dataset=["ga_ref"] returns only ga_ref.
     empty_res = _run(read_ids_by_dataset={"ds1": []})
-    assert [r["id"] for r in ins_res["reads"]] == ["ins_read"]
-    assert [r["id"] for r in ref_res["reads"]] == ["ref_read"]
-    assert ins_res.get("sv_summary") and ins_res["sv_summary"]["clusters"]
-    assert not ref_res.get("sv_summary")
+    only_ga = _run(read_ids_by_dataset={"ds1": ["ga_ref"]})
     assert empty_res["reads"] == []
+    assert [r["id"] for r in only_ga["reads"]] == ["ga_ref"]
 
 
 def test_nested_primary_intervals_sv_evidence_file_chrom_and_qfilter_snapshot(tmp_path, monkeypatch):
@@ -9783,4 +9789,3 @@ def test_round43_all_backend_regressions(tmp_path, standalone_app, monkeypatch):
     finally:
         jstate.read_filter.clear()
         jstate.read_filter.update(saved_rf)
-

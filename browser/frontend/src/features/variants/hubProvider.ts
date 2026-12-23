@@ -12,12 +12,23 @@ import type { FeatureHit, FeatureSet, FeatureTypeDecl, HitValue } from '../hub/t
 import { svFeatureRef, svMatches, svName, type SvLike } from './svFeatures';
 import type { ReadPanelFeed } from '../../stores/trackFeedStore';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
+import { useReadActionsStore } from '../../stores/readActionsStore';
+import { datasetHiddenJson } from '../insertion/datasetHidden';
 
 // The hub owns these loads: full view can unmount every read track.
 const hubFeeds = new Map<string, ReadPanelFeed>();
 /** The read policy (readPolicyKeyOf) each hub feed was loaded under: a feed from other filters is not merged. */
 const hubFeedPolicy = new Map<string, string | undefined>();
 const listeners = new Set<() => void>();
+/** The population a hub SV feed is loaded under: every read filter and the dataset's hidden reads (Hide read in any
+ *  panel of it; merge audit 63 Codex 321 r1 #17). */
+export function hubSvPolicy(s: BrowserState, datasetId: string): string {
+  return `${readPolicyKeyOf(s)}|${datasetHiddenJson(datasetId, s)}`;
+}
+/** A panel feed's population: the read policy and the track's effective Spanning (a split view's track turns it off). */
+export function panelFeedPolicy(s: BrowserState, trackSpanning: boolean): string {
+  return `${readPolicyKeyOf(s)}|span:${trackSpanning}`;
+}
 export function rememberHubSv(feed: ReadPanelFeed, policy?: string): void {
   hubFeeds.set(feed.datasetId, feed);
   hubFeedPolicy.set(feed.datasetId, policy);
@@ -33,18 +44,29 @@ const SV_TYPE: FeatureTypeDecl = {
   roles: { prevalence: 'prevalence', strength: 'support' },
 };
 
+const sameView = (feed: ReadPanelFeed, view: HubView) => feed.dataChrom === view.chrom
+  && Math.round(feed.dataStart) === Math.round(view.start) && Math.round(feed.dataEnd) === Math.round(view.end);
+
 function svSets(s: BrowserState, view: HubView): FeatureSet[] {
   const merged: Array<{ sv: SvLike; byDataset: Record<string, { support: number; informative: number }> }> = [];
   const feeds = [...Object.entries(useTrackFeedStore.getState().byStateKey), ...[...hubFeeds].map(([id, feed]) => [`hub:${id}`, feed] as const)];
-  const policy = readPolicyKeyOf(s);
   for (const [stateKey, feed] of feeds) {
     if (stateKey.startsWith('hub:') && !s.datasets.some(d => d.id === feed.datasetId)) continue;
     // A hub feed loaded under other read filters is stale (audit 63 C-17): its larger informative count would win.
-    if (stateKey.startsWith('hub:') && hubFeedPolicy.get(feed.datasetId) !== undefined && hubFeedPolicy.get(feed.datasetId) !== policy) continue;
+    if (stateKey.startsWith('hub:') && hubFeedPolicy.get(feed.datasetId) !== undefined && hubFeedPolicy.get(feed.datasetId) !== hubSvPolicy(s, feed.datasetId)) continue;
+    // A panel's own summary leaves out only its own hidden reads: with reads hidden in any panel of the dataset, only
+    // the hub's feed (made without every one of them) counts, never a larger panel count (merge audit 63 Codex 32 r3 #1).
+    if (!stateKey.startsWith('hub:') && datasetHiddenJson(feed.datasetId, s)) continue;
+    // A panel feed settled under other read filters (a panel kept mounted while inactive, a split view's track) is
+    // another population: never merged (merge audit 63 Codex 321 r4 #5).
+    if (!stateKey.startsWith('hub:') && feed.readPolicy !== undefined && feed.readPolicy !== panelFeedPolicy(s, s.spanningOnly)) continue;
     // A panel on another reference (its own genome) is not in this genome's coordinates.
     const panel = s.panels.find(p => (p.stateKey ?? p.datasetId) === stateKey);
     if (panel?.genome) continue;
     if (!feed.sv || feed.zoomedOut || !overlapsView(feed.dataChrom, feed.dataStart, feed.dataEnd, view)) continue;
+    // With Spanning reads only, a feed's population is judged on the view it was loaded for: only feeds of this view
+    // are merged, never a narrower panel's larger count (merge audit 63 Codex 321 r3 #15).
+    if (s.spanningOnly && !sameView(feed, view)) continue;
     for (const c of feed.sv.clusters) {
       const sv: SvLike = { t: c.t, ref: c.ref, len: c.len };
       const end = c.t === 'D' ? c.ref + c.len : c.ref;
@@ -83,6 +105,7 @@ function svSets(s: BrowserState, view: HubView): FeatureSet[] {
 export function registerSvHubProvider(): void {
   registerHubProvider({ id: 'sv', sets: svSets, subscribe: fn => {
     listeners.add(fn); const off = useTrackFeedStore.subscribe(fn);
-    return () => { listeners.delete(fn); off(); };
+    const offHidden = useReadActionsStore.subscribe((a, b) => { if (a.excludedReadIds !== b.excludedReadIds) fn(); });
+    return () => { listeners.delete(fn); off(); offHidden(); };
   } });
 }

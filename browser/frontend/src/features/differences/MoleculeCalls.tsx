@@ -1,10 +1,12 @@
 import { highlightMolecules } from './highlight';
+import { differenceSpanView } from '../liveLift/api';
 import { applyFrozenDifferenceSplit } from './splits';
 import { openInsertionLens } from '../insertion/insertionLensTarget';
 import { expandableAltBlock } from './capabilities';
 import { useEffect, useMemo, useState } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useReadActionsStore } from '../../stores/readActionsStore';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 import { applySvSplit } from '../../utils/svAlleleSplit';
 import type { DifferenceSelection } from '../liveLift/inspectionStore';
 import { DEFAULT_EVIDENCE_POLICY, inspectDifference, type EvidencePolicy, type WorkspaceCalls, type WorkspaceQuery } from './api';
@@ -39,6 +41,11 @@ export function MoleculeCalls({ selection, native = false }: { selection: Differ
   const datasets = useBrowserStore(s => s.datasets);
   // The toolbar's Show QC-fail reads (incl. FiberHMM chimeras): part of the evidence policy, as in the read panels.
   const showQcFail = useBrowserStore(s => Boolean(s.showQcFailReads));
+  // Every read filter the request carries on its URL (Max gap, Min footprints, signal filters...): another population
+  // is another answer, never the old calls (merge audit 63 Codex 321 r2 #4).
+  const policyKey = useBrowserStore(s => readPolicyKeyOf(s));
+  // (with Spanning reads only, the panel view the cohort must cover: a pan asks again, Codex 32 r3 #12)
+  const spanKey = useBrowserStore(s => JSON.stringify(differenceSpanView(selection.datasetId, selection.chrom, s, selection.panelId)));
   const panel = useBrowserStore(s => s.panels.find(p => p.id === selection.panelId));
   const supported = ['insertion', 'replacement', 'deletion'].includes(selection.difference.kind);
   const q = useMemo<WorkspaceQuery>(() => ({ dataset_id: selection.datasetId, chrom: selection.chrom,
@@ -50,11 +57,11 @@ export function MoleculeCalls({ selection, native = false }: { selection: Differ
     setResult(null); setError(''); setPreview(false);
     if (!requested || !supported) return;
     const controller = new AbortController();
-    void inspectDifference(q, { ...policy, include_qcfail: showQcFail }, controller.signal).then(r => {
+    void inspectDifference(q, { ...policy, include_qcfail: showQcFail }, controller.signal, selection.panelId).then(r => {
       if (!controller.signal.aborted) { if (r.status) setError(`${r.status}: ${r.reason}`); else setResult(r); }
     }).catch(e => { if (!controller.signal.aborted) setError(String(e.message ?? e)); });
     return () => controller.abort();
-  }, [q, policy, showQcFail, requested, supported, revision]);
+  }, [q, policy, showQcFail, policyKey, spanKey, requested, supported, revision]);
   const snapshot = result?.targets[0];
   const groups = result && snapshot ? workspaceAssignments(result, selection.datasetId, policy) : null;
   const saved = useBrowserStore(s => s.svSplits[panel?.stateKey ?? selection.datasetId]);

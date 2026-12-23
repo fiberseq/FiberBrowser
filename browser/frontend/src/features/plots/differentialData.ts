@@ -14,10 +14,15 @@ import { useBrowserStore, type BrowserState } from '../../stores/browserStore';
 import { getClusterLabel } from '../../components/tracks/ReadTrack';
 import type { FootprintSizesClusters, FootprintSizesTarget } from '../../components/controls/cluster-detail/useFootprintSizeData';
 import { hitSelectionEntry, hubProviders, onHubProvidersChanged, selectionRefs, type HubSelected } from '../hub/hubState';
+import { hubSelection } from '../hub/hubSelectionStore';
 import { mergeProviderSets } from '../hub/hubData';
 import { GEO_TYPE_ID } from '../nucleosomes/geoHub';
 import type { DiffFeatures, DiffSettings, PlotSpec } from './plotModel';
 import type { ReadGroupDef } from './readGroups';
+import { explicitReadFilterQuery } from '../../utils/signalFilters';
+import { hiddenReadsByDataset } from '../hub/selectionParity';
+import { useReadActionsStore } from '../../stores/readActionsStore';
+import { spanningView } from '../../api/features';
 
 export interface DiffRow {
   key: string;
@@ -56,7 +61,8 @@ const TYPE_OF: Record<Exclude<DiffFeatures, 'hub-selection' | 'all'>, string> = 
 export function diffCandidates(kind: DiffFeatures, view: { chrom: string; start: number; end: number }, max: number, s: BrowserState = useBrowserStore.getState()): HubSelected[] {
   let out: HubSelected[];
   if (kind === 'hub-selection') {
-    out = (s.featureHub?.selected ?? []).filter(h => h.hasStates);
+    // The one selection's hub view (HUB_32 P2): hits picked in the hub and classes right-clicked in the tracks.
+    out = hubSelection(s).filter(h => h.hasStates);
   } else {
     const sets = mergeProviderSets(hubProviders().flatMap(p => { try { return p.sets(s, view); } catch { return []; } }));
     const want = kind === 'all' ? null : TYPE_OF[kind];
@@ -168,17 +174,31 @@ function pickTwo(ab: [string, string] | null, ids: string[]): [string, string] {
 
 const sideBody = (s: DiffSide) => ({ label: s.label, datasets: s.datasets, ...(s.reads ? { reads: s.reads } : {}) });
 
-export function diffRequestBody(features: HubSelected[], A: DiffSide, B: DiffSide, d: DiffSettings) {
+export function diffRequestBody(features: HubSelected[], A: DiffSide, B: DiffSide, d: DiffSettings,
+  hidden: Record<string, string[]> = hiddenReadsByDataset(useBrowserStore.getState())) {
   return {
     features: features.map(featureRequest), groups: { A: sideBody(A), B: sideBody(B) },
+    // the reads hidden with Hide read in every panel of their dataset (B-H9; merge audit 63 Codex r1 #5)
+    ...(Object.keys(hidden).length ? { hidden_reads: hidden } : {}),
+    ...spanningView(),     // (Spanning reads only: the view the class states keep spanning reads of)
     test: d.test, density_match: d.densityMatch, density_bins: d.densityBins, replicate_aware: d.replicateAware, min_reads: d.minReads,
   };
 }
 
-export function diffRequestKey(plot: PlotSpec, target: FootprintSizesTarget, features: HubSelected[], sides: DiffSides, settingsKey: string): string {
+/** A feature's identity in a Differential key: its set and hit, and a state hit's definition (rules, anchor, run): an
+ *  edited State rule with the same ids is another feature (merge audit 63 Codex r1 #14). */
+// (every feature's refs as sent: a footprint family's dataset refs, a state hit's definition; Codex 321 r2 #17)
+const featureIdentity = (h: HubSelected): string => `${featureKeyOf(h)}|${JSON.stringify(featureRequest(h).refs)}`;
+
+export function diffRequestKey(plot: PlotSpec, target: FootprintSizesTarget, features: HubSelected[], sides: DiffSides, settingsKey: string,
+  readQuery = ''): string {
   const d = plot.diff;
   return JSON.stringify({
-    kind: 'fiberbrowser.differential.v1', view: [target.chrom, target.start, target.end, target.genome], features: features.map(featureKeyOf),
+    kind: 'fiberbrowser.differential.v1', view: [target.chrom, target.start, target.end, target.genome], features: features.map(featureIdentity),
+    // every read filter, explicit (duplicates, QC-fail, signal filters and the rest): the stable key drops the refresh
+    // generation, so they must be here themselves (merge audit 63 Codex r1 #14)
+    ...(readQuery ? { readQuery } : {}),
+    spanning: spanningView().view ?? null,   // (the view the request sends, not the plot's target: Codex 321 r1 #19)
     group: plot.groupBy, A: sides.A?.id ?? null, B: sides.B?.id ?? null, sig: sides.signature,
     test: d.test, density: d.densityMatch ? d.densityBins : 0, replicate: d.replicateAware, minReads: d.minReads, settingsKey,
   });
@@ -207,7 +227,7 @@ export function useDifferentialData(o: {
   const assignments = useBrowserStore(s => s.clusterAssignments);
   // The hub's sets change with peaks, Find classes runs, geometries and the hub selection.
   const peaksByRule = useBrowserStore(s => s.peaksByRule);
-  const hubSelected = useBrowserStore(s => s.featureHub?.selected);
+  const hubSelected = useBrowserStore(s => hubSelection(s));
   // Find classes runs, geometries and plugin sets live in their own stores: follow the providers (as the hub does).
   const [providerVersion, setProviderVersion] = useState(0);
   useEffect(() => {
@@ -236,7 +256,16 @@ export function useDifferentialData(o: {
     [target.panels, activeReadIds]);
   const sides = useMemo(() => diffSides(plot, target, clusters, readGroups, assignments as Record<string, Record<string, number>>, groupsSig, readIds),
     [plot, target, clusters, readGroups, assignments, groupsSig, readIds]);
-  const requestKey = useMemo(() => diffRequestKey(plot, target, features, sides, settingsKey), [plot, target, features, sides, settingsKey]);
+  const readQuery = useBrowserStore(() => explicitReadFilterQuery());
+  const excluded = useReadActionsStore(st => st.excludedReadIds);
+  const hiddenKey = useMemo(() => JSON.stringify(hiddenReadsByDataset(useBrowserStore.getState())),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [excluded, target.panels]);
+  // (the Spanning view the request sends: a change is another request, #19)
+  const viewKey = useBrowserStore(() => JSON.stringify(spanningView().view ?? null));
+  const requestKey = useMemo(() => diffRequestKey(plot, target, features, sides, settingsKey, readQuery + (hiddenKey === '{}' ? '' : `|hidden:${hiddenKey}`)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plot, target, features, sides, settingsKey, readQuery, hiddenKey, viewKey]);
   const [entry, setEntry] = useState<DiffEntry | null>(seed);
   const entryRef = useRef(entry);
   entryRef.current = entry;

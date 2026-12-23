@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from services.jupyter_collections import list_collection
+from services.signal_counts import DEFAULT_MIN_FOOTPRINTS
 
 
 def build_jupyter_poll_state(jupyter_state) -> dict:
@@ -130,7 +131,15 @@ def build_analysis_state(browser_settings: dict) -> dict:
             "min_fp_quality": settings.get("min_fp_quality"),
             "show_duplicate_reads": settings.get("show_duplicate_reads"),
             "show_qc_fail_reads": settings.get("show_qc_fail_reads"),
+            "min_footprints_default": settings.get("min_footprints_default", DEFAULT_MIN_FOOTPRINTS),
+            "min_footprints_auto_relax": settings.get("min_footprints_auto_relax"),
+            "min_footprints_relaxed": settings.get("min_footprints_relaxed"),
+            "reads_hidden_by_min_footprints": settings.get("reads_hidden_by_min_footprints"),
         },
+        # Per-viewer: diagnostic layers listed in the layer list (display only).
+        "show_diagnostic_layers": settings.get("show_diagnostic_layers"),
+        # Per-viewer: where the minimized-panels bar sits (3.2).
+        "minimized_bar_position": settings.get("minimized_bar_position"),
         "layer_colors": {
             "session": settings.get("layer_color_overrides", {}),
             "saved_defaults": settings.get("user_layer_colors", {}),

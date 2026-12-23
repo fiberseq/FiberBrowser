@@ -83,13 +83,12 @@ def add_cases(ns: dict) -> None:
     _c(id="vg_goal_pause", category="teach_goal",
        command="how much polymerase is stuck in the promoter-proximal pause?",
        phrasings=["fraction of paused Pol II", "promoter-proximal pausing here"],
-       reference=plan("Pol II states",
-                      ex(None, "Select the gene by clicking it on the gene track."),
-                      op("transcription-state", "distribution"),
-                      ex("transcription-distribution", "Share of reads in each Pol II state.",
-                         requires="has_selected_gene")),
-       expect={"anchor_alts": [["transcription-distribution", "transcription-filters"]], "panel": "transcription-state",
-               "allowed_anchors": ["search-bar"]})
+       reference=plan("States at a TSS (State rules)",
+                      ex("hub-nav-state-rules", "The Transcription panel was removed in 3.2: State rules (Feature hub, Find) labels reads at TSSs."),
+                      ex("state-rules-rule-set", "Load a rule set that defines a paused state; the built-in example is illustrative."),
+                      ex("state-rules-results", "After Run: the share of reads in that state per dataset.")),
+       expect={"anchor_alts": [["hub-nav-state-rules", "hub-tab-state-rules"], ["state-rules-rule-set", "state-rules-results", "state-rules-run"]],
+               "allowed_anchors": ['workspace-hub', 'hub-nav-state-rules', 'hub-tab-state-rules', 'state-rules-anchors', 'state-rules-rule-set', 'state-rules-load', 'state-rules-run', 'state-rules-results', 'state-rules-select', 'state-rules-export', 'hub-tray', 'search-bar', 'gene-track']})
 
     _c(id="vg_goal_parental", category="teach_goal",
        command="does the maternal copy look different from the paternal one?",

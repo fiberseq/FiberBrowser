@@ -26,6 +26,8 @@ import { suppliedMatrixChart } from './SuppliedPlot';
 import { coaccChart, coaccFigure, coaccFromSupplied } from './CoaccPlot';
 import { unpackHeatmap } from './HeatmapPlot';
 import { closePlotCard, duplicateGalleryEntry, keepPlotEntry, openEntry, remakeEntry } from './galleryActions';
+import { useHubWorkspaceEnabled } from './hubWorkspaceFlag';
+import { openDifferentialInHub } from '../hub/hubCompare';
 import { newPlot } from './plotModel';
 import { describePlot, effectiveSizeSettings, formatLocus, plotDisplayName, plotTypeInfo } from './plotModel';
 import { figureDraw, sizeFigure, storedPlots, type SizeFigure } from './sizeFigure';
@@ -156,6 +158,7 @@ export function entryFigure(e: GalleryEntry) {
 }
 
 export function GalleryCard({ e, selected, onSelect, compact = false }: { e: GalleryEntry; selected?: boolean; onSelect?: (on: boolean) => void; compact?: boolean }) {
+  const hubOn = useHubWorkspaceEnabled();
   const set = (fn: (g: ReturnType<typeof useGalleryStore.getState>) => ReturnType<typeof useGalleryStore.getState>) => useGalleryStore.setState(g => fn(g), true);
   const [renaming, setRenaming] = useState<string | null>(null);
   const fig = useMemo(() => entryFigure(e), [e]);
@@ -213,12 +216,17 @@ export function GalleryCard({ e, selected, onSelect, compact = false }: { e: Gal
       <div className="mt-0.5 flex flex-wrap items-center gap-1">
         <button type="button" className={BTN} data-testid="gallery-open" onClick={() => openEntry(e.id)}
           title="Open: go back to where you were (browser state restored, one undo step) and edit the plot">Open</button>
-        <button type="button" className={BTN} data-testid="gallery-remake" onClick={() => remakeEntry(e.id)}
+        {e.plot.type === 'differential' ? (
+          // 3.2: Differential lives in the Feature hub; the card's settings (and its stored table) open there.
+          <button type="button" className={BTN} data-testid="gallery-open-in-hub" disabled={!hubOn}
+            title={hubOn ? 'Open in Hub: these settings in the Feature hub\'s Compare › Differential (the stored result shows until something changes)' : 'The Feature hub workspace is turned off: turn it back on in Settings › Read Display › Feature hub workspace'}
+            onClick={() => { openDifferentialInHub(e.plot, e.diff ? { ...diffEntryOf(e), seeded: true } : null); }}>Open in Hub</button>
+        ) : <button type="button" className={BTN} data-testid="gallery-remake" onClick={() => remakeEntry(e.id)}
           title={e.plot.where === 'view'
             ? 'Re-run at current view: a new card from these settings at the current location; this card stays as it is'
             : 'Re-run for this set: a new card from these settings on the same set, as the data are now; this card stays as it is'}>
           {e.plot.where === 'view' ? 'Re-run at current view' : 'Re-run for this set'}
-        </button>
+        </button>}
         {!compact && (
           <span className="inline-flex" data-testid="gallery-export">
             <ChartSaveButton inline filename={`plot_${entryTitle(e).replace(/[^\w.-]+/g, '_')}`} drawFn={ctx => fig.draw(ctx)} width={fig.w} height={fig.h} dataTsv={() => entryTsv(e)} />

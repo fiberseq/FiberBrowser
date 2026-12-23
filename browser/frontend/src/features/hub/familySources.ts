@@ -10,7 +10,7 @@
  * Membership rule: a read is a member of a hit when any of the hit's refs says '1' (footprint classes have one ref per
  * dataset); it was evaluated when any says '0' or '1'. Reads with neither were not scored on the hit.
  */
-import { getFeatureStates } from '../../api/features';
+import { getFeatureStates, type StatesPopulation } from '../../api/features';
 import type { BrowserState } from '../../stores/browserStore';
 import { mergeProviderSets } from './hubData';
 import { hitSelectionEntry, hubProviders, selectionRefs, type HubSelected, type HubView } from './hubState';
@@ -70,11 +70,12 @@ export function familyState(states: string, idx: number[]): '1' | '0' | undefine
 }
 
 /** Membership of the hits' reads (one request; each hit's refs sit at known positions in the answer). */
-export async function loadFamilyMembership(hits: HubSelected[]): Promise<Map<string, FamilyMembership>> {
+export async function loadFamilyMembership(hits: HubSelected[], population: StatesPopulation = 'current'): Promise<Map<string, FamilyMembership>> {
   const out = new Map<string, FamilyMembership>();
   if (!hits.length) return out;
   const refs = hits.map(h => selectionRefs([h]));
-  const res = await getFeatureStates(refs.flat());
+  // ('run': every read the run evaluated, so Family shares over Run keeps reads today's filters hide; merge audit 63)
+  const res = await getFeatureStates(refs.flat(), population);
   let at = 0;
   hits.forEach((h, i) => {
     const idx = refs[i].map(() => at++);

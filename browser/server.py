@@ -375,6 +375,88 @@ async def _remote_read_error(_request, exc):
     browser shows it), never a bare 500."""
     return _NanSafeJSONResponse({"detail": str(exc), "error": str(exc)}, status_code=502)
 
+
+from services.checkpoint_schema import CheckpointRefusalError as _CheckpointRefusalError
+from services.workspace_generation import (
+    WORKSPACE_GENERATION_HEADER as _WORKSPACE_GEN_HEADER,
+    WorkspaceReplacedError as _WorkspaceReplacedError,
+    parse_generation_header as _parse_generation_header,
+    workspace_generation as _workspace_generation,
+)
+
+
+@app.exception_handler(_WorkspaceReplacedError)
+async def _workspace_replaced_error(_request, exc):
+    return _NanSafeJSONResponse(exc.to_response_body(), status_code=exc.status_code)
+
+
+@app.exception_handler(_CheckpointRefusalError)
+async def _checkpoint_refusal_error(_request, exc):
+    return _NanSafeJSONResponse(exc.to_response_body(), status_code=exc.status_code)
+
+
+_GEN_GUARD_EXEMPT = frozenset({
+    "/api/tabs/heartbeat",
+    "/api/shutdown",
+    "/api/cancel_shutdown",
+    "/api/checkpoints/browser/capture_ack",
+    "/api/checkpoints/browser/restore_ack",
+})
+
+# Read-only/control endpoints explicitly coherent via pre-publication snapshots during workspace publication (R17-H02, R20-H05).
+_PUB_GATE_ALLOWED = frozenset({
+    ("GET", "/api/status"),
+    ("POST", "/api/tabs/heartbeat"),
+    ("GET", "/api/server_activity"),
+    ("GET", "/api/genome/download_progress"),
+    ("GET", "/api/health"),
+    ("GET", "/api/version"),
+})
+
+
+@app.middleware("http")
+async def _workspace_generation_guard(request, call_next):
+    """Enforce publication exclusion across workspace routes (R17-H02), reject stale mutations carrying
+    an outdated X-FiberBrowser-Workspace-Generation header, and bind expected generation in a ContextVar."""
+    from services.workspace_generation import (
+        bind_request_generation,
+        is_workspace_publishing,
+        reset_request_generation,
+    )
+    path = request.url.path
+    if path.startswith("/api/") and (request.method, path) not in _PUB_GATE_ALLOWED:
+        from services.server_activity import peek_request_state
+        st_pub, _, _ = peek_request_state(request)
+        if st_pub is not None and is_workspace_publishing(st_pub):
+            err_pub = _CheckpointRefusalError(
+                "publication_in_progress",
+                "Workspace replacement is currently finalizing; retry shortly.",
+                status_code=409,
+                category="conflict",
+            )
+            return _NanSafeJSONResponse(err_pub.to_response_body(), status_code=409)
+    expected = None
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        raw_gen = request.headers.get(_WORKSPACE_GEN_HEADER)
+        if raw_gen is not None and path.startswith("/api/") and path not in _GEN_GUARD_EXEMPT:
+            try:
+                expected = _parse_generation_header(raw_gen)
+            except ValueError as exc:
+                return _NanSafeJSONResponse({"success": False, "error": str(exc), "detail": str(exc)}, status_code=400)
+            if expected is not None:
+                from services.server_activity import peek_request_state
+                st, _, _ = peek_request_state(request)
+                if st is not None:
+                    current = _workspace_generation(st)
+                    if expected != current:
+                        err = _WorkspaceReplacedError(expected, current)
+                        return _NanSafeJSONResponse(err.to_response_body(), status_code=409)
+    token = bind_request_generation(expected)
+    try:
+        return await call_next(request)
+    finally:
+        reset_request_generation(token)
+
 from services.wsl_interop import install_windows_path_translation
 
 # Innermost, in WSL only (the Windows app): Windows paths sent anywhere a path
@@ -388,6 +470,8 @@ from state.dependencies import install_session_cookie_middleware
 install_session_cookie_middleware(app)
 from services.signal_evidence import SignalFilterMiddleware
 app.add_middleware(SignalFilterMiddleware)
+from services.download_progress import DownloadTokenMiddleware
+app.add_middleware(DownloadTokenMiddleware)
 from services.public_redaction import install_public_redaction, install_security_headers
 from services.runtime import get_host_public_mode
 
@@ -799,6 +883,17 @@ def main():
         print("  Opening your default web browser...")
     elif frontend_dir and not PUBLIC_MODE:
         print("  Auto-open disabled; pass --open-browser to force it.")
+    if not PUBLIC_MODE and not LAB_MODE:
+        try:
+            from services.natural_language_commands import _resolve_mcp_info
+            import shlex as _shlex
+            _mcp = _resolve_mcp_info()
+            _mcp_cmd = " ".join(_shlex.quote(p) for p in [_mcp["command"], *(_mcp.get("args") or [])])
+        except Exception:
+            _mcp_cmd = "fiberbrowser mcp"
+        print(f"  Connect Antigravity (agy):  agy mcp add fiberbrowser -- {_mcp_cmd}")
+        print(f"  Connect Codex CLI:          codex mcp add fiberbrowser -- {_mcp_cmd}")
+        print(f"  (or open Copilot › Connect AI (MCP) in the browser, or run `{_mcp_cmd} --print-config`)")
     print("  Press Ctrl+C to stop\n")
     
     # Store port so drop_window endpoint can use it

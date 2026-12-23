@@ -19,7 +19,9 @@ download, and the reference lock around it, forever. ``fetch``:
   other caller (a FASTA URL opened at start-up, from a session or a link) cannot ask: its large download goes
   ahead with a warning line. One of unknown size that streams past it is reported once (``events``) and goes on.
 
-It keeps urlretrieve's progress-hook signature.
+It keeps urlretrieve's progress-hook signature. Inside ``download_progress.tracking`` (a registry genome's load or
+annotation reset) every chunk is also reported there (bytes on disk, total, rate), and a cancel requested there stops
+the download at its next chunk (``DownloadCancelled``; the partial file is removed).
 """
 from __future__ import annotations
 
@@ -33,6 +35,8 @@ import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
+
+from services import download_progress as _progress
 
 READ_TIMEOUT = float(os.environ.get("FIBERBROWSER_DOWNLOAD_TIMEOUT", 60))          # connect, and each read (s)
 DEADLINE = float(os.environ.get("FIBERBROWSER_DOWNLOAD_DEADLINE", 4 * 3600))       # whole download (s)
@@ -305,6 +309,7 @@ def fetch(url: str, dest: str, reporthook=None, *, timeout: float | None = None,
             warned = False
             if reporthook:
                 reporthook(block, _CHUNK, total)
+            _progress.report(url, 0, total)
             while True:
                 # The response's socket now: read1() closes it on reaching Content-Length (Python 3.11+), so a
                 # socket held from before would be a closed descriptor.
@@ -332,6 +337,7 @@ def fetch(url: str, dest: str, reporthook=None, *, timeout: float | None = None,
                         on_large(url, received, threshold)
                 if reporthook:
                     reporthook(block, _CHUNK, total)
+                _progress.report(url, received, total)
             remaining()            # a body cut short by the watchdog is not a complete body
             if total >= 0 and received < total:
                 raise urllib.error.ContentTooShortError(

@@ -169,14 +169,48 @@ export async function openLocalPaths(paths: string[], options: OpenOptions = {})
             await openDataset(path);
             return;
           case 'reference': {
-            const r = await loadFasta(path);
-            if (!r.success) { fail(path, r.error, 'could not be opened as a FASTA reference'); return; }
-            store().setHasFasta(true);
-            store().setFastaPath(r.path || path);
-            store().setCurrentGenome(r.inferred_genome ?? null);
-            report.opened.push(path);
-            // Off a contig the new reference lacks, as the genome picker does.
-            await showLoadedReference();
+            let refProtToken: string | null = null;
+            let refProtProj: string | null = null;
+            let refProtGen: number | null = null;
+            if (store().hasFasta || store().currentGenome) {
+              const { guardDestructiveActionWithContext } = await import('../features/checkpoints/autoCheckpoint');
+              const guard = await guardDestructiveActionWithContext({
+                reason: 'before_reference_change',
+                name: `Before loading reference ${baseName(path)}`,
+                actionLabel: `replace the reference with ${baseName(path)}`,
+              });
+              if (!guard.proceed) return;
+              refProtToken = guard.protectionToken;
+              refProtProj = guard.projectId;
+              refProtGen = guard.workspaceGeneration;
+            }
+            const { getObservedWorkspaceGeneration, getWorkspaceGeneration } = await import('../features/checkpoints/workspaceGeneration');
+            const initGen = refProtGen ?? getWorkspaceGeneration();
+            const initObs = getObservedWorkspaceGeneration();
+            try {
+              const r = await loadFasta(path, {
+                ...(refProtToken ? { protectionToken: refProtToken } : {}),
+                ...(refProtProj ? { expectedProjectId: refProtProj } : {}),
+                ...(refProtGen !== null ? { expectedGeneration: refProtGen } : {}),
+              });
+              const curGen = getWorkspaceGeneration();
+              const curObs = getObservedWorkspaceGeneration();
+              if ((initGen !== null && curGen !== null && curGen !== initGen) || (initObs !== null && curObs !== null && curObs !== initObs)) {
+                return;
+              }
+              if (!r.success) { fail(path, r.error, 'could not be opened as a FASTA reference'); return; }
+              store().setHasFasta(true);
+              store().setFastaPath(r.path || path);
+              store().setCurrentGenome(r.inferred_genome ?? null);
+              report.opened.push(path);
+              // Off a contig the new reference lacks, as the genome picker does.
+              await showLoadedReference();
+            } finally {
+              if (refProtToken) {
+                const { releaseProtectionToken } = await import('../api/checkpoints');
+                void releaseProtectionToken(refProtToken, refProtProj);
+              }
+            }
             return;
           }
           case 'annotation': {

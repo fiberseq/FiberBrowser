@@ -74,7 +74,7 @@ describe('reference API client', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('/api/load_gtf?path=%2Ftmp%2Fref+dm6.gtf');
     expect(fetchMock.mock.calls[2][0]).toBe('/api/gtf');
     expect(fetchMock.mock.calls[2][1]).toMatchObject({ method: 'DELETE', credentials: 'include' });
-    expect(fetchMock.mock.calls[3][0]).toBe('/api/load_genome?genome_id=dm6');
+    expect(fetchMock.mock.calls[3][0]).toMatch(/^\/api\/load_genome\?genome_id=dm6&download_token=fb-[a-z0-9-]+$/);   // its own run (audit 63 C-22)
     expect(fetchMock.mock.calls[4][0]).toBe('/api/load_plasmid?path=%2Ftmp%2Fplasmid.gbk');
     expect(fetchMock.mock.calls[5][0]).toBe('/api/load_plasmids');
     expect(fetchMock.mock.calls[5][1]).toMatchObject({

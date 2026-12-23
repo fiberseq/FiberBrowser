@@ -15,6 +15,7 @@ import { registerAltAllelePreview } from './altAllele/preview';
 import { registerLiveLift } from './liveLift/register';
 import { registerGraphPanel } from './graphPanel/register';
 import { registerFeatureHub } from './hub/register';
+import { registerStateRules } from './stateRules/register';
 import { registerNucleosomePanel } from './nucleosomes/register';
 import { registerPlots } from './plots/register';
 import { registerMetaLocus } from './metaLocus/register';
@@ -39,6 +40,7 @@ export function registerInsertionFeatures(): void {
   registerLiveLift();
   registerGraphPanel();
   registerFeatureHub();
+  registerStateRules();
   registerNucleosomePanel();
   registerPlots();
   registerMetaLocus();

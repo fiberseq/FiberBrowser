@@ -5,6 +5,8 @@ import { useTrackMenuStore } from '../../stores/trackMenuStore';
 import { useShallow } from 'zustand/react/shallow';
 import { fitHeaderActions, useHeaderMeasure } from '../../hooks/useHeaderActionsFit';
 import { closeSplitPanels } from '../../utils/splitPanels';
+import { freezePopoutDataset } from '../../features/clusterPopout/popOutAction';
+import { PopoutHeaderBreadcrumbs } from '../../features/popoutTree/PopoutHeaderBreadcrumbs';
 import { setSplitShowAll, splitLocusText, splitShowsAll } from '../../utils/splitLocus';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import { useBrowserStore } from '../../stores/browserStore';
@@ -223,7 +225,7 @@ export function PanelHeader({ panel, panelIndex, isSelected, narrow, width, inse
     },
     {
       key: 'minimize', icon: <Minus size={14} />, tour: 'panel-minimize', label: 'Minimize', testId: `panel-minimize-${panel.id}`,
-      title: 'Minimize panel (a tile at the bottom of the rail, or a button in the classic strip, brings it back)',
+      title: 'Minimize panel (its label in the minimized-panels bar brings it back)',
       onSelect: () => setPanelCollapsed(panel.id, true),
     },
     {
@@ -259,9 +261,14 @@ export function PanelHeader({ panel, panelIndex, isSelected, narrow, width, inse
     }] : []),
   ];
 
+  const readPool = dataset?.read_pool ?? null;
+  const poolChipText = readPool
+    ? (readPool.mode === 'follow' ? (readPool.follow_status === 'paused' ? 'Paused' : 'Follow') : 'Frozen')
+    : null;
   // The chips shown between the name and the actions (split, its reads note, plugin packs'): measured too, their room kept.
   const chipTexts = [
     isDatasetSelected && panel.datasetId && showLayoutChrome ? 'Target' : null,
+    poolChipText && showLayoutChrome ? poolChipText : null,
     // The split pill reads "Split ×", and "Close split" on hover: measured at the wider text so nothing moves.
     subset && showLayoutChrome ? 'Close split' : null,
     subset && subsetReads?.message ? (subsetReads.state === 'frozen' ? 'saved reads' : 'no reads') : null,
@@ -411,7 +418,7 @@ export function PanelHeader({ panel, panelIndex, isSelected, narrow, width, inse
           </>
         ) : label;
         const layout = title.secondary ? 'flex min-w-0 items-baseline overflow-hidden whitespace-nowrap' : 'truncate';
-        return panel.datasetId && showLayoutChrome ? (
+        const defaultNameEl = panel.datasetId && showLayoutChrome ? (
           // The name targets the panel for Cluster, Sort and Filter (a button: reachable from the keyboard, its state
           // said): the same as a click anywhere on the bar, and as ticking it under Cluster's "Applies to".
           <button type="button" className={`fb-header-name flex-1 ${layout} text-left font-semibold text-[13px] tracking-[-0.005em] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1`}
@@ -431,6 +438,22 @@ export function PanelHeader({ panel, panelIndex, isSelected, narrow, width, inse
             {nameBody}
           </span>
         );
+        if (readPool && panel.datasetId && !title.secondary) {
+          return (
+            <PopoutHeaderBreadcrumbs
+              datasetId={panel.datasetId}
+              panelId={panel.id}
+              isDatasetSelected={isDatasetSelected}
+              showLayoutChrome={showLayoutChrome}
+              titleMin={titleMin}
+              readStatusText={readStatus?.text ?? null}
+              labelTitle={labelTitle}
+              onToggleTarget={() => toggleDatasetSelection(panel.id)}
+              fallback={defaultNameEl}
+            />
+          );
+        }
+        return defaultNameEl;
       })()}
       {readStatus && fit.status !== 'none' && (
         <span className="flex-shrink-0 truncate text-[11px] tabular-nums opacity-80" title={`${readStatus.text}. ${readStatus.title}`} data-testid="panel-read-status"
@@ -443,6 +466,28 @@ export function PanelHeader({ panel, panelIndex, isSelected, narrow, width, inse
           title="Targeted: Cluster, Sort and Filter apply to the targeted panels (see Cluster’s “Applies to”)">
           Target
         </span>
+      )}
+      {readPool && showLayoutChrome && (
+        readPool.mode === 'follow' ? (
+          <button
+            type="button"
+            className="fb-header-pill flex-shrink-0"
+            data-testid={`popout-mode-chip-${panel.datasetId}`}
+            onMouseDown={e => e.stopPropagation()}
+            onClick={e => { e.stopPropagation(); if (dataset) void freezePopoutDataset(dataset.id); }}
+            title={`${readPool.follow_status === 'paused' ? `Follow paused: ${readPool.follow_pause_reason ?? 'source changed'}.` : 'Follow mode: grows on pan/zoom-out via refill.'} ${readPool.count.toLocaleString()} reads (${readPool.fit_count.toLocaleString()} fitted + ${readPool.refill_count.toLocaleString()} refilled). Click to freeze to current molecules.`}
+          >
+            {readPool.follow_status === 'paused' ? 'Paused' : 'Follow'}
+          </button>
+        ) : (
+          <span
+            className="fb-header-pill flex-shrink-0"
+            data-testid={`popout-mode-chip-${panel.datasetId}`}
+            title={`Frozen cluster pop-out: ${readPool.count.toLocaleString()} exact molecules (${readPool.origin.chrom}:${readPool.origin.start.toLocaleString()}–${readPool.origin.end.toLocaleString()}).`}
+          >
+            Frozen
+          </span>
+        )
       )}
       {subset && showLayoutChrome && (
         <button type="button" className="fb-header-pill group/split flex-shrink-0" data-testid="split-panel-close-all" aria-label="Close split (all its panels)"

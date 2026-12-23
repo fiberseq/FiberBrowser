@@ -9,7 +9,7 @@ const Panel = lazy(() => import('./SyncPanel').then(m => ({ default: m.SyncPanel
 export function registerSync() {
   registerAnalysisPanel({
     contentType: 'sync-regions', label: 'Synchronise regions', shortLabel: 'Synchronise',
-    headerColor: '#0d9488', component: Panel, icon: SyncRegions, group: 'analysis', stripOrder: 5.6,
+    headerColor: '#0d9488', component: Panel, icon: SyncRegions, group: 'find', stripOrder: 6,
     description: 'Map comparable subregions, refine their extent and save an oriented comparison frame.',
     sessionKeys: ['comparisonFrames', 'activeComparisonFrameId'], apiEndpoints: ['/api/lab/region-sync/jobs', '/api/lab/region-sync/jobs/*', '/api/lab/cluster-regions']
   });

@@ -21,7 +21,12 @@ export const DEFAULT_SNP_PARAMS: SnpParams = { min_maf: 0.1, min_depth: 20, both
 
 export interface ScanTarget {
   genome?: string | null;
+  /** DAF-seq strand filter when the target panel displays a single strand ('CT' or 'GA'; Round 44 H8). */
+  strand?: 'CT' | 'GA';
   readIds?: string[];
+  /** The reads hidden with Hide read in the dataset's panels (any-panel rule): never scanned, grouped or listed
+   *  (merge audit 63 Codex 32 r3 #3). Sent as hidden_read_ids. */
+  hiddenReadIds?: string[];
   exactReadIds?: boolean;
   filterGroups?: string[][];
   excludeReadIds?: string[];
@@ -58,6 +63,8 @@ export interface Snp {
 
 export interface SnpScan {
   clientKey?: string;
+  /** The read population it was asked under (useSnpScan's ``population``). */
+  population?: string;
   target?: ScanTarget;
   scan_key: string;
   dataset_id: string;
@@ -163,9 +170,11 @@ function body(target: ScanTarget, params: SnpParams, includeDuplicates: boolean,
   return JSON.stringify({
     dataset_id: target.datasetId, chrom: target.chrom, start: Math.floor(target.start), end: Math.ceil(target.end),
     ...(target.readIds !== undefined ? { read_ids: target.readIds } : {}),
+    ...(target.hiddenReadIds?.length ? { hidden_read_ids: target.hiddenReadIds } : {}),
     ...(target.exactReadIds ? { exact_read_ids: true } : {}),
     ...(target.filterGroups?.length ? { filter_groups: target.filterGroups } : {}),
     ...(target.excludeReadIds?.length ? { exclude_read_ids: target.excludeReadIds } : {}),
+    ...(target.strand ? { strand: target.strand } : {}),
     ...params, include_duplicates: includeDuplicates, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...extra,
   });
 }
@@ -204,9 +213,11 @@ export function svsInView(target: ScanTarget, minLen: number, includeDuplicates:
     ...post,
     body: JSON.stringify({ dataset_id: target.datasetId, chrom: target.chrom, start: Math.floor(target.start), end: Math.ceil(target.end),
       ...(target.readIds !== undefined ? { read_ids: target.readIds } : {}),
+      ...(target.hiddenReadIds?.length ? { hidden_read_ids: target.hiddenReadIds } : {}),
       ...(target.exactReadIds ? { exact_read_ids: true } : {}),
       ...(target.filterGroups?.length ? { filter_groups: target.filterGroups } : {}),
       ...(target.excludeReadIds?.length ? { exclude_read_ids: target.excludeReadIds } : {}),
+      ...(target.strand ? { strand: target.strand } : {}),
       min_len: minLen, include_duplicates: includeDuplicates, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), conflict_options: useBrowserStore.getState().svConflictOptions }),
     signal,
   });

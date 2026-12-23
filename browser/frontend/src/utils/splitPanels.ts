@@ -25,7 +25,7 @@ import { splitClosing } from './panelExtensions';
 import { sameChrom } from './chromAliases';
 import { usePanelGenomeStore } from '../stores/panelGenomeStore';
 import type { PanelConfig, ReadSubsetRule } from '../types';
-import { featureNames, patternGroups, splitSourceForFeatures } from './featureClustering';
+import { featureNames, patternGroups, splitSourceForFeatures, shownFeatureStates } from './featureClustering';
 import type { FeatureRef } from '../stores/featureStore';
 
 export { splitSourceForFeatures };
@@ -108,7 +108,7 @@ export async function loadSplitGrouping(source: SplitSource): Promise<SplitGroup
   const plugin = sourceKinds.get(source.kind);
   if (plugin) return plugin.load(source);
   if (source.kind === 'patterns') {
-    const states = await getFeatureStates(source.features);
+    const states = await shownFeatureStates(getFeatureStates(source.features));
     const input = patternGroups(states, source.features);
     const ids = invert(input.byDataset, new Map(input.groups.map(x => [x.id, x.key])));
     const locus = featuresLocus(source.features);
@@ -206,7 +206,10 @@ const panelKey = (p: PanelConfig) => p.stateKey ?? p.datasetId ?? p.id;
 
 /** Open the ticked rows as panels beside each source (one undo step). Returns the split set's id, or an error. */
 export function openSplitPanels(grouping: SplitGrouping, rows: SplitRow[], sources: PanelConfig[],
-  maxPanels = MAX_SPLIT_PANELS): { groupId: string } | { error: string } {
+  maxPanels = MAX_SPLIT_PANELS,
+  /** A caller's last word on the new layout (e.g. graph carriers: the host stays shown, copies on their haplotype),
+   *  applied before the split's undo step is recorded so Redo brings it back too. */
+  adjust?: (panels: PanelConfig[], groupId: string) => PanelConfig[]): { groupId: string } | { error: string } {
   const picked = rows.filter(r => r.checked);
   if (!picked.length || !sources.length) return { error: 'Tick at least one group, in a dataset shown in a panel.' };
   const total = picked.length * sources.length;
@@ -269,6 +272,7 @@ export function openSplitPanels(grouping: SplitGrouping, rows: SplitRow[], sourc
       panels = [...panels.slice(0, idx + 1), ...made[i], ...panels.slice(idx + 1)];
       // Side by side (as a strand split): every panel keeps the height to show its reads.
     });
+    if (adjust) panels = adjust(panels, groupId);
     return {
       panels,
       ...(state.activeClusterTreeNodeId ? { activeClusterTreeNodeId: null } : {}),

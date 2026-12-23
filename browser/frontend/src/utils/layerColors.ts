@@ -47,36 +47,48 @@ const KNOWN_COLORS: Record<string, string> = {
 
 /** Short, human-friendly labels for known layer names. Falls back to the raw name. */
 const KNOWN_LABELS: Record<string, string> = {
-  tf_native_replay:'Native · analysis baseline', tf_sr_lattice:'SR · boundaries', tf_cr:'CR · classes',
-  tf_recall:'Recall · new calls', tf_cr_recalled:'CR · including recall', tf_xcr:'XCR · relationships',
-  nuc_cr_split:'CR · split alternatives', cr_split_gap:'CR · split separators',
+  // One name per layer, shared by the layer list, figure legends and the server's labels (LABELS_PLAIN.md, Layers).
+  tf_bam_original: 'TF footprints (from the BAM)', tf_native_replay: 'TF footprints (re-called)',
+  nuc_native_replay: 'Nucleosomes (re-called)', msp_native_replay: 'Accessible DNA (re-called)',
+  tf_sr_lattice: 'TF footprints (strand edges matched)', tf_cr: 'Footprint classes', tf_rc: 'Footprint classes',
+  tf_cr_manual: 'Footprint classes (edited)', tf_recall: 'Added footprints', tf_cr_recalled: 'Footprint classes with added footprints',
+  tf_xcr: 'Cross-dataset class links', nuc_cr_split: 'Split nucleosome pieces', cr_split_gap: 'Gaps inside split nucleosomes',
+  tf_recaller: 'Footprint classes, all tiers (from the BAM)',
   nuc: 'Nuc',
   tf: 'TF',
-  nuc_sr: 'Nuc refined',
-  tf_sr: 'TF refined',
-  tf_consensus: 'CR · within dataset',
-  tf_cross_consensus: 'XCR · cross dataset',
+  nuc_sr: 'Nuc (strand-refined)',
+  tf_sr: 'TF (strand-refined)',
+  tf_consensus: 'Footprint classes (from the BAM)',
+  tf_cross_consensus: 'Cross-dataset classes (from the BAM)',
   msp: 'Accessibility',
   fire: 'Accessibility',
   m6a: 'm6A',
   mod: 'Mod',          // legacy — only shown when a dataset explicitly exposes 'mod'
   m5c: '5mC',
-  ddda_mcg: 'DddA mCG',
-  ddda_mcg_hemi: 'DddA hemi-mCG',
+  ddda_mcg: 'Methylated CpGs (DddA)',
+  ddda_mcg_hemi: 'Hemimethylated CpGs (DddA)',
   deam: 'Deam',
   deam_opportunity: 'C/G sites',
   deam_ct: 'CT strand',
   deam_ga: 'GA strand',
   footprint: 'FP',
-  fpcls: 'Scan · classes',
-  nfrvar: 'Scan · NFR variants',
-  nfrmol: 'Scan · NFR scalars',
-  nucsz: 'Scan · nuc sizes',
-  nucseg: 'Scan · arrays',
-  nucreg: 'Scan · regularity',
-  nucpatch: 'Scan · regularity patches',
-  nucmol: 'Scan · nuc scalars',
+  fpcls: 'Footprint classes (scan)',
+  nfrvar: 'NFR open/closed (scan)',
+  nfrmol: 'NFR read values (scan)',
+  nucsz: 'Footprint size classes',
+  nucseg: 'Nucleosome array segments',
+  nucreg: 'Regularity',
+  nucpatch: 'Regularity patches',
+  nucmol: 'Nucleosome read values (scan)',
+  nucgeo: 'Shared patch geometries (scan)',
 };
+
+/** fiberhmm-footprint's per-motif layers (fp_<label> / fpneg_<label>). */
+function motifLayerLabel(name: string): string | null {
+  const m = /^(fp|fpneg)_(.+)$/.exec(name);
+  if (!m) return null;
+  return m[1] === 'fp' ? `Motif footprinted: ${m[2]}` : `Motif not footprinted: ${m[2]}`;
+}
 
 function hslToHex(hue: number, saturation: number, lightness: number): string {
   const h = ((hue % 360) + 360) % 360;
@@ -369,7 +381,7 @@ export function getLayerLabel(name: string, datasets?: readonly AccessibilityDat
   if (isAccessibilityLayer(name)) {
     return accessibilityLabel(datasets ? accessibilityMode(datasets) : sessionAccessibilityMode);
   }
-  return KNOWN_LABELS[name] ?? name;
+  return KNOWN_LABELS[name] ?? motifLayerLabel(name) ?? name;
 }
 
 /** One dataset's accessibility layer, for its hover text: FIRE elements, plain MSPs, or nothing without the layer. */
@@ -383,7 +395,7 @@ export function datasetAccessibilityNote(dataset: AccessibilityDataset | null | 
 /** The accessibility layer's name in one dataset: "FIRE" for a FIRE file, else "Accessibility". */
 export function getDatasetLayerLabel(name: string, dataset: AccessibilityDataset | null | undefined): string {
   if (isAccessibilityLayer(name)) return datasetHasFireScores(dataset) ? 'FIRE' : 'Accessibility';
-  return KNOWN_LABELS[name] ?? name;
+  return KNOWN_LABELS[name] ?? motifLayerLabel(name) ?? name;
 }
 
 /** Tooltip for the accessibility layer, saying which datasets carry FIRE scores. */

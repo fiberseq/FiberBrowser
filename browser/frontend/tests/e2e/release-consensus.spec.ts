@@ -14,8 +14,8 @@
  * given FIBERBROWSER_E2E_CORES cores (default 2) so the spec stays light on a
  * shared machine; everything else is what the UI sends.
  */
-import { test, expect, panelButton } from './fixtures/server';
-import { clickPanelAction } from './fixtures/panelActions';
+import { test, expect } from './fixtures/server';
+import { clickPanelAction, openHubTab } from './fixtures/panelActions';
 import type { Page, Response } from '@playwright/test';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -65,7 +65,7 @@ test('footprint classes: find, compare, save, tiers, co-occupancy, session, tagg
   });
 
   await openFresh(page, server.baseUrl);
-  await panelButton(page, 'footprint-analysis').click();
+  await openHubTab(page, 'footprint-analysis');
   const panel = page.getByTestId('consensus-tools');
   await expect(panel).toBeVisible();
   await expect(panel.getByTestId('automatic-family-mode')).toHaveText('Find footprint classes');
@@ -107,7 +107,7 @@ test('footprint classes: find, compare, save, tiers, co-occupancy, session, tagg
   if (process.env.FIBERBROWSER_E2E_SHOTS) await panel.screenshot({ path: `${process.env.FIBERBROWSER_E2E_SHOTS}/class_region_results.png` });
 
   // --- Usability round 1: the settings fold after the run; Inspect opens a class without saving it -------------
-  await expect(panel.getByTestId('class-config-summary')).toContainText('Lattice recaller');
+  await expect(panel.getByTestId('class-config-summary')).toContainText('Class finder');
   await expect(panel.getByTestId('family-workflow')).toBeHidden();
   await panel.getByTestId('class-config-edit').click();
   await expect(panel.getByTestId('family-workflow')).toBeVisible();
@@ -298,7 +298,8 @@ test('footprint classes: find, compare, save, tiers, co-occupancy, session, tagg
   fresh.on('pageerror', e => errors.push(e.message));
   await openFresh(fresh, server.baseUrl);
   expect(await savedClassIds(fresh)).toEqual([]);
-  await fresh.getByTestId('settings-rail-file').click();
+  await fresh.getByTestId('settings-rail-toggle').click();
+  await fresh.getByTestId('settings-tab-file').click();
   const fileInput = fresh.getByTestId('restore-session-file-input');
   const imported = fresh.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await fileInput.setInputFiles(sessionPath);
@@ -310,7 +311,7 @@ test('footprint classes: find, compare, save, tiers, co-occupancy, session, tagg
   expect(await store(fresh, s => [...new Set(s.footprintGroups.filter((g: any) => g.savedClass).map((g: any) => g.consensusJobId))]))
     .toEqual([jobId]);
   expect((await (await fresh.request.get(jobUrl)).json()).status).toBe('complete');
-  if (!(await fresh.getByTestId('consensus-tools').count())) await panelButton(fresh, 'footprint-analysis').click();
+  if (!(await fresh.getByTestId('consensus-tools').count())) await openHubTab(fresh, 'footprint-analysis');
   await fresh.getByRole('button', { name: 'Saved (2)', exact: true }).click();
   await expect(fresh.getByTestId('saved-class')).toHaveCount(2);
   await expect(fresh.getByTestId('saved-class-stale')).toHaveCount(0);
@@ -358,7 +359,7 @@ test('closing a dataset with footprint classes: Undo brings back the class track
     await route.continue({ postData: JSON.stringify(body) });
   });
   await openFresh(page, server.baseUrl);
-  await panelButton(page, 'footprint-analysis').click();
+  await openHubTab(page, 'footprint-analysis');
   const panel = page.getByTestId('consensus-tools');
   const posted = page.waitForResponse(r => r.url().endsWith('/api/footprint/consensus/jobs') && r.request().method() === 'POST');
   await panel.getByTestId('run-lattice-consensus').click();
@@ -399,7 +400,7 @@ test('find classes with the read-order check: robust classes marked, option kept
     await route.continue({ postData: JSON.stringify(body) });
   });
   await openFresh(page, server.baseUrl);
-  await panelButton(page, 'footprint-analysis').click();
+  await openHubTab(page, 'footprint-analysis');
   const panel = page.getByTestId('consensus-tools');
   const option = panel.getByTestId('recaller-robust');
   await expect(option).not.toBeChecked();                                    // off by default: default runs unchanged
@@ -448,7 +449,8 @@ test('find classes with the read-order check: robust classes marked, option kept
   const fresh = await page.context().newPage();
   fresh.on('pageerror', e => errors.push(e.message));
   await openFresh(fresh, server.baseUrl);
-  await fresh.getByTestId('settings-rail-file').click();
+  await fresh.getByTestId('settings-rail-toggle').click();
+  await fresh.getByTestId('settings-tab-file').click();
   const fileInput = fresh.getByTestId('restore-session-file-input');
   const imported = fresh.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await fileInput.setInputFiles(sessionPath);
@@ -457,7 +459,7 @@ test('find classes with the read-order check: robust classes marked, option kept
   await expect(fresh.getByText('Session restored.', { exact: true })).toBeVisible({ timeout: 30_000 });
   const tools = fresh.getByTestId('consensus-tools');
   await expect.poll(async () => {
-    if (!(await tools.count())) await panelButton(fresh, 'footprint-analysis').click();
+    if (!(await tools.count())) await openHubTab(fresh, 'footprint-analysis');
     return tools.count();
   }, { timeout: 30_000, intervals: [1500] }).toBeGreaterThan(0);
   await expect(tools.getByTestId('recaller-robust')).toBeChecked({ timeout: 30_000 });

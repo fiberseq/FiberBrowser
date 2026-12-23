@@ -279,6 +279,9 @@ async function startServerOn(
         // Recent and pinned genomes in a scratch file, never ~/.fiberhmm/recent_genomes.json (a spec that restarts
         // its server passes the same file in env).
         FIBERBROWSER_RECENT_GENOMES: process.env.FIBERBROWSER_RECENT_GENOMES || path.join(scratch, 'recent_genomes.json'),
+        // Project checkpoints in a scratch folder, never ~/.fiberhmm/projects (a spec that tests restart
+        // persistence passes the same FIBERBROWSER_CHECKPOINT_DIR in options.env).
+        FIBERBROWSER_CHECKPOINT_DIR: process.env.FIBERBROWSER_CHECKPOINT_DIR || path.join(scratch, 'projects'),
         // A spec's own environment last (e.g. a scratch HOME whose ~/.fiberhmm/genomes it filled, a dead proxy).
         ...(options.env ?? {}),
       },
@@ -348,6 +351,13 @@ export function panelButton(page: Page, id: string): Locator {
     : page.locator(`[data-testid="panel-rail-${id}"], [data-testid="analysis-strip-button-${id}"]`);
 }
 
+/**
+ * The hub workspace's default for this run. 3.2: on, as the app ships (unset or FIBERBROWSER_E2E_HUB_FLAG=1).
+ * FIBERBROWSER_E2E_HUB_FLAG=0: off, the 3.2.x escape hatch (a 3.1-layout run); specs that set it keep theirs.
+ */
+export const HUB_FLAG_E2E_OFF = /^(0|false|off)$/i.test(process.env.FIBERBROWSER_E2E_HUB_FLAG ?? '');
+export const HUB_FLAG_E2E = !HUB_FLAG_E2E_OFF;
+
 /** The analysis panel launchers (the rail's, or the strip, folded or not). */
 export function panelLaunchers(page: Page): Locator {
   return page.locator('[data-testid="panel-rail"], [data-testid="analysis-strip"], [data-testid="analysis-strip-collapsed"]');
@@ -367,6 +377,17 @@ export const test = base.extend<{ server: ServerFixture } & ServerOptions>({
     // (about 1 GB) into the server's HOME. Every page of the shared context starts with the autoload off; a spec that
     // opens its own context sets the flag itself (most already do).
     await context.addInitScript(() => { (window as any).__FIBERBROWSER_E2E_DISABLE_GENOME_AUTOLOAD = true; });
+    // FIBERBROWSER_E2E_HUB_FLAG=0: the hub workspace off (the 3.2.x escape hatch) unless a spec says otherwise. Like
+    // the launcher default below, it survives the specs' localStorage.clear(). Unset or 1: on, the app's default.
+    if (HUB_FLAG_E2E_OFF) {
+      await context.addInitScript(() => {
+        const getItem = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (this: Storage, key: string) {
+          const value = getItem.call(this, key);
+          return value == null && key === 'fiberbrowser_hub_workspace_off' && this === window.localStorage ? 'off' : value;
+        };
+      });
+    }
     if (TEST_PANEL_LAUNCHER === 'strip') {
       await context.addInitScript(() => {
         const getItem = Storage.prototype.getItem;

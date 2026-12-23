@@ -17,6 +17,7 @@ import { xForTarget, type Scene } from '../graphPanel/scene';
 import { scanSets, useHubData } from './hubData';
 import { displaySpan } from './frames';
 import { hitSelectionEntry, type HubSelected } from './hubState';
+import { clickHubEntry, hubSelection } from './hubSelectionStore';
 import type { FeatureHit, GraphAlias } from './types';
 
 export interface HubGraphOutline {
@@ -83,7 +84,7 @@ export function columnSpans(scene: Scene, topology: GraphTopology, columns: Grap
 }
 
 /** The hits to draw: the hub's scan hits in view and the selection (deduplicated). */
-export function drawableHits(selected: HubSelected[] = useBrowserStore.getState().featureHub?.selected ?? []): { hit: Drawable; selected: boolean }[] {
+export function drawableHits(selected: HubSelected[] = hubSelection()): { hit: Drawable; selected: boolean }[] {
   const sel = new Set(selected.map(s => `${s.setId}|${s.hitId}`));
   const out = new Map<string, { hit: Drawable; selected: boolean }>();
   for (const [setId, entry] of Object.entries(useHubData.getState().hits)) {
@@ -175,10 +176,9 @@ export function hubOutlineText(o: HubGraphOutline, onGeometry = false): string {
 
 /** A click on an outline: select its hit in the hub (shift/⌘ adds or removes). Returns whether it was handled. */
 export function selectFromGraph(o: HubGraphOutline, additive: boolean): boolean {
-  const hub = useBrowserStore.getState().featureHub;
-  const has = hub.selected.some(s => s.setId === o.setId && s.hitId === o.hitId);
+  const current = hubSelection();
   const entry = (() => {
-    const fromSel = hub.selected.find(s => s.setId === o.setId && s.hitId === o.hitId);
+    const fromSel = current.find(s => s.setId === o.setId && s.hitId === o.hitId);
     if (fromSel) return fromSel;
     const provider = useHubData.getState().providers.find(s => s.setId === o.setId);
     const h = useHubData.getState().hits[o.setId]?.hits.find(x => x.hitId === o.hitId)
@@ -186,10 +186,7 @@ export function selectFromGraph(o: HubGraphOutline, additive: boolean): boolean 
     return h ? selectionEntryOf(o.setId, h) : null;
   })();
   if (!entry) return false;
-  useBrowserStore.getState().setFeatureHub(cur => {
-    if (!additive) return { selected: has && cur.selected.length === 1 ? [] : [entry] };
-    return { selected: has ? cur.selected.filter(s => !(s.setId === o.setId && s.hitId === o.hitId)) : [...cur.selected, entry] };
-  });
+  clickHubEntry(entry, additive, s => s.setId === o.setId && s.hitId === o.hitId);
   return true;
 }
 

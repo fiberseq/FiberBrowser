@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCoaccMatrixImageUrl, getCoaccMetadata, type CoaccMetadata } from '../../../api/coaccessibility';
 import { useBrowserStore } from '../../../stores/browserStore';
 import type { Gene } from '../../../types';
+import type { PanelScope } from '../../../utils/panelDisplayScope';
 import { buildCoaccMatrixRequestKey } from '../../../utils/coaccRequestKey';
 import { ChartMaximizeButton } from '../../charts/ChartMaximizeButton';
 import { ChartSaveButton } from '../../charts/ChartSaveButton';
@@ -28,6 +29,7 @@ interface MatrixCanvasProps {
   binSize: number;
   readIds?: string[];
   readIdsByDataset?: Record<string, string[]>;
+  readScopesByDataset?: Record<string, PanelScope>;
   signalType: string;
   layer?: string | null;
   maxSize: number;
@@ -77,7 +79,7 @@ function withSettingsTag(url: string, analysisKey: string): string {
 
 export function MatrixCanvas({
   chrom, start, end, genome, reversed = false, datasetIds, normalization, scaling, colormap,
-  minCoverage, binSize, readIds, readIdsByDataset, signalType, layer, maxSize, genes, refreshKey = 0, onMetadata, onRequestState,
+  minCoverage, binSize, readIds, readIdsByDataset, readScopesByDataset, signalType, layer, maxSize, genes, refreshKey = 0, onMetadata, onRequestState,
 }: MatrixCanvasProps) {
   const analysisKey = useAnalysisSettingsKey();
   const sampleSeed = useBrowserStore(s => s.analysisSampleSeed);
@@ -108,6 +110,10 @@ export function MatrixCanvas({
     () => JSON.stringify(readIdsByDataset ?? {}),
     [readIdsByDataset],
   );
+  const readScopesByDatasetKey = useMemo(
+    () => JSON.stringify(readScopesByDataset ?? {}),
+    [readScopesByDataset],
+  );
   const requestDatasetIds = useMemo(
     () => datasetIdsKey ? datasetIdsKey.split('\u0001') : [],
     [datasetIdsKey],
@@ -120,6 +126,10 @@ export function MatrixCanvas({
     if (!readIdsByDatasetKey || readIdsByDatasetKey === '{}') return undefined;
     return JSON.parse(readIdsByDatasetKey) as Record<string, string[]>;
   }, [readIdsByDatasetKey]);
+  const requestReadScopesByDataset = useMemo(() => {
+    if (!readScopesByDatasetKey || readScopesByDatasetKey === '{}') return undefined;
+    return JSON.parse(readScopesByDatasetKey) as Record<string, PanelScope>;
+  }, [readScopesByDatasetKey]);
 
   useEffect(() => {
     hasRenderedMatrixRef.current = hasRenderedMatrix;
@@ -182,11 +192,12 @@ export function MatrixCanvas({
       minCoverage,
       readIds: requestReadIds,
       readIdsByDataset: requestReadIdsByDataset,
+      ...(requestReadScopesByDataset ? { readScopesByDataset: requestReadScopesByDataset } : {}),
       signalType,
       layer,
       sampleSeed,
     }), analysisKey);
-  }, [genome, chrom, start, end, binSize, requestDatasetIds, normalization, scaling, colormap, minCoverage, requestReadIds, requestReadIdsByDataset, signalType, layer, sampleSeed, regionWidth, analysisKey]);
+  }, [genome, chrom, start, end, binSize, requestDatasetIds, normalization, scaling, colormap, minCoverage, requestReadIds, requestReadIdsByDataset, requestReadScopesByDataset, signalType, layer, sampleSeed, regionWidth, analysisKey]);
 
   const requestKey = useMemo(() => buildCoaccMatrixRequestKey({
     chrom,
@@ -200,6 +211,7 @@ export function MatrixCanvas({
     binSize,
     readIds: requestReadIds,
     readIdsByDataset: requestReadIdsByDataset,
+    ...(requestReadScopesByDataset ? { readScopesByDataset: requestReadScopesByDataset } : {}),
     signalType,
     layer,
     sampleSeed,
@@ -220,6 +232,7 @@ export function MatrixCanvas({
     binSize,
     requestReadIds,
     requestReadIdsByDataset,
+    requestReadScopesByDataset,
     signalType,
     layer,
     sampleSeed,
@@ -262,6 +275,7 @@ export function MatrixCanvas({
           minCoverage,
           readIds: requestReadIds,
           readIdsByDataset: requestReadIdsByDataset,
+          ...(requestReadScopesByDataset ? { readScopesByDataset: requestReadScopesByDataset } : {}),
           signalType,
           layer,
           normalization: normalization as any,
@@ -443,6 +457,7 @@ export function MatrixCanvas({
               binSize={binSize}
               readIds={readIds}
               readIdsByDataset={readIdsByDataset}
+              readScopesByDataset={readScopesByDataset}
               signalType={signalType}
               layer={layer}
               maxSize={sz}

@@ -13,6 +13,7 @@ import { useReadActionsStore } from '../../stores/readActionsStore';
 import { DEFAULT_LABEL_SPACE, dominantLabelSpace } from '../../stores/sharedClusterOrder';
 import { ordinaryFilterGroup, panelDisplayScope, scopeDigestOf, type DisplayScopeState, type HiddenReads, type PanelScope } from '../../utils/panelDisplayScope';
 import { fitIdentity, fittedOnlyAssignments, hidesClusters, mergeRefill, refillBase, refillIsCurrent } from './clusterRefill';
+import { isClusterRefiningActive } from '../../utils/clusterRunner';
 import type { PeakMode } from '../../types';
 import { shownQualityKey, useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
 import { isClusteringBusy, useAnalysisProgress } from '../../utils/progressiveAnalysis';
@@ -52,6 +53,208 @@ const NO_HIDDEN: HiddenReads = {};
 /** The panel's refill scope: its displayed reads without focus (utils/panelDisplayScope, as every analysis). */
 export function refillScope(s: BrowserState, key: string, hidden: HiddenReads = NO_HIDDEN): PanelScope {
   return panelDisplayScope(s as unknown as DisplayScopeState, hidden, key, { withFocus: false });
+}
+
+export interface CachedPopoutRefill {
+  requestKey: string;
+  datasetId: string;
+  stateKey: string;
+  assignments: Record<string, number>;
+  fitAssignments: Record<string, number>;
+  counts: Record<string, number>;
+  total: number;
+  added: number;
+}
+
+const CACHED_REFILL_MAX = 16;
+const cachedPopoutRefills = new Map<string, CachedPopoutRefill>();
+const inflightPopoutRefills = new Map<string, Promise<CachedPopoutRefill | null>>();
+const refillCacheListeners = new Set<() => void>();
+
+function notifyRefillCache(): void {
+  for (const fn of refillCacheListeners) {
+    try { fn(); } catch { /* ignore subscriber error */ }
+  }
+}
+
+export function subscribePopoutRefillCache(listener: () => void): () => void {
+  refillCacheListeners.add(listener);
+  return () => { refillCacheListeners.delete(listener); };
+}
+
+export function clearPopoutRefillCache(): void {
+  cachedPopoutRefills.clear();
+  inflightPopoutRefills.clear();
+}
+
+function storeCachedPopoutRefill(entry: CachedPopoutRefill): void {
+  cachedPopoutRefills.delete(entry.requestKey);
+  cachedPopoutRefills.set(entry.requestKey, entry);
+  while (cachedPopoutRefills.size > CACHED_REFILL_MAX) {
+    const oldest = cachedPopoutRefills.keys().next().value;
+    if (oldest === undefined) break;
+    cachedPopoutRefills.delete(oldest);
+  }
+  notifyRefillCache();
+}
+
+/** Build the refill request key for a panel regardless of whether any cluster is currently hidden.
+ * Used by pop-out membership resolution and warm-up caching. Returns null for preview-only fits
+ * or panels without a valid global refill model. Pure. */
+export function popoutRefillRequestKey(
+  s: BrowserState,
+  key: string,
+  hidden: HiddenReads = NO_HIDDEN,
+  gate: QualityGate = qualityGate(s),
+): string | null {
+  if (!gate.ready || isMetaChrom(s.chrom)) return null;
+  // Never run or reuse refill over a displayed-reads preview fit.
+  if (s.clusterPreparationSamples?.[key]?.method === 'displayed_reads_v1') return null;
+  const base = refillBase(s.clusterRefillInfo?.[key], s.clusterAssignments[key]);
+  if (!Object.keys(base ?? {}).length) return null;
+  if (s.clusterModelFitKeys && !s.clusterModelFitKeys.includes(key)) return null;
+  if (!s.clusterModelSignature) return null;
+  const panel = s.panels.find(p => p.contentType === 'dataset' && p.datasetId && (p.stateKey ?? p.datasetId) === key);
+  if (!panel?.datasetId) return null;
+  if (panel.viewportOverride || panel.genome || panel.strand || panel.readSubset || panel.liftHap) return null;
+  const branch = s.activeClusterTreeNodeId ? s.clusterTreeNodes[s.activeClusterTreeNodeId] : null;
+  if (branchScopesPanel(branch, key)) return null;
+  const patterns = s.clusterPatterns ?? {};
+  const centroids = s.clusterCentroids ?? {};
+  const useCentroids = Object.keys(patterns).length === 0 && Object.keys(centroids).length > 0;
+  if (!useCentroids && Object.keys(patterns).length === 0) return null;
+  const peaks = (s.clusterPeakRegions ?? []) as Array<{ start: number; end: number; chrom?: string; genome?: string }>;
+  if (!peaks.length || peaks.some(p => p.genome)) return null;
+  if (!peaks.some(p => (!p.chrom || p.chrom === s.chrom) && p.start < s.end && p.end > s.start)) return null;
+  const modelSpace = refillModelSpace(s);
+  if ((s.clusterLabelSpace?.[key] ?? DEFAULT_LABEL_SPACE) !== (modelSpace ?? DEFAULT_LABEL_SPACE)) return null;
+  const fit = `${useCentroids ? 'c' : 'p'}${fitIdentity(useCentroids ? centroids : patterns)}@${modelSpace ?? ''}`;
+  return [panel.datasetId, key, s.chrom, s.start, s.end, fit, scopeDigestOf(refillScope(s, key, hidden)), readPolicyKeyOf(s), +!!s.spanningOnly,
+    s.clusterRefillMaxDistance, s.dynamicOverlapMode, s.subnucleosomalThreshold, s.accessibilityThreshold,
+    s.analysisSampleSeed ?? '',
+    JSON.stringify(s.clusterFeatureRules ?? []), `q${gate.revision}`].join('|');
+}
+
+/** Return the pop-out RefillJob for a panel (ignoring clusterFocus), or null if not refill-eligible. */
+export function popoutRefillJob(
+  s: BrowserState,
+  key: string,
+  hidden: HiddenReads = NO_HIDDEN,
+  gate: QualityGate = qualityGate(s),
+): RefillJob | null {
+  const requestKey = popoutRefillRequestKey(s, key, hidden, gate);
+  if (!requestKey) return null;
+  const panel = s.panels.find(p => p.contentType === 'dataset' && p.datasetId && (p.stateKey ?? p.datasetId) === key);
+  if (!panel?.datasetId) return null;
+  return {
+    datasetId: panel.datasetId,
+    keys: [key],
+    requestKey,
+    modelSpace: refillModelSpace(s),
+    scope: refillScope(s, key, hidden),
+  };
+}
+
+/** Return already-completed full refill membership for `key` (from live clusterRefillInfo or warm-up cache). */
+export function getCachedPopoutRefill(
+  s: BrowserState,
+  key: string,
+  hidden: HiddenReads = NO_HIDDEN,
+  gate: QualityGate = qualityGate(s),
+): CachedPopoutRefill | null {
+  const requestKey = popoutRefillRequestKey(s, key, hidden, gate);
+  if (!requestKey) return null;
+  const liveInfo = s.clusterRefillInfo?.[key];
+  const liveAssigns = s.clusterAssignments[key];
+  if (liveInfo && refillIsCurrent(liveInfo, requestKey, liveAssigns) && liveAssigns) {
+    const panel = s.panels.find(p => p.contentType === 'dataset' && p.datasetId && (p.stateKey ?? p.datasetId) === key);
+    return {
+      requestKey,
+      datasetId: panel?.datasetId ?? key,
+      stateKey: key,
+      assignments: liveAssigns,
+      fitAssignments: refillBase(liveInfo, liveAssigns),
+      counts: liveInfo.counts,
+      total: liveInfo.total,
+      added: liveInfo.added,
+    };
+  }
+  return cachedPopoutRefills.get(requestKey) ?? null;
+}
+
+/** Whether a pop-out refill or warm-up pass is currently in flight for `key`. */
+export function isPopoutRefillInflight(
+  s: BrowserState,
+  key: string,
+  hidden: HiddenReads = NO_HIDDEN,
+  gate: QualityGate = qualityGate(s),
+): boolean {
+  const requestKey = popoutRefillRequestKey(s, key, hidden, gate);
+  if (!requestKey) return false;
+  return inflightPopoutRefills.has(requestKey) || (key in (s.clusterRefillRunning ?? {}));
+}
+
+/** Ensure full working-set refill assignments are computed and cached for `key` (reusing warm-up / cache when present). */
+export async function ensurePopoutRefillForKey(
+  key: string,
+  opts?: { signal?: AbortSignal },
+): Promise<CachedPopoutRefill | null> {
+  // Wait briefly if a quality-settings sync is currently in flight so refill never runs under stale server filters.
+  const gateDeadline = Date.now() + 5_000;
+  while (!qualityGate(useBrowserStore.getState()).ready) {
+    if (opts?.signal?.aborted || Date.now() >= gateDeadline) return null;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const s = useBrowserStore.getState();
+  const hidden = useReadActionsStore.getState().excludedReadIds as HiddenReads;
+  const gate = qualityGate(s);
+  const existing = getCachedPopoutRefill(s, key, hidden, gate);
+  if (existing) return existing;
+  const job = popoutRefillJob(s, key, hidden, gate);
+  if (!job) return null;
+  const inflight = inflightPopoutRefills.get(job.requestKey);
+  if (inflight) {
+    const joined = await inflight;
+    if (joined) return joined;
+    const afterJoin = getCachedPopoutRefill(useBrowserStore.getState(), key, useReadActionsStore.getState().excludedReadIds as HiddenReads);
+    if (afterJoin) return afterJoin;
+  }
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort();
+  if (opts?.signal) {
+    if (opts.signal.aborted) return null;
+    opts.signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const baseAtStart = refillBase(s.clusterRefillInfo?.[key], s.clusterAssignments[key]);
+  const promise = sendRefillPass(s, job, controller.signal, false)
+    .then((res): CachedPopoutRefill | null => {
+      const result = res?.results?.[key];
+      if (!result || !result.assignments) return null;
+      const merged = mergeRefill(baseAtStart, result.assignments);
+      const entry: CachedPopoutRefill = {
+        requestKey: job.requestKey,
+        datasetId: job.datasetId,
+        stateKey: key,
+        assignments: merged.final,
+        fitAssignments: baseAtStart,
+        counts: merged.counts,
+        total: result.working_count ?? merged.total,
+        added: Object.keys(merged.added).length,
+      };
+      storeCachedPopoutRefill(entry);
+      return entry;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (opts?.signal) opts.signal.removeEventListener('abort', onOuterAbort);
+      if (inflightPopoutRefills.get(job.requestKey) === promise) {
+        inflightPopoutRefills.delete(job.requestKey);
+      }
+      notifyRefillCache();
+    });
+  inflightPopoutRefills.set(job.requestKey, promise);
+  notifyRefillCache();
+  return promise;
 }
 
 /** The refill pass's identity for a panel (state key), or null when the panel gets none (no hidden cluster, no
@@ -99,6 +302,27 @@ export function refillRequestKey(s: BrowserState, key: string, hidden: HiddenRea
     JSON.stringify(s.clusterFeatureRules ?? []), `q${gate.revision}`].join('|');
 }
 
+/** Whether the refill owns a panel's labels: a pass is (or is to be) run for it, or its last pass's labels are still the
+ * panel's. Dynamic reassignment then leaves the panel alone, at request and when an answer arrives: its labels have no
+ * distance cutoff, and merging them into the refill's map would make the refill's labels the fit's (3.1.4 merge Codex
+ * #3). Pure. */
+export function refillOwnsPanel(s: BrowserState, key: string, hidden: HiddenReads = NO_HIDDEN): boolean {
+  const info = s.clusterRefillInfo?.[key];
+  if (info?.written && info.written === s.clusterAssignments[key]) return true;
+  return refillRequestKey(s, key, hidden) != null;
+}
+
+/** A dynamic reassignment's panels by dataset without those the refill owns (refillOwnsPanel). Pure. */
+export function withoutRefilledPanels(keyMap: Record<string, string[]>, s: BrowserState,
+  hidden: HiddenReads = NO_HIDDEN): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [id, keys] of Object.entries(keyMap)) {
+    const kept = keys.filter(k => !refillOwnsPanel(s, k, hidden));
+    if (kept.length) out[id] = kept;
+  }
+  return out;
+}
+
 /** Why a panel with hidden clusters is not refilled, when the user should know (shown under the refill toggle). */
 export function refillSkipReason(s: BrowserState, key: string): string | null {
   if (!s.clusterRefill || !hidesClusters(s.clusterFocus[key])) return null;
@@ -129,12 +353,13 @@ export function refillJobs(s: BrowserState, hidden: HiddenReads = NO_HIDDEN, gat
   pins: readonly string[] = useReadActionsStore.getState().pinnedReadIds): RefillJob[] {
   // A settings write not yet confirmed: the server would answer under the old rules.
   if (!gate.ready) return [];
+  const currentQuality = shownQualityKey(s);
   const jobs = new Map<string, RefillJob>();
   for (const panel of s.panels) {
     const key = panel.stateKey ?? panel.datasetId;
     if (!key || panel.contentType !== 'dataset') continue;
     const requestKey = refillRequestKey(s, key, hidden, gate, pins);
-    if (!requestKey || refillIsCurrent(s.clusterRefillInfo[key], requestKey, s.clusterAssignments[key]) || jobs.has(requestKey)) continue;
+    if (!requestKey || refillIsCurrent(s.clusterRefillInfo[key], requestKey, s.clusterAssignments[key], currentQuality) || jobs.has(requestKey)) continue;
     jobs.set(requestKey, { datasetId: panel.datasetId!, keys: [key], requestKey, modelSpace: refillModelSpace(s),
       scope: refillScope(s, key, hidden) });
   }
@@ -180,6 +405,16 @@ export function applyRefillResult(
     info[k] = { requestKey: job.requestKey, total: result.working_count ?? total,
       counts, added: Object.keys(added).length, base, written: useBrowserStore.getState().clusterAssignments[k],
       ...(labelSpace ? { labelSpace } : {}) };
+    storeCachedPopoutRefill({
+      requestKey: job.requestKey,
+      datasetId: job.datasetId,
+      stateKey: k,
+      assignments: final,
+      fitAssignments: base,
+      counts,
+      total: result.working_count ?? total,
+      added: Object.keys(added).length,
+    });
   }
   useBrowserStore.setState({ clusterRefillInfo: info });
   return true;
@@ -198,7 +433,7 @@ export function warmRefillJobs(
   clusterBusy = false,
   pins: readonly string[] = useReadActionsStore.getState().pinnedReadIds,
 ): RefillJob[] {
-  if (!s.clusterRefill || !REFILL_WARMUP_MS || clusterBusy) return [];
+  if (!s.clusterRefill || !REFILL_WARMUP_MS || clusterBusy || isClusterRefiningActive()) return [];
   const focus: Record<string, Set<number>> = { ...(s.clusterFocus as Record<string, Set<number>>) };
   const keys: string[] = [];
   for (const panel of s.panels) {
@@ -332,8 +567,34 @@ export function useClusterRefill(): void {
         if (warmed.current.has(job.requestKey) || warming.current.has(job.requestKey)) continue;
         warmed.current.add(job.requestKey);
         const controller = new AbortController();
-        const done = sendRefillPass(s, job, controller.signal, false).then(() => undefined, () => undefined)
-          .finally(() => { if (warming.current.get(job.requestKey)?.controller === controller) warming.current.delete(job.requestKey); });
+        const key = job.keys[0];
+        const baseAtWarm = refillBase(s.clusterRefillInfo?.[key], s.clusterAssignments[key]);
+        const warmResultPromise: Promise<CachedPopoutRefill | null> = sendRefillPass(s, job, controller.signal, false)
+          .then((res): CachedPopoutRefill | null => {
+            const result = res?.results?.[key];
+            if (!result || !result.assignments || Object.keys(result.assignments).length === 0) return null;
+            const merged = mergeRefill(baseAtWarm, result.assignments);
+            const entry: CachedPopoutRefill = {
+              requestKey: job.requestKey,
+              datasetId: job.datasetId,
+              stateKey: key,
+              assignments: merged.final,
+              fitAssignments: baseAtWarm,
+              counts: merged.counts,
+              total: result.working_count ?? merged.total,
+              added: Object.keys(merged.added).length,
+            };
+            storeCachedPopoutRefill(entry);
+            return entry;
+          }, () => null)
+          .finally(() => {
+            if (inflightPopoutRefills.get(job.requestKey) === warmResultPromise) {
+              inflightPopoutRefills.delete(job.requestKey);
+            }
+            if (warming.current.get(job.requestKey)?.controller === controller) warming.current.delete(job.requestKey);
+          });
+        inflightPopoutRefills.set(job.requestKey, warmResultPromise);
+        const done = warmResultPromise.then(() => undefined);
         warming.current.set(job.requestKey, { controller, done });
       }
     }, REFILL_WARMUP_MS);

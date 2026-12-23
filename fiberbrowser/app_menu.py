@@ -139,7 +139,6 @@ MENUS: tuple = (
         _cmd("Show/Hide Sidebar", "toggle-sidebar", "b"),
         _cmd("Footprints Panel", "toggle-footprints"),
         _cmd("Clusters Panel", "toggle-clusters"),
-        _cmd("Tutorial Panel", "toggle-tutorial"),
         SEP,
         Submenu("Appearance", (
             _cmd("Light", "appearance-light"),
@@ -157,6 +156,7 @@ MENUS: tuple = (
     Menu("Help", (
         Item(f"{APP_NAME} Documentation", "url", "docs"),
         _cmd("Start Tour", "start-tour"),
+        _cmd("Tutorial", "toggle-tutorial"),
         _cmd("Keyboard Shortcuts", "keyboard-shortcuts", "/"),
         SEP,
         Item("Report an Issue…", "url", "issues"),

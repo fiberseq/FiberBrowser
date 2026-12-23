@@ -135,6 +135,9 @@ describe('golden backend responses through the real API functions', () => {
     expect(['primary', 'primary-supplementary', 'all']).toContain(o.alignments);
     expect(typeof o.chimera_filter).toBe('boolean');
     expect(['unmethylated-only', 'methylated-only']).toContain(o.cpg_mask_policy);
+    // The DddA CpG mask values the installed pipeline takes (null: unknown); the default is always among them.
+    expect(s.cpg_mask_policies === null || (Array.isArray(s.cpg_mask_policies)
+      && s.cpg_mask_policies.every(isStr) && s.cpg_mask_policies.includes('unmethylated-only'))).toBe(true);
     expect(['conservative', 'topology']).toContain(o.nuc_recall_policy);
   });
 

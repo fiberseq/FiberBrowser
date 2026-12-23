@@ -116,6 +116,7 @@ def clear_cache_payload(state) -> dict:
 # workspace (another window, a reload) adopts the server's values for these on load instead of
 # sending its own defaults, which would change what every other open window shows.
 READ_SETTINGS = ("quality_filters", "legacy_layer_inference", "read_end_footprints")
+_READ_SETTINGS_INIT_LOCK = threading.Lock()
 
 
 def read_settings_set(state) -> set:
@@ -123,10 +124,14 @@ def read_settings_set(state) -> set:
     workspace or visitor state starts with none). Stored with a normal attribute write,
     so a genome view (panel_genome=...) writes it through to its workspace."""
     held = getattr(state, "read_settings_set_by_client", None)
-    if held is None:
-        held = set()
-        state.read_settings_set_by_client = held
-    return held
+    if held is not None:
+        return held
+    with _READ_SETTINGS_INIT_LOCK:
+        held = getattr(state, "read_settings_set_by_client", None)
+        if held is None:
+            held = set()
+            state.read_settings_set_by_client = held
+        return held
 
 
 def _workspace(state):
@@ -140,16 +145,21 @@ def _revision_counter(state) -> dict:
     of the state's attributes) counts on the same one; created with a normal attribute write (through to the
     workspace from a view). Forked sessions and workspaces start their own."""
     counter = getattr(state, "read_settings_counter", None)
-    if not isinstance(counter, dict):
-        counter = {"revision": 0}
-        state.read_settings_counter = counter
-    return counter
+    if isinstance(counter, dict):
+        return counter
+    with _READ_SETTINGS_INIT_LOCK:
+        counter = getattr(state, "read_settings_counter", None)
+        if not isinstance(counter, dict):
+            counter = {"revision": 0}
+            state.read_settings_counter = counter
+        return counter
 
 
 def read_settings_revision(state) -> int:
     """Counts changes to this workspace's read settings (READ_SETTINGS). Open windows compare it on focus and on a
-    poll, and adopt the server's settings when another window changed them (3.1.5)."""
-    return int(_revision_counter(state)["revision"])
+    poll, and adopt the server's settings when another window changed them (3.1.5). Lock-free for heartbeat."""
+    counter = getattr(state, "read_settings_counter", None)
+    return int(counter["revision"]) if isinstance(counter, dict) else 0
 
 
 def _bump_revision(state) -> int:
@@ -169,6 +179,8 @@ def _normalized_filter_layer(layer) -> str:
 
 
 def set_quality_filters_payload(state, body: dict) -> dict:
+    from services.genome_loading import state_lock
+    from services.workspace_generation import assert_workspace_not_publishing, check_request_generation
     filters = body.get("filters", [])
     valid = []
     for quality_filter in filters:
@@ -178,42 +190,59 @@ def set_quality_filters_payload(state, body: dict) -> dict:
                 "quality_name": quality_filter.get("quality_name", "nq"),
                 "min_value": int(quality_filter["min_value"]),
             })
-    changed = state.set_quality_filters(valid) is not False
-    read_settings_set(state).add("quality_filters")
-    if changed:
-        _bump_revision(state)
-    return {"success": True, "active_filters": len(valid), "changed": changed, "revision": read_settings_revision(state)}
+    ws = _workspace(state)
+    with state_lock(ws):
+        assert_workspace_not_publishing(ws, context="Quality filters")
+        check_request_generation(ws, context="Quality filters")
+        changed = ws.set_quality_filters(valid) is not False
+        read_settings_set(ws).add("quality_filters")
+        if changed:
+            _bump_revision(ws)
+        rev = read_settings_revision(ws)
+    return {"success": True, "active_filters": len(valid), "changed": changed, "revision": rev}
 
 
 def get_quality_filters_payload(state) -> dict:
     # ``set``: a client has set them on this workspace (a page joining it adopts them).
-    return {"filters": state.quality_filters, "set": "quality_filters" in read_settings_set(state)}
+    from services.genome_loading import state_lock
+    from services.workspace_generation import assert_workspace_not_publishing
+    ws = _workspace(state)
+    with state_lock(ws):
+        assert_workspace_not_publishing(ws, context="Quality filters")
+        return {"filters": list(ws.quality_filters), "set": "quality_filters" in read_settings_set(ws)}
 
 
 def set_legacy_layer_inference_payload(state, body: dict) -> dict:
+    from services.genome_loading import state_lock
+    from services.workspace_generation import assert_workspace_not_publishing, check_request_generation
     enabled = _query_bool(body.get("enabled", True), True)
     try:
         nuc_min_size = int(body.get("nuc_min_size", 90))
     except (TypeError, ValueError):
         nuc_min_size = 90
-    changed = state.set_legacy_layer_inference(enabled, nuc_min_size) is not False
-    read_settings_set(state).add("legacy_layer_inference")
-    if changed:
-        _bump_revision(state)
-    return {
-        "success": True,
-        "changed": changed,
-        "revision": read_settings_revision(state),
-        "enabled": state.infer_legacy_layers,
-        "nuc_min_size": state.legacy_nuc_min_size,
-    }
+    ws = _workspace(state)
+    with state_lock(ws):
+        assert_workspace_not_publishing(ws, context="Legacy layer inference")
+        check_request_generation(ws, context="Legacy layer inference")
+        changed = ws.set_legacy_layer_inference(enabled, nuc_min_size) is not False
+        read_settings_set(ws).add("legacy_layer_inference")
+        if changed:
+            _bump_revision(ws)
+        return {
+            "success": True,
+            "changed": changed,
+            "revision": read_settings_revision(ws),
+            "enabled": ws.infer_legacy_layers,
+            "nuc_min_size": ws.legacy_nuc_min_size,
+        }
 
 
 def read_end_footprints_payload(state) -> dict:
     from services.compact_read_loader import SHORT_TERMINAL_FOOTPRINT_BP, SHORT_TERMINAL_FOOTPRINT_MAX_END_GAP_BP
+    ws = _workspace(state)
     return {
-        "hide_short": bool(getattr(state, "drop_short_terminal_footprints", True)),
-        "min_bp": int(getattr(state, "short_terminal_footprint_bp", SHORT_TERMINAL_FOOTPRINT_BP)),
+        "hide_short": bool(getattr(ws, "drop_short_terminal_footprints", True)),
+        "min_bp": int(getattr(ws, "short_terminal_footprint_bp", SHORT_TERMINAL_FOOTPRINT_BP)),
         "max_end_gap_bp": SHORT_TERMINAL_FOOTPRINT_MAX_END_GAP_BP,
     }
 
@@ -221,11 +250,17 @@ def read_end_footprints_payload(state) -> dict:
 def set_read_end_footprints_payload(state, body: dict) -> dict:
     """Drop (hide_short=true, the default) or keep read-end footprints shorter
     than the cutoff, for display and analyses (clears the read caches)."""
-    changed = bool(state.set_short_terminal_footprints(_query_bool(body.get("hide_short", True), True)))
-    read_settings_set(state).add("read_end_footprints")
-    if changed:
-        _bump_revision(state)
-    return {"success": True, "changed": changed, **read_end_footprints_payload(state), "revision": read_settings_revision(state)}
+    from services.genome_loading import state_lock
+    from services.workspace_generation import assert_workspace_not_publishing, check_request_generation
+    ws = _workspace(state)
+    with state_lock(ws):
+        assert_workspace_not_publishing(ws, context="Read-end footprints")
+        check_request_generation(ws, context="Read-end footprints")
+        changed = bool(ws.set_short_terminal_footprints(_query_bool(body.get("hide_short", True), True)))
+        read_settings_set(ws).add("read_end_footprints")
+        if changed:
+            _bump_revision(ws)
+        return {"success": True, "changed": changed, **read_end_footprints_payload(ws), "revision": read_settings_revision(ws)}
 
 
 def join_read_settings_payload(state, body: dict) -> dict:
@@ -234,52 +269,179 @@ def join_read_settings_payload(state, body: dict) -> dict:
     {hide_short}), keep the value a client already set, else apply the page's. One step on the
     server, so a value set by another window meanwhile is never replaced. Answers what the
     server applies for each, with ``adopted`` (the page takes the server's) and ``changed``."""
+    from services.genome_loading import state_lock
+    from services.workspace_generation import assert_workspace_not_publishing, check_request_generation
     state = _workspace(state)
-    held = read_settings_set(state)
-    out: dict = {}
-    if isinstance(body.get("quality_filters"), dict):
-        if "quality_filters" in held:
-            out["quality_filters"] = {"filters": state.quality_filters, "adopted": True, "changed": False}
-        else:
-            result = set_quality_filters_payload(state, body["quality_filters"])
-            out["quality_filters"] = {"filters": state.quality_filters, "adopted": False, "changed": result["changed"]}
-    if isinstance(body.get("legacy_layer_inference"), dict):
-        if "legacy_layer_inference" in held:
-            out["legacy_layer_inference"] = {**get_legacy_layer_inference_payload(state), "adopted": True, "changed": False}
-        else:
-            result = set_legacy_layer_inference_payload(state, body["legacy_layer_inference"])
-            out["legacy_layer_inference"] = {**result, "adopted": False}
-    if isinstance(body.get("read_end_footprints"), dict):
-        if "read_end_footprints" in held:
-            out["read_end_footprints"] = {**read_end_footprints_payload(state), "adopted": True, "changed": False}
-        else:
-            result = set_read_end_footprints_payload(state, body["read_end_footprints"])
-            out["read_end_footprints"] = {**result, "adopted": False}
-    out["revision"] = read_settings_revision(state)
-    return out
+    with state_lock(state):
+        assert_workspace_not_publishing(state, context="Join read settings")
+        check_request_generation(state, context="Join read settings")
+        held = read_settings_set(state)
+        out: dict = {}
+        if isinstance(body.get("quality_filters"), dict):
+            if "quality_filters" in held:
+                out["quality_filters"] = {"filters": state.quality_filters, "adopted": True, "changed": False}
+            else:
+                result = set_quality_filters_payload(state, body["quality_filters"])
+                out["quality_filters"] = {"filters": state.quality_filters, "adopted": False, "changed": result["changed"]}
+        if isinstance(body.get("legacy_layer_inference"), dict):
+            if "legacy_layer_inference" in held:
+                out["legacy_layer_inference"] = {**get_legacy_layer_inference_payload(state), "adopted": True, "changed": False}
+            else:
+                result = set_legacy_layer_inference_payload(state, body["legacy_layer_inference"])
+                out["legacy_layer_inference"] = {**result, "adopted": False}
+        if isinstance(body.get("read_end_footprints"), dict):
+            if "read_end_footprints" in held:
+                out["read_end_footprints"] = {**read_end_footprints_payload(state), "adopted": True, "changed": False}
+            else:
+                result = set_read_end_footprints_payload(state, body["read_end_footprints"])
+                out["read_end_footprints"] = {**result, "adopted": False}
+        out["revision"] = read_settings_revision(state)
+        return out
 
 
 def get_read_settings_payload(state) -> dict:
     """The workspace's read settings with their revision, for an open window to check it still shows them."""
+    from services.genome_loading import state_lock
     state = _workspace(state)
+    with state_lock(state):
+        return {
+            "revision": read_settings_revision(state),
+            "quality_filters": get_quality_filters_payload(state),
+            "legacy_layer_inference": get_legacy_layer_inference_payload(state),
+            "read_end_footprints": get_read_end_footprints_payload(state),
+        }
+
+
+def capture_read_settings_snapshot(state) -> dict:
+    """Authoritative, normalized read-settings snapshot for sessions and checkpoints.
+
+    Reads the base workspace without mutating lightweight test states.
+    """
+    from services.compact_read_loader import SHORT_TERMINAL_FOOTPRINT_BP, SHORT_TERMINAL_FOOTPRINT_MAX_END_GAP_BP
+    ws = _workspace(state)
+    held = getattr(ws, "read_settings_set_by_client", None)
+    held_set = set(held) if isinstance(held, (set, list, tuple)) else set()
+    counter = getattr(ws, "read_settings_counter", None)
+    revision = int(counter.get("revision", 0)) if isinstance(counter, dict) else 0
+    filters = [
+        {
+            "layer": _normalized_filter_layer(f.get("layer", "*")),
+            "quality_name": str(f.get("quality_name", "nq")),
+            "min_value": int(f["min_value"]),
+        }
+        for f in (getattr(ws, "quality_filters", None) or [])
+        if isinstance(f, dict) and int(f.get("min_value", 0) or 0) > 0
+    ]
     return {
-        "revision": read_settings_revision(state),
-        "quality_filters": get_quality_filters_payload(state),
-        "legacy_layer_inference": get_legacy_layer_inference_payload(state),
-        "read_end_footprints": get_read_end_footprints_payload(state),
+        "revision": revision,
+        "quality_filters": {
+            "filters": filters,
+            "set": "quality_filters" in held_set,
+        },
+        "legacy_layer_inference": {
+            "enabled": bool(getattr(ws, "infer_legacy_layers", True)),
+            "nuc_min_size": int(getattr(ws, "legacy_nuc_min_size", 90)),
+            "set": "legacy_layer_inference" in held_set,
+        },
+        "read_end_footprints": {
+            "hide_short": bool(getattr(ws, "drop_short_terminal_footprints", True)),
+            "min_bp": int(getattr(ws, "short_terminal_footprint_bp", SHORT_TERMINAL_FOOTPRINT_BP)),
+            "max_end_gap_bp": SHORT_TERMINAL_FOOTPRINT_MAX_END_GAP_BP,
+            "set": "read_end_footprints" in held_set,
+        },
     }
+
+
+def restore_read_settings_snapshot(state, saved: Optional[dict], *, min_revision: int = 0) -> dict:
+    """Atomically apply a saved read-settings snapshot onto ``state``.
+
+    Advances the workspace revision past ``max(current_revision, min_revision)`` so
+    any open window comparing revisions adopts the restored values instead of
+    writing stale local settings back.
+    """
+    from services.compact_read_loader import SHORT_TERMINAL_FOOTPRINT_BP
+    ws = _workspace(state)
+    if not isinstance(saved, dict):
+        return capture_read_settings_snapshot(ws)
+
+    # 1. Quality filters
+    qf_block = saved.get("quality_filters")
+    raw_filters = qf_block.get("filters", []) if isinstance(qf_block, dict) else (qf_block if isinstance(qf_block, list) else [])
+    valid_filters = []
+    for f in raw_filters or []:
+        if isinstance(f, dict) and int(f.get("min_value", 0) or 0) > 0:
+            valid_filters.append({
+                "layer": _normalized_filter_layer(f.get("layer", "*")),
+                "quality_name": str(f.get("quality_name", "nq")),
+                "min_value": int(f["min_value"]),
+            })
+    if hasattr(ws, "set_quality_filters"):
+        ws.set_quality_filters(valid_filters)
+    else:
+        ws.quality_filters = valid_filters
+
+    # 2. Legacy layer inference
+    lli = saved.get("legacy_layer_inference") if isinstance(saved.get("legacy_layer_inference"), dict) else {}
+    lli_enabled = _query_bool(lli.get("enabled", True), True)
+    try:
+        lli_min_size = int(lli.get("nuc_min_size", 90))
+    except (TypeError, ValueError):
+        lli_min_size = 90
+    if hasattr(ws, "set_legacy_layer_inference"):
+        ws.set_legacy_layer_inference(lli_enabled, lli_min_size)
+    else:
+        ws.infer_legacy_layers = lli_enabled
+        ws.legacy_nuc_min_size = lli_min_size
+
+    # 3. Short read-end footprints
+    ref_block = saved.get("read_end_footprints") if isinstance(saved.get("read_end_footprints"), dict) else {}
+    hide_short = _query_bool(ref_block.get("hide_short", True), True)
+    try:
+        min_bp = int(ref_block.get("min_bp", SHORT_TERMINAL_FOOTPRINT_BP))
+    except (TypeError, ValueError):
+        min_bp = SHORT_TERMINAL_FOOTPRINT_BP
+    if hasattr(ws, "set_short_terminal_footprints"):
+        ws.set_short_terminal_footprints(hide_short)
+    else:
+        ws.drop_short_terminal_footprints = hide_short
+    ws.short_terminal_footprint_bp = min_bp
+
+    # 4. Client-set flags: mark all restored settings as authoritative so a joining window adopts them.
+    held = read_settings_set(ws)
+    held.clear()
+    for name in READ_SETTINGS:
+        block = saved.get(name)
+        if isinstance(block, dict) and block.get("set", True):
+            held.add(name)
+        elif name in saved:
+            held.add(name)
+
+    # 5. Advance revision strictly past current & min_revision
+    counter = _revision_counter(ws)
+    counter["revision"] = max(int(counter.get("revision", 0)), int(min_revision)) + 1
+    return get_read_settings_payload(ws)
 
 
 def get_read_end_footprints_payload(state) -> dict:
-    return {**read_end_footprints_payload(state), "set": "read_end_footprints" in read_settings_set(state)}
+    from services.genome_loading import state_lock
+    from services.workspace_generation import assert_workspace_not_publishing
+    ws = _workspace(state)
+    with state_lock(ws):
+        assert_workspace_not_publishing(ws, context="Read-end footprints")
+        return {**read_end_footprints_payload(ws), "set": "read_end_footprints" in read_settings_set(ws)}
 
 
 def get_legacy_layer_inference_payload(state) -> dict:
-    return {
-        "enabled": getattr(state, "infer_legacy_layers", True),
-        "nuc_min_size": getattr(state, "legacy_nuc_min_size", 90),
-        "set": "legacy_layer_inference" in read_settings_set(state),
-    }
+    from services.genome_loading import state_lock
+    from services.workspace_generation import assert_workspace_not_publishing
+    ws = _workspace(state)
+    with state_lock(ws):
+        assert_workspace_not_publishing(ws, context="Legacy layer inference")
+        return {
+            "enabled": getattr(ws, "infer_legacy_layers", True),
+            "nuc_min_size": getattr(ws, "legacy_nuc_min_size", 90),
+            "set": "legacy_layer_inference" in read_settings_set(ws),
+        }
 
 
 def _read_ids_cache_token(read_ids: Optional[Sequence[str]]) -> Optional[str]:
@@ -542,15 +704,23 @@ def _state_cache(state, name: str) -> Dict[tuple, tuple]:
 def _source_identity(dataset) -> tuple:
     """What a dataset's results come from: its files (and their timestamps, so a
     file replaced under the same path or dataset id is not served from cache)."""
+    pool = getattr(dataset, "read_pool", None)
+    is_pool = isinstance(pool, dict)
+    raw_paths = (
+        list(pool.get("source_paths") or dataset.logical_paths())
+        if is_pool and hasattr(dataset, "logical_paths")
+        else list(getattr(dataset, "paths", None) or [])
+    )
     identity = []
-    for path in list(getattr(dataset, "paths", None) or []):
+    for path in raw_paths:
         try:
             stat = os.stat(path)
             identity.append((str(path), stat.st_mtime_ns, stat.st_size))
         except (OSError, TypeError, ValueError):
             identity.append((str(path),))
     from services.lift.reads import lift_identity
-    return (getattr(dataset, "id", None), getattr(dataset, "data_type", None), tuple(identity), *lift_identity(dataset))
+    pool_sig = ((pool.get("membership_digest"), pool.get("generation")),) if is_pool else ()
+    return (getattr(dataset, "id", None), getattr(dataset, "data_type", None), tuple(identity), *lift_identity(dataset), *pool_sig)
 
 
 def get_fire_payload(state, *, chrom: str, start: int, end: int) -> dict:
@@ -618,6 +788,244 @@ def get_fire_payload(state, *, chrom: str, start: int, end: int) -> dict:
 _COVERAGE_CACHE_TTL = 60
 
 
+def _cached_pool_binned_coverage(
+    state,
+    dataset,
+    *,
+    chrom: str,
+    start: int,
+    end: int,
+    bins: int,
+    include_duplicates: bool,
+    include_qcfail: bool,
+    hide_uncalled: bool,
+) -> Optional[tuple[list[int], int]]:
+    """Compute binned read coverage and matched read count for an unmaterialized read-pool dataset."""
+    from services.compact_read_loader import short_terminal_footprint_bp_for
+    from services.packed_reads import PackedReads
+    from services.read_coverage import _add_interval_coverage
+    from services.read_policy import ReadPolicy
+    from services.read_pools import get_pool_record, pool_chrom_windows, source_cache_matches_pool
+    from services.signal_evidence import given_max_terminal_gap, request_spanning
+    from services.working_sets import find_broad_cache_entry, read_load_token
+
+    rec = get_pool_record(state, getattr(dataset, "id", ""))
+    if rec is None:
+        return None
+    chrom_wins = pool_chrom_windows(rec.windows, chrom)
+    if not chrom_wins:
+        return ([0] * bins, 0)
+    cur_policy = ReadPolicy.capture(state)
+    if (
+        len(rec.admissions) != 1
+        or cur_policy.as_dict() != rec.source_policy
+        or bool(hide_uncalled) != bool(cur_policy.hide_uncalled)
+        or include_duplicates
+        or include_qcfail
+        or not rec.exact_qname_only
+        or not source_cache_matches_pool(state, rec)
+    ):
+        return None
+    if cur_policy.max_terminal_gap > 0 and given_max_terminal_gap() != cur_policy.max_terminal_gap:
+        return None
+    src_id = rec.metadata.get("source_dataset_id")
+    if not src_id:
+        return None
+    src_token = read_load_token(state, chrom, short_terminal_footprint_bp_for(state), sample_level=0)
+    pool_span_start, pool_span_end = chrom_wins[0][0], chrom_wins[-1][1]
+    lookup_spans = [(pool_span_start, pool_span_end)]
+    if any(w_lo <= start and w_hi >= end for w_lo, w_hi in chrom_wins) and (start, end) != (pool_span_start, pool_span_end):
+        lookup_spans.append((start, end))
+    src_reads, src_key = None, None
+    for l_start, l_end in lookup_spans:
+        src_reads, src_key = find_broad_cache_entry(
+            state,
+            src_id,
+            chrom,
+            l_start,
+            l_end,
+            False,
+            (),
+            time.time(),
+            include_layer_qualities=False,
+            infer_legacy_layers=bool(getattr(state, "infer_legacy_layers", True)),
+            legacy_nuc_min_size=int(getattr(state, "legacy_nuc_min_size", 90)),
+            min_footprints=cur_policy.min_footprints,
+            load_token=src_token,
+            hide_uncalled=bool(hide_uncalled),
+        )
+        if src_reads is not None and src_key is not None:
+            break
+    if src_reads is None or src_key is None:
+        return None
+
+    region_size = end - start
+    if bins <= 0 or region_size <= 0:
+        return ([], 0)
+    bin_size = region_size / bins
+    diff = [0] * (bins + 1)
+    spanning = request_spanning()
+    members = rec.members
+    counted_reads = 0
+
+    def _overlaps_pool(abs_lo: int, abs_hi: int) -> bool:
+        for w_lo, w_hi in chrom_wins:
+            if abs_lo < w_hi and abs_hi > w_lo:
+                return True
+        return False
+
+    if isinstance(src_reads, PackedReads):
+        display_index = getattr(src_reads, "_display_index", None)
+        meta_list = display_index.metadata if display_index is not None else None
+        if meta_list is None or len(meta_list) != len(src_reads):
+            return None
+        for meta in meta_list:
+            qname = meta.get("id", "")
+            if qname not in members:
+                continue
+            rs = meta.get("reference_start")
+            re_ = meta.get("reference_end")
+            if not (isinstance(rs, int) and isinstance(re_, int) and re_ > rs):
+                return None
+            if re_ <= start or rs >= end or not _overlaps_pool(rs, re_):
+                continue
+            if spanning and not (rs <= start and re_ >= end):
+                continue
+            counted_reads += 1
+            _add_interval_coverage(
+                diff,
+                region_start=start,
+                bin_size=bin_size,
+                bins=bins,
+                interval_start=rs,
+                interval_end=re_,
+            )
+    else:
+        for r in src_reads:
+            if r.get("id", "") not in members:
+                continue
+            rs, re_ = r.get("reference_start"), r.get("reference_end")
+            if not (isinstance(rs, int) and isinstance(re_, int) and re_ > rs):
+                return None
+            if re_ <= start or rs >= end or not _overlaps_pool(rs, re_):
+                continue
+            if spanning and not (rs <= start and re_ >= end):
+                continue
+            counted_reads += 1
+            _add_interval_coverage(
+                diff, region_start=start, bin_size=bin_size, bins=bins, interval_start=rs, interval_end=re_
+            )
+
+    cov = [0] * bins
+    running = 0
+    for i in range(bins):
+        running += diff[i]
+        cov[i] = running
+    return (cov, counted_reads)
+
+
+def _compute_native_coverage_with_pool_cache(
+    state,
+    datasets_to_query,
+    *,
+    chrom: str,
+    start: int,
+    end: int,
+    bins: int,
+    query_segments,
+    circular: bool,
+    contig_links,
+    include_duplicates: bool,
+    include_qcfail: bool,
+    hide_uncalled: bool,
+    strand: Optional[str],
+) -> dict:
+    if query_segments or circular or strand:
+        return compute_binned_read_coverage(
+            datasets_to_query,
+            chrom,
+            start,
+            end,
+            bins,
+            bam_handle_getter=get_bam_handle,
+            bigbed_handle_getter=get_bigbed_handle,
+            query_segments=query_segments,
+            circular=circular,
+            contig_links=contig_links,
+            include_duplicates=include_duplicates,
+            include_qcfail=include_qcfail,
+            hide_uncalled=hide_uncalled,
+            strand=strand,
+        )
+    cached_parts: list[tuple[list[int], int]] = []
+    fallback = []
+    for ds in datasets_to_query:
+        if getattr(ds, "is_unmaterialized_pool", None) and ds.is_unmaterialized_pool():
+            cov_res = _cached_pool_binned_coverage(
+                state,
+                ds,
+                chrom=chrom,
+                start=start,
+                end=end,
+                bins=bins,
+                include_duplicates=include_duplicates,
+                include_qcfail=include_qcfail,
+                hide_uncalled=hide_uncalled,
+            )
+            if cov_res is not None:
+                cached_parts.append(cov_res)
+                continue
+        fallback.append(ds)
+    if not cached_parts:
+        return compute_binned_read_coverage(
+            fallback,
+            chrom,
+            start,
+            end,
+            bins,
+            bam_handle_getter=get_bam_handle,
+            bigbed_handle_getter=get_bigbed_handle,
+            query_segments=query_segments,
+            circular=circular,
+            contig_links=contig_links,
+            include_duplicates=include_duplicates,
+            include_qcfail=include_qcfail,
+            hide_uncalled=hide_uncalled,
+            strand=strand,
+        )
+    if fallback:
+        base = compute_binned_read_coverage(
+            fallback,
+            chrom,
+            start,
+            end,
+            bins,
+            bam_handle_getter=get_bam_handle,
+            bigbed_handle_getter=get_bigbed_handle,
+            query_segments=query_segments,
+            circular=circular,
+            contig_links=contig_links,
+            include_duplicates=include_duplicates,
+            include_qcfail=include_qcfail,
+            hide_uncalled=hide_uncalled,
+            strand=strand,
+        )
+        total = list(base.get("coverage") or [0] * bins)
+        total_reads = int(base.get("reads") or 0)
+        for part, n_reads in cached_parts:
+            total_reads += n_reads
+            for i in range(min(len(total), len(part))):
+                total[i] += part[i]
+        return {**base, "coverage": total, "max": max(total) if total else 0, "reads": total_reads}
+    total = [0] * bins
+    total_reads = 0
+    for part, n_reads in cached_parts:
+        total_reads += n_reads
+        for i in range(min(len(total), len(part))):
+            total[i] += part[i]
+    return {"coverage": total, "max": max(total) if total else 0, "warnings": [], "reads": total_reads}
+
+
 def get_coverage_payload(
     state,
     *,
@@ -631,9 +1039,13 @@ def get_coverage_payload(
     lift_correspondence_only: bool = False,
     include_qcfail: bool = False,
     hide_uncalled: Optional[bool] = None,
+    strand: Optional[str] = None,
 ) -> dict:
     from services.analysis_query import _resolve_hide_uncalled
+    from services.read_strand import normalize_strand
     hide_uncalled = _resolve_hide_uncalled(hide_uncalled)
+    # A DAF panel's strand: only its records count, as its read track shows only them (3.1.4 merge Codex #9).
+    strand = normalize_strand(strand)
     original_chrom = chrom
     if str(chrom).startswith("meta:"):
         # A meta-locus contig: the depth of its view's reads (services/meta_locus_jobs), per bin.
@@ -668,7 +1080,7 @@ def get_coverage_payload(
 
     log_coverage_diagnostic(
         f"  [Coverage] Querying {len(datasets_to_query)} dataset(s): "
-        f"{[(d.id, d.data_type, d.paths) for d in datasets_to_query]}"
+        f"{[(d.id, d.data_type, d.logical_paths() if hasattr(d, 'logical_paths') else d.paths) for d in datasets_to_query]}"
     )
 
     from services.plasmid_reconcile import contig_links as _contig_links
@@ -680,7 +1092,7 @@ def get_coverage_payload(
     cache_key = (signal_filter_key(state), tuple(_source_identity(d) for d in datasets_to_query), lift_hap,
                  chrom, start, end, bins, bool(lift_correspondence_only),
                  tuple(query_segments or ()), circular_topology_token(state, chrom), bool(include_duplicates), bool(include_qcfail),
-                 bool(hide_uncalled),
+                 bool(hide_uncalled), strand,
                  tuple((d_id, tuple(sorted(l.items()))) for d_id, l in links.items() if l),
                  read_call_key())   # Min footprints, footprint quality and Spanning reads only (audit 63 B-M9)
 
@@ -716,26 +1128,27 @@ def get_coverage_payload(
                                                bigbed_handle_getter=get_bigbed_handle, query_segments=query_segments,
                                                circular=is_circular_chrom(state, chrom), contig_links=links,
                                                include_duplicates=bool(include_duplicates), include_qcfail=bool(include_qcfail),
-                                               hide_uncalled=hide_uncalled)
+                                               hide_uncalled=hide_uncalled, strand=strand)
                   if native else {"coverage": [0] * bins, "max": 0})
         total = [a + sum(p["coverage"][i] for p in parts) for i, a in enumerate(result["coverage"])]
         result = {**result, "coverage": total, "max": max(total) if total else 0,
                   "live_lift": parts[0]["live_lift"] if len(parts) == 1 else {"datasets": [p["live_lift"] for p in parts]}}
         _coverage_cache[cache_key] = (result, now)
         return result
-    result = compute_binned_read_coverage(
+    result = _compute_native_coverage_with_pool_cache(
+        state,
         datasets_to_query,
-        chrom,
-        start,
-        end,
-        bins,
-        bam_handle_getter=get_bam_handle,
-        bigbed_handle_getter=get_bigbed_handle,
+        chrom=chrom,
+        start=start,
+        end=end,
+        bins=bins,
         query_segments=query_segments,
         circular=is_circular_chrom(state, chrom),
         contig_links=links,
-        include_duplicates=bool(include_duplicates), include_qcfail=bool(include_qcfail),
+        include_duplicates=bool(include_duplicates),
+        include_qcfail=bool(include_qcfail),
         hide_uncalled=hide_uncalled,
+        strand=strand,
     )
 
     # Requests run in worker threads: evict without assuming no one else did.

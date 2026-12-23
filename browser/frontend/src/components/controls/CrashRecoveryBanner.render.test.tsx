@@ -6,7 +6,7 @@ import { CrashRecoveryBanner, autoSaveHasWork } from './CrashRecoveryBanner';
 
 vi.mock('../../stores/historyStorage', () => ({
   loadAutoSave: vi.fn(async () => ({
-    state: { datasets: [{ id: 'ds1' }], chrom: 'chr1', start: 0, end: 100, clusterAssignments: { ds1: { r1: 0 } } },
+    state: { datasets: [{ id: 'ds1', paths: ['/data/ds1.bam'] }], chrom: 'chr1', start: 0, end: 100, clusterAssignments: { ds1: { r1: 0 } } },
     timestamp: Date.now(),
   })),
   clearAutoSave: vi.fn(async () => undefined),
@@ -17,6 +17,19 @@ vi.mock('../../api/datasets', () => ({
   getDatasets: vi.fn(async () => ({ datasets: [{ id: 'ds1' }] })),
   addDataset: vi.fn(),
 }));
+vi.mock('../../features/checkpoints/autoCheckpoint', async () => {
+  const actual = await vi.importActual<typeof import('../../features/checkpoints/autoCheckpoint')>('../../features/checkpoints/autoCheckpoint');
+  return {
+    ...actual,
+    guardDestructiveActionWithContext: vi.fn(async () => ({
+      proceed: true,
+      projectId: null,
+      workspaceGeneration: null,
+      backupCreated: false,
+      protectionToken: null,
+    })),
+  };
+});
 
 import { clearAutoSave, loadAutoSave } from '../../stores/historyStorage';
 import { launchOfferHidesWelcome, useLaunchUiStore } from '../../utils/launchSession';
@@ -64,15 +77,19 @@ describe('CrashRecoveryBanner visibility', () => {
       await Promise.resolve();
     });
     vi.mocked(clearAutoSave).mockClear();
-    vi.mocked(getDatasets).mockRejectedValueOnce(new Error('server unavailable'));
-    const restore = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore')!;
-    await act(async () => {
-      restore.click();
-      await new Promise(r => setTimeout(r, 0));
-    });
-    expect(clearAutoSave).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Restore');
-    expect(useBrowserStore.getState().error).toContain('server unavailable');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('server unavailable'));
+    try {
+      const restore = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore')!;
+      await act(async () => {
+        restore.click();
+        await new Promise(r => setTimeout(r, 20));
+      });
+      expect(clearAutoSave).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Restore');
+      expect(useBrowserStore.getState().error).toContain('server unavailable');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   // M10: the Welcome card stays away while the offer is being decided or is

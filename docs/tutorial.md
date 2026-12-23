@@ -38,7 +38,7 @@ Everything here works the same way on your own data (see
 
 Start FiberBrowser (`fiberbrowser`, `python browser.py`, or the app). With
 nothing loaded it shows a welcome card: click **Take the tour**. You can also
-open **Tutorial** (its tile in the rail at the right edge) and use **Start
+open **Tutorial** (the **⋮** menu, **Help › Tutorial** in the app, or ⌘K) and use **Start
 from the beginning**, or click any step to start there; the tour first sets up
 what that step needs.
 
@@ -96,9 +96,11 @@ goes to the *NAPA* promoter.
    cluster. ([10](guide.md#10-read-stats))
 5. The toolbar under the top bar is in groups: **Reads**, **Layers**, **Scan**,
    **Cluster**, **Sort**, **Filter**, **Highlight**, **Quality**. Click a
-   group's name to open its controls in the row, and again to fold it. Open
-   **Reads**: **Fit** or **All** and **−** / **+** set how reads are drawn.
-   ([11](guide.md#11-toolbar-groups))
+   group's name to open its controls in the row, and again to fold it. **Min
+   footprints** sits in **Filter** with a live count of hidden reads, and the
+   **Performance mode** pill in the top bar switches between Auto, High,
+   Standard, Low, and Custom budgets. Open **Reads**: **Fit** or **All** and
+   **−** / **+** set how reads are drawn. ([11](guide.md#11-toolbar-groups))
 6. In **Layers**, turn **Accessibility** and **Deamination** on and off. Each
    checkbox is one kind of call; its colour is the colour on the reads.
    ([12](guide.md#12-layers))
@@ -112,9 +114,10 @@ goes to the *NAPA* promoter.
 2. Click the two strongest peaks to select them (Cmd/Ctrl+click adds more).
    ([14](guide.md#14-selecting-peaks))
 3. Open the **Cluster** group, choose **K-means (exact)** and K = 6, and click
-   **Cluster**. The reads are grouped by their footprints at the selected
-   peaks, and a coloured bar beside the reads shows each read's cluster.
-   ([15](guide.md#15-clustering))
+   **Cluster**. On deep loci FiberBrowser clusters the displayed reads first
+   for speed and refills matching reads from the full working set when you
+   focus (**Hide others**) or pop out a cluster. A coloured bar beside the
+   reads shows each read's cluster. ([15](guide.md#15-clustering))
 4. In the **Clusters** panel, click **Merge similar clusters**. It joins the
    tiny clusters and pairs that look alike; **Unmerge** switches back, and
    each merged cluster has **Split back**. Choosing K a little high and then
@@ -123,9 +126,11 @@ goes to the *NAPA* promoter.
    ![The Clusters panel after merging](images/guide/17_the_clusters_panel.png)
 
 5. Click a colour in the cluster bar, or press **1**–**9**, to focus one
-   cluster; **0** clears the focus. Every analysis panel then uses only the
-   focused reads. **Snapshot** keeps the clustering in **Saved** to restore
-   later. ([17](guide.md#17-the-clusters-panel))
+   cluster (panning keeps your focus); **0** clears it. Every analysis panel
+   then uses only the focused reads. Click **Pop out** to turn a cluster into
+   its own standalone dataset (managed in **Data & Sessions › Pop-out tree**,
+   in **Freeze** or **Follow** mode). **Snapshot** keeps the clustering in
+   **Saved** to restore later. ([17](guide.md#17-the-clusters-panel))
 6. Open **Charts**: **Profiles** overlays the clusters' average profiles,
    **Composition** shows each dataset's share, and **Differences** (once you have labeling rules) shows
    what sets each cluster apart. **Footprint sizes → Plots** plots footprint size
@@ -142,10 +147,17 @@ goes to the *NAPA* promoter.
    footprint count, or place on the map); **Filter** keeps only reads that
    match a rule. ([20](guide.md#20-sort-and-filter))
 
-## 5. Footprints and footprint classes
+## 5. Footprints, Feature hub, and footprint classes
+
+In FiberBrowser 3.2, **Footprints**, **NFRs**, **Nucleosomes**, and **State
+rules** live together in the **Feature hub** workspace (press **H**, or click
+**Hub** at the top right; it can also dock beside the reads). Right-click any
+discovered class above the reads to add it to the shared selection bar for
+Combinations, Differential, Quantify, and filtering. See
+[Feature hub workspace](workflows/hub-workspace.md).
 
 1. Hold **Cmd** (Ctrl on Windows and Linux) and click a footprint inside a
-   selected peak. The **Footprints** panel opens with the sizes of the
+   selected peak. The **Footprints** tab opens in the hub with the sizes of the
    footprints at that spot across all reads.
    ([21](guide.md#21-analysing-a-spot-cmdclick))
 2. Drag across the size bars (or type a range, or pick **35–80 (TF)**) and
@@ -315,7 +327,10 @@ side by side.
 1. **Undo** (Cmd/Ctrl+Z) and **Redo** step through your changes; the ▾ beside
    them opens a timeline to jump back to any step. **Reset view** (R) clears
    clustering, filters and selections in one go. ([52](guide.md#52-undo))
-2. **Save** (your own tab) downloads a session file to reopen with **Open**.
+2. **Checkpoints** (next to Undo/Redo in the top bar) saves named, versioned
+   snapshots of your workspace—complete with exact cluster refills—that you can
+   compare, restore, or branch at any time. **Save** (your own tab) downloads a
+   session file (optionally including checkpoints) to reopen with **Open**.
    Your work is also kept as you go, and the next launch offers to reopen it.
    ([53](guide.md#53-save))
 3. **Export** makes a figure (PNG, SVG or PDF) of what you see, with text as
@@ -325,10 +340,14 @@ side by side.
    ([55](guide.md#55-export-data))
 5. **Tutorial** lists every step of the tour; click one to start there.
    ([56](guide.md#56-the-tutorial-panel))
-6. Its **Copilot** tab (optional, runs on your computer; not in
-   FiberBrowser.app) answers questions such as "how do I cluster the reads?" by
-   pointing at the controls, like the tour. See [Local Copilot](copilot.md).
-   ([57](guide.md#57-copilot))
+6. Its **Copilot** tab opens directly to **Connect AI (MCP)**—the recommended
+   way to use AI with FiberBrowser. Copy the 1-line command for **Google
+   Antigravity (`agy`)**, **Codex**, **Claude**, or **Cursor** to give your
+   existing AI assistant live visual & quantitative access to your reads (with
+   no extra API keys). You can also switch to the optional offline **Local
+   Copilot** (**Guide me** spotlights or **Run actions**), or summon it anytime
+   with **Cmd/Ctrl+J**. See [AI Assistant via MCP](mcp.md) and
+   [Local Copilot](copilot.md). ([57](guide.md#57-copilot))
 7. At the end, **Keep exploring** leaves the tour tab as it is, and **Close
    this tab** ends it. To shut FiberBrowser down, use **⋮ → Quit FiberBrowser**
    in your own tab. ([58](guide.md#58-thats-the-tour))
@@ -344,13 +363,17 @@ fiberbrowser -b sample.bam -g genes.gtf -f genome.fa
 
 FiberBrowser picks a reference that matches your data's chromosome names (or
 your last one); choose another under **Reference & Tracks**. Then repeat the
-steps above: scan peaks, select the ones you care about, cluster, save
-footprints, and compare datasets side by side. The display shows a sample of
-the reads for speed, while clustering and the analyses use every eligible read
-unless you set **Analysis cap** (sidebar → **Analysis & Reproducibility**).
-In **Low memory** performance mode (chosen automatically on machines with
-8 GiB of RAM or less, or 4 cores or fewer) the working set is capped at
-2,000 reads, sampled reproducibly; **Standard** and **High** have no such cap.
+steps above: scan peaks, select the ones you care about, cluster, pop out
+clusters of interest, save footprints, and compare datasets side by side. The
+display shows a sample of the reads for speed, and clustering fits the
+displayed cohort first before refilling matching reads on demand when you focus
+or pop out a cluster. Click the **Performance mode** pill in the top bar to
+switch between **Auto**, **High**, **Standard**, **Low**, and **Custom**
+budgets (or click **Release caches** to free memory). In **Low memory** mode
+(chosen automatically on machines with 8 GiB of RAM or less, or 4 cores or
+fewer) the working set is capped at 2,000 reads, sampled reproducibly;
+**Standard** and **High** have no such cap unless you set **Analysis cap**
+(sidebar → **Analysis & Reproducibility**).
 
 To look at many sites at once, open a BED file (every promoter, say) with
 **Open ▾ → Open BED as meta-locus…** (Preview): the reads of all sites are

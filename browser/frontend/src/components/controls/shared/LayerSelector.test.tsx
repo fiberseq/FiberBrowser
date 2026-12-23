@@ -43,9 +43,9 @@ describe('LayerSelector consensus layers', () => {
       root.render(<LayerSelector value={null} onChange={vi.fn()} />);
     });
 
-    expect(container.textContent).toContain('Nuc refined');
-    expect(container.textContent).toContain('TF refined');
-    expect(container.textContent).toContain('CR · within dataset');
+    expect(container.textContent).toContain('Nuc (strand-refined)');
+    expect(container.textContent).toContain('TF (strand-refined)');
+    expect(container.textContent).toContain('Footprint classes (from the BAM)');
     expect(container.textContent).toContain('TF inference · added layers');
   });
 
@@ -81,7 +81,7 @@ describe('LayerSelector consensus layers', () => {
       root.render(<LayerSelector value={null} onChange={vi.fn()} showAllFpOption />);
     });
 
-    expect(container.textContent).toContain('DddA mCG');
+    expect(container.textContent).toContain('Methylated CpGs (DddA)');
     expect(container.textContent).not.toContain('All FP');
   });
 });

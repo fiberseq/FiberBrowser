@@ -488,3 +488,23 @@ def test_registry_session_restores_with_another_machines_cache(client, state, re
     assert any(c.name == 'chr2L' and c.circular for c in ctx.chroms)
     assert panel_genomes.start_loci(state)['fly']['locus'] == locus
     assert panel_genomes.session_export(state) == saved
+
+
+def test_audit63_e6_a_restored_reference_whose_saved_annotation_fails_is_restored_and_says_so(state, refs, monkeypatch):
+    """The assignment stands (the reference is attached) when only its saved annotation then fails: counted as
+    restored, the annotation reported, never the whole restore reported failed (audit 63 e6)."""
+    panel_genomes.attach(state, ["fly"], fasta_path=refs["fly_fa"])
+    saved = panel_genomes.session_export(state)
+    key = saved["datasets"]["fly"]
+    bad = refs["tmp"] / "bad.gtf"
+    bad.write_text("not a gtf\x00\x01")
+    saved["contexts"][key]["gtf_path"] = str(bad)
+    real = panel_genomes.attach
+    monkeypatch.setattr(panel_genomes, "attach", lambda st, ids, **kw: real(st, ids, **{**kw, "gtf_path": None}))
+    import services.gene_annotations as ga
+    monkeypatch.setattr(ga, "load_gtf", lambda path: (_ for _ in ()).throw(ValueError("corrupt annotation")))
+    restored = panel_genomes.session_restore(state, saved)
+    assert restored["restored"] == 1
+    assert restored["failed"] and restored["failed"][0]["attached"] is True
+    assert "corrupt annotation" in restored["failed"][0]["error"]
+    assert panel_genomes.assignments(state).get("fly") == key

@@ -8,8 +8,8 @@
  * - the drawer resizes from its edge (remembered, keyboard too) and a tab pops out as a
  *   side panel of its own (and goes back with Pin to the side).
  */
-import { test, expect, panelButton } from './fixtures/server';
-import { clickPanelAction } from './fixtures/panelActions';
+import { test, expect } from './fixtures/server';
+import { clickPanelAction, openRailTile } from './fixtures/panelActions';
 import type { Page } from '@playwright/test';
 
 async function openApp(page: Page, baseUrl: string, opts: { dark?: boolean } = {}) {
@@ -27,14 +27,15 @@ async function openApp(page: Page, baseUrl: string, opts: { dark?: boolean } = {
   await expect(page.locator('canvas[data-copilot-track="reads"]').first()).toBeVisible({ timeout: 30_000 });
 }
 
-const SIDE = ['cluster-detail', 'footprint-analysis', 'read-stats'];
+// 3.2: Footprints is a hub tab (no panel tile), so the second side panel is Variants (as ui-layout-u3).
+const SIDE = ['cluster-detail', 'variants', 'read-stats'];
 const overlay = (page: Page) => page.getByTestId('analysis-overlay');
 const inDrawer = (page: Page) => page.locator('[data-testid="analysis-overlay"] [data-panel-content-type]');
 const drawerDock = (page: Page) => page.locator('[data-testid="analysis-overlay"] [data-testid^="panel-dock-toggle-"]:visible');
 
 /** Open side panels; any that landed beside the reads are pinned, so all are in the drawer. */
 async function sidePanelsInDrawer(page: Page, ids: string[]) {
-  for (const id of ids) await panelButton(page, id).click();
+  for (const id of ids) await openRailTile(page, id);
   for (const id of ids) {
     const outside = page.locator(`[data-panel-content-type="${id}"]:not([data-testid="analysis-overlay"] *) [data-testid="panel-dock-toggle-${id}"]`);
     if (await outside.count()) await outside.click();
@@ -165,7 +166,7 @@ for (const dark of [false, true]) {
     const tones = Object.fromEntries(looks.map(l => [l.id, l.tone.toLowerCase()]));
     expect(tones['peak-scan-button']).toBe('#1d4ed8');   // Peak Detection
     expect(tones['cluster-run-button']).toBe('#0891b2'); // Clusters
-    expect(tones['filter-run-button']).toBe('#9333ea');  // Rules
+    expect(tones['filter-run-button']).toBe('#701a75');  // Rules (3.2 colour)
     expect(tones['highlight-run-button']).toBe('#0f766e');  // Regions (fb-r4-regions)
     // Every tone class made it into the built stylesheet.
     const inCss = await page.evaluate(() => {
@@ -208,7 +209,7 @@ test('the drawer resizes from its edge (drag or keys), and keeps its width acros
   await page.reload();
   await page.waitForLoadState('networkidle');
   await expect(page.locator('canvas[data-copilot-track="reads"]').first()).toBeVisible({ timeout: 30_000 });
-  if (!(await inDrawer(page).count())) for (const id of SIDE.slice(0, 2)) await panelButton(page, id).click();
+  if (!(await inDrawer(page).count())) for (const id of SIDE.slice(0, 2)) await openRailTile(page, id);
   await expect(inDrawer(page)).toHaveCount(2);
   await drawerSettled(page);
   expect(await width()).toBeCloseTo(saved, 0);

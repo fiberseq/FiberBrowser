@@ -529,18 +529,47 @@ export function createDatasetSlice(set: (partial: Partial<BrowserState> | ((stat
       .filter(p => state.selectedPanelIds.has(p.id) && p.contentType === 'dataset' && p.datasetId)
       .map(p => p.datasetId!);
     if (datasetIds.length < 2) return;
-    const res = await mergeDatasets(datasetIds);
-    if (!res.success || !res.dataset || !res.removed_ids) {
-      console.error('Merge failed:', res.error);
-      get().setError(res.error || 'Merge failed');
-      return;
-    }
-    // Remove old datasets, add merged one
-    for (const id of res.removed_ids) {
-      get().removeDataset(id);
-    }
-    get().addDataset(res.dataset);
-    set({ selectedPanelIds: new Set<string>() });
+    const { getWorkspaceGeneration } = await import('../features/checkpoints/workspaceGeneration');
+    const { withDestructiveActionGuard } = await import('../features/checkpoints/autoCheckpoint');
+    const originatingGen = getWorkspaceGeneration();
+    await withDestructiveActionGuard(
+      {
+        reason: 'before_dataset_merge',
+        name: `Before merging ${datasetIds.length} datasets`,
+        actionLabel: `merge ${datasetIds.length} datasets`,
+      },
+      async (guard) => {
+        const boundGen = originatingGen ?? guard.workspaceGeneration ?? getWorkspaceGeneration();
+        const boundProjectId = guard.projectId;
+        let res: Awaited<ReturnType<typeof mergeDatasets>>;
+        try {
+          res = await mergeDatasets(datasetIds, undefined, {
+            expectedGeneration: boundGen,
+            expectedProjectId: boundProjectId,
+            protectionToken: guard.protectionToken,
+          });
+        } catch (err) {
+          get().setError(err instanceof Error ? err.message : 'Merge failed');
+          return;
+        }
+        // Discard delayed merge responses if the workspace generation changed in flight (R12-H10)!
+        const genAfter = getWorkspaceGeneration();
+        if (boundGen !== null && genAfter !== null && genAfter !== boundGen) {
+          return;
+        }
+        if (!res.success || !res.dataset || !res.removed_ids) {
+          console.error('Merge failed:', res.error);
+          get().setError(res.error || 'Merge failed');
+          return;
+        }
+        // Remove old datasets, add merged one
+        for (const id of res.removed_ids) {
+          get().removeDataset(id);
+        }
+        get().addDataset(res.dataset);
+        set({ selectedPanelIds: new Set<string>() });
+      },
+    );
     // NOTE: No pushSnapshot — merge changes backend state (dataset IDs), so undo can't restore it
   },
   unmergeSelectedPanel: async () => {
@@ -548,17 +577,46 @@ export function createDatasetSlice(set: (partial: Partial<BrowserState> | ((stat
     // Get the single selected dataset panel
     const panel = state.panels.find(p => state.selectedPanelIds.has(p.id) && p.contentType === 'dataset');
     if (!panel?.datasetId) return;
-    const res = await unmergeDataset(panel.datasetId);
-    if (!res.success || !res.datasets || !res.removed_id) {
-      console.error('Unmerge failed:', res.error);
-      get().setError(res.error || 'Unmerge failed');
-      return;
-    }
-    get().removeDataset(res.removed_id);
-    for (const ds of res.datasets) {
-      get().addDataset(ds);
-    }
-    set({ selectedPanelIds: new Set<string>() });
+    const { getWorkspaceGeneration } = await import('../features/checkpoints/workspaceGeneration');
+    const { withDestructiveActionGuard } = await import('../features/checkpoints/autoCheckpoint');
+    const originatingGen = getWorkspaceGeneration();
+    await withDestructiveActionGuard(
+      {
+        reason: 'before_dataset_unmerge',
+        name: 'Before unmerging dataset',
+        actionLabel: 'unmerge the selected dataset',
+      },
+      async (guard) => {
+        const boundGen = originatingGen ?? guard.workspaceGeneration ?? getWorkspaceGeneration();
+        const boundProjectId = guard.projectId;
+        let res: Awaited<ReturnType<typeof unmergeDataset>>;
+        try {
+          res = await unmergeDataset(panel.datasetId!, {
+            expectedGeneration: boundGen,
+            expectedProjectId: boundProjectId,
+            protectionToken: guard.protectionToken,
+          });
+        } catch (err) {
+          get().setError(err instanceof Error ? err.message : 'Unmerge failed');
+          return;
+        }
+        // Discard delayed unmerge responses if the workspace generation changed in flight (R12-H10)!
+        const genAfter = getWorkspaceGeneration();
+        if (boundGen !== null && genAfter !== null && genAfter !== boundGen) {
+          return;
+        }
+        if (!res.success || !res.datasets || !res.removed_id) {
+          console.error('Unmerge failed:', res.error);
+          get().setError(res.error || 'Unmerge failed');
+          return;
+        }
+        get().removeDataset(res.removed_id);
+        for (const ds of res.datasets) {
+          get().addDataset(ds);
+        }
+        set({ selectedPanelIds: new Set<string>() });
+      },
+    );
     // NOTE: No pushSnapshot — unmerge changes backend state (dataset IDs), so undo can't restore it
   },
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useMinimizedBarStore } from '../stores/minimizedBarStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../stores/browserStore';
 import { defaultMetaprofileTogglesKey, togglesFromKey } from '../utils/defaultMetaprofile';
@@ -14,6 +15,14 @@ import { metaprofileFollowFlag, paritySnapshot } from './jupyterParityBridge';
 import { useWorkspaceStore } from '../features/plots/workspace';
 import { useGalleryStore } from '../features/plots/gallery';
 import { useMetaLocusStore } from '../features/metaLocus/metaLocusStore';
+import { useReadActionsStore } from '../stores/readActionsStore';
+import { effectiveSignalFilters } from '../utils/signalFilters';
+import { maxTerminalGapOf } from '../utils/readPolicyKey';
+import { spanningView } from '../api/features';
+import {
+  observePendingCheckpointOp,
+  observeWorkspaceGeneration,
+} from '../features/checkpoints/workspaceGeneration';
 
 const DEBUG = FRONTEND_DIAGNOSTICS;
 
@@ -86,15 +95,36 @@ export function useJupyterPolling() {
     parity_min_fp_quality: s.minFpQuality,
     parity_show_duplicate_reads: s.showDuplicateReads,
     parity_show_qc_fail_reads: s.showQcFailReads,
+    parity_min_fp_auto_relax: s.minFootprintsAutoRelax,
+    parity_min_fp_relaxed: s.minFootprintsRelaxed,
+    parity_show_diagnostic_layers: s.showDiagnosticLayers,
     parity_follow: metaprofileFollowFlag(s),
     parity_layer_colors: s.layerColorOverrides,
     parity_user_layer_colors: s.userLayerColors,
     parity_window_quant: s.windowQuant,
     parity_plots_workspace: s.plotsWorkspace,
     parity_reversed: s.isReversed,
+    parity_hub_tab: s.featureHub?.ui?.tab,
+    // The one selection (HUB_32 P2): its refs, so a change of which classes are selected re-syncs.
+    parity_hub_selected: s.selectedFeatures,
+    // The graph Quantify card (graph carriers 3.2): get_graph_quant reads it back.
+    parity_graph_quant: (s as { graphQuant?: unknown }).graphQuant,
+    parity_state_rules: s.stateRules,
+    // What get_feature_selection() reports beyond the refs (selectionSnapshot): the class selection's parameters and
+    // the states requests' read settings (signal filters as one string, so the shallow selector stays stable).
+    parity_class_select: (s as { classSelectParams?: unknown }).classSelectParams,
+    parity_signal_filters: JSON.stringify(effectiveSignalFilters(s)),
+    // Hide terminal gaps / Max gap (a read filter of every states request and Variants scan): a change re-syncs.
+    parity_max_gap: maxTerminalGapOf(s),
+    // Spanning reads only and, with it on, the view the selection's states_view carries (Codex r2 #13).
+    parity_states_view: JSON.stringify([!!s.spanningOnly, spanningView(s).view ?? null]),
   })));
+  // Reads hidden with Hide read (their own store): a hide, unhide or Show excluded re-syncs hidden_reads.
+  const excludedReads = useReadActionsStore(st => st.excludedReadIds);
   // Plots, the Gallery and the meta-locus keep their own stores.
   const workspaceView = useWorkspaceStore(s => s.view);
+  // The minimized-panels bar's place (its own store): a change re-syncs minimized_bar_position.
+  const minimizedBarPosition = useMinimizedBarStore(s => s.position);
   const galleryEntries = useGalleryStore(s => (s as unknown as { entries?: unknown }).entries);
   const metaLocusKey = useMetaLocusStore(s => `${s.spec?.bed_path ?? ''}|${s.status?.pool_id ?? ''}|${s.seed}|${s.count}|${s.view?.extra_entries?.length ?? 0}`);
   const coaccSettingsSnapshot = useCoaccStore(useShallow(s => ({
@@ -125,6 +155,8 @@ export function useJupyterPolling() {
         const {
           parity_min_footprints: _a, parity_min_fp_quality: _b, parity_show_duplicate_reads: _c, parity_show_qc_fail_reads: _d,
           parity_follow: _e, parity_layer_colors: _f, parity_user_layer_colors: _g, parity_window_quant: _h, parity_plots_workspace: _i, parity_reversed: _j,
+          parity_hub_tab: _k, parity_hub_selected: _l, parity_state_rules: _m, parity_graph_quant: _n, parity_show_diagnostic_layers: _o,
+          parity_min_fp_auto_relax: _p, parity_min_fp_relaxed: _q, parity_class_select: _r, parity_signal_filters: _s, parity_max_gap: _mg,
           ...settings
         } = browserSettingsSnapshot;
         syncJupyterBrowserSettings({
@@ -144,7 +176,7 @@ export function useJupyterPolling() {
       if (w.cancelIdleCallback) w.cancelIdleCallback(idleHandle);
       else clearTimeout(idleHandle);
     };
-  }, [browserSettingsSnapshot, coaccSettingsSnapshot, isRenderMode, workspaceView, galleryEntries, metaLocusKey]);
+  }, [browserSettingsSnapshot, coaccSettingsSnapshot, isRenderMode, workspaceView, minimizedBarPosition, galleryEntries, metaLocusKey, excludedReads]);
 
   useEffect(() => {
     if (isRenderMode) return;
@@ -156,6 +188,9 @@ export function useJupyterPolling() {
         const state = await getJupyterState();
 
         if (cancelled) return;
+
+        observeWorkspaceGeneration(state.workspace_generation);
+        observePendingCheckpointOp(state.pending_checkpoint_op);
 
         // Only update if version changed
         if (state.version !== jupyterVersion) {

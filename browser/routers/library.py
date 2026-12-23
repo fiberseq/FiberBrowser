@@ -218,6 +218,12 @@ async def library_recall_entry(entry_id: str, body: dict[str, Any] = Body(defaul
         if not isinstance(keep_old, list) or not all(isinstance(k, str) and len(k) < 64 for k in keep_old):
             raise HTTPException(status_code=400, detail="keep_old: a list of default changes to undo.")
         options["keep_old"] = keep_old
+    cpg = body.get("cpg_mask_policy")
+    if cpg not in (None, ""):
+        from services.pipeline_inputs import CPG_POLICIES
+        if cpg not in CPG_POLICIES:
+            raise HTTPException(status_code=400, detail=f"cpg_mask_policy: one of {', '.join(CPG_POLICIES)}.")
+        options["cpg_mask_policy"] = cpg
     try:
         return await asyncio.to_thread(recall_entry, entry_id, options)
     except KeyError as exc:

@@ -43,11 +43,12 @@ export function footprintSource(s: BrowserState, group: FootprintGroup, datasetI
   const scopes: Record<string, PanelScope> = {};
   for (const w of windows) {
     const sc = windowScope(w);
-    if (sc.exactReadIds || sc.filterGroups?.length) {
+    if (sc.exactReadIds || sc.filterGroups?.length || sc.excludeReadIds?.length) {
       scopes[w.dataset_id] = {
         ...(sc.readIds !== undefined ? { read_ids: sc.readIds } : {}),
         ...(sc.exactReadIds ? { exact_read_ids: true } : {}),
         ...(sc.filterGroups?.length ? { filter_groups: sc.filterGroups } : {}),
+        ...(sc.excludeReadIds?.length ? { exclude_read_ids: sc.excludeReadIds } : {}),
       };
     }
   }

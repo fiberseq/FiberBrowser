@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../stores/browserStore';
 import { seedHistoryBaseline, serializeDataset } from '../stores/historySlice';
+import { capturePopoutForUndo } from '../features/clusterPopout/popOutAction';
+import { refreshPopoutTree } from '../features/popoutTree/popoutTreeActions';
 import { closedDatasetReference } from '../stores/panelGenomeStore';
 import { addDataset, addDatasetsGrouped, removeDataset } from '../api/datasets';
 import { pickFile, pickDataset, pickFilesToOpen } from '../api/files';
@@ -336,28 +338,78 @@ export function useDatasetActions() {
 
   // Closing a dataset is a history step: Undo opens it again from its files (see utils/datasetUndo).
   // A close that fails keeps the dataset open and says why (the red banner).
+  // When removing a dataset destroys dependent analysis (clusters, footprint groups, overlays,
+  // peaks on last dataset, or read pins/exclusions), save an automatic safety checkpoint first (R9-H07).
   const handleRemove = useCallback(async (datasetId: string) => {
+    const { getWorkspaceGeneration } = await import('../features/checkpoints/workspaceGeneration');
+    const { useCheckpointStore } = await import('../stores/checkpointStore');
+    const { releaseProtectionToken } = await import('../api/checkpoints');
     const before = useBrowserStore.getState();
     const dataset = before.datasets.find(d => d.id === datasetId);
     const label = dataset?.label ?? datasetId;
+    const originatingGen = getWorkspaceGeneration();
+    const originatingProjectId = useCheckpointStore.getState().projectId;
+    const { datasetHasDependentWork, guardDestructiveActionWithContext } = await import('../features/checkpoints/autoCheckpoint');
+    let boundGen = originatingGen;
+    let boundProjectId = originatingProjectId;
+    let protectionToken: string | null = null;
+    if (datasetHasDependentWork(datasetId, before)) {
+      const guard = await guardDestructiveActionWithContext({
+        reason: 'before_dataset_remove',
+        name: `Before closing ${label}`,
+        actionLabel: `close dataset "${label}" and its dependent analysis`,
+      });
+      if (!guard.proceed) return;
+      boundGen = originatingGen ?? guard.workspaceGeneration ?? getWorkspaceGeneration();
+      boundProjectId = originatingProjectId ?? guard.projectId ?? useCheckpointStore.getState().projectId;
+      protectionToken = guard.protectionToken;
+    }
+    let deleteSent = false;
     try {
       if (dataset) seedHistoryBaseline(before, `Before closing ${label}`, 'layout');
       // Its own reference, if it has one: the server closes it with the dataset; Undo gives it back.
       const reference = closedDatasetReference(datasetId);
-      const res = await removeDataset(datasetId);
+      const serialized = dataset
+        ? (dataset.read_pool ? await capturePopoutForUndo(dataset) : serializeDataset(dataset))
+        : null;
+      // Revalidate workspace generation & dataset object identity AFTER awaiting pop-out serialization (R11-H11)!
+      const liveNow = useBrowserStore.getState();
+      const currentGenBeforeDelete = getWorkspaceGeneration();
+      if (
+        (boundGen !== null && currentGenBeforeDelete !== null && currentGenBeforeDelete !== boundGen)
+        || (dataset && liveNow.datasets.find(d => d.id === datasetId) !== dataset)
+      ) {
+        if (protectionToken) void releaseProtectionToken(protectionToken, boundProjectId);
+        return;
+      }
+      deleteSent = true;
+      const res = await removeDataset(datasetId, {
+        expectedGeneration: boundGen,
+        expectedProjectId: boundProjectId,
+        protectionToken,
+      });
+      // Discard superseded responses if another window replaced the workspace while DELETE was in flight (R11-H11)!
+      const genAfterDelete = getWorkspaceGeneration();
+      if (boundGen !== null && genAfterDelete !== null && genAfterDelete !== boundGen) {
+        return;
+      }
       if (res.success) {
         removeFromStore(datasetId);
-        if (dataset) {
+        void refreshPopoutTree({ quiet: true });
+        if (serialized) {
           useBrowserStore.getState().pushSnapshot(`Close ${label}`, {
             kind: 'layout',
             coalesceKey: `close-dataset:${datasetId}:${Date.now()}`,
-            closedDatasets: [{ ...serializeDataset(dataset), ...(reference ? { reference } : {}) }],
+            closedDatasets: [{ ...serialized, ...(reference ? { reference } : {}) }],
           });
         }
       } else {
         useBrowserStore.getState().setError(`Could not close ${label}: ${res.error || 'the server did not close it'}. It is still open; try again.`);
       }
     } catch (err) {
+      if (!deleteSent && protectionToken) {
+        void releaseProtectionToken(protectionToken, boundProjectId);
+      }
       console.error('Failed to remove dataset:', err);
       useBrowserStore.getState().setError(`Could not close ${label}: ${messageFromError(err, 'the request failed')}. It is still open; try again.`);
     }

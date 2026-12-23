@@ -5,11 +5,43 @@ import os
 import json
 import hashlib
 import re
+import threading
+from collections import OrderedDict
 from urllib.parse import unquote
 
 import pandas as pd
 
 from utils.chrom import normalize_chrom_name
+
+_GTF_MEM_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_GTF_MEM_CACHE_LOCK = threading.Lock()
+_GTF_MEM_CACHE_MAX = 4
+
+
+def _gtf_mem_key(gtf_path: str):
+    try:
+        real = os.path.realpath(gtf_path)
+        st = os.stat(real)
+        return (real, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _clone_gtf_payload(data: dict) -> dict:
+    """Copy the cached payload including DataFrames so caller mutations never leak across loads."""
+    out = {}
+    for k, v in data.items():
+        if isinstance(v, pd.DataFrame):
+            out[k] = v.copy(deep=True)
+        elif k == "tx_by_chrom" and isinstance(v, dict):
+            out[k] = {ck: (cv.copy(deep=True) if isinstance(cv, pd.DataFrame) else cv) for ck, cv in v.items()}
+        elif isinstance(v, dict):
+            out[k] = dict(v)
+        elif isinstance(v, list):
+            out[k] = list(v)
+        else:
+            out[k] = v
+    return out
 
 
 def _parse_gtf_attrs(attrs_str):
@@ -154,9 +186,27 @@ def load_gtf(gtf_path):
     from services.server_activity import track_phase_or_activity
     confine(gtf_path)  # a lab server's data roots
 
+    mem_key = _gtf_mem_key(gtf_path)
+    if mem_key is not None:
+        with _GTF_MEM_CACHE_LOCK:
+            hit = _GTF_MEM_CACHE.get(mem_key)
+            if hit is not None:
+                _GTF_MEM_CACHE.move_to_end(mem_key)
+                return _clone_gtf_payload(hit)
+
+    def _remember(data):
+        if data is not None and mem_key is not None:
+            with _GTF_MEM_CACHE_LOCK:
+                _GTF_MEM_CACHE[mem_key] = data
+                _GTF_MEM_CACHE.move_to_end(mem_key)
+                while len(_GTF_MEM_CACHE) > _GTF_MEM_CACHE_MAX:
+                    _GTF_MEM_CACHE.popitem(last=False)
+            return _clone_gtf_payload(data)
+        return data
+
     if str(gtf_path).lower().endswith(('.bed', '.bed.gz', '.bed12', '.bed12.gz')):
         with track_phase_or_activity("gtf_load", "Loading gene annotations…", phase="parsing BED"):
-            return load_annotation_bed(gtf_path)
+            return _remember(load_annotation_bed(gtf_path))
 
     with track_phase_or_activity("gtf_load", "Loading gene annotations…", phase="reading GTF cache") as act:
         # Cache fast-path: reuse a cached parse if it's newer than the source (our own cache, then an older version's
@@ -171,12 +221,12 @@ def load_gtf(gtf_path):
                     cached = _read_annotation_cache(candidate)
                     if cached is not None:
                         print(f"Loaded annotation from cache {candidate} ({len(cached['transcripts'])} transcripts)")
-                        return cached
+                        return _remember(cached)
             except Exception as e:
                 print(f"  GTF cache miss ({e}); reparsing {gtf_path}")
 
         act.update(phase="parsing GTF")
-        return _load_gtf_parse(gtf_path, cache_path)
+        return _remember(_load_gtf_parse(gtf_path, cache_path))
 
 
 def _load_gtf_parse(gtf_path, cache_path):

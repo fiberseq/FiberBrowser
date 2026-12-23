@@ -639,7 +639,10 @@ def test_qc_fail_status_does_not_depend_on_the_view(client, tmp_path):
 
 
 @needs_bigbed
+@pytest.mark.usefixtures("analyses_at_min_footprints_0")
 def test_excluded_duplicates_do_not_come_back_as_reference_reads(client, tmp_path):
+    # (3-footprint synthetic reads: under the browser's default Min footprints 5 the layers now hide them as the read
+    # track does, merge audit 63 Codex 32 r3 #4; this tests the duplicate rule)
     # One more carrier of a deletion at 12,000 (d_keep) and a duplicate carrier (d_dup, flag 0x400),
     # both with footprint rows spanning the deletion; nobody else spans it.
     fp = [fx._bed12(r, "+", [(11_000, 1), (11_500, 147), (13_000, 1)]) + [1 if r == "d_dup" else 0]

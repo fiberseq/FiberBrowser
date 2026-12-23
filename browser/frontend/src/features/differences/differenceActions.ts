@@ -74,7 +74,7 @@ export async function highlightCarriers(s: DifferenceSelection, readsInView: num
   const hap = info && info.haplotypes.some(h => (info.haplotype_labels?.[h] ?? h) === d.hap_label) ? d.hap_label : undefined;
   try {
     const r = await getDifferenceReads({ datasetId: s.datasetId, liftKey: info?.key ?? '', chrom: s.chrom,
-      pos: d.t_start, end: Math.max(d.t_start, d.t_end), liftHap: hap, itemId: d.id }, controller.signal);
+      pos: d.t_start, end: Math.max(d.t_start, d.t_end), liftHap: hap, itemId: d.id, panelId: s.panelId }, controller.signal);
     if (controller.signal.aborted) return;
     const rows = r.rows.filter(row => (!hap || row.hap_label === hap) && carriesDifference(d, row));
     if (!rows.length) { actions.clearHighlight(); return; }

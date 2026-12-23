@@ -31,19 +31,34 @@ class FigureError(Exception):
 
 
 def store_live_state(state, payload) -> dict:
-    state.live_figure_state = {
-        "viewport": dict(payload.viewport or {}),
-        "frontend_state": dict(payload.frontend_state or {}),
-        "layout": dict(payload.layout) if payload.layout else None,
-        "updated_at": time.time(),
-    }
-    # Client-held reads can redraw without a read request. Keep Python's
-    # current-region view in sync through the existing live-view report.
-    viewport = payload.viewport or {}
-    chrom, start, end = (viewport.get(key) for key in ("chrom", "start", "end"))
-    if isinstance(chrom, str) and isinstance(start, int) and isinstance(end, int) and end > start:
-        state._current_chrom, state._current_start, state._current_end = chrom, start, end
-    return {"success": True}
+    from services.genome_loading import state_lock
+    from services.workspace_generation import (
+        check_expected_generation,
+        check_request_generation,
+        workspace_generation,
+    )
+    expected_gen = getattr(payload, "workspace_generation", None)
+    with state_lock(state):
+        check_request_generation(state, context="Live figure state")
+        if expected_gen is not None:
+            check_expected_generation(state, expected_gen, context="Live figure state")
+        gen = workspace_generation(state)
+        state.live_figure_state = {
+            "viewport": dict(payload.viewport or {}),
+            "frontend_state": dict(payload.frontend_state or {}),
+            "layout": dict(payload.layout) if payload.layout else None,
+            "workspace_generation": gen,
+            "window_id": getattr(payload, "window_id", None),
+            "panel_read_scopes": dict(payload.panel_read_scopes) if getattr(payload, "panel_read_scopes", None) else None,
+            "updated_at": time.time(),
+        }
+        # Client-held reads can redraw without a read request. Keep Python's
+        # current-region view in sync through the existing live-view report.
+        viewport = payload.viewport or {}
+        chrom, start, end = (viewport.get(key) for key in ("chrom", "start", "end"))
+        if isinstance(chrom, str) and isinstance(start, int) and isinstance(end, int) and end > start:
+            state._current_chrom, state._current_start, state._current_end = chrom, start, end
+        return {"success": True, "workspace_generation": gen}
 
 
 def live_state_summary(state, full: bool = False) -> dict:
@@ -89,6 +104,19 @@ def _same_sources(saved, loaded) -> bool:
     return norm(saved) == norm(loaded or [])
 
 
+def _same_dataset_source(saved_ds: dict, loaded_ds) -> bool:
+    saved_pool = saved_ds.get("read_pool")
+    loaded_pool = getattr(loaded_ds, "read_pool", None)
+    if isinstance(saved_pool, dict) or isinstance(loaded_pool, dict):
+        if not (isinstance(saved_pool, dict) and isinstance(loaded_pool, dict)):
+            return False
+        return (
+            saved_pool.get("membership_digest") == loaded_pool.get("membership_digest")
+            and _same_sources(saved_pool.get("source_paths"), loaded_pool.get("source_paths"))
+        )
+    return _same_sources(saved_ds.get("paths"), getattr(loaded_ds, "paths", None))
+
+
 def read_session_path(session_path: str) -> dict:
     """A session JSON named by ``session_path`` (on a lab server only inside its data
     roots, opened by the checked descriptor walk: a URL-looking name is a local path here)."""
@@ -116,7 +144,7 @@ def _session_source(req, state, dafc_state) -> tuple[dict, dict, Optional[dict]]
     # The same id may name different files here: that's a different dataset.
     different = [ds.get("id") for ds in session.get("datasets", [])
                  if isinstance(ds, dict) and ds.get("id") in state.datasets
-                 and not _same_sources(ds.get("paths"), getattr(state.datasets[ds["id"]], "paths", None))]
+                 and not _same_dataset_source(ds, state.datasets[ds["id"]])]
     # load_session always loads (same IDs may point at different files).
     if missing or different or req.load_session:
         if not req.load_session:

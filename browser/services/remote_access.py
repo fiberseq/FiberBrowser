@@ -142,6 +142,7 @@ REMOTE_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     (_GET, "/"), (_GET, "/dafc"), (_GET, "/favicon.ico"), (_GET, "/open"),
     (_GET, "/api/health"), (_GET, "/api/activity"), (_GET, "/api/status"), (_GET, "/api/version"), (_GET, "/api/chroms"),
     (_GET, "/api/genomes"), (_GET, "/api/genome/check"), (_GET, "/api/panel_genomes"),
+    (_GET, "/api/genome/download_progress"),  # a genome load's bytes (host and path only; cancel is local)
     (_GET, "/api/datasets"), (_GET, "/api/datasets/with_contig"), (_GET, "/api/datasets/{dataset_id}/assembly"),
     (_GET, "/api/catalog"), (_GET, "/api/plugins/registry"),
     (_GET, "/api/genes"), (_GET, "/api/gene_search"), (_GET, "/api/sequence"),
@@ -196,6 +197,10 @@ REMOTE_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     # the FiberHMM var / sv layers' info and read-row overlay (read-only, from the dataset's own files)
     (_GET, "/api/fiberhmm_layers/info"), (_GET, "/api/fiberhmm_layers/reads"),
     (_POST, "/api/session/export"),  # the session JSON as a download (nothing written on the server)
+    # 3.2: the Feature hub (on by default) pages its sets of the shared view and lists the session's open scans. Both
+    # are read-only; a BED-file scope (a host path) is refused for remote clients in the route (routers/hub.py).
+    # Opening or running a scan stays owner-only.
+    (_POST, "/api/hub/hits/query"), (_GET, "/api/scan/list"),
 })
 
 # Plugin packs' routes a remote viewer may call (plugins/packs.py).

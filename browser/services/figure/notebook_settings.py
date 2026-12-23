@@ -72,6 +72,11 @@ NOT_FIGURE_FIELDS: dict[str, str] = {
     "primer_mode": "the primer designer",
     "primer_cart_track_display": "the primer cart track, which figures do not draw",
     "cached_layer_types": "read-cache prefetching",
+    "show_diagnostic_layers": "which layers the layer list offers; a figure draws the layers it names either way",
+    "minimized_bar_position": "where the tab's minimized-panels bar sits (figures draw no bar and leave minimized "
+                              "panels out)",
+    "min_footprints_auto_relax": "lowers the default in the live view when it hides every read there; a figure applies "
+                                 "the threshold it is given (min_footprints)",
     "click_target_layer": "what a click selects",
     "footprint_analysis_layer": "the Footprints panel's layer",
     "coacc_settings": "the Co-accessibility panel (figures do not draw analysis panels)",
@@ -89,6 +94,10 @@ NOT_FIGURE_FIELDS: dict[str, str] = {
     "plots_region_sets": "Plots' BED region sets",
     "metaprofile_follow_first": "ordering hint in the tab's merged summary (figures replay the calls in order)",
     "workspace": "which workspace covers the reads in the tab",
+    "hub_tab": "the Feature hub tab shown in the tab (figures do not draw the hub)",
+    "feature_selection": "the class / hit selection in the tab (figures draw tracks, not the selection tray)",
+    "graph_carriers": "graph carriers operations (select / filter / split, the graph Quantify card): graph panels are drawn by the browser",
+    "state_rules": "the State rules tab's rule set and anchors (figures draw its st_<id> layers when they are switched on)",
 }
 
 
@@ -217,8 +226,9 @@ def notebook_state() -> Optional[Any]:
 NULLABLE_SETTINGS = frozenset({"background_read_cap"})
 
 
-def apply(fe: dict, state, jupyter_state=None) -> dict:
-    """Apply what the notebook set to a figure's frontend state drawn from the defaults (in place; returns fe)."""
+def apply(fe: dict, state, jupyter_state=None, assigned: Optional[set] = None) -> dict:
+    """Apply what the notebook set to a figure's frontend state drawn from the defaults (in place; returns fe).
+    ``assigned``: filled with the frontend fields the notebook set, a value equal to the default included."""
     if not _allowed():
         return fe
     js = jupyter_state if jupyter_state is not None else notebook_state()
@@ -243,6 +253,8 @@ def apply(fe: dict, state, jupyter_state=None) -> dict:
             fe["selectedPeaks"] = list(value)
         else:
             fe[field] = copy.deepcopy(value)
+        if assigned is not None:
+            assigned.add(field)
     # The metaprofiles' x-axis (set_metaprofile_axis): a relative axis band under each metaprofile.
     wq = settings.get("window_quant")
     if isinstance(wq, dict) and isinstance(wq.get("axis"), dict):

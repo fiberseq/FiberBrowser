@@ -6,8 +6,8 @@
  * - Scan, Cluster, Sort and Filter each have their own colour;
  * - toolbar groups expand in the row and stay open (remembered) until folded.
  */
-import { test, expect, panelButton } from './fixtures/server';
-import { clickPanelAction } from './fixtures/panelActions';
+import { test, expect } from './fixtures/server';
+import { clickPanelAction, openRailTile } from './fixtures/panelActions';
 import type { Page } from '@playwright/test';
 
 async function openApp(page: Page, baseUrl: string, opts: { dark?: boolean; keepStorage?: boolean } = {}) {
@@ -30,7 +30,8 @@ const sidePanels = (page: Page) => page.evaluate(() => {
   return s.panels.filter((p: any) => p.contentType !== 'dataset').map((p: any) => ({ type: p.contentType, pinned: p.dock === 'side' }));
 });
 const inDrawer = (page: Page) => page.locator('[data-testid="analysis-overlay"] [data-panel-content-type]');
-const SIDE = ['cluster-detail', 'footprint-analysis'];
+// 3.2: Footprints is a hub tab (no panel tile), so the second side panel is Variants (as ui-layout-u3).
+const SIDE = ['cluster-detail', 'variants'];
 
 test('a linked copy opens side by side with its source', async ({ server, page }) => {
   test.setTimeout(90_000);
@@ -50,7 +51,7 @@ test('side panels in the drawer all dock beside the reads together', async ({ se
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1700, height: 900 });
   await openApp(page, server.baseUrl);
-  for (const id of SIDE) await panelButton(page, id).click();
+  for (const id of SIDE) await openRailTile(page, id);
   // Pin both to the side: one drawer, two tabs.
   for (const id of SIDE) {
     if (!(await page.locator(`[data-testid="panel-dock-toggle-${id}"]:visible`).count())) {
@@ -91,7 +92,7 @@ test('a window too narrow for the side panels: they stay beside the reads and th
   const SIDE3 = [...SIDE, 'read-stats'];
   await page.setViewportSize({ width: 1100, height: 800 });
   await openApp(page, server.baseUrl);
-  for (const id of SIDE3) await panelButton(page, id).click();
+  for (const id of SIDE3) await openRailTile(page, id);
   await expect(page.getByTestId('analysis-overlay')).toHaveCount(0);
   expect(await sidePanels(page)).toEqual(SIDE3.map(type => ({ type, pinned: false })));
   const scroller = page.getByTestId('panel-row-scroll');

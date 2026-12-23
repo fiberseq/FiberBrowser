@@ -21,6 +21,7 @@ refused with a message (UNSUPPORTED_SOURCES).
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Optional
 
 import numpy as np
@@ -47,10 +48,11 @@ DEFAULT_SPEC = {
     "measures": [], "bounds": "window", "comparison": "clusters", "reference": None, "value": "raw", "baseline": "auto",
     "form": "log2", "stat": "mean", "compare": "off", "ci": "auto", "resamples": 1000, "bootSeed": None, "test": "chi2",
     "adjust": "bh", "minReads": 20, "readCap": 10000, "seed": 1, "flankFraction": 0.1, "layerUnits": "curve",
-    "readSource": "panel", "familyReads": "current", "sizeFrom": 0, "sizeTo": 90, "chart": "bar", "view": "chart", "sort": "panel",
+    "readSource": "panel", "familyWindows": "own", "familyReads": "current", "sizeFrom": 0, "sizeTo": 90, "hitUnion": False, "hitCap": 200, "chart": "bar", "view": "chart", "sort": "panel",
 }
 SNAKE = {"boot_seed": "bootSeed", "min_reads": "minReads", "read_cap": "readCap", "flank_fraction": "flankFraction",
-         "layer_units": "layerUnits", "read_source": "readSource", "family_reads": "familyReads", "size_from": "sizeFrom", "size_to": "sizeTo"}
+         "layer_units": "layerUnits", "read_source": "readSource", "family_reads": "familyReads", "size_from": "sizeFrom", "size_to": "sizeTo",
+         "hit_union": "hitUnion", "hit_cap": "hitCap"}
 
 
 def _pick(v, opts, d):
@@ -60,6 +62,15 @@ def _pick(v, opts, d):
 def _int(v, lo, hi, d):
     """Math.round(Math.min(hi, Math.max(lo, v))): halves round up, as in JavaScript."""
     return int(math.floor(min(hi, max(lo, v)) + 0.5)) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else d
+
+
+def _selection_group_by(v: Any) -> list:
+    """normalizeSelectionGroupBy (spec.ts): class keys or short names, '*' = every combination."""
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, (list, tuple)):
+        return []
+    return list(dict.fromkeys(k for k in v if isinstance(k, str) and 0 < len(k) < 400))[:8]
 
 
 def normalize_spec(raw: Any) -> dict:
@@ -73,13 +84,13 @@ def normalize_spec(raw: Any) -> dict:
         measures = [m for m in measures.replace(",", " ").split() if m]
     out = {
         "measures": list(dict.fromkeys(m for m in (measures or []) if isinstance(m, str) and 0 < len(m) < 400))[:64],
-        "bounds": _pick(r.get("bounds"), ("window", "region", "sites"), d["bounds"]),
-        "comparison": _pick(r.get("comparison"), ("clusters", "datasets", "clusters-datasets", "pools"), d["comparison"]),
+        "bounds": _pick(r.get("bounds"), ("window", "region", "sites", "hits"), d["bounds"]),
+        "comparison": _pick(r.get("comparison"), ("clusters", "datasets", "clusters-datasets", "pools", "selection"), d["comparison"]),
         "reference": r["reference"] if isinstance(r.get("reference"), str) and r.get("reference") else None,
         "value": _pick(r.get("value"), ("raw", "enrichment"), d["value"]),
         "baseline": _pick(r.get("baseline"), ("auto", "pooled", "rest", "reference", "region", "flank", "dataset"), d["baseline"]),
         "form": _pick(r.get("form"), ("percent", "ratio", "log2"), d["form"]),
-        "stat": _pick(r.get("stat"), ("mean", "area"), d["stat"]),
+        "stat": "area" if r.get("stat") == "sum" else _pick(r.get("stat"), ("mean", "area", "max"), d["stat"]),
         "compare": _pick(r.get("compare"), ("off", "diff", "log2ratio"), d["compare"]),
         "ci": _pick(r.get("ci"), ("auto", "bootstrap", "wilson", "none"), d["ci"]),
         "resamples": _int(r.get("resamples"), 50, 10000, d["resamples"]),
@@ -92,12 +103,18 @@ def normalize_spec(raw: Any) -> dict:
         "flankFraction": ff,
         "layerUnits": _pick(r.get("layerUnits"), ("curve", "exact"), d["layerUnits"]),
         "readSource": _pick(r.get("readSource"), ("panel", "fetch"), d["readSource"]),
+        "familyWindows": _pick(r.get("familyWindows"), ("own", "shared"), d["familyWindows"]),
         # Family shares (browser-only measures here, refused): kept so a spec round-trips with the browser's.
         "familyReads": _pick(r.get("familyReads"), ("current", "run"), d["familyReads"]),
+        "hitUnion": r.get("hitUnion") is True,
+        "hitCap": _int(r.get("hitCap"), 1, 5000, d["hitCap"]),
         "chart": _pick(r.get("chart"), ("bar", "line"), d["chart"]),
         "view": _pick(r.get("view"), ("chart", "table"), d["view"]),
         "sort": _pick(r.get("sort"), ("panel", "value", "enrichment", "spread"), d["sort"]),
     }
+    group_by = _selection_group_by(r.get("selectionGroupBy", r.get("selection_group_by")))
+    if group_by:
+        out["selectionGroupBy"] = group_by    # Quantify by selection's grouping (window_quant_selection.py)
     a, b = _int(r.get("sizeFrom"), 0, 100000, d["sizeFrom"]), _int(r.get("sizeTo"), 1, 100000, d["sizeTo"])
     out["sizeFrom"], out["sizeTo"] = (a, b) if a < b else (d["sizeFrom"], d["sizeTo"])
     return out
@@ -197,35 +214,56 @@ def mark_layer_points(points: dict, key: str) -> list:
 
 
 def read_point_channels(read: dict) -> dict:
+    from services.read_columns import IntColumn
     points = {}
-    if read.get("methyl"):
-        points["mod"] = list(read["methyl"])
-    if read.get("methyl_m6a"):
-        points["layer:m6a"] = list(read["methyl_m6a"])
-    if read.get("methyl_m5c"):
-        points["layer:m5c"] = list(read["methyl_m5c"])
-    if read.get("deam"):
-        points["layer:deam"] = [d[0] for d in read["deam"]]
+    for src_key, dst_key in (("methyl", "mod"), ("methyl_m6a", "layer:m6a"), ("methyl_m5c", "layer:m5c")):
+        val = read.get(src_key)
+        if val:
+            points[dst_key] = val.tolist() if type(val) is IntColumn else list(val)
+    deam = read.get("deam")
+    if deam:
+        if type(deam) is IntColumn and deam.width is not None and deam.width >= 1:
+            points["layer:deam"] = deam.array[:, 0].tolist()
+        else:
+            points["layer:deam"] = [d[0] for d in deam]
     return points
 
 
 def layer_channel_read(read: dict) -> dict:
     """layerChannelRead (utils/metaprofileReads.ts): the read as the read track's metaprofiles see it."""
+    from services.read_columns import IntColumn
     spans: dict = {}
     points = read_point_channels(read)
     rs, re_ = math.inf, -math.inf
-    for iv in read.get("intervals") or []:
-        rs, re_ = min(rs, iv[0]), max(re_, iv[1])
+    primary = read.get("intervals") or []
+    if type(primary) is IntColumn and primary.width is not None and primary.width >= 2:
+        if len(primary):
+            rs = int(primary.array[:, 0].min())
+            re_ = int(primary.array[:, 1].max())
+    else:
+        for iv in primary:
+            rs, re_ = min(rs, iv[0]), max(re_, iv[1])
     for name, layer in (read.get("layers") or {}).items():
         ivs = (layer or {}).get("intervals") or []
         if not ivs:
             continue
         ch = f"layer:{'fire' if name == 'msp' else name}"
-        for iv in ivs:
-            if (iv[2] if len(iv) > 2 else 0) > 0:
-                spans.setdefault(ch, []).append([iv[0], iv[1]])
-    for f in read.get("fire") or []:
-        spans.setdefault("fire", []).append([f[0], f[1]])
+        if type(ivs) is IntColumn and ivs.width is not None and ivs.width >= 3:
+            arr = ivs.array
+            pos = arr[arr[:, 2] > 0, :2]
+            if len(pos):
+                spans.setdefault(ch, []).extend(pos.tolist())
+        else:
+            for iv in ivs:
+                if (iv[2] if len(iv) > 2 else 0) > 0:
+                    spans.setdefault(ch, []).append([iv[0], iv[1]])
+    fire = read.get("fire") or []
+    if type(fire) is IntColumn and fire.width is not None and fire.width >= 2:
+        if len(fire):
+            spans.setdefault("fire", []).extend(fire.array[:, :2].tolist())
+    else:
+        for f in fire:
+            spans.setdefault("fire", []).append([f[0], f[1]])
     ok = rs < re_
     return {"start": rs if ok else 0, "end": re_ if ok else 0, "spans": spans, "points": points}
 
@@ -367,10 +405,16 @@ def pool_layer_data(keys: list, pools: list, view: dict, bounds: dict, flank_fra
 
 def engine_read(r: dict, offset: int, source: str) -> Optional[dict]:
     """engineRead (plots/useProfileData.ts): a compact read in genomic coordinates for one source."""
+    from services.read_columns import IntColumn
     blocks = r.get("aligned_blocks") or []
     ivs = r.get("intervals") or []
     if blocks:
         start, end = min(b[0] for b in blocks), max(b[1] for b in blocks)
+    elif type(ivs) is IntColumn and ivs.width is not None and ivs.width >= 2:
+        if not len(ivs):
+            return None
+        start = offset + int(ivs.array[:, 0].min())
+        end = offset + int(ivs.array[:, 1].max())
     elif ivs:
         start, end = offset + min(i[0] for i in ivs), offset + max(i[1] for i in ivs)
     else:
@@ -379,21 +423,42 @@ def engine_read(r: dict, offset: int, source: str) -> Optional[dict]:
         return None
     if source == "m6a":
         pts = r.get("methyl_m6a") or r.get("methyl") or []
+        if type(pts) is IntColumn and pts.width is None:
+            shifted = (pts.array + offset) if offset else pts.array
+            return {"start": start, "end": end, "points": shifted.tolist()}
         return {"start": start, "end": end, "points": [offset + x for x in pts]}
 
     def iv(i):
         return [offset + i[0], offset + i[1], i[2]] if len(i) > 2 and i[2] is not None and i[2] > 0 else [offset + i[0], offset + i[1]]
 
+    def positive_rows(raw):
+        if type(raw) is IntColumn and raw.width is not None and raw.width >= 2:
+            arr = raw.array
+            if not len(arr):
+                return []
+            if raw.width >= 3:
+                pos = arr[arr[:, 2] > 0, :3]
+                if not len(pos):
+                    return []
+                if offset:
+                    pos = pos.copy()
+                    pos[:, :2] += offset
+                return pos.tolist()
+            out = arr[:, :2].copy() if offset else arr[:, :2]
+            if offset:
+                out += offset
+            return out.tolist()
+        return [iv(i) for i in raw if (i[2] if len(i) > 2 and i[2] is not None else 1) > 0]
+
     def from_layer(name):
-        return [iv(i) for i in (((r.get("layers") or {}).get(name) or {}).get("intervals") or [])
-                if (i[2] if len(i) > 2 and i[2] is not None else 1) > 0]
+        return positive_rows(((r.get("layers") or {}).get(name) or {}).get("intervals") or [])
 
     layers = r.get("layers") or {}
     if source == ALL_FOOTPRINTS:
-        nuc = from_layer("nuc") if layers.get("nuc") else [iv(i) for i in ivs if i[2] > 0]
+        nuc = from_layer("nuc") if layers.get("nuc") else positive_rows(ivs)
         intervals = nuc + from_layer("tf")
     elif source == "nuc" and not layers.get("nuc"):
-        intervals = [iv(i) for i in ivs if i[2] > 0]
+        intervals = positive_rows(ivs)
     elif source == "fire":
         intervals = from_layer("msp") + from_layer("fire")
     else:
@@ -668,8 +733,16 @@ def bootstrap_draws(units: list, resamples: int, seed: int, weights: Weights) ->
 
 # ------------------------------------------------------------------------------------------------ the engine
 
+HIT_SEP = "\u0002"  # a read-hit unit (bounds 'hits') carries its hit after this; the read is the part before it
+
+
+def hit_unit_read(read: str) -> str:
+    return read.split(HIT_SEP, 1)[0]
+
+
 def is_member(g: dict, dataset: str, read: str, assignments: dict) -> bool:
     import re
+    read = hit_unit_read(read)
     for m in g["match"]:
         if m["dataset"] != dataset:
             continue
@@ -768,7 +841,7 @@ def _ratio(n, d):
 
 
 def compute_quant(spec: dict, measures: list, groups: list, assignments: dict, bounds_bp: float, seed: int,
-                  y_scale_baseline: str = "region", weights: Optional[Weights] = None) -> dict:
+                  y_scale_baseline: str = "region", weights: Optional[Weights] = None, hits: Optional[list] = None) -> dict:
     """computeQuant (engine.ts). measures: [(def, data)] with def {id, label, kind, unit, source, color?, enrichment,
     windowed, note?} and data {units?: {key: sums}, binned?: {...}, sampled?, readSource?}."""
     B = spec["resamples"]
@@ -780,9 +853,13 @@ def compute_quant(spec: dict, measures: list, groups: list, assignments: dict, b
         method = ci_method_for(d["kind"], spec["ci"])
         enrich_on = spec["value"] == "enrichment" and d["enrichment"] and d["kind"] != "group"
         base = baseline_for(d["kind"], d["windowed"], spec["baseline"], y_scale_baseline) if enrich_on else None
+        if spec.get("bounds") == "hits" and base in ("flank", "dataset"):
+            base = "region"  # over selected hits there is no one view around the bounds (engine.ts)
         info = {"id": d["id"], "label": d["label"], "kind": d["kind"], "unit": d["unit"], "source": d["source"],
                 "color": d.get("color"), "enrichment": d["enrichment"], "windowed": d["windowed"], "note": d.get("note"),
                 "baseline": base, "method": method}
+        if spec["stat"] != "mean":
+            info["stat"] = spec["stat"]
         infos.append(info)
         scale = value_scale(d["kind"], spec["stat"], bounds_bp)
         if data.get("binned"):
@@ -797,6 +874,16 @@ def compute_quant(spec: dict, measures: list, groups: list, assignments: dict, b
             continue
         if d["kind"] in ("fraction", "rate"):
             info["units"] = "exact"
+        if spec["stat"] == "max":
+            # A peak needs a curve: per-bin values (layers in curve units).
+            info["method"] = "none"
+            info["unavailable"] = "max needs the curve's bins (a layer in curve units from the panel's reads)"
+            for g in groups:
+                cells.append({"measure": d["id"], "group": g["id"], "value": None, "lo": None, "hi": None, "n": None, "k": None,
+                              "low": False, "method": "none", "enrich": None, "enrichLo": None, "enrichHi": None, "cmp": None,
+                              "cmpLo": None, "cmpHi": None})
+            tests[d["id"]] = None
+            continue
         units = data.get("units") or {}
         by_group = [[] for _ in groups]
         by_dataset = {ds: [] for ds in datasets}
@@ -925,7 +1012,8 @@ def compute_quant(spec: dict, measures: list, groups: list, assignments: dict, b
         for (k, t), qq in zip(tested, q):
             tests[k] = {**t, "q": qq}
     return {"cells": cells, "groups": [{"id": g["id"], "title": g["title"], "color": g.get("color"), "dataset": g["dataset"]} for g in groups],
-            "measures": infos, "tests": tests, "reference": ref_id, "boundsBp": bounds_bp, "seed": seed, "resamples": B}
+            "measures": infos, "tests": tests, "reference": ref_id, "boundsBp": bounds_bp, "seed": seed, "resamples": B,
+            **({"hits": hits} if hits is not None else {})}
 
 
 def _binned_measure(d, bd, spec, groups, assignments, seed, base, method, enrich_on, scale, ref_id, datasets, cells,
@@ -992,13 +1080,25 @@ def _binned_measure(d, bd, spec, groups, assignments, seed, base, method, enrich
             np.add.at(C, u["idx"], u["cov"])
         return S, C
 
+    peak = spec["stat"] == "max"
+
     def mean_of(S, C):
-        m, anyc = 0.0, False
+        # The window's mean of the curve, or its peak (max over the window's bins; an uncovered bin counts 0).
+        m, anyc = (-math.inf if peak else 0.0), False
         for b in range(nb):
-            if C[b] > 0:
+            c = C[b]
+            if peak:
+                if W[b] > 0:
+                    v = S[b] / c if c > 0 else 0.0
+                    if c > 0:
+                        anyc = True
+                    if v > m:
+                        m = v
+                continue
+            if c > 0:
                 anyc = True
-                m += W[b] * (S[b] / C[b])
-        return m / wsum if anyc else None
+                m += W[b] * (S[b] / c)
+        return (m if peak else m / wsum) if anyc else None
 
     T = [sums(lst) for lst in members]
     Td = {ds: sums(lst) for ds, lst in by_ds.items()}
@@ -1149,16 +1249,171 @@ def quant_tsv(r: dict, header: list) -> str:
     g = {x["id"]: x for x in r["groups"]}
     m = {x["id"]: x for x in r["measures"]}
     lines = [f"# {h}" for h in header]
-    lines.append("\t".join(TSV_COLUMNS))
+    multi = any(x.get("window") for x in r["measures"])
+    lines.append("\t".join((["window", "window_span", "stat"] if multi else []) + TSV_COLUMNS))
     for c in r["cells"]:
         mi, t = m[c["measure"]], r["tests"].get(c["measure"])
         k = c["k"]
-        lines.append("\t".join(str(x) for x in [
+        w = mi.get("window")
+        lead = ([w["name"] if w else "", (f"{w['from']}-{w['to']}" + (f" ({w['span']})" if w.get("span") else "")) if w else "",
+                 (w or {}).get("stat", "mean")] if multi else [])
+        lines.append("\t".join(str(x) for x in lead + [
             mi["label"], mi["source"], mi["unit"], (g.get(c["group"]) or {}).get("title", c["group"]),
             c["n"] if c["n"] is not None else "NA", _fmt(k) if k is not None else "NA", _fmt(c["value"]), _fmt(c["lo"]),
             _fmt(c["hi"]), c["method"], _fmt(c["enrich"]), _fmt(c["enrichLo"]), _fmt(c["enrichHi"]), _fmt(c["cmp"]),
             _fmt(c["cmpLo"]), _fmt(c["cmpHi"]), "yes" if c["low"] else "no", _fmt((t or {}).get("p")), _fmt((t or {}).get("q"))]))
     return "\n".join(lines)
+
+
+WINDOW_PALETTE = ["#2563eb", "#b45309", "#7c3aed", "#0e7490", "#be123c", "#4d7c0f", "#92400e", "#475569"]
+
+
+def next_window_color(used: list) -> str:
+    """nextWindowColor (spec.ts)."""
+    for c in WINDOW_PALETTE:
+        if c not in used:
+            return c
+    return WINDOW_PALETTE[len(used) % len(WINDOW_PALETTE)]
+
+
+def normalize_quant_window(raw) -> Optional[dict]:
+    """normalizeQuantWindow (spec.ts): {chrom, from, to, relative?} with from < to, or None."""
+    if not isinstance(raw, dict):
+        return None
+    relative = raw.get("relative") is True
+    if not isinstance(raw.get("chrom"), str) or (not raw["chrom"] and not relative):
+        return None
+    try:
+        a, b = float(raw.get("from")), float(raw.get("to"))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(a) or not math.isfinite(b):
+        return None
+    lo, hi = _js_round(min(a, b)), _js_round(max(a, b))
+    return {"chrom": raw["chrom"], "from": lo, "to": hi, **({"relative": True} if relative else {})} if hi > lo else None
+
+
+def normalize_named_windows(raw) -> list:
+    """normalizeNamedWindows (spec.ts): a session's named windows as the browser restores them (at most 16, each id
+    once; a window without a span left out; an unknown statistic is the mean)."""
+    out: list = []
+    for i, x in enumerate((raw if isinstance(raw, list) else [])[:16]):
+        w = normalize_quant_window(x)
+        if w is None:
+            continue
+        color = x.get("color") if isinstance(x.get("color"), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", x["color"]) else \
+            next_window_color([o["color"] for o in out])
+        wid = x["id"][:40] if isinstance(x.get("id"), str) and x["id"] else f"w{i + 1}"
+        name = x["name"].strip()[:60] if isinstance(x.get("name"), str) and x["name"].strip() else f"Window {i + 1}"
+        ms = list(dict.fromkeys(m for m in (x.get("measures") if isinstance(x.get("measures"), list) else []) if isinstance(m, str) and m))[:64]
+        stat = x.get("stat") if x.get("stat") in ("sum", "max") else "mean"
+        if any(o["id"] == wid for o in out):
+            continue
+        out.append({**w, "id": wid, "name": name, "measures": ms, "stat": stat, "color": color})
+    return out
+
+
+def effective_windows(named: list, measure_ids: list, bounds: str) -> list:
+    """effectiveWindows (windows.ts) headlessly (footprint / NFR families' own windows are browser-side): with bounds
+    'window', each named window with a span and a measure to quantify (its assigned measures in its own order, those
+    picked; none assigned: every measure); any other bounds, none."""
+    if bounds != "window":
+        return []
+    out = []
+    for w in named:
+        ms = [m for m in w["measures"] if m in measure_ids] if w["measures"] else list(measure_ids)
+        if ms:
+            out.append({"id": w["id"], "name": w["name"], "color": w["color"], "stat": w["stat"],
+                        "span": {k: w[k] for k in ("chrom", "from", "to", "relative") if k in w}, "measures": ms})
+    return out
+
+
+def windows_multi(wins: list, named: list) -> bool:
+    """windowsMulti (windows.ts): per window (one result entry per window x measure) with several windows, a family's
+    own window, a statistic other than the mean, or measures assigned to a window; one plain window is the bounds."""
+    assigned = {w["id"]: bool(w.get("measures")) for w in named}
+    return len(wins) > 1 or any(w.get("auto") or w["stat"] != "mean" or assigned.get(w["id"], False) for w in wins)
+
+
+def saved_selection(fe) -> list:
+    """restoreHubOnly (features/hub/migration.ts): the selection a saved frontend state restores to. A 3.2 file keeps
+    every ref in featureHub.selectedFeatures (hub-only hits are left out of the top-level list for 3.0.x readers);
+    without it, the top-level selectedFeatures; when that is empty, a 3.1.0 hub-only selection (featureHub.selected)
+    is converted as entryRefs (selectionModel.ts) does."""
+    if not isinstance(fe, dict):
+        return []
+    top = fe.get("selectedFeatures") if isinstance(fe.get("selectedFeatures"), list) else []
+    hub = fe.get("featureHub") if isinstance(fe.get("featureHub"), dict) else None
+    if hub is None:
+        return top
+    hub_refs = hub.get("selectedFeatures") if isinstance(hub.get("selectedFeatures"), list) else None
+    own = hub_refs if hub_refs is not None else top
+    selected = [h for h in (hub.get("selected") if isinstance(hub.get("selected"), list) else []) if isinstance(h, dict)]
+    if not own and selected:
+        out, seen = [], set()
+        for h in selected:
+            for r in _entry_refs(h):
+                k = (r.get("kind"), r.get("source"), r.get("id"), r.get("datasetId") or "", r.get("chrom") or "")
+                if k not in seen:
+                    seen.add(k)
+                    out.append(r)
+        return out
+    return own
+
+
+LEGACY_KINDS = {"fp.class": "fp-class", "nfr.region": "nfr", "nfr.variant": "nfr-variant", "var.sv": "sv",
+                "peaks.peak": "peaks-peak", "var.diff": "var-diff", "graph.bubble": "graph-bubble", "var.snp": "var-snp"}
+
+
+def _entry_refs(h: dict) -> list:
+    """entryRefs (selectionModel.ts): a hit backed by legacy refs (without its own stateSpec) writes those refs; any
+    other hit one ref of its type's kind (kindOfType, kinds.ts) carrying the entry."""
+    legacy = h.get("legacyRefs") if isinstance(h.get("legacyRefs"), list) else []
+    if legacy and not h.get("stateSpec"):
+        return [dict(r) for r in legacy if isinstance(r, dict)]
+    type_id = str(h.get("typeId") or "")
+    kind = LEGACY_KINDS.get(type_id) or re.sub(r"[._]", "-", type_id)
+    return [{"hubHit": h, "kind": kind, "source": h.get("setId"), "id": h.get("hitId"), "chrom": h.get("chrom"),
+             "start": h.get("start"), "end": h.get("end"), **({"label": h["label"]} if h.get("label") else {})}]
+
+
+def _bp_word(v: int) -> str:
+    s = f"{abs(v):,}"
+    return f"+{s}" if v > 0 else (f"\u2212{s}" if v < 0 else "0")
+
+
+def rel_text(frm: int, to: int) -> str:
+    """relText (spec.ts): "−40 to −20 bp"."""
+    return f"{_bp_word(frm)} to {_bp_word(to)} bp"
+
+
+def merge_window_results(parts: list, adjust: str = "bh") -> dict:
+    """mergeWindowResults (engine.ts): each window's measures as entries ``<window>::<measure>`` carrying the window and
+    the measure's own id; the equal-shares tests adjusted again across every window and measure (BH)."""
+    if not parts:
+        return {"cells": [], "groups": [], "measures": [], "tests": {}, "reference": None, "boundsBp": 0, "seed": 0, "resamples": 0}
+    measures, cells, tests = [], [], {}
+    for w, r in parts:
+        for mi in r["measures"]:
+            measures.append({**mi, "id": f"{w['id']}::{mi['id']}", "baseId": mi["id"], "window": w})
+        for c in r["cells"]:
+            cells.append({**c, "measure": f"{w['id']}::{c['measure']}"})
+        for k, t in r["tests"].items():
+            tests[f"{w['id']}::{k}"] = t
+    tested = [(k, t) for k, t in tests.items() if t is not None]
+    if tested:
+        ps = [t["p"] for _k, t in tested]
+        q = benjamini_hochberg(ps) if adjust == "bh" else ps
+        for (k, t), qi in zip(tested, q):
+            tests[k] = {**t, "q": qi}
+    r0 = parts[0][1]
+    groups = list(r0["groups"])
+    for _w, r in parts[1:]:
+        for g in r["groups"]:
+            if not any(x["id"] == g["id"] for x in groups):
+                groups.append(g)
+    return {"cells": cells, "groups": groups, "measures": measures, "tests": tests, "reference": r0["reference"],
+            "boundsBp": r0["boundsBp"], "seed": r0["seed"], "resamples": r0["resamples"]}
 
 
 # ------------------------------------------------------------------------------------------------ measures
@@ -1193,3 +1448,152 @@ def check_measures(ids: list) -> None:
                              "quantify layers (layer:nuc, layer:tf, layer:fire, layer:m6a, ...) and size:band here")
         raise ValueError(f"Unknown measure {mid!r}: use layer:<layer> (layer:nuc, layer:tf, layer:fire, layer:m6a, ...) "
                          "or size:band")
+
+
+# ------------------------------------------------------------------------------------------------ selected hits (P6)
+# hits.ts: bounds 'hits'. Every source is loaded once per hit (that hit as its bounds) and the parts merged into read-hit
+# units: with two or more hits a unit's key carries its hit (``<read>\u0002<hit index>``), one hit keeps the read's own
+# key (one hit equals that window exactly); ``hitUnion``: one unit per read over the hits it covers. Curve units
+# concatenate the hits' bin blocks. All hits in view: the view's reads; any outside: a fresh sample per hit locus.
+
+def selection_hits(refs, cap: Optional[int] = None) -> dict:
+    """selectionHits (hits.ts): refs with a chromosome and a span, selection order, each once (same id or interval).
+    A ref is a dict with chrom, start/end (or from/to), and id / label (set_id + hit_id for hub hits)."""
+    out, seen, no_span = [], set(), 0
+    for r in refs or []:
+        if not isinstance(r, dict):
+            no_span += 1
+            continue
+        a = r.get("start", r.get("from"))
+        b = r.get("end", r.get("to"))
+        try:
+            a, b = float(a), float(b)
+        except (TypeError, ValueError):
+            no_span += 1
+            continue
+        if not r.get("chrom") or not math.isfinite(a) or not math.isfinite(b) or not b > a:
+            no_span += 1
+            continue
+        rid = str(r.get("id") or r.get("hit_id") or r.get("hitId") or f"{r['chrom']}:{_js_round(a)}-{_js_round(b)}")
+        if r.get("kind") and r.get("source") is not None:
+            rid = f"{r['kind']}|{r['source']}|{rid}|{r.get('datasetId') or r.get('dataset_id') or ''}"
+        at = f"{r['chrom']}:{_js_round(a)}-{_js_round(b)}"
+        if rid in seen or at in seen:
+            continue
+        seen.update((rid, at))
+        out.append({"id": rid, "label": str(r.get("label") or r.get("id") or rid), "chrom": str(r["chrom"]),
+                    "from": _js_round(a), "to": _js_round(b)})
+    total = len(out)
+    return {"hits": out[: cap if cap is not None else total], "total": total, "noSpan": no_span}
+
+
+def hits_in_view(hits: list, view: dict) -> bool:
+    return all(h["chrom"] == view["chrom"] and h["from"] >= view["start"] and h["to"] <= view["end"] for h in hits)
+
+
+def union_intervals(hits: list) -> list:
+    """unionIntervals (hits.ts): option hitUnion, the hits merged where they overlap (same chromosome), so a base
+    inside two hits counts once. Order-stable: a merged interval takes its first member's place, id and label."""
+    out: list = []
+    for h in hits:
+        # The merged intervals are disjoint, so h and those it overlaps form one contiguous interval.
+        idx = [i for i, o in enumerate(out) if o["chrom"] == h["chrom"] and h["from"] < o["to"] and h["to"] > o["from"]]
+        if not idx:
+            out.append(dict(h))
+            continue
+        out[idx[0]] = {**out[idx[0]], "from": min([h["from"]] + [out[i]["from"] for i in idx]),
+                       "to": max([h["to"]] + [out[i]["to"] for i in idx])}
+        for i in reversed(idx[1:]):
+            del out[i]
+    return out
+
+
+def measured_hits(hits: list, union: bool) -> list:
+    """measuredHits (hits.ts): the intervals measured, the hits or with union their merged union."""
+    return union_intervals(hits) if union else list(hits)
+
+
+def hits_bounds_bp(hits: list) -> float:
+    return sum(h["to"] - h["from"] for h in hits) / len(hits) if hits else 0
+
+
+def loaded_once(d: dict) -> bool:
+    """loadedOnce (hits.ts): families (a span; membership does not depend on the bounds) and per-molecule values are
+    loaded once, not per hit."""
+    return bool(d.get("span")) or d.get("kind") in ("value", "group")
+
+
+def spread_once(d: dict, data: Optional[dict], hits: list) -> list:
+    """spreadOnce (hits.ts): per hit, a measure loaded once: a family's data at each hit it overlaps on its own
+    chromosome (``spanChrom``; the same numbers on another chromosome are no overlap), a per-read value at the first
+    hit only."""
+    if not data:
+        return [None for _ in hits]
+    if d.get("span"):
+        a, b = d["span"]
+        chrom = d.get("spanChrom")
+        return [data if (chrom is None or h["chrom"] == chrom) and h["to"] > a and h["from"] < b else None for h in hits]
+    return [data if i == 0 else None for i in range(len(hits))]
+
+
+def merge_hit_data(parts: list, union: bool, same_reads: bool, kinds: dict) -> dict:
+    """mergeHitData (hits.ts): per-hit data (one dict per hit, in hit order) -> one dict per measure."""
+    if len(parts) == 1:
+        return parts[0]
+    ids = list(dict.fromkeys(k for p in parts for k in p))
+    out = {}
+    for mid in ids:
+        ds = [p[mid] for p in parts if p.get(mid)]
+        kind = kinds.get(mid)
+        sampled: dict = {}
+        for d in ds:
+            for k, s_ in (d.get("sampled") or {}).items():
+                prev = sampled.get(k, {}).get("used", 0)
+                sampled[k] = {"used": max(prev, s_["used"]) if same_reads else prev + s_["used"]}
+        m: dict = {}
+        if any(d.get("sampled") is not None for d in ds):
+            m["sampled"] = sampled
+        if ds and ds[0].get("readSource"):
+            m["readSource"] = ds[0]["readSource"]
+        if any(d.get("binned") for d in ds):
+            W: list = []
+            units: dict = {}
+            for i, p in enumerate(parts):
+                b = (p.get(mid) or {}).get("binned")
+                if not b:
+                    continue
+                off = len(W)
+                W.extend(float(w) for w in b["weights"])
+                for key, u in b["units"].items():
+                    if not len(u["idx"]):
+                        continue
+                    idx = [int(x) + off for x in u["idx"]]
+                    k = key if union else f"{key}{HIT_SEP}{i}"
+                    prev = units.get(k)
+                    units[k] = ({"idx": prev["idx"] + idx, "sig": prev["sig"] + list(u["sig"]), "cov": prev["cov"] + list(u["cov"])}
+                                if prev else {"idx": idx, "sig": list(u["sig"]), "cov": list(u["cov"])})
+            first = next(d for d in ds if d.get("binned"))
+            m["binned"] = {"weights": np.array(W, dtype=np.float64), "units": units, "binBp": first["binned"]["binBp"]}
+        if any(d.get("units") is not None for d in ds):
+            units = {}
+            for i, p in enumerate(parts):
+                u = (p.get(mid) or {}).get("units")
+                if not u:
+                    continue
+                for key, v in u.items():
+                    v = list(v)
+                    if not v[1] > 0:
+                        continue  # covers the view but not this hit: no unit here
+                    if not union:
+                        units[f"{key}{HIT_SEP}{i}"] = v
+                        continue
+                    prev = units.get(key)
+                    if prev is None:
+                        units[key] = v
+                    elif kind == "share":
+                        units[key] = [max(prev[0], v[0]), 1, 0, 0, max(prev[4], v[4]), 1]
+                    elif kind != "value":
+                        units[key] = [x + y for x, y in zip(prev, v)]
+            m["units"] = units
+        out[mid] = m
+    return out

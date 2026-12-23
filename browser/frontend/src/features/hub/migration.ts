@@ -1,8 +1,8 @@
 /** Additive 3.x session bridge. Legacy forms remain the owning panels' editable state. */
 import type { BrowserState } from '../../stores/browserStore';
-import { hubSpanOf, type FeatureRef } from '../../stores/featureStore';
-import { typeOfKind } from './kinds';
-import type { FeatureHubState, HubSelected } from './hubState';
+import { normalizeFeatureRefs, type FeatureRef } from '../../stores/featureStore';
+import { normalizeHub, type FeatureHubState, type HubSelected } from './hubState';
+import { convertSavedSelection, deriveHubSelection, NOT_COMBINABLE_NOTE } from './selectionModel';
 import { capturePeakSelection, identifyPeaks, migratePeakOwners, migrateSavedPeakOwners, projectPeakSelection, type PeakSelection } from './peakMigration';
 
 export interface PinnedHit extends HubSelected { cart: 'class' | 'nfr'; cartId: string }
@@ -31,34 +31,26 @@ export function cartPins(s: Pick<BrowserState, 'footprintGroups' | 'chrom'> & { 
   return pins;
 }
 
-function legacySelection(refs: FeatureRef[]): HubSelected[] {
-  return refs.flatMap(ref => {
-    const span = hubSpanOf(ref), typeId = typeOfKind(ref.kind);
-    if (!span || !ref.chrom || !typeId) return [];
-    const prefix = ref.kind === 'sv' ? 'browser:sv' : `browser:${ref.kind}:${ref.source}`;
-    return [{ setId: prefix, hitId: ref.kind === 'sv' ? `sv:${ref.chrom}:${ref.id}` : `${ref.kind}:${ref.source}:${ref.id}`,
-      typeId, chrom: ref.chrom, ...span, anchor: Math.floor((span.start + span.end) / 2), legacyRefs: [ref],
-      ...(ref.datasetId ? { datasets: [ref.datasetId] } : {}), ...(ref.label ? { label: ref.label } : {}) }];
-  });
-}
-
 /** Run only after viewport, peaks, carts and historical snapshots have all been restored. */
 export function migrateHubSession(s: BrowserState): Partial<BrowserState> {
   if (!s.featureHub) return {};
   const peaksByRule = identifyPeaks(s.peaksByRule, s.chrom);
-  const selected = s.featureHub.selected.length ? s.featureHub.selected : legacySelection(s.selectedFeatures);
+  // The hub selection is derived from selectedFeatures (HUB_32 P2): a saved hub-only selection was converted on
+  // import (restoreHubOnly).
   return { peaksByRule,
     ...(s.featureHub.peakSelection ? projectPeakSelection(peaksByRule, s.chrom, s.featureHub.peakSelection) : {}),
     clusterTreeNodes: migratePeakOwners(s.clusterTreeNodes, peaksByRule, peaksByRule, s.chrom),
     savedClusters: migrateSavedPeakOwners(s, peaksByRule),
-    featureHub: { ...s.featureHub, selected, pinned: cartPins(s),
+    featureHub: { ...s.featureHub, pinned: cartPins(s),
       peakSelection: s.featureHub.peakSelection ?? capturePeakSelection(peaksByRule, s.chrom, s.selectedPeaks, s.peakModes) } };
 }
 
 export function hubForSave(s: BrowserState): FeatureHubState {
   const { splitRules: _splitRules, ...hub } = s.featureHub ?? {};
   const pinned = cartPins(s), peakSelection = capturePeakSelection(s.peaksByRule, s.chrom, s.selectedPeaks, s.peakModes);
-  return { ...hub,
+  // Undo steps carry selectedFeatures only (HUB_32 P2): the hub's view is derived again; a session file gets it
+  // back for 3.1.x readers (withLegacyHubSelection).
+  return { ...hub, selected: [],
     ...(pinned.length || s.featureHub?.pinned ? { pinned } : {}),
     ...(peakSelection.selected.length || Object.keys(peakSelection.modes).length || s.featureHub?.peakSelection ? { peakSelection } : {}),
     ...(s.selectedFeatures.length || s.featureHub?.selectedFeatures ? { selectedFeatures: s.selectedFeatures } : {}) };
@@ -102,12 +94,42 @@ export function dualWriteFrontend<T extends Record<string, unknown>>(saved: T): 
   return out as T;
 }
 
-/** Hub-only identities are restored in this build, while older builds use the dual-written fallback. */
+/**
+ * A session file's frontend state with the hub's view of the selection written out (`featureHub.selected`) for
+ * 3.1.x readers, which keep a hub selection of their own (HUB_32 P2 dual-write); also in each saved history step.
+ * This build ignores it while `selectedFeatures` holds anything (restoreHubOnly).
+ */
+export function withLegacyHubSelection<T extends Record<string, unknown>>(saved: T): T {
+  const hub = (saved.featureHub && typeof saved.featureHub === 'object' ? saved.featureHub : null) as Record<string, unknown> | null;
+  const out: Record<string, unknown> = { ...saved };
+  if (hub) {
+    const refs = normalizeFeatureRefs(Array.isArray(hub.selectedFeatures) ? hub.selectedFeatures : saved.selectedFeatures);
+    // 3.1.x checks notHere, not per-read states: a hit without them is marked so its Cluster / Filter leave it out
+    // (this build drops the mark on import).
+    out.featureHub = { ...hub, selected: deriveHubSelection(refs),
+      ...(Array.isArray(hub.selectedFeatures) ? { selectedFeatures: (hub.selectedFeatures as FeatureRef[]).map(r => (r?.hubHit?.hasStates === false && !r.notHere ? { ...r, notHere: NOT_COMBINABLE_NOTE } : r)) } : {}) };
+  }
+  if (Array.isArray(saved.historySnapshots)) out.historySnapshots = saved.historySnapshots.map(raw => {
+    const snapshot = raw as { state?: Record<string, unknown> };
+    return snapshot.state ? { ...snapshot, state: withLegacyHubSelection(snapshot.state) } : snapshot;
+  });
+  return out as T;
+}
+
+/** Hub-only identities are restored in this build, while older builds use the dual-written fallback. A selection
+ * saved only as a hub selection (3.0.x, 3.1.0, an old undo step) becomes selectedFeatures (HUB_32 P2). */
 export function restoreHubOnly(saved: Record<string, unknown>): Record<string, unknown> {
   const hub = saved.featureHub as Record<string, unknown> | undefined;
   if (!hub) return saved;
   const rules = hub.splitRules as Record<string, unknown> | undefined;
-  return { ...saved, ...(Array.isArray(hub.selectedFeatures) ? { selectedFeatures: hub.selectedFeatures } : {}),
+  const own = (Array.isArray(hub.selectedFeatures) ? hub.selectedFeatures : saved.selectedFeatures) as FeatureRef[] | undefined;
+  const unmarked = Array.isArray(hub.selectedFeatures) ? (hub.selectedFeatures as FeatureRef[]).map(r => {
+    if (r?.notHere !== NOT_COMBINABLE_NOTE) return r;
+    const { notHere: _mark, ...rest } = r;
+    return rest as FeatureRef;
+  }) : null;
+  const converted = convertSavedSelection({ selectedFeatures: own }, Array.isArray(hub.selected) ? normalizeHub({ selected: hub.selected }).selected : []);
+  return { ...saved, ...(converted ? { selectedFeatures: converted } : unmarked ? { selectedFeatures: unmarked } : {}),
     ...(rules && Array.isArray(saved.panels) ? { panels: saved.panels.map(raw => {
       const p = raw as { id: string; readSubset?: unknown };
       return rules[p.id] ? { ...p, readSubset: { ...(p.readSubset as object), rule: rules[p.id] } } : p;

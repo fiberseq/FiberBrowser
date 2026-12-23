@@ -882,8 +882,8 @@ Linked-session methods:
 - `clear_primers()` — drop the latest result
 
 ### Session Management
-- `save_session(filepath, chrom, start, end)` - Export session to JSON file
-- `load_session(filepath)` - Import session from JSON file
+- `save_session(filepath, chrom=None, start=None, end=None, include_frontend_state=True, include_checkpoints=False)` - Atomically export the current session to compact UTF-8 JSON (`include_checkpoints=True` writes a v3.0 envelope containing all retained checkpoints of the current project)
+- `load_session(filepath, path_mapping=None, search_root=None, import_checkpoints=True, safety_checkpoint=True)` - Import a session from JSON (`import_checkpoints=True` imports v3.0 checkpoints into a fresh local project while leaving existing projects intact; `import_checkpoints=False` restores only the active view; `safety_checkpoint=True` saves a deduplicated automatic safety backup first unless opted out). Note: `path_mapping`/`search_root` relinks the active session on import; immutable historical checkpoints keep their original paths and can be relinked when restoring via `checked = client.check_checkpoint_files(cp_id, search_root=...)` followed by `client.restore_checkpoint(cp_id, path_mapping=checked["mapping"])`.
 
 ### Track Management
 - `get_tracks()` - List orthogonal tracks (bigWig, bigBed, etc.)
@@ -985,6 +985,7 @@ Linked-session methods:
 - `open_plot(...)`, `keep_plot(...)`, `get_plots_state()`, `get_plot_spec()`, `set_workspace(...)` - Plots and the Gallery
 - `start_meta_locus_pool(...)`, `get_meta_locus_reads(...)`, `open_meta_locus(...)`, `meta_locus_more_reads(...)`, `meta_locus_resample(...)`, `meta_locus_find_more(...)` - Meta-locus pools and the live meta-locus
 - `find_sequence(...)`, `get_recent_genomes()`, `open_recent_genome(...)`, `reset_annotation(...)`, `run_fiberhmm(...)`, `recall_library_entry(...)` - Find sequence, genomes and runs
+- `checkpoint(name, ...)`, `checkpoints()`, `get_checkpoint(id)`, `restore_checkpoint(id, ...)`, `branch_checkpoint(id, ...)`, `rename_checkpoint(id, ...)`, `pin_checkpoint(id, ...)`, `compare_checkpoints(left, right)`, `checkpoint_settings()`, `set_checkpoint_settings(...)`, `checkpoint_recovery()`, `restore_recovery(...)`, `clear_recovery(...)`, `checkpoint_projects()`, `open_checkpoint_project(id)`, `prepare_checkpoint_restore(id, ...)`, `check_checkpoint_files(id, ...)`, `get_checkpoint_read_scope(id, ...)`, `delete_checkpoint(id)`, `workspace_revision()` - Named experiment checkpoints with durable project storage, configurable retention limits, branching, lightweight comparisons, session v3.0 export/import (`save_session(..., include_checkpoints=True)`), crash recovery, and transactional staged restore
 
 ### Matrix Conversion (static methods)
 - `BrowserClient.to_matrix(reads_df, region_width=None)` - Convert to (n_reads, width) matrix

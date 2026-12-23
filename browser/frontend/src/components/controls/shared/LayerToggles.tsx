@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isDiagnosticLayer, layerListed } from '../../../utils/diagnosticLayers';
 import { useShallow } from 'zustand/react/shallow';
 import { isBamBacked } from '../../../utils/datasetKinds';
 import { useBrowserStore } from '../../../stores/browserStore';
@@ -13,15 +14,15 @@ import { layerColorSource, resetLayerColor, setLayerColorOverride, useLayerColor
 /** The nucleosome scan layers, shown as one "Nucleosomes" group. */
 const NUC_GROUP_CONFIG: Record<string, { label: string; title: string }> = {
   nucsz: {
-    label: 'Size classes',
+    label: 'Footprint size classes',
     title: 'Colour nucleosome calls by size class through colormap rules (Colormap: Add nucleosome size classes). Hover a call for its class, z and posterior.',
   },
   nucseg: {
-    label: 'Array segments',
+    label: 'Nucleosome array segments',
     title: 'A lane at the bottom of each read: regular (green), disordered (orange), undetermined (light grey), low information (dotted). Amber bars mark undersized footprint runs; triangles mark missing nucleosomes.',
   },
   nucpatch: {
-    label: 'Patches',
+    label: 'Regularity patches',
     title: 'Regular patches on each read (regularity above the patch thresholds), coloured by the shared geometry they belong to; red: in no geometry. Set the thresholds and geometry settings in the Nucleosomes panel (Regularity → Patches and shared geometries).',
   },
   nucreg: {
@@ -76,6 +77,9 @@ export function LayerToggles({ compact = false, wrap = true }: LayerTogglesProps
     modificationOverlays: s.modificationOverlays,
   })));
   const latticeEnabled = useConsensusViewStore(s => s.latticeEnabled);
+  const curationRevision = useConsensusViewStore(s => s.curation?.revision ?? 0);
+  const showDiagnostic = useBrowserStore(s => s.showDiagnosticLayers);
+  const setShowDiagnostic = useBrowserStore(s => s.setShowDiagnosticLayers);
   const hasNativeLattice = datasets.some(d => !!(d.available_layers?.tf_cr || d.derived_layers?.tf_cr || d.derived_layers?.tf_rc));
 
   const getOverlayForType = (type: string) => modificationOverlays.find(o => o.type === type);
@@ -106,6 +110,12 @@ export function LayerToggles({ compact = false, wrap = true }: LayerTogglesProps
     }
   }
   let availableModTypes: string[] = [...knownModTypes, ...customLayerSet];
+  // Diagnostic layers (and the edited-class layer before any edit) are listed only with "Show diagnostic layers"
+  // on, or while switched on; their data, figures and sessions are untouched.
+  const enabledMap = enabledModTypes as Record<string, boolean>;
+  const hiddenDiagnostic = availableModTypes.filter(t => !layerListed(t, { showDiagnostic, enabled: !!enabledMap[t], curationRevision }));
+  const hasDiagnostic = availableModTypes.some(t => isDiagnosticLayer(t) || t === 'tf_cr_manual');
+  availableModTypes = availableModTypes.filter(t => !hiddenDiagnostic.includes(t));
 
   // Use the shared semantic order (baseline structure, family assignment,
   // modification evidence, then molecular refinement) instead of whichever order MA types happened
@@ -128,7 +138,7 @@ export function LayerToggles({ compact = false, wrap = true }: LayerTogglesProps
   const nucGroupTypes = NUC_GROUP_LAYERS.filter(type => availableModTypes.includes(type));
   availableModTypes = availableModTypes.filter(type => !(NUC_GROUP_LAYERS as readonly string[]).includes(type));
 
-  if (availableModTypes.length === 0 && nucGroupTypes.length === 0 && !hasNativeLattice) return null;
+  if (availableModTypes.length === 0 && nucGroupTypes.length === 0 && !hasNativeLattice && !hasDiagnostic) return null;
 
   const textSize = compact ? 'text-[12px]' : 'text-[13px]';
   const gap = compact ? 'gap-2' : 'gap-3';
@@ -255,7 +265,7 @@ export function LayerToggles({ compact = false, wrap = true }: LayerTogglesProps
         </span>
       )}
       <InsertionMarksControl compact={compact} />
-      {(tfInferenceTypes.length > 0 || strandRescueTypes.length > 0 || derivedTypes.some(t => t !== 'tf_cr' && t !== 'tf_rc') || hasNativeLattice) && <details className="relative" data-testid="advanced-layers">
+      {(tfInferenceTypes.length > 0 || strandRescueTypes.length > 0 || derivedTypes.some(t => t !== 'tf_cr' && t !== 'tf_rc') || hasNativeLattice || hasDiagnostic) && <details className="relative" data-testid="advanced-layers">
         <summary className={`${textSize} flex cursor-pointer list-none items-center gap-0.5 text-slate-500 dark:text-slate-400 [&::-webkit-details-marker]:hidden`}>
           Advanced layers
           <ChevronDown size={11} aria-hidden="true" />
@@ -299,17 +309,25 @@ export function LayerToggles({ compact = false, wrap = true }: LayerTogglesProps
       {hasNativeLattice && (
         <label
           className={`flex items-center gap-1 ${textSize} cursor-pointer`}
-          title="Show the per-read assay opportunity lattice used by the population-state model. This is independent of the Deam and m6A evidence layers."
+          title="Show the sites on each read that the enzyme could have marked (the readable sites the footprint-class model scores). Independent of the Deam and m6A layers."
         >
           <input
             type="checkbox"
             checked={latticeEnabled}
-            aria-label="Native opportunity lattice layer"
+            aria-label="Readable sites layer"
             data-testid="layer-checkbox-native-lattice"
             onChange={e => useConsensusViewStore.getState().configure({latticeEnabled:e.target.checked})}
             className="rounded border-gray-300 dark:border-white/20"
           />
-          <span className="text-cyan-700 dark:text-cyan-300">Native opportunity lattice</span>
+          <span className="text-cyan-700 dark:text-cyan-300">Readable sites (per read)</span>
+        </label>
+      )}
+      {hasDiagnostic && (
+        <label className={`flex items-center gap-1 ${textSize} cursor-pointer border-t border-line pt-2 text-ink-secondary dark:border-white/10`}
+          title="Also list intermediate layers kept for checking an analysis (for example the BAM's TF calls next to the re-called ones). Nothing is deleted; figures and sessions that use them keep working.">
+          <input type="checkbox" checked={showDiagnostic} data-testid="layer-show-diagnostic" aria-label="Show diagnostic layers"
+            onChange={e => setShowDiagnostic(e.target.checked)} className="rounded border-gray-300 dark:border-white/20" />
+          <span>Show diagnostic layers{!showDiagnostic && hiddenDiagnostic.length ? ` (${hiddenDiagnostic.length} hidden)` : ''}</span>
         </label>
       )}
         </div>

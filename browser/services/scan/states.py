@@ -62,8 +62,9 @@ def hidden_names(state, dataset_id: str, chrom: str, lo: int, hi: int, policy=No
     """The read names the read track hides now for a plain BAM dataset over ``[lo, hi)`` (every record of the name
     there hidden), each record decided by ``record_exclusion`` under the current ReadPolicy (audit 63 C-11: a saved scan's states are reused only for the
     reads the current filters show). None (no restriction) for a dataset that is not a plain BAM (a live lift: its
-    keys are records; the lifted path is open in the FIX63 report). Spanning reads only is the view's rule and has no
-    view here: not applied."""
+    keys are records; the lifted path is open in the FIX63 report). With Spanning reads only and the browser's view
+    given (feature_states.states_view), a record is shown only if it spans the view, as the read track's (merge
+    audit 63 Codex 321 r2 #17)."""
     ds = (getattr(state, 'datasets', None) or {}).get(dataset_id)
     if ds is None or getattr(ds, 'data_type', None) != 'bam':
         return None
@@ -75,6 +76,10 @@ def hidden_names(state, dataset_id: str, chrom: str, lo: int, hi: int, policy=No
     from services.remote_sources.opening import open_alignment_file
     from utils.chrom import resolve_reference_name
     policy = policy or ReadPolicy.capture(state)
+    from services.feature_states import _VIEW, _same_chrom
+    from services.signal_evidence import request_spanning
+    view = _VIEW.get() if request_spanning() else None
+    span = (int(view['start']), int(view['end'])) if view and _same_chrom(view.get('chrom'), chrom) else None
     seen: set = set()
     shown: set = set()
     for path in list(getattr(ds, 'paths', None) or []):
@@ -93,6 +98,8 @@ def hidden_names(state, dataset_id: str, chrom: str, lo: int, hi: int, policy=No
                     continue
                 seen.add(read.query_name)
                 if read.is_secondary or (hidden is not None and hidden(read)):
+                    continue
+                if span is not None and (read.reference_start > span[0] or (read.reference_end or 0) < span[1]):
                     continue
                 if record_exclusion(read, provenance, None, policy, legacy_frame=frame, gap_rejected=gap_rejected) is None:
                     shown.add(read.query_name)

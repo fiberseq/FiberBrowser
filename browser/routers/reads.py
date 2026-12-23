@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from utils.responses import ORJSONResponse
 from services.read_binary import reads_response, binary_read_context, MEDIA_TYPE
-from fastapi import APIRouter, Query, Depends, Request
+from fastapi import APIRouter, Query, Depends, HTTPException, Request
 from typing import Optional
 
-from state.dependencies import get_state
+from state.dependencies import get_jupyter_state, get_state
 from services.working_sets import (
     layer_key_has_payload,
     make_layer_key,
@@ -64,6 +64,66 @@ def _compact_reads_with_priority(binary=False, **kwargs):
         binary_read_context.reset(token)
 
 
+@router.get("/api/reads/min_footprints_hidden")
+def get_min_footprints_hidden(
+    chrom: str = Query(...), start: int = Query(...), end: int = Query(...),
+    dataset_ids: Optional[str] = Query(None, description="Comma-separated; default: every loaded dataset"),
+    min_footprints: Optional[int] = Query(None, ge=-1, le=100_000,
+        description="-1: all reads, including uncalled. Default: the open browser's setting, else the default (5)"),
+    include_duplicates: Optional[bool] = Query(None), include_qcfail: Optional[bool] = Query(None),
+    spanning: Optional[bool] = Query(None),
+    state=Depends(get_state), jupyter_state=Depends(get_jupyter_state),
+):
+    """What Min footprints hides in a region (the toolbar's Filter group count), per dataset and in all.
+    Each filter left out is the open browser's (as its badge counts), else the default."""
+    from services.signal_counts import DEFAULT_MIN_FOOTPRINTS, min_footprints_hidden_summary
+    from services.figure.notebook_settings import _allowed as notebook_settings_allowed
+    # The open tab's settings, else what a notebook set with no tab (as a headless figure uses), else the defaults.
+    # Never on a public or lab server, or in a tour tab (the Jupyter routes are refused there).
+    local = notebook_settings_allowed()
+    tab = (getattr(jupyter_state, "browser_settings", None) or {}) if local else {}
+    notebook = (getattr(jupyter_state, "notebook_settings", None) or {}) if local else {}
+
+    def pick(key):
+        for where, values in (("browser", tab), ("notebook", notebook)):
+            if values.get(key) is not None:
+                return values[key], where
+        return None, "default"
+
+    if include_duplicates is None:
+        include_duplicates = bool(pick("show_duplicate_reads")[0] or False)
+    if include_qcfail is None:
+        include_qcfail = bool(pick("show_qc_fail_reads")[0] or False)
+    if spanning is None:
+        spanning = bool(pick("spanning_only")[0] or False)
+    source = "request"
+    if min_footprints is None:
+        synced, source = pick("min_footprints")
+        if isinstance(synced, int) and not isinstance(synced, bool) and synced >= -1:
+            min_footprints = synced
+        else:
+            min_footprints, source = DEFAULT_MIN_FOOTPRINTS, "default"
+    ids = [d for d in (dataset_ids or "").split(",") if d] or list(state.datasets)
+    result = min_footprints_hidden_summary(state, chrom, start, end, ids, min_footprints=min_footprints,
+                                           include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                                           spanning=spanning)
+    result["min_footprints_source"] = source
+    result.update(include_duplicates=include_duplicates, include_qcfail=include_qcfail, spanning=spanning, success=True)
+    return result
+
+
+def _json_name_list(value):
+    """A JSON list of read names (None when absent)."""
+    if not value:
+        return None
+    import json
+    try:
+        names = json.loads(value)
+    except ValueError:
+        raise HTTPException(422, "sv_hidden_reads is a JSON list of read names") from None
+    if not isinstance(names, list):
+        raise HTTPException(422, "sv_hidden_reads is a JSON list of read names")
+    return sorted({str(x) for x in names if x}) or None
 def _workspace_legacy(state, infer_legacy_layers, legacy_nuc_min_size):
     """A request's legacy-layer inference, defaulting to the workspace's setting (what analyses and every window
     use), not to a fixed True/90 (3.1.5: a headless read after set_legacy_layer_inference used the fixed default)."""
@@ -115,6 +175,7 @@ async def get_reads_compact(
     include_sv_seq: bool = Query(False, description="Add the first 1,000 inserted bases to each `sv` insertion event"),
     sv_conflict_options: Optional[str] = Query(None, description="Advanced SV clip conflict thresholds (JSON)"),
     include_sv_summary: bool = Query(True, description="Add `sv_summary`: SV clusters across the reads in view"),
+    sv_hidden_reads: Optional[str] = Query(None, description="JSON list of read names the `sv_summary` leaves out (Hide read); the display reads are unchanged"),
     defer_sv_summary: bool = Query(False, description="A large named load (filter_ids / filter_set) may answer before its `sv_summary` (`sv_summary_deferred`); ask again with `sv_summary_only`"),
     sv_summary_only: bool = Query(False, description="Only the `sv_summary` of these reads (after a deferred load)"),
     sv_summary_key: Optional[str] = Query(None, description="With `sv_summary_only`: the deferred load's `sv_summary_key`; if these reads or their policy changed since, the answer is `sv_summary_stale` instead of a summary"),
@@ -199,6 +260,7 @@ async def get_reads_compact(
         min_sv_len=min_sv_len,
         include_sv_seq=include_sv_seq,
         include_sv_summary=include_sv_summary,
+        sv_hidden_reads=_json_name_list(unwrap_query_default(sv_hidden_reads, None)),
         defer_sv_summary=_query_bool(defer_sv_summary, False),
         sv_summary_only=_query_bool(sv_summary_only, False),
         sv_summary_key=unwrap_query_default(sv_summary_key, None),
@@ -290,6 +352,7 @@ async def get_reads_compact_all(
     sv_conflict_options: Optional[str] = Query(None, description="Advanced SV clip conflict thresholds (JSON)"),
     include_sv_summary: bool = Query(True, description="Add each dataset's `sv_summary`"),
     first_paint: bool = Query(False, description="A cold deep view: decode and return only the reads drawn (`first_paint` in a dataset's payload says it is partial; services/first_paint.py)"),
+    strand: Optional[str] = Query(None, pattern="^(CT|GA|ct|ga|both|BOTH)?$", description="A DAF panel's strand: each dataset's reads of that strand only, as /api/reads/compact"),
     background: bool = Query(False, description="Build each dataset on the background pool, shared by identical requests and stopped when every client has gone (the full set after a first paint)"),
     full_working_set: bool = Query(False, description="Disable deep-view display sampling and load every read in view"),
     request: Request = None,
@@ -305,6 +368,13 @@ async def get_reads_compact_all(
     then asks again with ``background=true`` for the whole set.
     """
     t0 = time.time()
+    from services.read_strand import normalize_strand
+    try:
+        _strand = normalize_strand(unwrap_query_default(strand, None))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if _strand:
+        include_methylation = True   # a read's strand comes from its deamination marks (as /api/reads/compact)
     first_paint = _query_bool(first_paint, False)
     background = _query_bool(background, False)
     full_working_set = _query_bool(full_working_set, False)
@@ -381,8 +451,38 @@ async def get_reads_compact_all(
             include_sv_summary=include_sv_summary and not lifted,
             sv_conflict_options=unwrap_query_default(sv_conflict_options, None),
             first_paint=first_paint_set,
+            strand=_strand,
             full_working_set=full_working_set,
         )
+
+    dataset_ids = query.dataset_ids
+    _decode_workers = int(getattr(state, "performance", {}).get("decode_workers", 1) or 1)
+    bam_dataset_ids = [
+        did for did in dataset_ids
+        if getattr(state.get_dataset(did), "data_type", None) == "bam"
+    ]
+
+    def _estimate_deep_ids() -> frozenset[str]:
+        """Datasets whose BAM index estimates >= 20,000 overlapping reads in this view.
+        Runs off the event loop in cancellable worker threads so contended BAM leases never stall asyncio."""
+        from services.background_work import checkpoint
+        from services.read_sampling import estimate_dataset_reads
+        deep = set()
+        for did in bam_dataset_ids:
+            checkpoint()
+            ds = state.get_dataset(did)
+            if ds is None or getattr(ds, "data_type", None) != "bam":
+                continue
+            try:
+                est = estimate_dataset_reads(state, ds, chrom, start, end)
+            except Exception:
+                est = None
+            if est is not None and est >= 20000:
+                deep.add(did)
+        return frozenset(deep)
+
+    deep_dataset_ids: frozenset[str] = frozenset()
+    _deep_worker_share = 0
 
     def _first_paint_set(dataset_id: str):
         """The reads decoded for a partial first response, or None (decode the whole view)."""
@@ -442,11 +542,12 @@ async def get_reads_compact_all(
                 activity=_full_set_activity(dataset_id),
             ))
         decode_workers = int(getattr(state, "performance", {}).get("decode_workers", 1) or 1)
+        share_count = len(deep_dataset_ids) if dataset_id in deep_dataset_ids else len(dataset_ids)
         plan = plan_first_paint(state, query, dataset_id, chrom=chrom, start=start, end=end, max_reads=max_reads,
                                 build_options=build_options, fill_gap_size=fill_gap_size, pins=pins,
                                 on_partial=start_full_set, include_duplicates=include_duplicates,
                                 include_qcfail=include_qcfail,
-                                workers=min(_first_paint_workers(), decode_workers // max(1, len(dataset_ids))))
+                                workers=min(_first_paint_workers(), decode_workers // max(1, share_count)))
         if plan is not None:
             if dataset_generation(state, dataset_id) != plan_gen or state.get_dataset(dataset_id) is not dataset:
                 return None
@@ -471,6 +572,7 @@ async def get_reads_compact_all(
         """Process a single dataset — runs in thread pool for parallel I/O.
         ``full_set``: always every read (the full set after a first paint)."""
         from services.background_work import interactive_read, is_speculative_read
+        from services.read_route_helpers import full_set_on_workers
         from services.server_activity import track_phase_or_activity
         # Foreground loads / first paint hold read priority; a background full-set follow-up
         # keeps interactive display sizing without blocking user-triggered analyses (scan/cluster).
@@ -482,7 +584,18 @@ async def get_reads_compact_all(
             plan = _first_paint_set(dataset_id) if first_paint and not background and not full_set else None
             if plan is not None:
                 return _build_dataset(dataset_id, query, min_footprints, first_paint_set=plan)
-            result = _build_dataset(dataset_id, query, min_footprints)
+            # When a deep BAM decodes the full view directly (e.g. first_paint returned None due to
+            # amplicon/narrow-window ties, or first_paint=false), fan out across decode workers
+            # instead of decoding 200k+ records single-threaded.
+            worker_token = None
+            if (not is_speculative_read() and dataset_id in deep_dataset_ids
+                    and _deep_worker_share > 1 and full_set_on_workers.get() == 0):
+                worker_token = full_set_on_workers.set(_deep_worker_share)
+            try:
+                result = _build_dataset(dataset_id, query, min_footprints)
+            finally:
+                if worker_token is not None:
+                    full_set_on_workers.reset(worker_token)
             # Min footprints hid every read in view: say how many (short reads).
             hidden_by_min_footprints_for_dataset(
                 result, query=query, min_footprints=min_footprints,
@@ -492,10 +605,17 @@ async def get_reads_compact_all(
 
     def _process_full_set(dataset_id: str):
         """A view's full set after its first paint: decoded on the decode worker processes, which the view's
-        datasets share."""
+        deep datasets share (when any dataset is deep, shallow companions stay in-process so they do not
+        steal worker slots)."""
         from services.read_route_helpers import full_set_on_workers
         decode_workers = int(getattr(state, "performance", {}).get("decode_workers", 1) or 1)
-        token = full_set_on_workers.set(max(2, decode_workers // max(1, len(dataset_ids))) if decode_workers > 1 else 0)
+        if deep_dataset_ids:
+            on_workers = _deep_worker_share if dataset_id in deep_dataset_ids else 0
+        elif decode_workers > 1:
+            on_workers = max(2, decode_workers // max(1, len(dataset_ids)))
+        else:
+            on_workers = 0
+        token = full_set_on_workers.set(on_workers)
         try:
             return _process_dataset(dataset_id, full_set=True)
         finally:
@@ -503,10 +623,15 @@ async def get_reads_compact_all(
 
     # Even one dataset must run off the event loop: otherwise a cold load
     # blocks navigation, status and the disconnect notification itself.
-    dataset_ids = query.dataset_ids
     from services.background_work import HoldGroup
     holds = HoldGroup()
     try:
+        if _decode_workers > 1 and bam_dataset_ids:
+            deep_dataset_ids, = await run_read_work(request, [_estimate_deep_ids])
+            _deep_worker_share = (
+                max(2, _decode_workers // max(1, len(deep_dataset_ids)))
+                if deep_dataset_ids else 0
+            )
         if background:
             task_results = await asyncio.gather(*(
                 # The view's own reads: no waiting for other reads in flight (the other datasets' builds).

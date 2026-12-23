@@ -124,7 +124,7 @@ const post = (base: string, route: string, body?: unknown) => api(base, route, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 
 async function openRecentPage(page: Page) {
-  if (!(await page.getByTestId('settings-sidebar').isVisible().catch(() => false))) await page.getByTestId('settings-rail-genome').click();
+  if (!(await page.getByTestId('settings-sidebar').isVisible().catch(() => false))) { await page.getByTestId('settings-rail-toggle').click(); await page.getByTestId('settings-tab-genome').click(); }
   await expect(page.getByTestId('settings-sidebar-title')).toHaveText('Reference & Tracks');
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fiberbrowser:open-sidebar-subsection', { detail: { subsectionId: 'genome.recent' } })));
   await expect(page.getByTestId('recent-genomes')).toBeVisible();

@@ -31,7 +31,18 @@ async def _run(request: Request, fn, state, body: dict):
     from services.background_work import cancel_scope, Cancelled
     from services.reconstruction_budget import ResourceResult
     def compute():
-        with cancel_scope(gone):
+        # A body Min footprints is the whole request's: the SV selection and classification (sv_evidence
+        # call_rule_keeps reads the request threshold) use the threshold the SNP scan does (Codex 321 r1 #11).
+        # With the uncalled rule as one setting: a body threshold >= 0 hides uncalled reads unless the body itself
+        # says otherwise (an outer "All reads" query must not keep threshold 0 for the SV paths; Codex 321 r2 #10).
+        from contextlib import ExitStack
+        from services.signal_evidence import hide_uncalled_for_request, min_footprints_for_request, parse_min_footprints
+        given = parse_min_footprints(body.get("min_footprints")) if isinstance(body, dict) else None
+        with cancel_scope(gone), ExitStack() as scope:
+            if given is not None:
+                scope.enter_context(min_footprints_for_request(given))
+                if given >= 0 and body.get("hide_uncalled") is None:
+                    scope.enter_context(hide_uncalled_for_request(True))
             return fn(state, body, gone.is_set)
     try:
         payload = await asyncio.to_thread(compute)

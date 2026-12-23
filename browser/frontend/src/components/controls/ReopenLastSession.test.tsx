@@ -14,25 +14,56 @@ import { currentReadProjection, projectionInputSignature } from '../../utils/pro
 import { clearAutoSave, loadAutoSave, saveAutoSave } from '../../stores/historyStorage';
 import { launchOfferHidesWelcome, launchOfferPending, resetLaunchOfferForTests, setLaunchOfferPending, setLaunchUi, useLaunchUiStore } from '../../utils/launchSession';
 import { WelcomeReopenLastSessionButton } from './WelcomeLoadFileButton';
+import { resetWorkspaceGenerationForTests } from '../../features/checkpoints/workspaceGeneration';
+import { resetHydrationCoordinatorForTests } from '../../features/checkpoints/hydrationCoordinator';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 const savedDataset = { id: 'ds1', label: 'napa_ddda', paths: ['/data/napa_ddda.bam'], color: '#2563eb', data_type: 'bam' };
 
-/** A fake server: /api/session/launch says how the last run ended; datasets reload. */
-function stubServer(launch: Partial<LaunchInfo> | null, extra: (url: string, init?: RequestInit) => Response | null = () => null) {
+/** A fake server: /api/session/launch says how the last run ended; transactional /api/session/import commits atomically. */
+function stubServer(launch: Partial<LaunchInfo> | null, extra: (url: string, init?: RequestInit) => Response | Promise<Response> | null = () => null) {
   const calls: Array<{ url: string; method: string; body?: string }> = [];
   let listed: Array<typeof savedDataset> = [];
+  let serverGen = 1;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, method: init?.method ?? 'GET', body: init?.body as string | undefined });
-    const custom = extra(url, init);
+    const custom = await extra(url, init);
     if (custom) return custom;
     if (url.includes('/api/session/launch')) {
       return launch ? json({ boot_id: 'now', previous_boot_id: 'before', previous_exit: 'clean', ...launch }) : new Response('', { status: 404 });
     }
-    // A relaunched server starts empty (no dataset on its command line); a restore adds the saved one.
+    if (url.includes('/api/session/import') && (init?.method ?? 'GET') === 'POST') {
+      const reqBody = JSON.parse(String(init?.body ?? '{}'));
+      const sess = reqBody.session ?? {};
+      const reqDatasets = Array.isArray(sess.datasets) ? sess.datasets : [];
+      if (reqBody.require_empty_workspace && listed.length > 0) {
+        return new Response(JSON.stringify({ success: false, error: 'workspace_not_empty', message: 'Workspace is not empty' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      listed = reqDatasets.map((d: any) => ({ ...d }));
+      serverGen += 1;
+      const ref = sess.reference ?? {};
+      const hasRef = Boolean(ref.fasta_path || ref.genome || (Array.isArray(ref.pairs) && ref.pairs.length > 0));
+      return json({
+        success: true,
+        workspace_generation: serverGen,
+        datasets: listed,
+        overlays: [],
+        annotations: [],
+        has_fasta: hasRef,
+        fasta_loaded: hasRef,
+        fasta_path: ref.fasta_path ?? (ref.genome ? `/cache/${ref.genome}.fa` : null),
+        current_genome: ref.genome ?? null,
+        viewport: sess.viewport ?? null,
+        frontend: sess.frontend ?? {},
+        results: {},
+      });
+    }
     if (url.includes('/api/datasets/add')) { listed = [{ ...savedDataset, id: 'ds1' }]; return json({ success: true, dataset: listed[0] }); }
     if (url.includes('/api/datasets')) return json({ datasets: listed });
     if (url.includes('/api/panel_genomes')) return json({ main: {}, genomes: [], datasets: {} });
@@ -58,7 +89,19 @@ beforeEach(() => {
   localStorage.clear();
   resetLaunchInfoForTests();
   resetLaunchOfferForTests();
-  useBrowserStore.setState({ datasets: [], panels: [], _historyStack: [], navigatorRegions: [], navigationMode: 'linked' } as any);
+  resetWorkspaceGenerationForTests();
+  resetHydrationCoordinatorForTests();
+  useBrowserStore.setState({
+    datasets: [],
+    panels: [],
+    _historyStack: [],
+    navigatorRegions: [],
+    navigationMode: 'linked',
+    hasFasta: false,
+    fastaPath: null,
+    currentGenome: null,
+    selectedPeaks: new Set(),
+  } as any);
 });
 
 afterEach(() => {
@@ -163,39 +206,42 @@ describe('Reopen last session (on the Welcome card)', () => {
     expect(clearAutoSave).toHaveBeenCalled();
   });
 
-  it('while a reopen is still loading (datasets opened, genome on its way) the saved session stays protected', async () => {
+  it('while a reopen is still loading (transactional import in flight) the saved session stays protected', async () => {
     mockEntry = entryFor({ currentGenome: 'dm6' });
-    let datasets: Array<typeof savedDataset> = [];
-    let releaseGenome: (r: Response) => void = () => {};
+    let releaseImport: (r: Response) => void = () => {};
     stubServer({ previous_exit: 'clean' }, (url, init) => {
-      if (url.includes('/api/datasets/add')) {
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        const added = String(body.path ?? body.paths?.[0] ?? '').includes('/x.bam')
-          ? { ...savedDataset, id: 'other', paths: ['/x.bam'] } : { ...savedDataset, id: 'ds1' };
-        datasets = [...datasets, added];
-        return json({ success: true, dataset: added });
+      if (url.includes('/api/session/import') && (init?.method ?? 'GET') === 'POST') {
+        return new Promise<Response>(resolve => { releaseImport = resolve; });
       }
-      if (url.includes('/api/datasets')) return json({ datasets });
       return null;
     });
-    const plainFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (String(input).includes('/api/load_genome')
-      ? new Promise<Response>(resolve => { releaseGenome = resolve; })
-      : plainFetch(input, init))));
     await mount();
     mockEntry.state.datasets = [{ ...savedDataset }, { ...savedDataset, id: 'other', paths: ['/x.bam'] }] as any;
     await act(async () => {
       (container.querySelector('[data-testid="welcome-reopen-last-session"]') as HTMLButtonElement).click();
       for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0));
     });
-    // A dataset the restore opened is not "a new session": the offer and the hold stay.
-    expect(useBrowserStore.getState().datasets.map((d: any) => d.id)).toContain('other');
+    // While transactional reopen is in flight, no partial datasets are applied and the offer/hold stay active!
     expect(useLaunchUiStore.getState().lastSession).not.toBeNull();
     expect(launchOfferPending()).toBe(true);
     await act(async () => {
-      releaseGenome(json({ success: true, name: 'dm6' }));
+      releaseImport(json({
+        success: true,
+        workspace_generation: 2,
+        datasets: mockEntry!.state.datasets,
+        overlays: [],
+        annotations: [],
+        has_fasta: true,
+        fasta_loaded: true,
+        fasta_path: '/cache/dm6.fa',
+        current_genome: 'dm6',
+        viewport: { chrom: 'chr19', start: 47_514_000, end: 47_518_000 },
+        frontend: mockEntry!.state,
+        results: {},
+      }));
       for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0));
     });
+    expect(useBrowserStore.getState().datasets.map((d: any) => d.id)).toContain('other');
     expect(useLaunchUiStore.getState().lastSession).toBeNull();
     expect(launchOfferPending()).toBe(false);
   });
@@ -553,5 +599,272 @@ describe('a late launch decision (storage and server slower than the Welcome car
     await autoSaveNow();
     expect(saveAutoSave).toHaveBeenCalledTimes(1);
   }, 10_000);
+});
+
+describe('R11-H15 fallback recovery hardening', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('partial fallback dataset failure preserves the previous IndexedDB autosave untouched', async () => {
+    mockEntry = entryFor({ selectedPeaks: [1] });
+    stubServer({ previous_exit: 'crash' }, (url) => {
+      if (url.includes('/api/session/import')) {
+        return new Response(JSON.stringify({ success: false, error: 'missing BAM file' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return null;
+    });
+    vi.mocked(saveAutoSave).mockClear();
+    await act(async () => {
+      root.render(<CrashRecoveryBanner />);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    const restoreBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore');
+    expect(restoreBtn).toBeDefined();
+    await act(async () => {
+      restoreBtn!.click();
+      for (let i = 0; i < 12; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    // Previous autosave MUST NOT be overwritten and launch offer protection stays active!
+    expect(saveAutoSave).not.toHaveBeenCalled();
+    expect(launchOfferPending()).toBe(true);
+    expect(container.querySelector('[data-testid="crash-recovery-banner"]')).not.toBeNull();
+  });
+
+  it('IndexedDB entry with projectId matching a fresh server durable recovery routes through transactional server staging', async () => {
+    const nowIso = new Date().toISOString();
+    mockEntry = {
+      ...entryFor({ selectedPeaks: [1] }),
+      projectId: 'proj-tx-1',
+      workspaceGeneration: 4,
+    } as any;
+    const calls = stubServer({ previous_exit: 'crash' }, (url) => {
+      if (url.includes('/api/checkpoints/recovery/restore')) {
+        return json({
+          success: true,
+          project_id: 'proj-tx-1',
+          workspace_generation: 5,
+          datasets: [],
+          overlays: [],
+          annotations: [],
+          has_fasta: false,
+          viewport: { chrom: 'chr19', start: 47_514_000, end: 47_518_000 },
+          frontend: {},
+          panel_read_scopes: {},
+        });
+      }
+      if (url.includes('/api/checkpoints/recovery')) {
+        return json({
+          success: true,
+          project_id: 'proj-tx-1',
+          launch: { boot_id: 'now', previous_exit: 'crash', previous_boot_id: 'before' },
+          recovery: {
+            project_id: 'proj-tx-1',
+            updated_at: nowIso,
+            boot_id: 'before',
+            workspace_generation: 4,
+            content_digest: 'abc123',
+            summary: { dataset_count: 1, panel_count: 1 },
+          },
+          checkpoints_count: 0,
+          projects: [],
+        });
+      }
+      return null;
+    });
+    await act(async () => {
+      root.render(<CrashRecoveryBanner />);
+      for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    const restoreBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore');
+    expect(restoreBtn).toBeDefined();
+    await act(async () => {
+      restoreBtn!.click();
+      for (let i = 0; i < 15; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    // Routed through transactional /api/checkpoints/recovery/restore instead of piecemeal /api/datasets/add!
+    expect(calls.some(c => c.url.includes('/api/checkpoints/recovery/restore'))).toBe(true);
+    expect(calls.some(c => c.url.includes('/api/datasets/add'))).toBe(false);
+  });
+
+  it('R12-H13: IndexedDB-only fallback routes through transactional POST /api/session/import and fails closed with zero /api/datasets/add on refusal', async () => {
+    mockEntry = entryFor({ selectedPeaks: [1] });
+    const calls = stubServer({ previous_exit: 'crash' }, (url) => {
+      if (url.includes('/api/session/import')) {
+        return new Response(
+          JSON.stringify({ success: false, code: 'session_import_failed', message: 'Dataset file missing' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return null;
+    });
+    vi.mocked(saveAutoSave).mockClear();
+    await act(async () => {
+      root.render(<CrashRecoveryBanner />);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    const restoreBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore');
+    expect(restoreBtn).toBeDefined();
+    await act(async () => {
+      restoreBtn!.click();
+      for (let i = 0; i < 12; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    expect(calls.some(c => c.url.includes('/api/session/import'))).toBe(true);
+    expect(calls.some(c => c.url.includes('/api/datasets/add'))).toBe(false);
+    expect(saveAutoSave).not.toHaveBeenCalled();
+    expect(launchOfferPending()).toBe(true);
+  });
+
+  it('R13-H11: transport failure on /api/session/import fails closed with zero /api/datasets/add and refuses read_pool snapshots', async () => {
+    // 1) Transport error during transactional import MUST NOT fall back to piecemeal /api/datasets/add!
+    mockEntry = entryFor({ selectedPeaks: [1] });
+    const calls = stubServer({ previous_exit: 'crash' }, (url) => {
+      if (url.includes('/api/session/import')) {
+        throw new TypeError('network connection dropped');
+      }
+      return null;
+    });
+    vi.mocked(saveAutoSave).mockClear();
+    await act(async () => {
+      root.render(<CrashRecoveryBanner />);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    const restoreBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore');
+    expect(restoreBtn).toBeDefined();
+    await act(async () => {
+      restoreBtn!.click();
+      for (let i = 0; i < 12; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    expect(calls.some(c => c.url.includes('/api/session/import'))).toBe(true);
+    expect(calls.some(c => c.url.includes('/api/datasets/add'))).toBe(false);
+    expect(saveAutoSave).not.toHaveBeenCalled();
+    expect(launchOfferPending()).toBe(true);
+  });
+
+  it('R13-H11 & R13-H13: restricted read_pool snapshot is explicitly refused without partial mutation, and converter emits canonical reference.genome + panel_genomes.contexts', async () => {
+    // 1) Restricted read_pool dataset in IndexedDB snapshot MUST be refused cleanly!
+    mockEntry = entryFor({
+      selectedPeaks: [1],
+      datasets: [{ ...savedDataset, read_pool: { mode: 'freeze', count: 10 } } as any],
+    });
+    const callsPool = stubServer({ previous_exit: 'crash' });
+    await act(async () => {
+      root.render(<CrashRecoveryBanner />);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    const btn1 = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore');
+    await act(async () => {
+      btn1!.click();
+      for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    expect(callsPool.some(c => c.url.includes('/api/datasets/add'))).toBe(false);
+    expect(callsPool.some(c => c.url.includes('/api/session/import'))).toBe(false);
+    expect(useBrowserStore.getState().error).toContain('pop-out');
+
+    // 2) Registry genome + panel genome reference + derived_layers emit canonical server schema!
+    act(() => root.unmount());
+    root = createRoot(container);
+    useBrowserStore.getState().setError(null);
+    mockEntry = entryFor({
+      selectedPeaks: [1],
+      currentGenome: 'dm6',
+      datasets: [{
+        ...savedDataset,
+        reference: { key: 'fasta:custom', source: { fasta_path: '/ref/custom.fa' } },
+        derived_layers: { tf: { bundle_path: '/data/layers.fiberlayers.bb' } },
+      } as any],
+    });
+    let capturedBody: any = null;
+    stubServer({ previous_exit: 'crash' }, (url, init) => {
+      if (url.includes('/api/session/import')) {
+        capturedBody = JSON.parse(String(init?.body ?? '{}'));
+        return new Response(JSON.stringify({ success: false, message: 'stop-inspect' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+      return null;
+    });
+    await act(async () => {
+      root.render(<CrashRecoveryBanner />);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    const btn2 = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore');
+    await act(async () => {
+      btn2!.click();
+      for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    expect(capturedBody?.session?.reference?.genome).toBe('dm6');
+    expect(capturedBody?.session?.reference?.current_genome).toBeUndefined();
+    expect(capturedBody?.session?.panel_genomes?.contexts?.['fasta:custom']).toEqual({ fasta_path: '/ref/custom.fa' });
+    expect(capturedBody?.session?.panel_genomes?.genomes).toBeUndefined();
+    expect(capturedBody?.session?.datasets?.[0]?.derived_layers?.tf?.bundle_path).toBe('/data/layers.fiberlayers.bb');
+  });
+
+  it('R13-H12: delayed successful gen-2 transactional IndexedDB import after gen-3 is applied is discarded without overwriting gen-3 state', async () => {
+    const { setWorkspaceGeneration, resetWorkspaceGenerationForTests } = await import('../../features/checkpoints/workspaceGeneration');
+    const { resetHydrationCoordinatorForTests } = await import('../../features/checkpoints/restore');
+    resetWorkspaceGenerationForTests();
+    resetHydrationCoordinatorForTests();
+    setWorkspaceGeneration(1);
+    mockEntry = entryFor({ selectedPeaks: [1] });
+
+    let resolveImport!: (r: Response) => void;
+    let markImportStarted!: () => void;
+    const importStarted = new Promise<void>(r => { markImportStarted = r; });
+
+    stubServer({ previous_exit: 'crash' }, (url) => {
+      if (url.includes('/api/session/import')) {
+        markImportStarted();
+        return new Promise<Response>(res => { resolveImport = res; });
+      }
+      return null;
+    });
+    vi.mocked(saveAutoSave).mockClear();
+
+    await act(async () => {
+      root.render(<CrashRecoveryBanner />);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+    });
+    const restoreBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Restore');
+    expect(restoreBtn).toBeDefined();
+    let clickDone = false;
+    const clickTask = act(async () => {
+      restoreBtn!.click();
+      await importStarted;
+    });
+    await clickTask;
+
+    // Peer window advances applied generation to 3 with newer datasets BEFORE gen-2 import returns!
+    const newerDs = { id: 'ds_gen3', label: 'NewerGen3', path: '/g3.bam', paths: ['/g3.bam'] } as any;
+    setWorkspaceGeneration(3);
+    useBrowserStore.setState({ datasets: [newerDs], chrom: 'chrX', start: 500, end: 1500 } as any);
+
+    await act(async () => {
+      resolveImport(json({
+        success: true,
+        workspace_generation: 2,
+        datasets: [savedDataset],
+        overlays: [],
+        viewport: { chrom: 'chr19', start: 47_514_000, end: 47_518_000 },
+        frontend: {},
+      }));
+      for (let i = 0; i < 15; i++) await new Promise(r => setTimeout(r, 0));
+      clickDone = true;
+    });
+    expect(clickDone).toBe(true);
+    // Gen-3 datasets & viewport MUST remain intact, and stale gen-2 state MUST NOT be autosaved!
+    expect(useBrowserStore.getState().datasets).toEqual([newerDs]);
+    expect(useBrowserStore.getState().chrom).toBe('chrX');
+    expect(saveAutoSave).not.toHaveBeenCalled();
+  });
 });
 

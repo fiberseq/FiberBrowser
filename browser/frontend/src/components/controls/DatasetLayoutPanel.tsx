@@ -321,6 +321,30 @@ export function DatasetLayoutPanel({ isFullView = false }: { isFullView?: boolea
       return true;
     });
     const previous = datasets.filter(d => !kept.has(d.id));
+    const { getWorkspaceGeneration } = await import('../../features/checkpoints/workspaceGeneration');
+    const { useCheckpointStore } = await import('../../stores/checkpointStore');
+    const { releaseProtectionToken } = await import('../../api/checkpoints');
+    let boundGen = getWorkspaceGeneration();
+    let boundProjectId = useCheckpointStore.getState().projectId;
+    let protectionToken: string | null = null;
+    if (previous.length > 0) {
+      const curState = useBrowserStore.getState();
+      const { datasetHasDependentWork, guardDestructiveActionWithContext } = await import('../../features/checkpoints/autoCheckpoint');
+      if (previous.some(d => datasetHasDependentWork(d.id, curState))) {
+        const guard = await guardDestructiveActionWithContext({
+          reason: 'before_dataset_remove',
+          name: `Before loading layout ${preset.name}`,
+          actionLabel: `replace open datasets with layout "${preset.name}"`,
+        });
+        if (!guard.proceed) {
+          setBusyPreset(null);
+          return;
+        }
+        boundGen = boundGen ?? guard.workspaceGeneration ?? getWorkspaceGeneration();
+        boundProjectId = boundProjectId ?? guard.projectId ?? useCheckpointStore.getState().projectId;
+        protectionToken = guard.protectionToken;
+      }
+    }
     const added: string[] = [];
     try {
       try {
@@ -330,12 +354,29 @@ export function DatasetLayoutPanel({ isFullView = false }: { isFullView?: boolea
           added.push(res.dataset.id);
         }
       } catch (error) {
-        for (const id of added) await removeDatasetApi(id).catch(() => undefined);
+        if (protectionToken) void releaseProtectionToken(protectionToken, boundProjectId);
+        for (const id of added) await removeDatasetApi(id, { expectedGeneration: boundGen, expectedProjectId: boundProjectId }).catch(() => undefined);
         throw error;
       }
-      for (const dataset of previous) {
-        const res = await removeDatasetApi(dataset.id);
+      for (let i = 0; i < previous.length; i += 1) {
+        const dataset = previous[i];
+        const genNow = getWorkspaceGeneration();
+        if (boundGen !== null && genNow !== null && genNow !== boundGen) {
+          if (protectionToken) void releaseProtectionToken(protectionToken, boundProjectId);
+          setBusyPreset(null);
+          return;
+        }
+        const res = await removeDatasetApi(dataset.id, {
+          expectedGeneration: boundGen,
+          expectedProjectId: boundProjectId,
+          ...(i === previous.length - 1 && protectionToken ? { protectionToken } : {}),
+        });
         if (!res.success) throw new Error(res.error || `Failed to remove ${dataset.label}`);
+        const genAfter = getWorkspaceGeneration();
+        if (boundGen !== null && genAfter !== null && genAfter !== boundGen) {
+          setBusyPreset(null);
+          return;
+        }
         useBrowserStore.getState().removeDataset(dataset.id);
       }
       const loaded = await getDatasets();

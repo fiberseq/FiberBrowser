@@ -17,7 +17,8 @@ async def feature_states(request: dict, state=Depends(get_state)):
     if not isinstance(request, dict):
         raise HTTPException(status_code=422, detail='Request must be an object')
     try:
-        return await asyncio.to_thread(compute, state, request.get('features'))
+        return await asyncio.to_thread(compute, state, request.get('features'), request.get('population') or 'current',
+                                       request.get('view'))
     except KeyError as error:
         raise HTTPException(status_code=404, detail='The run of a selected feature is not in this session') from error
     except (ValueError, TypeError) as error:

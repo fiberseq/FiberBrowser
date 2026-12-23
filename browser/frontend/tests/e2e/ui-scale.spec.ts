@@ -60,7 +60,8 @@ test('figure scaling preserves available space, axis hit coordinates and buttons
     await page.mouse.up();
     await expect.poll(()=>page.evaluate(()=>window.__FIBERBROWSER_STORE__!.getState().start)).toBeCloseTo(102500,-1);
     await expect.poll(()=>page.evaluate(()=>window.__FIBERBROWSER_STORE__!.getState().end)).toBeCloseTo(107500,-1);
-    await page.getByTestId('settings-rail-view').click();
+    await page.getByTestId('settings-rail-toggle').click();
+    await page.getByTestId('settings-tab-view').click();
     await expect(page.getByTestId('settings-sidebar')).toBeVisible();
     await page.getByTestId('settings-sidebar-collapse').click();
     await page.evaluate(win=>{

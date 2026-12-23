@@ -109,7 +109,9 @@ test('a headless meta-locus figure and Quantify equal the browser for the same p
   writeFileSync(info.outputPath('headless.tsv'), twin.tsv);
   expect(body(browserTsv).length).toBe(3);
   expect(body(twin.tsv)).toEqual(body(browserTsv));
-  expect(twin.read_source).toBe('fetch');
+  // The card is open, so the read track draws its curve from the panel's reads (ReadTrack quantActive) and the card
+  // reads that pool in curve units; the headless twin reads the same pool (figure/tracks/reads.py quant_active).
+  expect(twin.read_source).toBe('panel');
 
   // The metaprofile export equals the curves the tab draws: unclustered, the server's metaprofile (datasetProfiles).
   const profileOf = async () => (await (await page.request.post(`${server.baseUrl}/api/meta_locus/profile`, {

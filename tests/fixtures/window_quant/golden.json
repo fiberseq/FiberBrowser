@@ -1021,6 +1021,7 @@
      "windowed": true,
      "baseline": null,
      "method": "bootstrap",
+     "stat": "area",
      "units": "exact"
     },
     {
@@ -1033,6 +1034,7 @@
      "windowed": true,
      "baseline": null,
      "method": "bootstrap",
+     "stat": "area",
      "units": "exact"
     }
    ],
@@ -1598,5 +1600,1920 @@
   },
   "readSource": null,
   "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nfam:a\tfp\tshare of reads\tC0\t74\t11\t0.148649\t0.0704598\t0.234553\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nfam:a\tfp\tshare of reads\tC1\t73\t38\t0.520548\t0.416957\t0.646724\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nfam:a\tfp\tshare of reads\tC2\t70\t36\t0.514286\t0.403317\t0.632429\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nfam:b\tfp\tshare of reads\tC0\t69\t25\t0.362319\t0.255325\t0.466244\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nfam:b\tfp\tshare of reads\tC1\t75\t30\t0.4\t0.277917\t0.5\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nfam:b\tfp\tshare of reads\tC2\t67\t25\t0.373134\t0.276293\t0.505784\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA"
+ },
+ "curve_clusters_max": {
+  "result": {
+   "cells": [
+    {
+     "measure": "layer:nuc",
+     "group": "cl:0",
+     "value": 0.8924731182795699,
+     "lo": 0.8367297880690738,
+     "hi": 0.9529548563611491,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:1",
+     "value": 0.5405405405405406,
+     "lo": 0.4,
+     "hi": 0.7037940379403793,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:2",
+     "value": 0.90625,
+     "lo": 0.8518518518518519,
+     "hi": 1,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:0",
+     "value": 0.16129032258064516,
+     "lo": 0.11764705882352941,
+     "hi": 0.25,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:1",
+     "value": 0.6216216216216216,
+     "lo": 0.45940154440154446,
+     "hi": 0.7778455284552845,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:2",
+     "value": 0.1875,
+     "lo": 0.10344827586206896,
+     "hi": 0.3235294117647059,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "cl:0",
+     "title": "C0",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:1",
+     "title": "C1",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:2",
+     "title": "C2",
+     "color": null,
+     "dataset": null
+    }
+   ],
+   "measures": [
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "max",
+     "units": "curve"
+    },
+    {
+     "id": "layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "max",
+     "units": "curve"
+    }
+   ],
+   "tests": {
+    "layer:nuc": null,
+    "layer:tf": null
+   },
+   "reference": "cl:0",
+   "boundsBp": 250,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "readSource": "panel",
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nNuc\tlayers\tfraction of covered bp\tC0\t93\tNA\t0.892473\t0.83673\t0.952955\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC1\t37\tNA\t0.540541\t0.4\t0.703794\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC2\t32\tNA\t0.90625\t0.851852\t1\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC0\t93\tNA\t0.16129\t0.117647\t0.25\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC1\t37\tNA\t0.621622\t0.459402\t0.777846\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC2\t32\tNA\t0.1875\t0.103448\t0.323529\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "curve_clusters_sum": {
+  "result": {
+   "cells": [
+    {
+     "measure": "layer:nuc",
+     "group": "cl:0",
+     "value": 192.34408602150535,
+     "lo": 181.24460188933875,
+     "hi": 202.84103739002924,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:1",
+     "value": 64.00000000000001,
+     "lo": 38.05071428571427,
+     "hi": 89.84027777777779,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:2",
+     "value": 191.1875,
+     "lo": 171.88095238095244,
+     "hi": 209.06916666666672,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:0",
+     "value": 19.010752688172033,
+     "lo": 13.147485493230175,
+     "hi": 25.18710317460318,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:1",
+     "value": 49.99999999999998,
+     "lo": 36.99939024390243,
+     "hi": 65.84999999999995,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:2",
+     "value": 15.187500000000002,
+     "lo": 6.052597840755735,
+     "hi": 25.106701346389222,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "cl:0",
+     "title": "C0",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:1",
+     "title": "C1",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:2",
+     "title": "C2",
+     "color": null,
+     "dataset": null
+    }
+   ],
+   "measures": [
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "area",
+     "units": "curve"
+    },
+    {
+     "id": "layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "area",
+     "units": "curve"
+    }
+   ],
+   "tests": {
+    "layer:nuc": null,
+    "layer:tf": null
+   },
+   "reference": "cl:0",
+   "boundsBp": 250,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "readSource": "panel",
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nNuc\tlayers\tfraction of covered bp\tC0\t93\tNA\t192.344\t181.245\t202.841\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC1\t37\tNA\t64\t38.0507\t89.8403\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC2\t32\tNA\t191.188\t171.881\t209.069\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC0\t93\tNA\t19.0108\t13.1475\t25.1871\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC1\t37\tNA\t50\t36.9994\t65.85\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC2\t32\tNA\t15.1875\t6.0526\t25.1067\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "multi_windows": {
+  "result": {
+   "cells": [
+    {
+     "measure": "w1::layer:nuc",
+     "group": "cl:0",
+     "value": 0.8634408602150537,
+     "lo": 0.7924507640067913,
+     "hi": 0.9209065934065934,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w1::layer:nuc",
+     "group": "cl:1",
+     "value": 0.2243243243243244,
+     "lo": 0.09373183139534887,
+     "hi": 0.36280256288561935,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w1::layer:nuc",
+     "group": "cl:2",
+     "value": 0.7625000000000001,
+     "lo": 0.6068630268199234,
+     "hi": 0.9000757575757576,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w1::layer:tf",
+     "group": "cl:0",
+     "value": 0.047311827956989246,
+     "lo": 0.015053525549528978,
+     "hi": 0.08922136422136422,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w1::layer:tf",
+     "group": "cl:1",
+     "value": 0.13513513513513514,
+     "lo": 0.05713320463320465,
+     "hi": 0.2290877016129032,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w1::layer:tf",
+     "group": "cl:2",
+     "value": 0.078125,
+     "lo": 0.007130952380952392,
+     "hi": 0.17353328173374616,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w2::layer:tf",
+     "group": "cl:0",
+     "value": 0.07526881720430108,
+     "lo": 0.041237113402061855,
+     "hi": 0.13981596360628615,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w2::layer:tf",
+     "group": "cl:1",
+     "value": 0.43243243243243246,
+     "lo": 0.3125,
+     "hi": 0.6129215542521994,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w2::layer:tf",
+     "group": "cl:2",
+     "value": 0,
+     "lo": 0,
+     "hi": 0,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w3::layer:nuc",
+     "group": "cl:0",
+     "value": 127.69892473118277,
+     "lo": 120.9349025974026,
+     "hi": 133.4314113597246,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w3::layer:nuc",
+     "group": "cl:1",
+     "value": 4.918918918918919,
+     "lo": 0.6277220077220085,
+     "hi": 10.229107142857146,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w3::layer:nuc",
+     "group": "cl:2",
+     "value": 121.37499999999999,
+     "lo": 107.44691745036573,
+     "hi": 133.07380952380953,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w3::layer:tf",
+     "group": "cl:0",
+     "value": 5.075268817204299,
+     "lo": 2.851608187134502,
+     "hi": 7.627998776009791,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w3::layer:tf",
+     "group": "cl:1",
+     "value": 19.89189189189189,
+     "lo": 13.139285714285714,
+     "hi": 27.20181818181817,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "w3::layer:tf",
+     "group": "cl:2",
+     "value": 6.624999999999999,
+     "lo": 1.24098998887653,
+     "hi": 14.001470588235293,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "cl:0",
+     "title": "C0",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:1",
+     "title": "C1",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:2",
+     "title": "C2",
+     "color": null,
+     "dataset": null
+    }
+   ],
+   "measures": [
+    {
+     "id": "w1::layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "curve",
+     "baseId": "layer:nuc",
+     "window": {
+      "id": "w1",
+      "name": "TATA",
+      "color": "#2563eb",
+      "stat": "mean",
+      "from": 1460,
+      "to": 1480,
+      "span": "−40 to −20 bp"
+     }
+    },
+    {
+     "id": "w1::layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "curve",
+     "baseId": "layer:tf",
+     "window": {
+      "id": "w1",
+      "name": "TATA",
+      "color": "#2563eb",
+      "stat": "mean",
+      "from": 1460,
+      "to": 1480,
+      "span": "−40 to −20 bp"
+     }
+    },
+    {
+     "id": "w2::layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "max",
+     "units": "curve",
+     "baseId": "layer:tf",
+     "window": {
+      "id": "w2",
+      "name": "pause",
+      "color": "#b45309",
+      "stat": "max",
+      "from": 1520,
+      "to": 1580,
+      "span": "+20 to +80 bp"
+     }
+    },
+    {
+     "id": "w3::layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "area",
+     "units": "curve",
+     "baseId": "layer:nuc",
+     "window": {
+      "id": "w3",
+      "name": "+1 nuc",
+      "color": "#7c3aed",
+      "stat": "sum",
+      "from": 1600,
+      "to": 1750,
+      "span": "+100 to +250 bp"
+     }
+    },
+    {
+     "id": "w3::layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "area",
+     "units": "curve",
+     "baseId": "layer:tf",
+     "window": {
+      "id": "w3",
+      "name": "+1 nuc",
+      "color": "#7c3aed",
+      "stat": "sum",
+      "from": 1600,
+      "to": 1750,
+      "span": "+100 to +250 bp"
+     }
+    }
+   ],
+   "tests": {
+    "w1::layer:nuc": null,
+    "w1::layer:tf": null,
+    "w2::layer:tf": null,
+    "w3::layer:nuc": null,
+    "w3::layer:tf": null
+   },
+   "reference": "cl:0",
+   "boundsBp": 20,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "readSource": "panel",
+  "tsv": "window\twindow_span\tstat\tmeasure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nTATA\t1460-1480 (−40 to −20 bp)\tmean\tNuc\tlayers\tfraction of covered bp\tC0\t93\tNA\t0.863441\t0.792451\t0.920907\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTATA\t1460-1480 (−40 to −20 bp)\tmean\tNuc\tlayers\tfraction of covered bp\tC1\t37\tNA\t0.224324\t0.0937318\t0.362803\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTATA\t1460-1480 (−40 to −20 bp)\tmean\tNuc\tlayers\tfraction of covered bp\tC2\t32\tNA\t0.7625\t0.606863\t0.900076\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTATA\t1460-1480 (−40 to −20 bp)\tmean\tTF\tlayers\tfraction of covered bp\tC0\t93\tNA\t0.0473118\t0.0150535\t0.0892214\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTATA\t1460-1480 (−40 to −20 bp)\tmean\tTF\tlayers\tfraction of covered bp\tC1\t37\tNA\t0.135135\t0.0571332\t0.229088\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTATA\t1460-1480 (−40 to −20 bp)\tmean\tTF\tlayers\tfraction of covered bp\tC2\t32\tNA\t0.078125\t0.00713095\t0.173533\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\npause\t1520-1580 (+20 to +80 bp)\tmax\tTF\tlayers\tfraction of covered bp\tC0\t93\tNA\t0.0752688\t0.0412371\t0.139816\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\npause\t1520-1580 (+20 to +80 bp)\tmax\tTF\tlayers\tfraction of covered bp\tC1\t37\tNA\t0.432432\t0.3125\t0.612922\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\npause\t1520-1580 (+20 to +80 bp)\tmax\tTF\tlayers\tfraction of covered bp\tC2\t32\tNA\t0\t0\t0\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\n+1 nuc\t1600-1750 (+100 to +250 bp)\tsum\tNuc\tlayers\tfraction of covered bp\tC0\t93\tNA\t127.699\t120.935\t133.431\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\n+1 nuc\t1600-1750 (+100 to +250 bp)\tsum\tNuc\tlayers\tfraction of covered bp\tC1\t37\tNA\t4.91892\t0.627722\t10.2291\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\n+1 nuc\t1600-1750 (+100 to +250 bp)\tsum\tNuc\tlayers\tfraction of covered bp\tC2\t32\tNA\t121.375\t107.447\t133.074\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\n+1 nuc\t1600-1750 (+100 to +250 bp)\tsum\tTF\tlayers\tfraction of covered bp\tC0\t93\tNA\t5.07527\t2.85161\t7.628\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\n+1 nuc\t1600-1750 (+100 to +250 bp)\tsum\tTF\tlayers\tfraction of covered bp\tC1\t37\tNA\t19.8919\t13.1393\t27.2018\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\n+1 nuc\t1600-1750 (+100 to +250 bp)\tsum\tTF\tlayers\tfraction of covered bp\tC2\t32\tNA\t6.625\t1.24099\t14.0015\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "hits_three_curve": {
+  "result": {
+   "cells": [
+    {
+     "measure": "layer:nuc",
+     "group": "cl:0",
+     "value": 0.8022897112237928,
+     "lo": 0.7766198562608655,
+     "hi": 0.8269717466882655,
+     "n": 278,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:1",
+     "value": 0.3079417879417876,
+     "lo": 0.2548977106227107,
+     "hi": 0.3593858567249807,
+     "n": 105,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:2",
+     "value": 0.6633653846153846,
+     "lo": 0.615650202719282,
+     "hi": 0.7110024748332869,
+     "n": 96,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:0",
+     "value": 0.06130902290790088,
+     "lo": 0.04808391728858413,
+     "hi": 0.07551153567185453,
+     "n": 278,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:1",
+     "value": 0.15248071893233192,
+     "lo": 0.12316811684164626,
+     "hi": 0.1833805728745196,
+     "n": 105,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:2",
+     "value": 0.05923076923076925,
+     "lo": 0.03989339039568243,
+     "hi": 0.07994893679806403,
+     "n": 96,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "cl:0",
+     "title": "C0",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:1",
+     "title": "C1",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:2",
+     "title": "C2",
+     "color": null,
+     "dataset": null
+    }
+   ],
+   "measures": [
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "curve"
+    },
+    {
+     "id": "layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "curve"
+    }
+   ],
+   "tests": {
+    "layer:nuc": null,
+    "layer:tf": null
+   },
+   "reference": "cl:0",
+   "boundsBp": 216.66666666666666,
+   "seed": 1,
+   "resamples": 1000,
+   "hits": [
+    {
+     "id": "h1",
+     "label": "Hit 1",
+     "from": 1300,
+     "to": 1550,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h2",
+     "label": "Hit 2",
+     "from": 800,
+     "to": 950,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h3",
+     "label": "Hit 3",
+     "from": 1450,
+     "to": 1700,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    }
+   ]
+  },
+  "readSource": "panel",
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nNuc\tlayers\tfraction of covered bp\tC0\t278\tNA\t0.80229\t0.77662\t0.826972\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC1\t105\tNA\t0.307942\t0.254898\t0.359386\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC2\t96\tNA\t0.663365\t0.61565\t0.711002\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC0\t278\tNA\t0.061309\t0.0480839\t0.0755115\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC1\t105\tNA\t0.152481\t0.123168\t0.183381\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC2\t96\tNA\t0.0592308\t0.0398934\t0.0799489\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "hits_three_curve_union_sum": {
+  "result": {
+   "cells": [
+    {
+     "measure": "layer:nuc",
+     "group": "cl:0",
+     "value": 220.02372604020576,
+     "lo": 211.47969686556277,
+     "hi": 227.80219784953456,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:1",
+     "value": 91.08108108108105,
+     "lo": 72.96638429078529,
+     "hi": 108.37934193721163,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "cl:2",
+     "value": 175.71875000000003,
+     "lo": 160.6823125,
+     "hi": 192.38459967320256,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:0",
+     "value": 17.00070126227208,
+     "lo": 13.200102562786073,
+     "hi": 20.820366300366274,
+     "n": 93,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:1",
+     "value": 40.23190932868354,
+     "lo": 31.092537242169634,
+     "hi": 50.50582949308757,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "cl:2",
+     "value": 17.562500000000004,
+     "lo": 11.571113445378147,
+     "hi": 23.567772317772327,
+     "n": 32,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "cl:0",
+     "title": "C0",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:1",
+     "title": "C1",
+     "color": null,
+     "dataset": null
+    },
+    {
+     "id": "cl:2",
+     "title": "C2",
+     "color": null,
+     "dataset": null
+    }
+   ],
+   "measures": [
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "area",
+     "units": "curve"
+    },
+    {
+     "id": "layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "stat": "area",
+     "units": "curve"
+    }
+   ],
+   "tests": {
+    "layer:nuc": null,
+    "layer:tf": null
+   },
+   "reference": "cl:0",
+   "boundsBp": 275,
+   "seed": 1,
+   "resamples": 1000,
+   "hits": [
+    {
+     "id": "h1",
+     "label": "Hit 1",
+     "from": 1300,
+     "to": 1550,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h2",
+     "label": "Hit 2",
+     "from": 800,
+     "to": 950,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h3",
+     "label": "Hit 3",
+     "from": 1450,
+     "to": 1700,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    }
+   ]
+  },
+  "readSource": "panel",
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nNuc\tlayers\tfraction of covered bp\tC0\t93\tNA\t220.024\t211.48\t227.802\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC1\t37\tNA\t91.0811\t72.9664\t108.379\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tC2\t32\tNA\t175.719\t160.682\t192.385\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC0\t93\tNA\t17.0007\t13.2001\t20.8204\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC1\t37\tNA\t40.2319\t31.0925\t50.5058\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tC2\t32\tNA\t17.5625\t11.5711\t23.5678\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "hits_three_exact": {
+  "result": {
+   "cells": [
+    {
+     "measure": "layer:nuc",
+     "group": "napa_ddda|0",
+     "value": 0.7876650563607085,
+     "lo": 0.7556121023187724,
+     "hi": 0.8168912956544921,
+     "n": 143,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "napa_ddda|1",
+     "value": 0.301840490797546,
+     "lo": 0.19323147371673216,
+     "hi": 0.41373288352272725,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "napa_ddda|2",
+     "value": 0.6512426035502958,
+     "lo": 0.5476118055555556,
+     "hi": 0.7364332704454104,
+     "n": 39,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "demo_copy|0",
+     "value": 0.7817094017094017,
+     "lo": 0.7387484014295373,
+     "hi": 0.8201940141346464,
+     "n": 135,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "demo_copy|1",
+     "value": 0.2707333333333333,
+     "lo": 0.19372331327209374,
+     "hi": 0.3576722303497805,
+     "n": 68,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "demo_copy|2",
+     "value": 0.6435627530364373,
+     "lo": 0.5710635267736447,
+     "hi": 0.7248415514959935,
+     "n": 57,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "napa_ddda|0",
+     "value": 0.051111111111111114,
+     "lo": 0.0374483423721617,
+     "hi": 0.0658361072547906,
+     "n": 143,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "napa_ddda|1",
+     "value": 0.08098159509202454,
+     "lo": 0.05222899366258742,
+     "hi": 0.10823631446783849,
+     "n": 37,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "napa_ddda|2",
+     "value": 0.025680473372781065,
+     "lo": 0.00974540566959922,
+     "hi": 0.04401812807881773,
+     "n": 39,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "demo_copy|0",
+     "value": 0.05388034188034188,
+     "lo": 0.03641227132335472,
+     "hi": 0.07157019320234248,
+     "n": 135,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "demo_copy|1",
+     "value": 0.15986666666666666,
+     "lo": 0.12116796195748608,
+     "hi": 0.20459905949703527,
+     "n": 68,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "demo_copy|2",
+     "value": 0.06623481781376518,
+     "lo": 0.04037203758603353,
+     "hi": 0.09404034241245127,
+     "n": 57,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "napa_ddda|0",
+     "title": "A · C0",
+     "color": null,
+     "dataset": "napa_ddda"
+    },
+    {
+     "id": "napa_ddda|1",
+     "title": "A · C1",
+     "color": null,
+     "dataset": "napa_ddda"
+    },
+    {
+     "id": "napa_ddda|2",
+     "title": "A · C2",
+     "color": null,
+     "dataset": "napa_ddda"
+    },
+    {
+     "id": "demo_copy|0",
+     "title": "B · C0",
+     "color": null,
+     "dataset": "demo_copy"
+    },
+    {
+     "id": "demo_copy|1",
+     "title": "B · C1",
+     "color": null,
+     "dataset": "demo_copy"
+    },
+    {
+     "id": "demo_copy|2",
+     "title": "B · C2",
+     "color": null,
+     "dataset": "demo_copy"
+    }
+   ],
+   "measures": [
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    },
+    {
+     "id": "layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    }
+   ],
+   "tests": {
+    "layer:nuc": null,
+    "layer:tf": null
+   },
+   "reference": "napa_ddda|0",
+   "boundsBp": 216.66666666666666,
+   "seed": 1,
+   "resamples": 300,
+   "hits": [
+    {
+     "id": "h1",
+     "label": "Hit 1",
+     "from": 1300,
+     "to": 1550,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h2",
+     "label": "Hit 2",
+     "from": 800,
+     "to": 950,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h3",
+     "label": "Hit 3",
+     "from": 1450,
+     "to": 1700,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    }
+   ]
+  },
+  "readSource": "panel",
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nNuc\tlayers\tfraction of covered bp\tA · C0\t143\tNA\t0.787665\t0.755612\t0.816891\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tA · C1\t37\tNA\t0.30184\t0.193231\t0.413733\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tA · C2\t39\tNA\t0.651243\t0.547612\t0.736433\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tB · C0\t135\tNA\t0.781709\t0.738748\t0.820194\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tB · C1\t68\tNA\t0.270733\t0.193723\t0.357672\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tB · C2\t57\tNA\t0.643563\t0.571064\t0.724842\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tA · C0\t143\tNA\t0.0511111\t0.0374483\t0.0658361\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tA · C1\t37\tNA\t0.0809816\t0.052229\t0.108236\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tA · C2\t39\tNA\t0.0256805\t0.00974541\t0.0440181\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tB · C0\t135\tNA\t0.0538803\t0.0364123\t0.0715702\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tB · C1\t68\tNA\t0.159867\t0.121168\t0.204599\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tB · C2\t57\tNA\t0.0662348\t0.040372\t0.0940403\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "hits_three_fresh": {
+  "result": {
+   "cells": [
+    {
+     "measure": "layer:nuc",
+     "group": "ds:napa_ddda",
+     "value": 0.6415705760038887,
+     "lo": 0.6041607022095526,
+     "hi": 0.6759871805545418,
+     "n": 334,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "ds:napa_ddda",
+     "value": 0.055142988307094055,
+     "lo": 0.04545792004483731,
+     "hi": 0.06545819023701961,
+     "n": 334,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "ds:napa_ddda",
+     "title": "A",
+     "color": "#3b82f6",
+     "dataset": "napa_ddda"
+    }
+   ],
+   "measures": [
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    },
+    {
+     "id": "layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    }
+   ],
+   "tests": {
+    "layer:nuc": null,
+    "layer:tf": null
+   },
+   "reference": "ds:napa_ddda",
+   "boundsBp": 216.66666666666666,
+   "seed": 1,
+   "resamples": 1000,
+   "hits": [
+    {
+     "id": "h1",
+     "label": "Hit 1",
+     "from": 1300,
+     "to": 1550,
+     "chrom": "meta:832495e9e3147c40.vdd7901112b"
+    },
+    {
+     "id": "h2",
+     "label": "Hit 2",
+     "from": 800,
+     "to": 950,
+     "chrom": "meta:832495e9e3147c40.vdd7901112b"
+    },
+    {
+     "id": "h3",
+     "label": "Hit 3",
+     "from": 1450,
+     "to": 1700,
+     "chrom": "meta:832495e9e3147c40.vdd7901112b"
+    }
+   ]
+  },
+  "readSource": "fetch",
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nNuc\tlayers\tfraction of covered bp\tA\t334\tNA\t0.641571\t0.604161\t0.675987\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tA\t334\tNA\t0.055143\t0.0454579\t0.0654582\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "hits_three_size_band_flank": {
+  "result": {
+   "cells": [
+    {
+     "measure": "size:band",
+     "group": "ds:napa_ddda",
+     "value": 0.3057553956834532,
+     "lo": 0.26372382403869005,
+     "hi": 0.35584173574168004,
+     "n": 342,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": 0,
+     "enrichLo": 0,
+     "enrichHi": 0,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "ds:napa_ddda",
+     "title": "A",
+     "color": "#3b82f6",
+     "dataset": "napa_ddda"
+    }
+   ],
+   "measures": [
+    {
+     "id": "size:band",
+     "label": "Footprints in the size band",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "source": "size-band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options",
+     "baseline": "region",
+     "method": "bootstrap"
+    }
+   ],
+   "tests": {
+    "size:band": null
+   },
+   "reference": "ds:napa_ddda",
+   "boundsBp": 216.66666666666666,
+   "seed": 1,
+   "resamples": 400,
+   "hits": [
+    {
+     "id": "h1",
+     "label": "Hit 1",
+     "from": 1300,
+     "to": 1550,
+     "chrom": "meta:832495e9e3147c40.vdd7901112b"
+    },
+    {
+     "id": "h2",
+     "label": "Hit 2",
+     "from": 800,
+     "to": 950,
+     "chrom": "meta:832495e9e3147c40.vdd7901112b"
+    },
+    {
+     "id": "h3",
+     "label": "Hit 3",
+     "from": 1450,
+     "to": 1700,
+     "chrom": "meta:832495e9e3147c40.vdd7901112b"
+    }
+   ]
+  },
+  "readSource": null,
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFootprints in the size band\tsize-band\tshare of footprints in the size band\tA\t342\tNA\t0.305755\t0.263724\t0.355842\tbootstrap\t0\t0\t0\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "hits_overlap_union_exact": {
+  "result": {
+   "cells": [
+    {
+     "measure": "layer:nuc",
+     "group": "napa_ddda|0",
+     "value": 0.7827047619047619,
+     "lo": 0.750288006828852,
+     "hi": 0.8117089531868432,
+     "n": 48,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "napa_ddda|1",
+     "value": 0.33357664233576645,
+     "lo": 0.2650128775834658,
+     "hi": 0.4204159420289855,
+     "n": 13,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "napa_ddda|2",
+     "value": 0.6225174825174825,
+     "lo": 0.5583531468531469,
+     "hi": 0.6880764462809916,
+     "n": 13,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "demo_copy|0",
+     "value": 0.7833131313131313,
+     "lo": 0.7309517045454546,
+     "hi": 0.8349906126482213,
+     "n": 45,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "demo_copy|1",
+     "value": 0.2853174603174603,
+     "lo": 0.21235372950096987,
+     "hi": 0.36775893608074,
+     "n": 24,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:nuc",
+     "group": "demo_copy|2",
+     "value": 0.6240191387559808,
+     "lo": 0.5452291666666667,
+     "hi": 0.7114365591397849,
+     "n": 19,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "napa_ddda|0",
+     "value": 0.05180952380952381,
+     "lo": 0.037078192640692655,
+     "hi": 0.06405645522388059,
+     "n": 48,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "napa_ddda|1",
+     "value": 0.08321167883211679,
+     "lo": 0.0543508266993264,
+     "hi": 0.12228474576271185,
+     "n": 13,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "napa_ddda|2",
+     "value": 0.02979020979020979,
+     "lo": 0.00822107438016529,
+     "hi": 0.05734120425029515,
+     "n": 13,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "demo_copy|0",
+     "value": 0.05365656565656566,
+     "lo": 0.033083065583065584,
+     "hi": 0.07440909090909087,
+     "n": 45,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "demo_copy|1",
+     "value": 0.15198412698412697,
+     "lo": 0.1119054507527662,
+     "hi": 0.19476019778941245,
+     "n": 24,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:tf",
+     "group": "demo_copy|2",
+     "value": 0.06976076555023923,
+     "lo": 0.045896937287311625,
+     "hi": 0.09469602272727268,
+     "n": 19,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "napa_ddda|0",
+     "title": "A · C0",
+     "color": null,
+     "dataset": "napa_ddda"
+    },
+    {
+     "id": "napa_ddda|1",
+     "title": "A · C1",
+     "color": null,
+     "dataset": "napa_ddda"
+    },
+    {
+     "id": "napa_ddda|2",
+     "title": "A · C2",
+     "color": null,
+     "dataset": "napa_ddda"
+    },
+    {
+     "id": "demo_copy|0",
+     "title": "B · C0",
+     "color": null,
+     "dataset": "demo_copy"
+    },
+    {
+     "id": "demo_copy|1",
+     "title": "B · C1",
+     "color": null,
+     "dataset": "demo_copy"
+    },
+    {
+     "id": "demo_copy|2",
+     "title": "B · C2",
+     "color": null,
+     "dataset": "demo_copy"
+    }
+   ],
+   "measures": [
+    {
+     "id": "layer:nuc",
+     "label": "Nuc",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    },
+    {
+     "id": "layer:tf",
+     "label": "TF",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    }
+   ],
+   "tests": {
+    "layer:nuc": null,
+    "layer:tf": null
+   },
+   "reference": "napa_ddda|0",
+   "boundsBp": 275,
+   "seed": 1,
+   "resamples": 300,
+   "hits": [
+    {
+     "id": "h1",
+     "label": "Hit 1",
+     "from": 1300,
+     "to": 1550,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h2",
+     "label": "Hit 2",
+     "from": 800,
+     "to": 950,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    },
+    {
+     "id": "h3",
+     "label": "Hit 3",
+     "from": 1450,
+     "to": 1700,
+     "chrom": "meta:238955eae64ac150.vccdf17f075"
+    }
+   ]
+  },
+  "readSource": "panel",
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nNuc\tlayers\tfraction of covered bp\tA · C0\t48\tNA\t0.782705\t0.750288\t0.811709\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tA · C1\t13\tNA\t0.333577\t0.265013\t0.420416\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tA · C2\t13\tNA\t0.622517\t0.558353\t0.688076\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tB · C0\t45\tNA\t0.783313\t0.730952\t0.834991\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tB · C1\t24\tNA\t0.285317\t0.212354\t0.367759\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nNuc\tlayers\tfraction of covered bp\tB · C2\t19\tNA\t0.624019\t0.545229\t0.711437\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nTF\tlayers\tfraction of covered bp\tA · C0\t48\tNA\t0.0518095\t0.0370782\t0.0640565\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tA · C1\t13\tNA\t0.0832117\t0.0543508\t0.122285\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nTF\tlayers\tfraction of covered bp\tA · C2\t13\tNA\t0.0297902\t0.00822107\t0.0573412\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nTF\tlayers\tfraction of covered bp\tB · C0\t45\tNA\t0.0536566\t0.0330831\t0.0744091\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tB · C1\t24\tNA\t0.151984\t0.111905\t0.19476\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nTF\tlayers\tfraction of covered bp\tB · C2\t19\tNA\t0.0697608\t0.0458969\t0.094696\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA"
  }
 }

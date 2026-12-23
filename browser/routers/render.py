@@ -101,7 +101,9 @@ async def recluster_for_figure(request: RenderClusterRequest, state=Depends(get_
 async def push_live_state(payload: LiveFigureState, state=Depends(get_state)):
     """The open browser tab reports what it shows, for source="current" figures."""
     from services.figure_render import store_live_state
-    return store_live_state(state, payload)
+    # Offload to a worker thread: store_live_state takes state_lock(state), which must never
+    # block the asyncio event loop while a reference/genome load or restore holds state_lock.
+    return await asyncio.to_thread(store_live_state, state, payload)
 
 
 @router.get("/api/render/live_state")

@@ -39,6 +39,21 @@ describe('one registry for families and NFRs', () => {
     expect(units.has(unitKey('ds', 'r2'))).toBe(false);
     spy.mockRestore();
   });
+  it("Run asks the run's whole population from the server; Current the view's (merge audit 63 Codex r1 #3)", async () => {
+    vi.restoreAllMocks();       // (earlier tests leave loadFamilyMembership spied)
+    const api = await import('../../api/features');
+    const hit = { setId: 's', hitId: 'h', typeId: 'footprint-family', start: 0, end: 10, chrom: 'chr1', hasStates: true, refs: [] } as never;
+    vi.mocked(api.getFeatureStates).mockClear();
+    await shared.loadFamilyMembership([hit], 'run');
+    expect(vi.mocked(api.getFeatureStates).mock.calls.at(-1)?.[1]).toBe('run');
+    await shared.loadFamilyMembership([hit]);
+    expect(vi.mocked(api.getFeatureStates).mock.calls.at(-1)?.[1]).toBe('current');
+    const spy = vi.spyOn(shared, 'familyHits').mockReturnValue([hit]);
+    const load = vi.spyOn(shared, 'loadFamilyMembership').mockResolvedValue(new Map());
+    await wq.loadFamilies([{ id: 'fam:s|h' } as never], { state: {}, view: { chrom: 'chr1', start: 0, end: 1000 }, familyReads: 'run' } as unknown as LoadContext, shared.FAMILY_KINDS[0]);
+    expect(load.mock.calls.at(-1)?.[1]).toBe('run');
+    spy.mockRestore(); load.mockRestore();
+  });
   it('by default a share is over the evaluated reads the view shows now (owner decision 6, audit 63 B-M6)', async () => {
     const hit = { setId: 's', hitId: 'h', start: 0, end: 10, chrom: 'chr1', hasStates: true, refs: [] } as never;
     const spy = vi.spyOn(shared, 'familyHits').mockReturnValue([hit]);

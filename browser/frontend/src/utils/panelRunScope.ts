@@ -1,6 +1,6 @@
 import { foldedInShownGraph } from '../stores/graphMembership';
 import type { PanelConfig } from '../types';
-import { isPanOrZoom } from '../stores/siteLock';
+import { isPanOrZoom, isWithinLoadedWindow } from '../stores/siteLock';
 import type { Locus } from './panelNavigation';
 import { mainReferenceIdentity } from './search/navigationIntent';
 
@@ -23,6 +23,7 @@ type ViewState = {
   chrom: string;
   start: number;
   end: number;
+  prefetchMultiplier?: number;
   datasets?: Array<{ id: string; source_identity?: string; live_lift?: { key: string }; molecule_groups?: [string, string][] }>;
   currentGenome?: string | null;
   fastaPath?: string | null;
@@ -67,14 +68,17 @@ export function captureRunViews(s: ViewState, stateKeys: Iterable<string>): RunV
   return out;
 }
 
+export { isWithinLoadedWindow };
+
 /** Every captured panel still shows its view (see the module comment for `mode`). */
-export function runViewsStillCurrent(views: RunView[], s: ViewState, mode: 'exact' | 'panOrZoom' = 'exact'): boolean {
+export function runViewsStillCurrent(views: RunView[], s: ViewState, mode: 'exact' | 'panOrZoom' | 'loadedWindow' = 'exact'): boolean {
   return views.every(view => {
     const panel = view.panelId ? s.panels.find(p => p.id === view.panelId) ?? null : null;
     if (view.panelId && (!panel || !isDataset(panel) || keyOf(panel) !== view.stateKey)) return false;
     if (referenceOf(panel, s) !== view.reference) return false;
     if (view.analysisIdentity !== analysisIdentityOf(panel, s)) return false;
     const now = locusOf(panel, s);
+    if (mode === 'loadedWindow') return isWithinLoadedWindow(view, now, s.prefetchMultiplier);
     if (mode === 'panOrZoom') return isPanOrZoom(view, now);
     return now.chrom === view.chrom && now.start === view.start && now.end === view.end;
   });

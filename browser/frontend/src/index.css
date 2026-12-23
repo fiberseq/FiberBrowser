@@ -52,13 +52,13 @@
 
   /* Function colours of the read operations, one each (Scan, Cluster, Sort, Filter);
      Scan, Cluster and Filter are the colours of the panels they lead to (Peak Detection
-     #1d4ed8, Clusters #0891b2, Rules #9333ea). Cluster's label is a step darker in the same
+     #1d4ed8, Clusters #0891b2, Rules #701a75 since 3.2). Cluster's label is a step darker in the same
      cyan (#0e7490): white-ground text in the panel's own cyan is under 4.5:1. */
   --fb-action-peaks: #1d4ed8;
   --fb-action-cluster: #0891b2;
   --fb-action-cluster-ink: #0e7490;
   --fb-action-sort: #b45309;
-  --fb-action-filter: #9333ea;
+  --fb-action-filter: #701a75;
   /* Highlight: the Regions panel's teal (highlights are region annotations). */
   --fb-action-highlight: #0f766e;
 }
@@ -518,6 +518,34 @@ input[type='checkbox'], input[type='radio'], input[type='range'], progress {
     border-color: color-mix(in srgb, var(--tone) 45%, transparent);
   }
 
+  /* Min footprints in the Filter group (3.2): an active filter in the Filter tone, its count a quiet grey badge. */
+  .fb-minfp-chip {
+    --tone: var(--fb-action-filter);
+    color: var(--tone);
+    border-color: color-mix(in srgb, var(--tone) 35%, transparent);
+    background-color: color-mix(in srgb, var(--tone) 6%, transparent);
+  }
+  .fb-minfp-chip:hover { background-color: color-mix(in srgb, var(--tone) 12%, transparent); }
+  .fb-minfp-chip[aria-expanded='true'] { border-color: var(--tone); }
+  html.dark .fb-minfp-chip {
+    color: color-mix(in srgb, var(--tone) 50%, white);
+    border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+    background-color: color-mix(in srgb, var(--tone) 20%, transparent);
+  }
+  .fb-minfp-badge { color: #374151; background-color: rgb(107 114 128 / 0.14); }
+  .fb-minfp-badge-quiet { color: #6b7280; background-color: rgb(107 114 128 / 0.08); }
+  html.dark .fb-minfp-badge { color: #e5e7eb; background-color: rgb(255 255 255 / 0.12); }
+  html.dark .fb-minfp-badge-quiet { color: #9ca3af; background-color: rgb(255 255 255 / 0.06); }
+  .fb-minfp-relaxed { font-weight: 500; text-decoration: underline dotted; text-underline-offset: 2px; }
+  .fb-minfp-relaxed-note {
+    color: var(--fb-action-filter);
+    background-color: color-mix(in srgb, var(--fb-action-filter) 7%, transparent);
+  }
+  html.dark .fb-minfp-relaxed-note {
+    color: color-mix(in srgb, var(--fb-action-filter) 45%, white);
+    background-color: color-mix(in srgb, var(--fb-action-filter) 20%, transparent);
+  }
+
   /* Analysis-strip chip in its panel's colour (--chip): tinted at rest, solid when open. */
   .fb-strip-chip {
     --chip: #666;
@@ -647,9 +675,9 @@ input[type='checkbox'], input[type='radio'], input[type='range'], progress {
 }
 
 /* Analysis panel launchers in the sidebar rail (components/controls/PanelRail):
-   the settings icons' size, but a tile filled with the panel's colour (shaded
-   for 4.5:1 under the white icon, utils/railTileColor) so the two groups read
-   apart. An open panel is ringed in its colour; a minimized one has a dot. */
+   the settings icons' size, filled with each panel's signature colour (shaded
+   for 4.5:1 under the white icon, utils/railTileColor) so panels stay easy to
+   spot at a glance. An open panel is ringed in its colour; a minimized one has a dot. */
 .fb-rail-tile {
   --tile: #475569;
   --tile-ring: var(--tile);
@@ -694,7 +722,6 @@ input[type='checkbox'], input[type='radio'], input[type='range'], progress {
   box-shadow: 0 0 0 2px rgb(var(--fb-surface-sunken));
 }
 html.dark .fb-rail-tile-face { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
-/* On the dark rail the ring is the panel's own colour lifted toward white (3:1 on the rail). */
 html.dark .fb-rail-tile[aria-pressed='true'] .fb-rail-tile-face { outline-color: color-mix(in srgb, var(--tile-ring) 70%, white); }
 html.dark .fb-rail-tile-dot { box-shadow: 0 0 0 2px #0f1524; }
 /* A Preview feature's tile (utils/previewFeatures): a small amber "P" at its top right. */
@@ -738,6 +765,16 @@ html.dark .fb-rail-tile-preview { box-shadow: 0 0 0 1.5px #0f1524; }
 @media (prefers-reduced-motion: reduce) {
   .fb-cue-pulse { animation: none; box-shadow: 0 0 0 2px rgb(59 130 246 / 0.6); }
 }
+/* The minimized-panels bar pulses once when a panel goes into it (components/tracks/MinimizedBar). */
+.fb-minbar-pulse { animation: fb-minbar-pulse 700ms ease-out 1; }
+@keyframes fb-minbar-pulse {
+  0% { box-shadow: inset 0 0 0 0 rgb(59 130 246 / 0); }
+  35% { box-shadow: inset 0 0 0 2px rgb(59 130 246 / 0.55); background-color: rgb(59 130 246 / 0.08); }
+  100% { box-shadow: inset 0 0 0 0 rgb(59 130 246 / 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fb-minbar-pulse { animation: none; }
+}
 /* The rail's "more panels" chevrons at the ends of its launchers. */
 .fb-rail-more {
   display: flex;
@@ -760,6 +797,48 @@ html.dark .fb-rail-tile-preview { box-shadow: 0 0 0 1.5px #0f1524; }
 /* A hover tip never shows under an open context menu (usability audit SV-5): tips carry data-fb-hover-tip,
    menus set data-fb-menu-open on <body> while they are open. */
 body[data-fb-menu-open] [data-fb-hover-tip] { display: none !important; }
+
+/* Rail layout A (3.2): a group's header (folds it) and, folded, its colour strip (plugins/railGroups). */
+.fb-rail-group-header {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
+  padding: 1px 0;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgb(100 116 139);
+  border-radius: 4px;
+  user-select: none;
+}
+.fb-rail-group-header:hover { color: rgb(30 41 59); background: rgb(15 23 42 / 0.05); }
+.fb-rail-group-header:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--fb-brand-500) / 0.7); }
+html.dark .fb-rail-group-header { color: rgb(148 163 184); }
+html.dark .fb-rail-group-header:hover { color: rgb(226 232 240); background: rgb(255 255 255 / 0.08); }
+.fb-rail-group-strip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  border-radius: 9999px;
+}
+.fb-rail-group-strip-bar {
+  display: flex;
+  width: 1.75rem;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 9999px;
+}
+.fb-rail-group-strip-bar > span { flex: 1 1 0; }
+.fb-rail-group-strip:hover .fb-rail-group-strip-bar { filter: brightness(0.9); height: 0.625rem; }
+.fb-rail-group-strip:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--fb-brand-500) / 0.7); }
+html.dark .fb-rail-group-strip-bar { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
 /* Loading feedback (3.1.5, components/ActivityFeedback.tsx): a panel's thin indeterminate bar, its stale content
    dimmed slightly while it updates, and the toolbar's activity dot. */
 [data-panel-body][data-busy="1"] { opacity: 0.78; transition: opacity 150ms ease-out; }

@@ -29,6 +29,14 @@ export type { JupyterHighlight, JupyterMarker, JupyterFootprintColor } from '../
 
 export interface JupyterState {
   version: number;
+  workspace_generation?: number;
+  pending_checkpoint_op?: {
+    op_id: string;
+    type: 'capture' | 'hydrate';
+    workspace_generation?: number | null;
+    checkpoint_id?: string | null;
+    target_window_id?: string | null;
+  };
   has_custom_reads: boolean;
   has_pushed_reads: boolean;
   pushed_reads: Array<{ id: string; intervals: [number, number, number][] }> | null;
@@ -125,6 +133,12 @@ export interface JupyterState {
     min_fp_quality?: number | null;
     show_duplicate_reads?: boolean | null;
     show_qc_fail_reads?: boolean | null;
+    /** 3.2: Min footprints' auto-relax on or off. */
+    min_footprints_auto_relax?: boolean | null;
+    /** Per-viewer: list diagnostic layers in the layer list (display only). */
+    show_diagnostic_layers?: boolean | null;
+    /** Per-viewer: where the minimized-panels bar sits (3.2): 'below-datasets' (default) or 'above-datasets'. */
+    minimized_bar_position?: 'below-datasets' | 'above-datasets' | null;
     /** The default metaprofile follows the Tracks layer toggles (true) or keeps its own sources (false). */
     metaprofile_follow_active_layers?: boolean | null;
     /** The session's layer colours: merged in (null forgets one); `replace_layer_color_overrides` starts from none. */
@@ -144,6 +158,14 @@ export interface JupyterState {
     workspace?: 'browser' | 'plots' | 'hub' | null;
     /** Reverse the view (Flip to gene direction turns it on: reads and plots flip together). */
     reversed?: boolean | null;
+    /** The Feature hub's tab (any registered id; 'hits' is 'sets'). */
+    hub_tab?: string | null;
+    /** The one selection (select_classes / clear_feature_selection): {mode, refs}, or ordered {ops} in the summary. */
+    /** Graph carriers (select_carriers, filter_carriers, split_by_carrier, set_graph_quant): an operation. */
+    graph_carriers?: Record<string, unknown> | null;
+    feature_selection?: { mode?: 'replace' | 'add' | 'remove'; refs?: Array<Record<string, unknown>>; ops?: Array<{ mode?: string; refs?: Array<Record<string, unknown>> }> } | null;
+    /** The State rules tab (set_state_rules): rules, anchorMode, kinds, pickedGenes, bedPath, tablePath, path, run. */
+    state_rules?: Record<string, unknown> | null;
   };
 }
 
@@ -200,6 +222,7 @@ export interface BrowserSettingsSnapshot {
   show_genome_overview?: boolean;
   session_manifest?: SessionManifest;
   active_panels?: Array<Record<string, unknown>>;
+  dataset_panels?: Array<Record<string, unknown>>;
   hidden_strip_panels?: string[];
   cluster_assignments?: Record<string, Record<string, number>>;
   cluster_order?: Record<string, number[]>;
@@ -208,6 +231,13 @@ export interface BrowserSettingsSnapshot {
   min_fp_quality?: number;
   show_duplicate_reads?: boolean;
   show_qc_fail_reads?: boolean;
+  /** 3.2 Min footprints in the toolbar: its default, auto-relax, and what it hides over the read panels in view. */
+  min_footprints_default?: number;
+  min_footprints_auto_relax?: boolean;
+  min_footprints_relaxed?: { from: number; label: string; hidden: number } | null;
+  reads_hidden_by_min_footprints?: { reads: number; hidden: number; uncalled_hidden: number; few_footprints_hidden: number; datasets: number } | null;
+  show_diagnostic_layers?: boolean;
+  minimized_bar_position?: 'below-datasets' | 'above-datasets';
   metaprofile_follow_active_layers?: boolean | null;
   layer_color_overrides?: Record<string, string>;
   user_layer_colors?: Record<string, string>;
@@ -217,6 +247,10 @@ export interface BrowserSettingsSnapshot {
   workspace?: 'browser' | 'plots' | 'hub';
   meta_locus?: Record<string, unknown> | null;
   reversed?: boolean;
+  /** The Feature hub (BrowserClient.get_hub_state): its tab, the registered tabs, the selection and the sets it lists. */
+  hub?: Record<string, unknown>;
+  /** The graph Quantify card (get_graph_quant). */
+  graph_quant?: Record<string, unknown>;
 }
 
 export async function getJupyterState(): Promise<JupyterState> {

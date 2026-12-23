@@ -24,7 +24,7 @@ def test_fresh_reads_send_the_read_filters(monkeypatch):
     seen = []
     monkeypatch.setattr(re_, "compact_reads_payload_for_request", lambda st, **kw: seen.append(kw) or {"reads": []})
     view = {"chrom": "chr1", "start": 0, "end": 100}
-    mln._fresh_reads(object(), view, ["d"], ["nuc"], False, 10, 1)
+    mln._fresh_reads(object(), view, ["d"], ["nuc"], False, 10, 1, mln.read_filters({}))
     assert seen[-1]["min_footprints"] == 5 and seen[-1]["hide_uncalled"] is True
     mln._fresh_reads(object(), view, ["d"], ["nuc"], False, 10, 1, mln.read_filters({"minFootprints": -1}))
     assert seen[-1]["min_footprints"] == 0 and seen[-1]["hide_uncalled"] is False
@@ -68,3 +68,23 @@ def test_the_python_twin_sends_min_footprints(monkeypatch):
     assert sent["path"] == "/api/meta_locus/quantify" and sent["body"]["min_footprints"] == -1
     c.quantify_window(bounds={"window": [0, 10]})
     assert "min_footprints" not in sent["body"]  # the session's setting, else 5 (the server's default)
+
+
+def test_fresh_reads_leave_out_reads_hidden_in_the_datasets_panels(monkeypatch):
+    """Hide read: a fresh sample (the view's, and each hit's outside the view, 3.2) leaves out the reads no panel of the
+    dataset shows, as the browser's compactReads does (sources.ts hiddenInEveryPanel; audit 63 B-H9: a read hidden in
+    one panel but shown in another stays)."""
+    import services.read_endpoint as re_
+    from services import meta_locus_numbers as mln
+    monkeypatch.setattr(re_, "compact_reads_payload_for_request",
+                        lambda st, **kw: {"reads": [{"id": "r1"}, {"id": "r2", "analysis_id": "r2_1"}, {"id": "r3"}]})
+    view = {"chrom": "chr1", "start": 0, "end": 100}
+    fe = {"excludedReadIds": {"pA": ["r1", "r2_1"], "other": ["r3"]}}
+    hidden = mln._panel_hidden(fe, [{"key": "pA", "datasetId": "d"}], ("chr1", 0, 100))
+    got = mln._fresh_reads(object(), view, ["d"], ["nuc"], False, 10, 1, mln.read_filters(fe), hidden)
+    assert [r["id"] for r in got[0][1]] == ["r3"]
+    # Two panels of the dataset: a read hidden in one and shown in the other is still a read the view shows.
+    fe = {"excludedReadIds": {"pA": ["r1", "r2_1"], "pB": ["r1"]}}
+    hidden = mln._panel_hidden(fe, [{"key": "pA", "datasetId": "d"}, {"key": "pB", "datasetId": "d"}], ("chr1", 0, 100))
+    got = mln._fresh_reads(object(), view, ["d"], ["nuc"], False, 10, 1, mln.read_filters(fe), hidden)
+    assert [r["id"] for r in got[0][1]] == ["r2", "r3"]

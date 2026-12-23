@@ -7,18 +7,33 @@
  */
 import { useBrowserStore, type BrowserState } from '../stores/browserStore';
 import type { BrowserSettingsSnapshot, JupyterState } from '../api/jupyter';
+import { DEFAULT_MIN_FOOTPRINTS, minFootprintsRelaxedApplies } from '../stores/uiSlice';
+import { summarizeMinFootprintsHidden } from '../utils/minFootprintsSummary';
 import { applyFollowActiveLayers, followsActiveLayers, isDefaultMetaprofile } from '../utils/defaultMetaprofile';
 import { normalizeLayerColorMap, normalizeLayerHex, layerColorKey } from '../utils/layerColors';
 import { useWorkspaceStore, openPlots, setWorkspace, type WorkspaceView } from '../features/plots/workspace';
+import { openDifferentialInHub } from '../features/hub/hubCompare';
 import { useGalleryStore } from '../features/plots/gallery';
 import { metaLocusSessionPayload } from '../features/metaLocus/metaLocusStore';
 import { normalizePlotsWorkspace } from '../features/plots/plotsState';
+import { hubWorkspaceEnabled } from '../features/plots/hubWorkspaceFlag';
+import { getHubTabs, normalizeHubTabId, resolveHubTab, storedHubTab } from '../features/hub/tabRegistry';
+import { useHubData } from '../features/hub/hubData';
+import { hubSelection } from '../features/hub/hubSelectionStore';
+import { applyFeatureSelectionUpdate, selectionSnapshot } from '../features/hub/selectionParity';
+import { classColumns } from '../features/classSelect/model';
+import { isMetaChrom } from '../features/metaLocus/metaChrom';
+import { applyGraphCarriersUpdate, graphQuantSnapshot } from '../features/graphPanel/carriers/actions';
+import { applyConfigUpdate, configSnapshot, invalidateStateRuns, outcomePatch, replacedPatch, requestOpen, requestStateRulesRun, STATE_RULES_CLASSIC_REFUSAL, STATE_RULES_CONFIG_KEYS, peekStateRulesRunRequest, takeStateRulesRunRequest } from '../features/stateRules/config';
+import { openStateRulesTab } from '../features/stateRules/register';
+import { isMinimizedBarPosition, useMinimizedBarStore } from '../stores/minimizedBarStore';
 
 type SettingsUpdate = NonNullable<JupyterState['settings_update']>;
 type ParityKeys =
-  | 'min_footprints' | 'min_fp_quality' | 'show_duplicate_reads' | 'show_qc_fail_reads'
+  | 'min_footprints' | 'min_fp_quality' | 'show_duplicate_reads' | 'show_qc_fail_reads' | 'show_diagnostic_layers' | 'minimized_bar_position'
+  | 'min_footprints_default' | 'min_footprints_auto_relax' | 'min_footprints_relaxed' | 'reads_hidden_by_min_footprints'
   | 'metaprofile_follow_active_layers' | 'layer_color_overrides' | 'user_layer_colors'
-  | 'window_quant' | 'plots_workspace' | 'plots_gallery' | 'workspace' | 'meta_locus' | 'reversed';
+  | 'window_quant' | 'plots_workspace' | 'plots_gallery' | 'workspace' | 'meta_locus' | 'reversed' | 'hub' | 'graph_quant';
 export type ParitySnapshot = Pick<BrowserSettingsSnapshot, ParityKeys>;
 
 const WORKSPACES: readonly WorkspaceView[] = ['browser', 'plots', 'hub'];
@@ -60,8 +75,12 @@ export function applyParitySettings(update: SettingsUpdate): void {
   if (typeof update.min_fp_quality === 'number' && Number.isFinite(update.min_fp_quality)) {
     store.setMinFpQuality(Math.max(0, Math.min(255, Math.round(update.min_fp_quality))));
   }
+  if (typeof update.min_footprints_auto_relax === 'boolean') store.setMinFootprintsAutoRelax(update.min_footprints_auto_relax);
   if (typeof update.show_duplicate_reads === 'boolean') store.setShowDuplicateReads(update.show_duplicate_reads);
   if (typeof update.show_qc_fail_reads === 'boolean') store.setShowQcFailReads(update.show_qc_fail_reads);
+  if (typeof update.show_diagnostic_layers === 'boolean') store.setShowDiagnosticLayers(update.show_diagnostic_layers);
+  // Where the minimized-panels bar sits (BrowserClient.set_minimized_bar_position); an unknown value is ignored.
+  if (isMinimizedBarPosition(update.minimized_bar_position)) useMinimizedBarStore.getState().setPosition(update.minimized_bar_position);
   if (typeof update.metaprofile_follow_active_layers === 'boolean' && !update.metaprofile_follow_first) {
     const s = useBrowserStore.getState();
     const next = setMetaprofileFollow(s, update.metaprofile_follow_active_layers);
@@ -102,18 +121,119 @@ export function applyParitySettings(update: SettingsUpdate): void {
     // them; otherwise the default `source` would win over the list (plotModel.plotSources).
     const plot = { ...(update.plot as Record<string, unknown>) };
     if (Array.isArray(plot.sources) && plot.sources.length && plot.source === undefined) plot.source = plot.sources[0];
-    openPlots(plot as never);
+    // 3.2: Differential features lives in the Feature hub (Compare › Differential): open_plot opens that tab.
+    if (plot.type === 'differential') {
+      const why = openDifferentialInHub(plot as never);
+      if (why) useBrowserStore.getState().setError?.(why);
+    } else openPlots(plot as never);
   }
   if (typeof update.workspace === 'string' && WORKSPACES.includes(update.workspace as WorkspaceView)) {
     setWorkspace(update.workspace as WorkspaceView);
     if (update.workspace !== useWorkspaceStore.getState().view) {
-      // The hub workspace is experimental (off by default): say why it did not open; the snapshot reports the view.
-      useBrowserStore.getState().setError?.('The feature hub workspace is experimental: turn it on in Settings › Read Display › Experimental.');
+      // Only with the escape hatch on (?hub_workspace=0, or the setting turned off): say why the hub did not open; the
+      // snapshot reports the view. In 3.2 the hub workspace is on, so set_workspace('hub') opens it.
+      useBrowserStore.getState().setError?.('The feature hub workspace is turned off in this browser (?hub_workspace=0 or Settings › Read Display › Feature hub workspace): turn it back on to open the hub.');
     }
   }
   if (typeof update.reversed === 'boolean' && useBrowserStore.getState().isReversed !== update.reversed) {
     useBrowserStore.getState().toggleReversed();
   }
+  if (typeof update.hub_tab === 'string') {
+    // The Feature hub's tab (BrowserClient.set_hub_tab), stored as the hub stores a click (an unknown id falls back
+    // when shown, as a session's does).
+    const id = normalizeHubTabId(update.hub_tab);
+    if (id) useBrowserStore.getState().setFeatureHub?.(h => ({ ui: { ...h.ui, offset: 0, tab: storedHubTab(id, hubWorkspaceEnabled()) } }));
+  }
+  if (update.state_rules && typeof update.state_rules === 'object') {
+    // The State rules tab (BrowserClient.set_state_rules, HUB_32 P5b); `run` opens the tab and runs it.
+    const s = useBrowserStore.getState();
+    const u = update.state_rules as Record<string, unknown>;
+    const runs = u.run === true || typeof u.run === 'string';
+    if (!runs && s.stateRules) {
+      // New settings without a run while a request still waits to run: that request would run settings its notebook
+      // never asked for. It is dropped and reads back as replaced (audit 63 e2).
+      // Named or anonymous (run=True): whatever waits in the queue.
+      const waiting = peekStateRulesRunRequest();
+      if (waiting !== null && STATE_RULES_CONFIG_KEYS.some(k => k in u)) {
+        takeStateRulesRunRequest();
+        if (waiting) s.setStateRules(cur => replacedPatch(cur, waiting, 'Replaced: the State rules settings changed before this run started; run again'));
+      }
+    }
+    if (s.stateRules) s.setStateRules(cur => applyConfigUpdate(cur, u));
+    if (runs) {
+      // A run request (its id from set_state_rules) opens the tab where it can run, or is refused with a reason the
+      // notebook reads back (get_state_rules()['run_request']; audit 63 C-21).
+      const id = typeof u.run === 'string' ? u.run.slice(0, 200) : '';
+      if (s.stateRules) {
+        // An unfinished earlier request is replaced, by a named request or an anonymous run=True alike, accepted or
+        // refused (audit 63 e4/e5): its notebook reads that back (never waits out its timeout), and a queued one is
+        // dropped (it would otherwise run these new settings under its own id). A named one queued but not yet in
+        // the slot is replaced too.
+        const prev = useBrowserStore.getState().stateRules.runRequest;
+        const queued = peekStateRulesRunRequest();
+        if (queued !== null) takeStateRulesRunRequest();
+        const old = new Set([requestOpen(prev) ? prev!.id : '', queued ?? '']);
+        old.delete(id);
+        old.delete('');
+        s.setStateRules(cur => {
+          let next = cur;
+          for (const o of old) next = { ...next, ...replacedPatch(next, o) };
+          return next;
+        });
+      }
+      if (!hubWorkspaceEnabled()) {
+        invalidateStateRuns();     // a run in flight never publishes under the replaced request (it ran older settings)
+        // Its outcome too: a second refusal in one polling batch never hides the first (audit 63 e6).
+        if (s.stateRules) s.setStateRules(cur => ({ runRequest: { id, status: 'refused', at: Date.now(), message: STATE_RULES_CLASSIC_REFUSAL },
+          ...(id ? outcomePatch(cur, { id, status: 'refused', message: STATE_RULES_CLASSIC_REFUSAL }) : {}) }));
+      } else {
+        if (s.stateRules && id) s.setStateRules({ runRequest: { id, status: 'pending', at: Date.now() } });
+        openStateRulesTab();
+        requestStateRulesRun(id);
+      }
+    }
+  }
+  // The one selection (BrowserClient.select_classes / clear_feature_selection, HUB_32 P2).
+  if (update.feature_selection && typeof update.feature_selection === 'object') applyFeatureSelectionUpdate(update.feature_selection);
+  // Graph carriers (3.2): select / filter / clear / split / the graph Quantify card's settings.
+  if (update.graph_carriers && typeof update.graph_carriers === 'object') applyGraphCarriersUpdate(update.graph_carriers);
+}
+
+/** The Feature hub as the notebook reads it back (BrowserClient.get_hub_state). */
+export function hubSnapshot(state: BrowserState = useBrowserStore.getState()): Record<string, unknown> {
+  const flag = hubWorkspaceEnabled();
+  const fullWindow = useWorkspaceStore.getState().view === 'hub';
+  const tab = state.featureHub?.ui?.tab ?? null;
+  const tabs = getHubTabs();
+  const data = useHubData.getState() as unknown as { providers?: Array<{ setId: string; typeId: string; type?: { plural?: string }; source?: { kind: string; hits?: unknown[] }; provenance?: { producer?: string } }> };
+  return {
+    tab,
+    active: resolveHubTab(tab, { flag, registered: tabs, docked: !fullWindow }),
+    workspace_flag: flag,
+    full_window: fullWindow,
+    on_meta_locus: isMetaChrom(state.chrom),
+    tabs: tabs.map(t => ({ id: t.id, section: t.section, label: t.label, meta_locus: t.metaLocus === 'ok' ? 'ok' : t.metaLocus.refuse })),
+    selected_hits: hubSelection(state).length,
+    selected_classes: classColumns(state.selectedFeatures ?? []).length,
+    selection: selectionSnapshot(state),
+    state_rules: state.stateRules ? configSnapshot(state.stateRules) : null,
+    sets: (data.providers ?? []).map(s => ({ set_id: s.setId, type_id: s.typeId, label: s.type?.plural ?? s.setId,
+      count: s.source?.kind === 'inline' ? (s.source.hits?.length ?? 0) : null, producer: s.provenance?.producer ?? 'browser' })),
+    nuc_analyses: nucAnalysesSnapshot(state),
+  };
+}
+
+/** The hub's Nucleosomes analyses (3.2, BrowserClient.list_nuc_analyses): each with its geometry set id and settings;
+ * every analysis looks at the view of the open datasets. */
+export function nucAnalysesSnapshot(state: BrowserState): Record<string, unknown> {
+  const nuc = state.featureHub?.find?.nucleosomes;
+  return {
+    active: nuc?.active ?? null,
+    view: { chrom: state.chrom, start: Math.round(state.start), end: Math.round(state.end) },
+    datasets: (state.datasets ?? []).map(d => d.id),
+    analyses: (nuc?.analyses ?? []).map(a => ({ id: a.id, label: a.label, set_id: `browser:nuc-geometry:${a.id}`, settings: a.config,
+      ...(a.legacyPanelId ? { legacy_panel_id: a.legacyPanelId } : {}) })),
+  };
 }
 
 /** A merged summary (no ordered calls) asking for the follow switch before its toggles: apply it first. */
@@ -136,6 +256,12 @@ export function gallerySummary(): ParitySnapshot['plots_gallery'] {
   return (g.entries ?? []).map(e => ({ id: e.id, name: e.name, status: e.status, plot_id: e.plotId ?? null }));
 }
 
+/** What Min footprints hides over the read panels in view (the toolbar badge's numbers; null: not counted yet). */
+export function hiddenSnapshot(state: Pick<BrowserState, 'signalCounts'>): ParitySnapshot['reads_hidden_by_min_footprints'] {
+  const s = summarizeMinFootprintsHidden(state.signalCounts ?? {});
+  return s ? { reads: s.reads, hidden: s.hidden, uncalled_hidden: s.uncalled, few_footprints_hidden: s.fewer, datasets: s.datasets } : null;
+}
+
 /** What the notebook reads back for the parity settings (stores other than the browser store read here). */
 export function paritySnapshot(state: BrowserState = useBrowserStore.getState()): ParitySnapshot {
   return {
@@ -143,6 +269,12 @@ export function paritySnapshot(state: BrowserState = useBrowserStore.getState())
     min_fp_quality: state.minFpQuality,
     show_duplicate_reads: state.showDuplicateReads,
     show_qc_fail_reads: state.showQcFailReads,
+    min_footprints_default: DEFAULT_MIN_FOOTPRINTS,
+    min_footprints_auto_relax: state.minFootprintsAutoRelax,
+    min_footprints_relaxed: minFootprintsRelaxedApplies(state.minFootprintsRelaxed, state.minFootprints) ? { ...state.minFootprintsRelaxed } : null,
+    reads_hidden_by_min_footprints: hiddenSnapshot(state),
+    show_diagnostic_layers: state.showDiagnosticLayers,
+    minimized_bar_position: useMinimizedBarStore.getState().position,
     metaprofile_follow_active_layers: metaprofileFollowFlag(state),
     layer_color_overrides: { ...(state.layerColorOverrides ?? {}) },
     user_layer_colors: { ...(state.userLayerColors ?? {}) },
@@ -152,5 +284,7 @@ export function paritySnapshot(state: BrowserState = useBrowserStore.getState())
     workspace: useWorkspaceStore.getState().view,
     meta_locus: metaLocusSessionPayload() as unknown as Record<string, unknown> | null,
     reversed: state.isReversed,
+    hub: hubSnapshot(state),
+    graph_quant: graphQuantSnapshot(),
   };
 }

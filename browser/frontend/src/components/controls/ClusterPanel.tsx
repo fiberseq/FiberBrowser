@@ -23,6 +23,7 @@ import {
 } from '../../utils/analysisRules';
 import { ListIcon, Peaks, Pencil, ReadClusters, Sliders, Trash, X } from '../ui/Icons';
 import { ToolbarGroup, ToolbarRow, type ToolbarGroupSpec } from './ToolbarGroups';
+import { MinFootprintsControl } from './MinFootprintsControl';
 import { ActionButton } from '../ui/ActionButton';
 import { QualityQuickControls, QualitySummary } from './quality/QualityQuickControls';
 import { AnalysisButton, AnalysisSelect } from './shared';
@@ -36,6 +37,7 @@ import { useAppCommand } from '../../hooks/useAppCommand';
 import { HighlightToolbarGroup } from './HighlightToolbarGroup';
 import { ClusterAppliesTo, useClusterTargetPlan } from './cluster/ClusterAppliesTo';
 import { clusterRunHeadline } from '../../utils/clusterTargets';
+import { useClusterPopoutStore } from '../../features/clusterPopout/popOutStore';
 
 /** Derive clustering/sort mode options from the loaded datasets' available layers.
  *
@@ -169,7 +171,8 @@ const TOOLBAR_GROUPS: ToolbarGroupSpec[] = [
   { id: 'peaks', overflowRank: 6 },
   { id: 'cluster', overflowRank: 5 },
   { id: 'sort', overflowRank: 2 },
-  { id: 'filter', overflowRank: 1 },
+  // Never to More: Min footprints sits in its head, a filter on by default that must stay on show.
+  { id: 'filter', overflowRank: Number.POSITIVE_INFINITY },
   { id: 'highlight', overflowRank: 1.5 },
   { id: 'quality', overflowRank: 0 },
 ];
@@ -926,6 +929,8 @@ export function ClusterPanel({
           <ClusterAppliesTo />
           {/* The meta-locus only: top up each cluster from the pool (features/metaLocus). */}
           <KeepWorkspaceFull hasClusters={hasClusterAssignments} />
+          {/* The class selection bar: beside Cluster, visible with the group folded too (right-click selection). */}
+          {hasFeatures && !activeClusterFeatureRule && <FeatureSelectionChip peaksAlsoSelected={selectedPeaks.size > 0} />}
           </span>
         )}
       >
@@ -939,7 +944,6 @@ export function ClusterPanel({
           />
           {rulesButton('cluster', 'cluster-feature-rules-button', 'Cluster rules')}
         </div>
-        {hasFeatures && !activeClusterFeatureRule && <FeatureSelectionChip peaksAlsoSelected={selectedPeaks.size > 0} />}
         {activeRuleHasNoRegions && (
           <span
             className="rounded bg-red-50 px-1.5 py-0.5 text-[11px] text-red-700 ring-1 ring-red-200 dark:bg-red-950/30 dark:text-red-300 dark:ring-red-900/60"
@@ -1000,6 +1004,17 @@ export function ClusterPanel({
         </AnalysisButton>
         {hasClusterAssignments && (
           <>
+            <AnalysisButton
+              data-testid="cluster-popout-button"
+              onClick={() => useClusterPopoutStore.getState().openPicker()}
+              theme="emerald"
+              variant="soft"
+              size="sm"
+              className="px-2.5"
+              title="Pop selected or chosen clusters out as first-class dataset panels"
+            >
+              Pop out…
+            </AnalysisButton>
             <AnalysisButton
               data-testid="cluster-detail-button"
               onClick={() => openAnalysisPanel('cluster-detail')}
@@ -1138,6 +1153,7 @@ export function ClusterPanel({
       <ToolbarGroup
         id="filter"
         label="Filter"
+        head={<MinFootprintsControl />}
         action={(
           <ActionButton
             data-testid="filter-run-button"

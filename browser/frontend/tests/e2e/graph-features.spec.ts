@@ -80,6 +80,8 @@ test('graph features: Sort, Read Stats, Scan on graph columns, Cluster, a run ac
       .flatMap((l: any) => (l.groups ?? []).map((g: any) => g.order)), host), { timeout: 60_000 }).toContain('sort');
 
     // Read Stats: lifted reads are described.
+    const readsStrip = page.getByTestId('panel-rail-group-reads-strip');
+    if (await readsStrip.count()) await readsStrip.click();
     await page.getByTestId('panel-rail-read-stats').click();
     await expect.poll(() => (statuses['reads/stats'] ?? []).length, { timeout: 60_000 }).toBeGreaterThan(0);
     expect((statuses['reads/stats'] ?? []).every(c => c === 200)).toBe(true);

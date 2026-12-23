@@ -50,6 +50,9 @@ export interface ReadContextTarget {
   /** Opened on the SV summary band (fb-n9-sv), on this cluster (null: between clusters). */
   inSvBand?: boolean;
   svCluster?: SvCluster | null;
+  /** Opened by right-clicking the left cluster colour bar (3.2 pop-outs). */
+  inClusterBar?: boolean;
+  clusterBarId?: number | null;
 }
 
 /** What the pointer is over in SV terms (fb-n9-sv): a band cluster, or a read's SV. */
@@ -590,12 +593,33 @@ export function useReadTrackMouse(params: UseReadTrackMouseParams) {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = (e.clientX - rect.left) * e.currentTarget.clientWidth / rect.width;
     const y = (e.clientY - rect.top) * e.currentTarget.clientHeight / rect.height;
-    // The cluster bar keeps the browser's own menu.
-    if (x < sidebarWidth) return;
+    // Right-clicking the cluster colour bar opens the cluster pop-out context menu (3.2).
+    if (x < sidebarWidth) {
+      if (!hasCluster) return;
+      const cluster = getClusterAtY(y);
+      if (cluster === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      panDragCleanupRef.current?.();
+      useEphemeralStore.getState().setPanOffset(0, panScope);
+      setHoveredRead(null);
+      setContextTarget({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        x,
+        y,
+        read: null,
+        footprint: null,
+        genomePos: Math.round(start),
+        inClusterBar: true,
+        clusterBarId: cluster,
+      });
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     openContextMenuAt(x, y, e.clientX, e.clientY);
-  }, [sidebarWidth, openContextMenuAt]);
+  }, [sidebarWidth, hasCluster, getClusterAtY, panScope, start, openContextMenuAt]);
   // The keyboard's menu key or Shift+F10 on the focused reads: the menu for the
   // read last pointed at, else the first read in view.
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLCanvasElement>) => {

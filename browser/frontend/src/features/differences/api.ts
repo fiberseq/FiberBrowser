@@ -1,4 +1,5 @@
 import { useBrowserStore } from '../../stores/browserStore';
+import { differenceSpanView } from '../liveLift/api';
 import { analysisMinMapq } from './displayOptions';
 import { fetchJson } from '../../api/sharedFetch';
 import type { MoleculeEnvelope, MoleculeCall } from './contracts';
@@ -32,9 +33,11 @@ export interface AlternateBlock extends LiveLiftInsertion {
   read_bases: string; read_bases_length: number; coverage: 'full' | 'partial';
 }
 export interface BlocksResponse { blocks?: AlternateBlock[]; complete?: boolean; status?: string; reason?: string }
-export function inspectDifference(q: WorkspaceQuery, policy: EvidencePolicy, signal?: AbortSignal): Promise<WorkspaceCalls> {
+export function inspectDifference(q: WorkspaceQuery, policy: EvidencePolicy, signal?: AbortSignal, panelId?: string | null): Promise<WorkspaceCalls> {
   const min_mapq = analysisMinMapq(useBrowserStore.getState());
-  return fetchJson('/api/differences/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...q, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...policy, policy: { min_mapq } }), signal });
+  // With Spanning reads only, the panel view the cohort's projected rows must cover (merge audit 63 Codex 32 r3 #12).
+  const view = differenceSpanView(q.dataset_id, q.chrom, useBrowserStore.getState(), panelId);
+  return fetchJson('/api/differences/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...q, include_qcfail: Boolean(useBrowserStore.getState().showQcFailReads), ...policy, policy: { min_mapq }, ...(view ? { view } : {}) }), signal });
 }
 export function getAlternateBlocks(q: WorkspaceQuery, rowIds: string[] | undefined, layers: string[], includeDuplicates: boolean, signal?: AbortSignal, observations=false): Promise<BlocksResponse> {
   return fetchJson(observations ? '/api/differences/observations' : '/api/differences/alternate-blocks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...q, row_ids: rowIds, layers, include_duplicates: includeDuplicates,
@@ -73,4 +76,14 @@ export async function enrichNativeRows(reads: CompactRead[], q: Omit<WorkspaceQu
     });
   }
   return result;
+}
+
+/** The lifted Reads lane's discovery body (/api/lift/analysis/summary): the read track's population, its duplicate /
+ *  QC-fail toggles and, with Spanning reads only, the initiating panel's view (merge audit 63 Codex 321 r3 #3). */
+export function readDiscoveryBody(datasetId: string, chrom: string, start: number, end: number, panelId?: string | null,
+  s = useBrowserStore.getState()) {
+  const view = differenceSpanView(datasetId, chrom, s, panelId);
+  return { dataset_id: datasetId, chrom, start: Math.floor(start), end: Math.ceil(end), analysis_scope: 'lifted_only' as const,
+    include_duplicates: Boolean(s.showDuplicateReads), include_qcfail: Boolean(s.showQcFailReads), ...(view ? { view } : {}),
+    projection_policy: { min_mapq: analysisMinMapq(s) } };
 }

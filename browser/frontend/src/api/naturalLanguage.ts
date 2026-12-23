@@ -11,6 +11,7 @@ export interface NaturalLanguageAction {
 
 export interface NaturalLanguagePlan {
   success: boolean;
+  mode?: 'teach' | 'act';
   planner?: string;
   original_text?: string;
   summary?: string;
@@ -60,6 +61,12 @@ export interface CopilotModelRegistry {
   update_available?: Record<string, string>;
 }
 
+export interface CopilotMcpCommand {
+  command: string;
+  args: string[];
+  resolution?: 'binary' | 'module' | 'script' | 'fallback';
+}
+
 export interface CopilotCapabilities {
   success: boolean;
   safe_methods: string[];
@@ -70,6 +77,9 @@ export interface CopilotCapabilities {
   system_prompt?: string;
   backend?: 'ollama' | 'mlx';
   default_model?: string;
+  served_model?: string | null;
+  cached_models?: string[];
+  mlx_installed?: boolean;
   available_models?: string[];
   model_warning?: string;
   copilot_ready?: boolean;
@@ -82,16 +92,17 @@ export interface CopilotCapabilities {
   mlx_url?: string;
   keep_alive?: string;
   model_registry?: CopilotModelRegistry;
+  mcp?: CopilotMcpCommand;
 }
 
 export type CopilotEvent =
-  | { event: 'start'; model: string; requested_model: string; prompt_chars: number; system_chars: number; keep_alive?: string; viewport?: Record<string, unknown> }
+  | { event: 'start'; mode?: 'teach' | 'act'; model: string; requested_model: string; prompt_chars: number; system_chars: number; keep_alive?: string; viewport?: Record<string, unknown> }
   | { event: 'thinking'; delta: string }
   | { event: 'token'; delta: string }
   | { event: 'raw'; content: string; parsed: unknown }
   | { event: 'warning'; message: string }
   | { event: 'error'; message: string; elapsed_ms?: number; setup_needed?: boolean }
-  | { event: 'plan'; success: boolean; planner: string; actions: NaturalLanguageAction[]; warnings: string[]; summary: string; needs_confirmation?: boolean; original_text?: string; elapsed_ms?: number; stats?: Record<string, unknown> }
+  | { event: 'plan'; success: boolean; mode?: 'teach' | 'act'; planner: string; actions: NaturalLanguageAction[]; warnings: string[]; summary: string; needs_confirmation?: boolean; original_text?: string; elapsed_ms?: number; stats?: Record<string, unknown> }
   | { event: 'done' };
 
 export async function getCopilotCapabilities(): Promise<CopilotCapabilities> {
@@ -228,6 +239,21 @@ export async function getCopilotDownloadStatus(): Promise<CopilotDownloadStatus>
   return fetchJson(`${API_BASE}/nl/download_status`);
 }
 
+export interface CopilotRuntimeInstallStatus {
+  success?: boolean;
+  state: 'idle' | 'installing' | 'ready' | 'error';
+  message: string;
+  output_tail?: string;
+}
+
+export async function startCopilotRuntimeInstall(): Promise<CopilotRuntimeInstallStatus> {
+  return fetchJson(`${API_BASE}/nl/install_runtime`, { method: 'POST' });
+}
+
+export async function getCopilotRuntimeInstallStatus(): Promise<CopilotRuntimeInstallStatus> {
+  return fetchJson(`${API_BASE}/nl/install_runtime_status`);
+}
+
 export interface CopilotPreviousTurn {
   text: string;
   summary?: string;
@@ -254,10 +280,49 @@ export function collectCopilotTroubleshooting(extras?: CopilotDiagnosticExtras):
   }
 }
 
+/** Collect visible detected peaks (1-based left-to-right) so Copilot can reference "2nd peak", etc. */
+function enrichCopilotContext(context?: Record<string, unknown>): Record<string, unknown> | null {
+  const base: Record<string, unknown> = context ? { ...context } : {};
+  try {
+    const state = useBrowserStore.getState();
+    const chrom = String(base.chrom ?? state.chrom ?? '');
+    const start = Number(base.start ?? state.start ?? 0);
+    const end = Number(base.end ?? state.end ?? 0);
+    if (!('peaks' in base) && typeof state.getAllPeaks === 'function') {
+      const bare = (c: string) => c.replace(/^chr/i, '').toLowerCase();
+      const allPeaks = state.getAllPeaks() ?? [];
+      const visible = allPeaks
+        .filter(p => (!chrom || !p.chrom || bare(p.chrom) === bare(chrom)) && p.end >= start && p.start <= end)
+        .sort((a, b) => (a.start - b.start) || (a.end - b.end));
+      const seen = new Set<number>();
+      const dedup = visible.filter(p => {
+        if (seen.has(p.index)) return false;
+        seen.add(p.index);
+        return true;
+      });
+      const sel = state.selectedPeaks ?? new Set<number>();
+      base.peaks = dedup.slice(0, 16).map((p, i) => ({
+        ordinal: i + 1,
+        index: p.index,
+        chrom: p.chrom,
+        start: p.start,
+        end: p.end,
+        center: Math.round((p.start + p.end) / 2),
+        score: p.score,
+        selected: sel.has(p.index),
+      }));
+      base.selectedPeakCount = sel.size;
+    }
+  } catch {
+    // Non-fatal: fall back to caller context.
+  }
+  return Object.keys(base).length > 0 ? base : null;
+}
+
 export async function planNaturalLanguageCommand(
   text: string,
   context?: Record<string, unknown>,
-  options?: { model?: string; previousTurns?: CopilotPreviousTurn[]; troubleshooting?: CopilotTroubleshooting },
+  options?: { model?: string; mode?: 'teach' | 'act'; previousTurns?: CopilotPreviousTurn[]; troubleshooting?: CopilotTroubleshooting },
 ): Promise<NaturalLanguagePlan> {
   const troubleshooting = options?.troubleshooting ?? collectCopilotTroubleshooting();
   return fetchJson(`${API_BASE}/nl/plan`, {
@@ -265,8 +330,9 @@ export async function planNaturalLanguageCommand(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text,
-      context: context ?? null,
+      context: enrichCopilotContext(context),
       model: options?.model || null,
+      mode: options?.mode || null,
       previous_turns: options?.previousTurns ?? null,
       diagnostics: troubleshooting.diagnostics,
       raw_state: troubleshooting.raw_state,
@@ -282,7 +348,7 @@ export async function streamNaturalLanguageCommand(
   text: string,
   context: Record<string, unknown> | undefined,
   onEvent: (event: CopilotEvent) => void,
-  options?: { model?: string; signal?: AbortSignal; previousTurns?: CopilotPreviousTurn[]; troubleshooting?: CopilotTroubleshooting },
+  options?: { model?: string; mode?: 'teach' | 'act'; signal?: AbortSignal; previousTurns?: CopilotPreviousTurn[]; troubleshooting?: CopilotTroubleshooting },
 ): Promise<void> {
   const troubleshooting = options?.troubleshooting ?? collectCopilotTroubleshooting();
   const response = await fetchApiResponse(`${API_BASE}/nl/stream`, {
@@ -290,8 +356,9 @@ export async function streamNaturalLanguageCommand(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text,
-      context: context ?? null,
+      context: enrichCopilotContext(context),
       model: options?.model || null,
+      mode: options?.mode || null,
       previous_turns: options?.previousTurns ?? null,
       diagnostics: troubleshooting.diagnostics,
       raw_state: troubleshooting.raw_state,

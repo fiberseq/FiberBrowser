@@ -1,3 +1,4 @@
+import { setHubWorkspaceEnabled } from '../features/plots/hubWorkspaceFlag';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -138,7 +139,9 @@ describe('Export data registry', () => {
     expect(reason('cluster-regions-bed')).toMatch(/Cluster reads first/);
     expect(reason('footprint-classes')).toMatch(/No class run/);
     expect(reason('co-occupancy')).toMatch(/Save footprints/);
-    expect(reason('transcription')).toMatch(/Pick genes/);
+    // 3.2: Per-read states opens State rules (it needs a dataset); the escape hatch's Transcription panel needs genes.
+    setHubWorkspaceEnabled(false, false);
+    try { expect(reason('transcription')).toMatch(/Pick genes/); } finally { setHubWorkspaceEnabled(true, false); }
     expect(reason('read-names', 'selection')).toMatch(/No reads selected/);
     expect(reason('read-table', 'filtered')).toMatch(/No read filter/);
     expect(reason('viewport-bed')).toBeNull();

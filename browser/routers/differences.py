@@ -32,6 +32,9 @@ class WorkspaceRequest(BaseModel):
     offset: int = Field(0, ge=0)
     limit: int = Field(1000, ge=1, le=50_000)
     layers: Optional[list[str]] = Field(None, max_length=32)
+    # With Spanning reads only, the panel view the lifted cohort's projected rows must cover (merge audit 63 Codex 32
+    # r3 #12); inspect only.
+    view: Optional[list[int]] = Field(None, min_length=2, max_length=2)
 
 
 async def _workspace(req, request, state, operation):
@@ -55,7 +58,8 @@ async def _workspace(req, request, state, operation):
     if operation == "inspect":
         options.update(policy=req.policy, include_putative=req.include_putative,
             include_conflicting=req.include_conflicting, include_ambiguous=req.include_ambiguous,
-            analysis_scope=req.analysis_scope, native_dataset_id=req.native_dataset_id)
+            analysis_scope=req.analysis_scope, native_dataset_id=req.native_dataset_id,
+            view=tuple(req.view) if req.view and 0 <= req.view[0] < req.view[1] else None)
     elif operation == "lens":
         options.update(frozen_calls=req.frozen_calls, include_sequences=req.include_sequences, consensus=req.consensus, flank=req.flank, max_reference=req.max_reference)
     else:

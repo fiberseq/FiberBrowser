@@ -85,12 +85,41 @@ def _sv_summary_scope(state, working_count: int) -> str:
     return "loaded" if cap > 0 and working_count >= cap else "all"
 
 
+import contextvars as _contextvars
+from contextlib import contextmanager as _contextmanager
+
+# Hide read for the SV summary only (the hub's own SV feed; merge audit 63 Codex 321 r1 #17): read names the summary
+# leaves out, as the read track matches its exclusions (a name, or the name without a segment suffix). The display
+# reads are untouched (the panels hide their own).
+_SV_SUMMARY_HIDDEN = _contextvars.ContextVar('sv_summary_hidden', default=frozenset())
+
+
+@_contextmanager
+def sv_summary_hidden(names):
+    token = _SV_SUMMARY_HIDDEN.set(frozenset(str(x) for x in (names or ()) if x))
+    try:
+        yield
+    finally:
+        _SV_SUMMARY_HIDDEN.reset(token)
+
+
+def _sv_summary_hidden_key():
+    return tuple(sorted(_SV_SUMMARY_HIDDEN.get()))
+
+
 def _attach_sv(payload: dict, *, summary_reads, display_reads_key: str = "reads",
                chrom: str, start: int, end: int, min_sv_len: int, include_summary: bool,
                scope: str = "all", precomputed=None, conflict_options=None,
                cohort_cache_host=None) -> dict:
     """Cut the payload's reads' ``sv`` to the view and add ``sv_summary``."""
     payload[display_reads_key] = finalize_sv_payload(payload.get(display_reads_key) or [], start, end, min_sv_len)
+    hidden = _SV_SUMMARY_HIDDEN.get()
+    if include_summary and hidden and summary_reads is not None and precomputed is None:
+        # Every identity of a row (name, analysis id, record key, folded members), as the read track matches Hide read.
+        # (A precomputed summary was counted without them already, over every candidate read: Codex 32 r3 #2.)
+        from services.state_rules_runtime import _row_hidden
+        summary_reads = [r for r in summary_reads if not _row_hidden(r, hidden)]
+        cohort_cache_host = None
     if include_summary:
         summary = precomputed if precomputed is not None else (
             sv_summary_for_reads(
@@ -121,6 +150,8 @@ def update_current_viewport(state, chrom: str, start: int, end: int) -> None:
 def bam_index_warning(dataset) -> Optional[str]:
     """Return the first BAM-index warning for a dataset, if any."""
     if getattr(dataset, "data_type", None) != "bam":
+        return None
+    if getattr(dataset, "is_unmaterialized_pool", None) and dataset.is_unmaterialized_pool():
         return None
     for bam_path in getattr(dataset, "paths", []) or []:
         warning = check_bam_index(bam_path)
@@ -609,7 +640,7 @@ def load_direct_reads_for_dataset(
 
     # The same loader as the working-set path (companion and derived-layer
     # files, marks), with the direct-only options on the primary loads.
-    from services.working_sets import _load_broad_reads, make_layer_key
+    from services.working_sets import _load_broad_reads, make_layer_key, working_set_sample_level
     from services.read_pins import current_pins
     from services.read_sampling import sample_level
     from services.lift.reads import display_sampling
@@ -621,6 +652,7 @@ def load_direct_reads_for_dataset(
         broad_start=start,
         broad_end=end,
         broad_width=end - start,
+        state=state,
         include_methylation=include_methylation,
         layer_key=make_layer_key(include_layers, requested_layers or None),
         include_layer_qualities=include_layer_qualities,
@@ -633,10 +665,17 @@ def load_direct_reads_for_dataset(
         hide_uncalled=hide_uncalled,
         ml_threshold=ml_threshold,
         short_terminal_footprint_bp=short_terminal_footprint_bp,
-        sample_level=(sample_level(state, dataset, chrom, start, end)
-                      if sample
-                      and not any(str(pin).startswith("alignment-record:") for pin in current_pins())
-                      and (getattr(state, 'performance', {}).get('effective') == 'low' or display_sampling(dataset)) else 0),
+        sample_level=(
+            (
+                sample_level(state, dataset, chrom, start, end)
+                if display_sampling(dataset)
+                else working_set_sample_level(state, dataset, chrom, start, end)
+            )
+            if sample
+            and not any(str(pin).startswith("alignment-record:") for pin in current_pins())
+            and (getattr(state, 'performance', {}).get('effective') == 'low' or display_sampling(dataset))
+            else 0
+        ),
         # Spanning is judged by the loaders on the alignment's extent: with
         # terminal gaps hidden, a read's intervals start at its first footprint.
         bam_read_options=dict(
@@ -1026,12 +1065,17 @@ def _compact_reads_payload(
         # Low memory samples direct loads too (load_direct_reads_for_dataset): the level, and
         # the pinned reads outside the sample that load parses, are part of its identity.
         from services.read_sampling import sample_level as _sample_level
+        from services.working_sets import working_set_sample_level as _ws_sample_level
         from services.lift.reads import display_sampling, lift_identity
         from services.read_pins import current_pins as _current_pins
         has_qual_pin = any(str(pin).startswith("alignment-record:") for pin in _current_pins())
         direct_sample = not filter_ids and not active_filter_groups and not has_qual_pin and not focus_active   # named reads, focus & qualified pins load unsampled (Codex r9 H2 / r28 M7 / r33 M7)
-        direct_level = (_sample_level(state, dataset, chrom, start, end)
-                        if direct_sample and (getattr(state, 'performance', {}).get('effective') == 'low' or display_sampling(dataset)) else 0)
+        if direct_sample and display_sampling(dataset):
+            direct_level = _sample_level(state, dataset, chrom, start, end)
+        elif direct_sample and getattr(state, 'performance', {}).get('effective') == 'low':
+            direct_level = _ws_sample_level(state, dataset, chrom, start, end)
+        else:
+            direct_level = 0
         from services.sv_alleles import reference_identity
         # Only live-lift loads consume detail_view (load_direct_reads_for_dataset); plain BAM/BigBed
         # direct caches are pan-invariant so viewport_start/viewport_end must not split their keys.
@@ -1226,7 +1270,8 @@ def _compact_reads_payload(
                         break
                     if (full_working_set and not spanning and not filter_ids and not focus_clusters and not strand
                             and not fill_gap_size and dataset.data_type == 'bam'
-                            and len(dataset.paths) == 1 and not getattr(dataset, 'companion_layers', None)
+                            and len(dataset.logical_paths() if hasattr(dataset, 'logical_paths') else dataset.paths) == 1
+                            and not getattr(dataset, 'companion_layers', None)
                             and not getattr(dataset, 'derived_layers', None)
                             and key[:2] == methyl_cache_key[:2] and key[4:] == methyl_cache_key[4:]
                             and key[2] < end and start < key[3]):
@@ -1253,9 +1298,12 @@ def _compact_reads_payload(
             if extension is not None and dataset_generation(state, dataset_id) == generation and state.get_dataset(dataset_id) is dataset:
                 extended_reads, edge_ranges = extension
                 cached_direct = (extended_reads, None)
-                with cache_lock:
-                    if dataset_generation(state, dataset_id) == generation and state.get_dataset(dataset_id) is dataset:
-                        _store_direct_reads_cache(state._methylation_cache, methyl_cache_key, cached_direct)
+                _store_direct_reads_cache(
+                    state._methylation_cache, methyl_cache_key, cached_direct,
+                    state=state, lock=cache_lock,
+                    check_valid=lambda: dataset_generation(state, dataset_id) == generation and state.get_dataset(dataset_id) is dataset,
+                    lifted=lifted_dataset,
+                )
                 server_timings['direct_edge_load_ms'] = phase_ms(phase_t0)
                 server_timings['direct_edge_bases'] = sum(b - a for a, b in edge_ranges)
                 server_timings['direct_reused_span_bases'] = region_width - sum(b - a for a, b in edge_ranges)
@@ -1270,7 +1318,8 @@ def _compact_reads_payload(
             stream = read_sink.get()
             stream_safe = (stream is not None and full_working_set
                 and getattr(state, 'performance', {}).get('effective') != 'low'
-                and dataset.data_type == 'bam' and len(dataset.paths) == 1
+                and dataset.data_type == 'bam'
+                and len(dataset.logical_paths() if hasattr(dataset, 'logical_paths') else dataset.paths) == 1
                 and not spanning and not filter_ids and not focus_clusters and not strand
                 and not active_consensus
                 and not quality_filters_for_display_layers(active_quality_filters(state), layer_key)
@@ -1319,8 +1368,11 @@ def _compact_reads_payload(
             )
             if not skip_direct_cache:
                 cache_lock, _inflight = _broad_cache_sync(state)
-                with cache_lock:
-                    if (
+                _store_direct_reads_cache(
+                    state._methylation_cache, methyl_cache_key,
+                    (all_reads, loader_spanning_ids),
+                    state=state, lock=cache_lock,
+                    check_valid=lambda: (
                         dataset_generation(state, dataset_id) == generation
                         and state.get_dataset(dataset_id) is dataset
                         and not (
@@ -1328,11 +1380,9 @@ def _compact_reads_payload(
                             and int(getattr(state, "max_working_reads", 0) or 0) > 0
                             and len(all_reads) > int(getattr(state, "max_working_reads", 0) or 0)
                         )
-                    ):
-                        _store_direct_reads_cache(
-                            state._methylation_cache, methyl_cache_key,
-                            (all_reads, loader_spanning_ids),
-                        )
+                    ),
+                    lifted=lifted_dataset,
+                )
             log_read_diagnostic(f"  Loaded methylation data: {len(all_reads)} reads ({'uncached' if skip_direct_cache else 'cached'})")
 
         from services.read_sampling import sampling_info
@@ -1503,6 +1553,12 @@ def _compact_reads_payload(
         direct_sv_reads = None if view_wraps else reads_to_sample
         direct_sv, direct_sv_deferred = None, False
         if named_request and include_sv_summary and direct_sv_reads is not None and not active_consensus:
+            # The panel's Hide read leaves the summary before it is counted and kept (merge audit 63 3.1.4 merge #1,
+            # on the 3.1.5 direct named path too; the memo's key digests the counted reads).
+            _hidden = _SV_SUMMARY_HIDDEN.get()
+            if _hidden:
+                from services.state_rules_runtime import _row_hidden
+                direct_sv_reads = [r for r in direct_sv_reads if not _row_hidden(r, _hidden)]
             defer = defer_sv_summary and len(direct_sv_reads) >= NAMED_SV_DEFER_MIN_READS
             direct_sv, sv_memo_hit = named_sv_summary(
                 state, ('direct', full_cache_key, int(min_sv_len), repr(sv_conflict_options), strand,
@@ -1515,8 +1571,12 @@ def _compact_reads_payload(
                 server_timings["named_sv_memo_hit"] = 1.0
             direct_sv_deferred = defer and not sv_memo_hit
             direct_sv_reads = None
+        from services.read_binary import binary_read_context
+        if display_reads and not binary_read_context.get():
+            from services.read_columns import has_columns, plain
+            display_reads = [plain(r) if has_columns(r) else r for r in display_reads]
         payload = _attach_sv(compact_reads_response_payload(
-            multi_library=len(getattr(dataset, "paths", None) or ()) > 1,
+            multi_library=len(dataset.logical_paths() if hasattr(dataset, "logical_paths") else (getattr(dataset, "paths", None) or ())) > 1,
             display_reads=display_reads,
             width=region_width,
             dataset_id=dataset_id,
@@ -1962,6 +2022,8 @@ def _compact_reads_payload(
                 sv_min_len=min_sv_len if include_sv_summary else None,
                 sv_conflict_options=sv_conflict_options,
                 full_working_set=full_working_set,
+                # (Hide read for the hub's SV feed: left out of the summary before display sampling, Codex 32 r3 #2)
+                sv_hidden=_SV_SUMMARY_HIDDEN.get(),
             )
             server_timings["display_working_set_ms"] = phase_ms(phase_t0)
             if include_metaprofile:
@@ -2048,6 +2110,12 @@ def _compact_reads_payload(
     sv_deferred = False
     if named_key is not None and sv_summary_reads is not None and include_sv_summary and not sv_wraps:
         sv_scope = _sv_summary_scope(state, working_count)
+        # The panel's Hide read leaves the summary before it is counted, as _attach_sv does for every other load (the
+        # memo's reads are the counted ones, so the hidden set is in its key; merge audit 63, 3.1.4 merge #1).
+        _hidden = _SV_SUMMARY_HIDDEN.get()
+        if _hidden:
+            from services.state_rules_runtime import _row_hidden
+            sv_summary_reads = [r for r in sv_summary_reads if not _row_hidden(r, _hidden)]
         # A large named load asked to (defer_sv_summary: the browser's read track) answers without its SV summary
         # when it is not kept yet; the summary of the same reads follows (sv_summary_only), so the reads draw first.
         defer = defer_sv_summary and len(sv_summary_reads) >= NAMED_SV_DEFER_MIN_READS
@@ -2060,6 +2128,10 @@ def _compact_reads_payload(
             server_timings["named_sv_memo_hit"] = 1.0
         sv_deferred = defer and not sv_memo_hit
         sv_summary_reads = None
+    from services.read_binary import binary_read_context
+    if display_reads and not binary_read_context.get():
+        from services.read_columns import has_columns, plain
+        display_reads = [plain(r) if has_columns(r) else r for r in display_reads]
     if sampling and not lifted_dataset:
         # On native sampled (Low memory) loads, compact response counts reflect the loaded
         # post-filter reads (matching build_sampled_display_working_set and direct loads),
@@ -2070,7 +2142,7 @@ def _compact_reads_payload(
         resp_total_overlapping = working_set.total_overlapping
         resp_total_spanning = working_set.total_spanning
     payload = _attach_sv(compact_reads_response_payload(
-        multi_library=len(getattr(dataset, "paths", None) or ()) > 1,
+        multi_library=len(dataset.logical_paths() if hasattr(dataset, "logical_paths") else (getattr(dataset, "paths", None) or ())) > 1,
         display_reads=display_reads,
         width=region_width,
         dataset_id=dataset_id,
@@ -2109,27 +2181,46 @@ def _compact_reads_payload(
     return payload
 
 
-def _store_direct_reads_cache(cache, key, value, max_reads=100_000):
+def _store_direct_reads_cache(cache, key, value, max_reads=100_000, *, state=None, lock=None, check_valid=None, lifted: bool = False):
     """Bound retained region objects, not the number of reads returned.
 
     A single oversized region remains cacheable. Evict oldest regions before
     inserting, keeping at most ten entries and normally 100k read objects.
-    Caller holds the existing broad-cache lock.
+    Packing / sizing runs outside ``lock`` so other datasets never stall on it.
     """
+    from contextlib import nullcontext
     from services.byte_cache import ByteCache
     if isinstance(cache, ByteCache):
         from services.packed_reads import pack_reads
-        cache[key] = (pack_reads(value[0]), value[1])
+        from services.working_sets import (
+            _prepare_deferred_store,
+            _should_defer_pack,
+            compact_stale_cache_entries,
+        )
+        defer = (
+            state is not None
+            and _should_defer_pack(state, cache, value[0], lifted=lifted)
+            and _prepare_deferred_store(state, cache, key, value, display_index=True)
+        )
+        entry = value if defer else (pack_reads(value[0]), value[1])
+        with (lock if lock is not None else nullcontext()):
+            if check_valid is None or check_valid():
+                cache[key] = entry
+        if defer:
+            compact_stale_cache_entries(state, cache, display_index=True, keep_key=key)
         return
-    cache.pop(key, None)
-    retained = sum(len(entry[0]) for entry in cache.values())
-    incoming = len(value[0])
-    if incoming == 0:
-        return
-    while cache and (len(cache) >= 10 or retained + incoming > max_reads):
-        oldest = next(iter(cache))
-        retained -= len(cache.pop(oldest)[0])
-    cache[key] = value
+    with (lock if lock is not None else nullcontext()):
+        if check_valid is not None and not check_valid():
+            return
+        cache.pop(key, None)
+        retained = sum(len(entry[0]) for entry in cache.values())
+        incoming = len(value[0])
+        if incoming == 0:
+            return
+        while cache and (len(cache) >= 10 or retained + incoming > max_reads):
+            oldest = next(iter(cache))
+            retained -= len(cache.pop(oldest)[0])
+        cache[key] = value
 
 
 def compact_reads_payload_for_request(state, *, pin_ids: Optional[str] = None, insertion_ids: Optional[str] = None,
@@ -2149,6 +2240,12 @@ def compact_reads_payload_for_request(state, *, pin_ids: Optional[str] = None, i
     which a negative ``min_footprints`` also asks for. ``signal_counts`` says how many
     reads it hid by reason (``uncalled_hidden``, ``min_footprints_hidden``).
     """
+    hidden = kwargs.pop("sv_hidden_reads", None)
+    if hidden:
+        with sv_summary_hidden(hidden):
+            return compact_reads_payload_for_request(state, pin_ids=pin_ids, insertion_ids=insertion_ids,
+                                                     sv_summary_only=sv_summary_only, sv_summary_key=sv_summary_key,
+                                                     **kwargs)
     kwargs = normalize_min_footprints_choice(kwargs)
     summary_only = query_bool(sv_summary_only, False)
     if summary_only:
@@ -2368,6 +2465,7 @@ def compact_all_dataset_result(
     sv_conflict_options=None,
     first_paint=None,
     hide_uncalled: Optional[bool] = None,
+    strand: Optional[str] = None,
     full_working_set: bool = False,
 ):
     """Build one dataset payload for `/api/reads/compact_all`.
@@ -2402,7 +2500,7 @@ def compact_all_dataset_result(
             sample_seed=sample_seed, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
             min_sv_len=min_sv_len, include_sv_summary=include_sv_summary,
             sv_conflict_options=sv_conflict_options, first_paint=first_paint,
-            hide_uncalled=hide_uncalled, full_working_set=full_working_set,
+            hide_uncalled=hide_uncalled, strand=strand, full_working_set=full_working_set,
         )
 
 
@@ -2441,6 +2539,7 @@ def _compact_all_dataset_result_tracked(
     sv_conflict_options=None,
     first_paint=None,
     hide_uncalled: Optional[bool] = None,
+    strand: Optional[str] = None,
     full_working_set: bool = False,
     _generation_retry: bool = False,
 ):
@@ -2589,6 +2688,7 @@ def _compact_all_dataset_result_tracked(
         can_use_sampled_display = (
             can_try_broad
             and getattr(dataset, "data_type", None) == "bam"
+            and not isinstance(getattr(dataset, "read_pool", None), dict)
             and bool(target_display_cap and target_display_cap > 0)
             and not int(getattr(state, "max_working_reads", 0) or 0)
             and not full_working_set
@@ -2668,6 +2768,7 @@ def _compact_all_dataset_result_tracked(
             working_set is None
             and can_try_broad
             and bool(target_display_cap and target_display_cap > 0)
+            and not strand
             and not (fill_gap_size and fill_gap_size > 0)
             and not include_methylation
             and not include_metaprofile
@@ -2774,6 +2875,12 @@ def _compact_all_dataset_result_tracked(
             # A lifted dataset in the combined request: the display's supplementary/alternative settings.
             from services.lift.reads import filter_lift_display
             reads = apply_min_footprint_filter(filter_lift_display(reads, lift_ds), lift_ds, min_footprints)
+        # A DAF panel's strand, as /api/reads/compact applies it (3.1.4 merge Codex #8: the working-set export).
+        stranded_from = None
+        if strand:
+            from services.read_strand import filter_reads_by_strand, strand_calls
+            stranded_from = reads
+            reads = filter_reads_by_strand(reads, strand, strand_calls(state, dataset_id))
         if fill_gap_size and fill_gap_size > 0:
             phase_t0 = time.perf_counter()
             reads = [fill_small_gaps_in_read(read, fill_gap_size) for read in reads]
@@ -2788,6 +2895,9 @@ def _compact_all_dataset_result_tracked(
         else:
             total_spanning = working_set.total_spanning
             total_overlapping = working_set.total_overlapping
+        if stranded_from is not None and not direct:
+            from services.read_strand import strand_totals
+            total_overlapping, total_spanning = strand_totals(stranded_from, reads, total_overlapping, region_width)
 
         if direct:
             cap = int(getattr(state, "max_working_reads", 0) or 0)
@@ -2884,10 +2994,15 @@ def _compact_all_dataset_result_tracked(
             sv_conflict_options=sv_conflict_options,
             first_paint=None,
             hide_uncalled=orig_hide_uncalled,
+            strand=strand,
             full_working_set=full_working_set,
             _generation_retry=True,
         )
 
+    from services.read_binary import binary_read_context
+    if display_reads and not binary_read_context.get():
+        from services.read_columns import has_columns, plain
+        display_reads = [plain(r) if has_columns(r) else r for r in display_reads]
     result = {
         **compact_read_count_fields(
             display_count=len(display_reads),
@@ -2935,23 +3050,28 @@ def _compact_all_dataset_result_tracked(
             memo_key = (
                 chrom, start, end, min_sv_len, summary_scope, bool(spanning), fast_broad["layer_key"],
                 len(summary_source_reads),
-                _json.dumps(sv_conflict_options, sort_keys=True, default=str),
+                _json.dumps(sv_conflict_options, sort_keys=True, default=str), _sv_summary_hidden_key(),
             )
             if memo_lock is not None:
                 with memo_lock:
                     memo = broad_host.__dict__.setdefault("_sv_summary_memo", _OrderedDict())
                     precomputed = memo.get(memo_key)
-                    if precomputed is not None:
+                    if precomputed is not None and isinstance(memo, _OrderedDict):
                         memo.move_to_end(memo_key)
             else:
                 memo = broad_host.__dict__.setdefault("_sv_summary_memo", _OrderedDict())
                 precomputed = memo.get(memo_key)
-        elif working_set is not None:
+        elif working_set is not None and not strand:
+            # Never memoize dynamically strand-filtered subsets on a shared working set
+            # (CT and GA views can have equal length while containing different reads).
             memo_lock, _ = _broad_cache_sync(state)
             memo_key = (chrom, start, end, min_sv_len, summary_scope, len(summary_source_reads),
-                        _json.dumps(sv_conflict_options, sort_keys=True, default=str))
+                        _json.dumps(sv_conflict_options, sort_keys=True, default=str), _sv_summary_hidden_key())
             with memo_lock:
                 memo = working_set.__dict__.setdefault("_sv_summary_memo", _OrderedDict())
+                if not isinstance(memo, _OrderedDict):
+                    memo = _OrderedDict(memo)
+                    working_set._sv_summary_memo = memo
                 precomputed = memo.get(memo_key)
                 if precomputed is not None:
                     memo.move_to_end(memo_key)
@@ -2974,9 +3094,10 @@ def _compact_all_dataset_result_tracked(
         if memo_lock is not None:
             with memo_lock:
                 memo[memo_key] = stored
-                memo.move_to_end(memo_key)
-                while len(memo) > 8:
-                    memo.popitem(last=False)
+                if isinstance(memo, _OrderedDict):
+                    memo.move_to_end(memo_key)
+                    while len(memo) > 8:
+                        memo.popitem(last=False)
         else:
             memo[memo_key] = stored
             if isinstance(memo, _OrderedDict):

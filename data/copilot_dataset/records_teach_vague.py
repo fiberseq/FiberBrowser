@@ -96,12 +96,13 @@ OPEN_WALK = [
     ex("peaks-track", "A tall peak over your enhancer means it's accessible on a large share of molecules."),
 ]
 
+# 3.2: the Transcription panel was removed; Find › State rules labels per-read states at genes' TSSs and TESs from a
+# rule set the user loads (the built-in example is illustrative, not a Pol II caller).
 TRANSCRIPTION_WALK = [
-    ex(None, "Pol II states are read per gene: search for your gene, then click it on the gene track to select it."),
-    op("transcription-state", "distribution"),
-    ex("transcription-distribution", "Distribution shows how many reads look pre-initiation, paused or elongating at the selected gene.",
-       requires="has_selected_gene"),
-    ex("transcription-filters", "Filters keeps only the reads in one state, e.g. the paused ones, so you can look at them."),
+    ex(None, "States are read at a gene's TSS: go to your gene so it is in view."),
+    ex("hub-nav-state-rules", "Press H for the Feature hub; State rules is under Find."),
+    ex("state-rules-rule-set", "Load a rule set that defines the states you want (for example paused); the built-in example is illustrative."),
+    ex("state-rules-results", "After Run, the table gives the share of reads in each state per dataset; Select a state, then the tray's Filter keeps those reads."),
 ]
 
 COACC_WALK = [
@@ -370,12 +371,11 @@ goal("tv_paused_pol2", "which reads are paused Pol II?",
 goal("tv_paused_pol2_selected", "how many reads are paused at eve?",
      ["what share of eve reads are paused", "is Pol II paused at eve", "eve pausing"],
      ctx_kw(V_DM6_2R), **SELECTED_EVE,
-     thinking="eve is already the selected gene: straight to the Transcription panel's Distribution and Filters.",
-     summary="Pol II pausing at eve",
-     actions=[op("transcription-state", "distribution"),
-              ex("transcription-distribution", "Distribution gives the share of eve reads paused, elongating or pre-initiation.",
-                 requires="has_selected_gene"),
-              ex("transcription-filters", "Filters keeps just the paused reads so you can look at them.")])
+     thinking="eve is in view: State rules (the Transcription panel was removed in 3.2) with a rule set that defines pausing.",
+     summary="States at eve (State rules)",
+     actions=[ex("hub-nav-state-rules", "Press H for the Feature hub; State rules is under Find."),
+              ex("state-rules-rule-set", "Load a rule set that defines a paused state; the built-in example is illustrative."),
+              ex("state-rules-results", "After Run, the row for eve's TSS gives the share of reads in that state, with an interval.")])
 
 goal("tv_transcribed_fraction", "how much of this gene is being transcribed?",
      ["is this gene active", "fraction of molecules with elongating polymerase", "is the gene on"],
@@ -767,11 +767,10 @@ amb("tv_amb_look_at_this", "look at this",
 amb("tv_amb_look_gene_selected", "tell me about this gene",
     ["what about this gene", "analyze this gene", "what can I learn about this gene"],
     ctx_kw(V_DM6_2R), **SELECTED_EVE,
-    thinking="eve is the selected gene: TSS-relative view and the Transcription panel are the gene-level analyses.",
+    thinking="eve is the selected gene: TSS-relative view and State rules are the gene-level analyses.",
     summary="What you can do with the selected gene",
     actions=[ex("relative-coords", "TSS-relative coordinates read positions from the eve TSS."),
-             op("transcription-state", "distribution"),
-             ex("transcription-distribution", "Pol II states of the reads at eve.", requires="has_selected_gene"),
+             ex("hub-nav-state-rules", "State rules (Feature hub › Find) labels each read at eve's TSS by your rule set."),
              ex("scan-peaks-button", "Scan finds accessible peaks near it for clustering.")])
 
 amb("tv_amb_analyze_peak", "analyze this peak",

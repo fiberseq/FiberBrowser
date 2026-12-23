@@ -57,6 +57,7 @@ LAB_DENIED: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/library/entries/{entry_id}/reveal"),  # a file manager on the server's screen
     ("POST", "/api/quit"), ("GET", "/api/shutdown"), ("POST", "/api/shutdown"),
     ("POST", "/api/nl/setup"), ("POST", "/api/nl/download"), ("POST", "/api/nl/set_backend"),
+    ("POST", "/api/nl/install_runtime"), ("GET", "/api/nl/install_runtime_status"),
     ("POST", "/api/nl/share_send"), ("POST", "/api/nl/share_clear"), ("POST", "/api/nl/share_reveal"),
     ("GET", "/api/nl/share_status"), ("GET", "/api/nl/share_upload_status"), ("POST", "/api/nl/log_session"),
     ("POST", "/api/nl/feedback"),

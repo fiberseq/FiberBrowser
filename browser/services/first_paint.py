@@ -27,6 +27,7 @@ pool (``background=true``), which runs the unchanged full path.
 """
 from __future__ import annotations
 
+import bisect
 import re
 import time
 from dataclasses import dataclass, field
@@ -41,6 +42,10 @@ MAX_ROUNDS = 3
 #: a round that would bring the decoded reads to this share of the view decodes the whole view once instead
 #: (provisional)
 FULL_DECODE_FRACTION = 0.75
+#: absolute cap on partial first-paint decode size; beyond this (e.g. tens of thousands of tied amplicon reads),
+#: decoding partial without caching and then decoding full in background costs more than decoding full once in parallel.
+MAX_PARTIAL_DECODE_READS = 4000
+MAX_PARTIAL_DECODE_FACTOR = 4
 
 
 @dataclass
@@ -74,6 +79,8 @@ def ineligible_reason(state, dataset, *, chrom: str, start: int, end: int, spann
     """Why a first response cannot be partial for this dataset (None: it can)."""
     if dataset is None or getattr(dataset, "data_type", None) != "bam":
         return "not a BAM dataset"
+    if getattr(dataset, "is_unmaterialized_pool", None) and dataset.is_unmaterialized_pool():
+        return "lazy read pool"
     paths = list(getattr(dataset, "paths", None) or ())
     if not paths or any("://" in str(path) for path in paths):
         return "remote source"
@@ -127,11 +134,14 @@ def view_is_cached(state, query, dataset_id: str, **build_options) -> bool:
 
 
 def alignment_extents(state, dataset, chrom: str, start: int, end: int, *, include_duplicates=None,
-                      include_qcfail=None) -> dict:
+                      include_qcfail=None, max_spanning: int = 0, max_reads: int = 0) -> Optional[dict]:
     """Per read name: [lowest start, highest end, first seen] over its mapped, non-secondary
     records that overlap the view, every file of the dataset in order. No tag is parsed.
     Duplicate (0x400) and QC-fail (0x200) records the read track hides are left out, as the loader leaves them
-    out (``include_*``: the request's toggles; None: as the request asks, services/bam_tags.record_passes_read_policy)."""
+    out (``include_*``: the request's toggles; None: as the request asks, services/bam_tags.record_passes_read_policy).
+    When ``max_spanning > 0``, returns None early once more than ``max_spanning`` distinct molecules span
+    the view (or, when ``max_reads > 0``, once more than ``max_spanning`` molecules tie at a single near-spanning
+    bound >= 85% of the view while fewer than ``max_reads`` molecules exceed that bound)."""
     from services.background_work import checkpoint
     from services.bam_tags import record_passes_read_policy
     if include_duplicates is None:
@@ -147,6 +157,11 @@ def alignment_extents(state, dataset, chrom: str, start: int, end: int, *, inclu
     threads = int(getattr(state, "performance", {}).get("bam_threads", 1) or 1)
     extents: dict = {}
     order = 0
+    spanning_count = 0
+    width = end - start
+    track_ties = max_spanning > 0 and max_reads > 0 and width > 0
+    tie_floor = max(1, (width * 85) // 100) if track_ties else 0
+    high_bounds: dict[int, int] = {}
     for path in dataset.paths:
         scope = transient_bam_handle(path, threads=threads) if threads > 1 else nullcontext(get_bam_handle(path))
         with scope as bam:
@@ -159,26 +174,73 @@ def alignment_extents(state, dataset, chrom: str, start: int, end: int, *, inclu
             actual = resolve_reference_name(chrom, bam.references, getattr(state, "chrom_map", None) or {}, links=links)
             if actual is None:
                 continue
+            skip_mask = 0x4 | 0x100 | (0 if include_duplicates else 0x400) | (0 if include_qcfail else 0x200)
+            extents_get = extents.get
             for i, record in enumerate(bam.fetch(actual, start, end)):
                 if not i & 1023:
                     checkpoint()
-                if record.is_unmapped or record.is_secondary:
-                    continue
-                if not record_passes_read_policy(record, include_duplicates, include_qcfail):
-                    continue
+                flag = getattr(record, "flag", None)
+                if flag is not None:
+                    if flag & skip_mask:
+                        continue
+                else:
+                    if record.is_unmapped or record.is_secondary:
+                        continue
+                    if not record_passes_read_policy(record, include_duplicates, include_qcfail):
+                        continue
                 lo = record.reference_start
                 hi = record.reference_end
                 if hi is None:
                     hi = end  # no CIGAR extent: bound by the whole view
-                entry = extents.get(record.query_name)
+                qname = record.query_name
+                entry = extents_get(qname)
                 if entry is None:
-                    extents[record.query_name] = [lo, hi, order]
+                    extents[qname] = [lo, hi, order]
                     order += 1
+                    if max_spanning > 0:
+                        if lo <= start and hi >= end:
+                            spanning_count += 1
+                            if spanning_count > max_spanning:
+                                return None
+                        elif track_ties:
+                            b = (width if hi >= end else hi - start) - (0 if lo <= start else lo - start)
+                            if b >= tie_floor:
+                                cnt = high_bounds.get(b, 0) + 1
+                                high_bounds[b] = cnt
+                                if cnt == max_spanning + 1:
+                                    above = spanning_count + sum(c for k, c in high_bounds.items() if k > b)
+                                    if above < max_reads:
+                                        return None
                 else:
-                    if lo < entry[0]:
+                    old_lo, old_hi = entry[0], entry[1]
+                    if lo < old_lo:
                         entry[0] = lo
-                    if hi > entry[1]:
+                    if hi > old_hi:
                         entry[1] = hi
+                    if max_spanning > 0 and (entry[0] != old_lo or entry[1] != old_hi):
+                        was_span = old_lo <= start and old_hi >= end
+                        is_span = entry[0] <= start and entry[1] >= end
+                        if not was_span and is_span:
+                            if track_ties:
+                                old_b = (width if old_hi >= end else old_hi - start) - (0 if old_lo <= start else old_lo - start)
+                                if old_b >= tie_floor and old_b in high_bounds:
+                                    high_bounds[old_b] -= 1
+                            spanning_count += 1
+                            if spanning_count > max_spanning:
+                                return None
+                        elif track_ties and not is_span:
+                            old_b = (width if old_hi >= end else old_hi - start) - (0 if old_lo <= start else old_lo - start)
+                            new_b = (width if entry[1] >= end else entry[1] - start) - (0 if entry[0] <= start else entry[0] - start)
+                            if new_b != old_b:
+                                if old_b >= tie_floor and old_b in high_bounds:
+                                    high_bounds[old_b] -= 1
+                                if new_b >= tie_floor:
+                                    cnt = high_bounds.get(new_b, 0) + 1
+                                    high_bounds[new_b] = cnt
+                                    if cnt == max_spanning + 1:
+                                        above = spanning_count + sum(c for k, c in high_bounds.items() if k > new_b)
+                                        if above < max_reads:
+                                            return None
     return extents
 
 
@@ -209,30 +271,41 @@ def plan_first_paint(state, query, dataset_id: str, *, chrom: str, start: int, e
     ``on_partial()``: called once the drawn reads are decoded and the response will be partial (starts the
     full set: started earlier, its decode would slow this one)."""
     from services.read_metrics import fill_small_gaps_in_read
-    from services.read_sampling import decode_read_scope
+    from services.read_sampling import decode_read_scope, named_decode
     from services.read_selection import body_overlap
     from services.working_sets import log_working_set_diagnostic
     dataset = state.get_dataset(dataset_id)
     width = end - start
     timings: dict = {}
+    max_partial = max(MAX_PARTIAL_DECODE_READS, int(max_reads) * MAX_PARTIAL_DECODE_FACTOR)
     t0 = time.perf_counter()
     extents = alignment_extents(state, dataset, chrom, start, end, include_duplicates=include_duplicates,
-                                include_qcfail=include_qcfail)
+                                include_qcfail=include_qcfail, max_spanning=max_partial, max_reads=max_reads)
     timings["first_paint_extents_ms"] = (time.perf_counter() - t0) * 1000
-    if len(extents) < MIN_DEPTH_FACTOR * max_reads:
+    if extents is None or len(extents) < MIN_DEPTH_FACTOR * max_reads:
         return None
-    ranked = sorted(extents, key=lambda name: (-_bound(extents[name], start, width), extents[name][2]))
+    ranked_items = sorted(
+        ((-_bound(ext, start, width), ext[2], name) for name, ext in extents.items()),
+    )
+    neg_bounds = [item[0] for item in ranked_items]
+    ranked = [item[2] for item in ranked_items]
     take = min(len(ranked), max_reads + max(MIN_MARGIN, int(max_reads * MARGIN_FRACTION)))
     pinned = {str(p) for p in pins} | {re.sub(r"_\d+$", "", str(p)) for p in pins}
     names = set(ranked[:take]) | pinned
     if take > max_reads:
         # Decided before decoding anything: every read whose bound reaches the max_reads-th largest bound may cover
         # as much as the drawn reads (coverage never exceeds the bound, so the cutoff after round 1 is at most that
-        # bound); when those ties already make up FULL_DECODE_FRACTION of the view, round 2 would decode (nearly)
-        # all of it, so the whole view is decoded once instead of round 1 first.
-        kth = _bound(extents[ranked[max_reads - 1]], start, width)
-        tied = sum(1 for name in ranked if _bound(extents[name], start, width) >= kth)
-        if len(names | set(ranked[:tied])) >= FULL_DECODE_FRACTION * len(ranked):
+        # bound); when those ties already make up FULL_DECODE_FRACTION of the view (or exceed max_partial), round 2
+        # would decode too many uncached reads, so the whole view is decoded once in parallel instead.
+        kth_neg = neg_bounds[max_reads - 1]
+        tied = bisect.bisect_right(neg_bounds, kth_neg)
+        cover = max(take, tied)
+        if pinned:
+            cover_set = set(ranked[:cover])
+            est_round2 = cover + sum(1 for p in pinned if p not in cover_set)
+        else:
+            est_round2 = cover
+        if est_round2 >= FULL_DECODE_FRACTION * len(ranked) or est_round2 > max_partial:
             return None
     decode_ms = 0.0
     working_set = None
@@ -241,12 +314,14 @@ def plan_first_paint(state, query, dataset_id: str, *, chrom: str, start: int, e
         t1 = time.perf_counter()
         from services.read_route_helpers import first_paint_on_workers
         token = decode_read_scope.set(dict(only_ids=frozenset(names), exact_ids=True))
+        named_tok = named_decode.set(True)
         on_workers = first_paint_on_workers.set(int(workers or 0))
         try:
             working_set = query.build_working_set(state, dataset_id, read_ids=sorted(names), force_reload=True,
                                                   **build_options)
         finally:
             first_paint_on_workers.reset(on_workers)
+            named_decode.reset(named_tok)
             decode_read_scope.reset(token)
         decode_ms += (time.perf_counter() - t1) * 1000
         reads = list(working_set.reads)
@@ -276,9 +351,9 @@ def plan_first_paint(state, query, dataset_id: str, *, chrom: str, start: int, e
             more = undecoded[:max(MIN_MARGIN, max_reads - len(reads) + MIN_MARGIN)]
         if round_number == MAX_ROUNDS:
             return None
-        if len(names) + len(more) >= FULL_DECODE_FRACTION * len(ranked):
-            # The next round would decode (nearly) every read in view (ties at the cutoff, as where more reads than
-            # drawn span a narrow view): a first paint saves little and the full set would decode them again, so
+        if len(names) + len(more) >= FULL_DECODE_FRACTION * len(ranked) or len(names) + len(more) > max_partial:
+            # The next round would decode too many uncached reads (ties at the cutoff, as on narrow views or
+            # deep amplicons): a first paint saves little and the full set would decode them again, so
             # the whole view is decoded once.
             return None
         names |= set(more)

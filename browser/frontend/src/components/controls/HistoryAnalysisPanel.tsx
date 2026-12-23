@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { AnalysisPanelShell } from './shared';
 import { Compass, Sparkles } from '../ui/Icons';
@@ -6,6 +6,7 @@ import { CopilotCommandPanel } from './CopilotCommandPanel';
 import { TutorialTourTab } from './TutorialTourTab';
 import { isPublicServerPage } from '../../utils/publicServerFlag';
 import { isCopilotIncluded } from '../../utils/copilotIncluded';
+import { useCopilotBubbleStore } from '../../utils/copilotBubbleStore';
 
 type TutorialTab = 'tour' | 'copilot';
 
@@ -36,10 +37,17 @@ export function HistoryAnalysisPanel() {
   // only, and so does FiberBrowser.app, which leaves the Copilot out.
   const hostTools = !isPublicServerPage() && isCopilotIncluded();
   const [tab, setTab] = useState<TutorialTab>(() => (hostTools ? initialTab() : 'tour'));
+  const copilotTabRequest = useCopilotBubbleStore(s => s.copilotTabRequest);
   const changeTab = (next: TutorialTab) => {
     setTab(next);
     try { localStorage.setItem(TAB_STORAGE_KEY, next); } catch { /* not remembered */ }
   };
+  useEffect(() => {
+    if (copilotTabRequest > 0 && hostTools) {
+      setTab('copilot');
+      try { localStorage.setItem(TAB_STORAGE_KEY, 'copilot'); } catch { /* not remembered */ }
+    }
+  }, [copilotTabRequest, hostTools]);
   return (
     <AnalysisPanelShell
       tabs={hostTools ? TABS : TABS.filter(t => t.key === 'tour')}

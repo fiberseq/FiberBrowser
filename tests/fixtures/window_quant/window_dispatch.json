@@ -1,0 +1,353 @@
+{
+ "_about": "Saved named windows -> the windows a Quantify run computes over and whether it dispatches per window (useWindowQuant effectiveWindows + multi; meta_locus_numbers.quantify). Shared by windowDispatchTwin.test.ts and tests/test_window_quant_twin.py.",
+ "cases": [
+  {
+   "name": "one_plain_window_is_the_bounds",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "mean",
+     "measures": [],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [
+     {
+      "id": "w1",
+      "measures": [
+       "layer:nuc",
+       "layer:tf"
+      ],
+      "stat": "mean"
+     }
+    ],
+    "multi": false
+   }
+  },
+  {
+   "name": "one_max_window",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "max",
+     "measures": [],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [
+     {
+      "id": "w1",
+      "measures": [
+       "layer:nuc",
+       "layer:tf"
+      ],
+      "stat": "max"
+     }
+    ],
+    "multi": true
+   }
+  },
+  {
+   "name": "one_window_with_assigned_measures",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "mean",
+     "measures": [
+      "layer:tf"
+     ],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [
+     {
+      "id": "w1",
+      "measures": [
+       "layer:tf"
+      ],
+      "stat": "mean"
+     }
+    ],
+    "multi": true
+   }
+  },
+  {
+   "name": "assigned_measures_keep_the_windows_order",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "mean",
+     "measures": [
+      "layer:tf",
+      "layer:nuc"
+     ],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [
+     {
+      "id": "w1",
+      "measures": [
+       "layer:tf",
+       "layer:nuc"
+      ],
+      "stat": "mean"
+     }
+    ],
+    "multi": true
+   }
+  },
+  {
+   "name": "a_window_whose_measures_are_not_picked_is_dropped",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "mean",
+     "measures": [
+      "layer:cpg"
+     ],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [],
+    "multi": false
+   }
+  },
+  {
+   "name": "two_plain_windows",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "mean",
+     "measures": [],
+     "color": "#2563eb"
+    },
+    {
+     "id": "w2",
+     "name": "Win w2",
+     "chrom": "chr1",
+     "from": 300,
+     "to": 400,
+     "stat": "mean",
+     "measures": [],
+     "color": "#2563eb",
+     "relative": true
+    }
+   ],
+   "expect": {
+    "windows": [
+     {
+      "id": "w1",
+      "measures": [
+       "layer:nuc",
+       "layer:tf"
+      ],
+      "stat": "mean"
+     },
+     {
+      "id": "w2",
+      "measures": [
+       "layer:nuc",
+       "layer:tf"
+      ],
+      "stat": "mean"
+     }
+    ],
+    "multi": true
+   }
+  },
+  {
+   "name": "region_ignores_saved_windows",
+   "bounds": "region",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "max",
+     "measures": [],
+     "color": "#2563eb"
+    },
+    {
+     "id": "w2",
+     "name": "Win w2",
+     "chrom": "chr1",
+     "from": 300,
+     "to": 400,
+     "stat": "mean",
+     "measures": [],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [],
+    "multi": false
+   }
+  },
+  {
+   "name": "sites_ignores_saved_windows",
+   "bounds": "sites",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "sum",
+     "measures": [],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [],
+    "multi": false
+   }
+  },
+  {
+   "name": "an_empty_span_is_not_a_window",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 200,
+     "to": 200,
+     "stat": "max",
+     "measures": [],
+     "color": "#2563eb"
+    },
+    {
+     "id": "w2",
+     "name": "Win w2",
+     "chrom": "chr1",
+     "from": 300,
+     "to": 400,
+     "stat": "mean",
+     "measures": [],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [
+     {
+      "id": "w2",
+      "measures": [
+       "layer:nuc",
+       "layer:tf"
+      ],
+      "stat": "mean"
+     }
+    ],
+    "multi": false
+   }
+  },
+  {
+   "name": "an_unknown_stat_is_the_mean",
+   "bounds": "window",
+   "measureIds": [
+    "layer:nuc",
+    "layer:tf"
+   ],
+   "windows": [
+    {
+     "id": "w1",
+     "name": "Win w1",
+     "chrom": "chr1",
+     "from": 100,
+     "to": 200,
+     "stat": "median",
+     "measures": [],
+     "color": "#2563eb"
+    }
+   ],
+   "expect": {
+    "windows": [
+     {
+      "id": "w1",
+      "measures": [
+       "layer:nuc",
+       "layer:tf"
+      ],
+      "stat": "mean"
+     }
+    ],
+    "multi": false
+   }
+  }
+ ]
+}

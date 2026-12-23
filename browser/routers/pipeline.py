@@ -304,6 +304,7 @@ async def pipeline_status(refresh: bool = False, state=Depends(get_state)):
     def work():
         command = pi.pipeline_command()
         aligner = pi.aligner_status(command) if command.get("argv") else {"ok": False, "hint": ""}
+        help_text = pi.pipeline_help(command["argv"], command.get("env")) if command.get("argv") else None
         return {
             "available": bool(command.get("argv")), "source": command.get("source"),
             "hint": command.get("hint") or "", "aligner": aligner,
@@ -319,6 +320,9 @@ async def pipeline_status(refresh: bool = False, state=Depends(get_state)):
             "loaded_references": pi.loaded_references(state),
             "current_genome": getattr(state, "current_genome", None),
             "default_options": pi.DEFAULT_OPTIONS,
+            # The DddA CpG mask values this pipeline takes (its --cpg-mask-policy choices; None: unknown). The
+            # wizard offers "off" only when it is listed (FiberHMM 3.3 or newer).
+            "cpg_mask_policies": pi.cpg_mask_policies(help_text),
         }
     return await asyncio.to_thread(work)
 

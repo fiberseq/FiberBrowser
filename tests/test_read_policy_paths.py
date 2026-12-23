@@ -236,9 +236,14 @@ def test_lift_difference_reads_follow_the_toggles(tmp_path):
     state = SimpleNamespace(fasta=pysam.FastaFile(str(target)), datasets={ds.id: ds})
     try:
         seen = {}
+        # (the synthetic reads carry footprints only near their start, a 5.5 kb terminal gap: Max gap 0 here, so this
+        # tests the toggles; the gap rule on lifted reads is tested in test_merge63_max_gap_32 / c4848eef8)
+        from services.signal_evidence import max_terminal_gap_for_request
         for dups, qcfail in SETTINGS:
-            with read_policy_for_request(dups, qcfail):
+            with read_policy_for_request(dups, qcfail), max_terminal_gap_for_request(0):
                 seen[(dups, qcfail)] = {r["id"] for r in diff.difference_reads(state, ds, TARGET, 1100, 1101)["rows"]}
+        with read_policy_for_request(True, True):
+            assert {r["id"] for r in diff.difference_reads(state, ds, TARGET, 1100, 1101)["rows"]} == set()  # Max gap 500
         assert seen[(False, False)] == {"kept"}
         assert seen[(True, False)] == {"kept", "dup"}
         assert seen[(False, True)] == {"kept", "qcfail"}

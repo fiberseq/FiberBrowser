@@ -1,7 +1,8 @@
 import { isPublicServerPage } from '../utils/publicServerFlag';
 import { previewHidden } from '../utils/previewFeatures';
 import { declareContribution } from './packRegistry';
-import type { AnalysisPanelPlugin, AnalysisPanelGroup } from './types';
+import type { AnalysisPanelPlugin } from './types';
+import { RAIL_GROUP_LABELS, RAIL_GROUP_ORDER, railGroupOf, type RailGroup } from './railGroups';
 
 const registry = new Map<string, AnalysisPanelPlugin>();
 
@@ -30,10 +31,36 @@ export function canonicalPanelType<T extends string>(contentType: T): T | string
 }
 
 /** Panel types that were retired and moved elsewhere: opening one runs its replacement (co-accessibility → Plots). */
-const retiredPanels = new Map<string, () => unknown>();
-export function registerRetiredPanel(contentType: string, open: () => unknown): void { retiredPanels.set(contentType, open); }
-/** The replacement of a retired panel type (undefined: not retired). */
-export const retiredPanelOpener = (contentType: string): (() => unknown) | undefined => retiredPanels.get(contentType);
+interface RetiredPanel {
+  open: () => unknown;
+  /** Retired only while this holds (a feature flag); unset: always. */
+  when?: () => boolean;
+  /** While retired, its rail tile and strip chip stay (a shortcut to the replacement); unset: they go. */
+  keepTile?: () => boolean;
+  /** While retired, its ⌘K panel item goes too (the panel is removed, not moved); unset: the item stays and opens the
+   *  replacement. */
+  dropPaletteItem?: boolean;
+}
+const retiredPanels = new Map<string, RetiredPanel>();
+export function registerRetiredPanel(contentType: string, open: () => unknown, opts: Omit<RetiredPanel, 'open'> = {}): void {
+  retiredPanels.set(contentType, { open, ...opts });
+}
+/** The replacement of a retired panel type (undefined: not retired, or not now). */
+export const retiredPanelOpener = (contentType: string): (() => unknown) | undefined => {
+  const r = retiredPanels.get(contentType);
+  return r && (!r.when || r.when()) ? r.open : undefined;
+};
+/** A retired panel type whose launcher tile is gone (retired now, and no shortcut kept). */
+export const retiredPanelTileHidden = (contentType: string): boolean => {
+  const r = retiredPanels.get(contentType);
+  return Boolean(r && (!r.when || r.when()) && !(r.keepTile?.()));
+};
+
+/** A retired panel type whose ⌘K item is gone too (retired now, and removed rather than moved). */
+export const retiredPanelPaletteHidden = (contentType: string): boolean => {
+  const r = retiredPanels.get(contentType);
+  return Boolean(r?.dropPaletteItem && (!r.when || r.when()));
+};
 
 type MigratedPanel = Record<string, unknown> & { contentType: string };
 /** A migration's answer: the panel as this build has it, the panels it becomes (one keeps its id), or null (no change). */
@@ -182,7 +209,7 @@ const SETTINGS_TARGET_LINKS: Record<string, Omit<SettingsTargetLink, 'label'>> =
   },
   'Selected Genes': {
     panelType: 'transcription-state',
-    title: 'Open Transcription panel',
+    title: 'Open selected genes (Find › State rules)',
   },
   'Read Selection': {
     panelType: 'read-stats',
@@ -253,38 +280,40 @@ export function getPanelSettingsLinks(contentType: string): SettingsTargetLink[]
   return links;
 }
 
-const GROUP_ORDER: AnalysisPanelGroup[] = ['analysis', 'view', 'tools'];
-export const GROUP_LABELS: Record<AnalysisPanelGroup, string> = {
-  analysis: 'Analyze',
-  view: 'View',
-  tracks: 'View',
-  tools: 'Tools',
-};
-
-const stripGroup = (plugin: AnalysisPanelPlugin): AnalysisPanelGroup | undefined =>
-  plugin.group === 'tracks' ? 'view' : plugin.group;
+/** Full names of the launcher groups (the eye menu, the palette's keywords). */
+export const GROUP_LABELS: Record<RailGroup, string> = RAIL_GROUP_LABELS;
 
 export interface GroupedPlugins {
-  group: AnalysisPanelGroup | 'other';
+  group: RailGroup;
   label: string;
   plugins: AnalysisPanelPlugin[];
 }
 
-export function getGroupedAnalysisPanels(): GroupedPlugins[] {
+/**
+ * The panels with a launcher, by group in rail order (find, reads, variants, compare, data, view, tools, other).
+ * `launchers: 'tiles'` (default) leaves out the panels whose launcher is the Help menu (Tutorial): the rail, the strip
+ * and the eye menu; `'all'` keeps them (the command palette).
+ */
+export function getGroupedAnalysisPanels(opts: { launchers?: 'tiles' | 'all' } = {}): GroupedPlugins[] {
   // The server marks public pages before any script runs (see utils/publicMode).
   const publicServer = isPublicServerPage();
   // A Preview feature's panel has no launcher (rail, strip, palette) while previews are off; a session's stays open.
-  const all = getAllAnalysisPanels().filter(p => !(publicServer && p.hostOnly) && !previewHidden(p.preview));
+  const all = getAllAnalysisPanels().filter(p => !(publicServer && p.hostOnly) && !previewHidden(p.preview)
+    && (opts.launchers === 'all' || (p.launcher !== 'help' && !retiredPanelTileHidden(p.contentType))));
   const groups: GroupedPlugins[] = [];
-  for (const g of GROUP_ORDER) {
+  for (const g of RAIL_GROUP_ORDER) {
     const plugins = all
       .map((plugin, index) => ({ plugin, index }))
-      .filter(({ plugin }) => stripGroup(plugin) === g)
+      .filter(({ plugin }) => railGroupOf(plugin.group) === g)
       .sort((a, b) => (a.plugin.stripOrder ?? 1e6) - (b.plugin.stripOrder ?? 1e6) || a.index - b.index)
       .map(({ plugin }) => plugin);
     if (plugins.length > 0) groups.push({ group: g, label: GROUP_LABELS[g], plugins });
   }
-  const ungrouped = all.filter(p => !p.group);
-  if (ungrouped.length > 0) groups.push({ group: 'other', label: 'Other', plugins: ungrouped });
   return groups;
+}
+
+/** The launcher group a panel type is in (undefined: not registered). */
+export function railGroupOfPanel(contentType: string): RailGroup | undefined {
+  const plugin = getAnalysisPanel(contentType);
+  return plugin ? railGroupOf(plugin.group) : undefined;
 }

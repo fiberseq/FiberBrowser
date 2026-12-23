@@ -10,6 +10,10 @@
  * opened while that beat was still fresh (watchOtherTabs). A page that goes normally marks its beat closed
  * (pagehide): it is no longer live, and its going is not a crash.
  */
+import { isLabServerPage, labMember } from './labServer';
+import { deploymentScope } from './rootPath';
+import { sandboxId } from './sandbox';
+
 const PREFIX = 'fiberbrowser.liveTab.';
 export const BEAT_MS = 3_000;
 export const STALE_MS = 10_000;
@@ -17,31 +21,54 @@ export const STALE_MS = 10_000;
 const FORGET_MS = 10 * 60_000;
 
 const tabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-let beating: { bootId: string; timer: number; stop: () => void } | null = null;
+let beating: { bootId: string; scope: string; timer: number; stop: () => void } | null = null;
+
+function currentTabScope(): string | null {
+  const dep = deploymentScope();
+  const depPrefix = dep ? `${dep}:` : '';
+  let base = 'main';
+  const captured = sandboxId();
+  if (captured) {
+    base = captured.startsWith('ws-') ? `ws:${captured}` : `sb:${captured}`;
+  } else if (typeof window !== 'undefined') {
+    try {
+      const ws = new URLSearchParams(window.location.search).get('workspace')?.trim();
+      if (ws) base = `ws:${ws}`;
+    } catch { /* ignore */ }
+  }
+  if (isLabServerPage()) {
+    const member = labMember();
+    if (!member) return null;
+    return `${depPrefix}lab:${encodeURIComponent(member)}:${base}`;
+  }
+  return `${depPrefix}${base}`;
+}
 
 function storage(): Storage | null {
   try { return window.localStorage; } catch { return null; }
 }
 
-function beat(bootId: string) {
-  try { storage()?.setItem(PREFIX + tabId, JSON.stringify({ bootId, at: Date.now() })); } catch { /* storage full or blocked */ }
+function beat(bootId: string, scope: string) {
+  try { storage()?.setItem(PREFIX + tabId, JSON.stringify({ bootId, scope, at: Date.now() })); } catch { /* storage full or blocked */ }
 }
 
 /** This page is open under this server run, until it goes (or stopTabHeartbeat). */
 export function startTabHeartbeat(bootId: string): void {
-  if (beating?.bootId === bootId) return;
+  const scope = currentTabScope();
+  if (!scope) return;
+  if (beating?.bootId === bootId && beating.scope === scope) return;
   stopTabHeartbeat();
-  beat(bootId);
-  const timer = window.setInterval(() => beat(bootId), BEAT_MS);
+  beat(bootId, scope);
+  const timer = window.setInterval(() => beat(bootId, scope), BEAT_MS);
   const onHide = () => {
-    try { storage()?.setItem(PREFIX + tabId, JSON.stringify({ bootId, at: Date.now(), closed: true })); } catch { /* blocked */ }
+    try { storage()?.setItem(PREFIX + tabId, JSON.stringify({ bootId, scope, at: Date.now(), closed: true })); } catch { /* blocked */ }
   };
   // Back from the back/forward cache: open again.
-  const onShow = (e: PageTransitionEvent) => { if (e.persisted) beat(bootId); };
+  const onShow = (e: PageTransitionEvent) => { if (e.persisted) beat(bootId, scope); };
   window.addEventListener('pagehide', onHide);
   window.addEventListener('pageshow', onShow);
   beating = {
-    bootId, timer,
+    bootId, scope, timer,
     stop: () => {
       window.clearInterval(timer);
       window.removeEventListener('pagehide', onHide);
@@ -56,12 +83,15 @@ export function stopTabHeartbeat(): void {
   beating = null;
 }
 
-type Beat = { bootId?: string; at?: number; closed?: boolean };
+type Beat = { bootId?: string; scope?: string; at?: number; closed?: boolean };
 type TabState = 'live' | 'closed' | 'crashed';
 
 /** The other pages' beats of this server run: live, closed (went normally) or crashed (stopped beating). */
 function otherTabs(bootId: string, now: number): Map<string, TabState> {
   const tabs = new Map<string, TabState>();
+  const myScope = currentTabScope();
+  if (!myScope) return tabs;
+  const inLab = isLabServerPage();
   const store = storage();
   if (!store) return tabs;
   try {
@@ -78,6 +108,11 @@ function otherTabs(bootId: string, now: number): Map<string, TabState> {
         continue;
       }
       if (entry.bootId !== bootId) continue;
+      if (inLab) {
+        if (entry.scope !== myScope) continue;
+      } else if ((entry.scope ?? 'main') !== myScope) {
+        continue;
+      }
       tabs.set(key, entry.closed ? 'closed' : now - entry.at > STALE_MS ? 'crashed' : 'live');
     }
   } catch { /* storage blocked: what was read so far */ }

@@ -292,6 +292,59 @@ def filter_lift_display(reads: Iterable[dict], dataset, hap: Optional[str] = Non
     return rows
 
 
+def displayed_lift_options(include_duplicates=None, include_qcfail=None) -> dict:
+    """The read rules a lifted display decode applies, as the read track asks: the uncalled-read rule, the duplicate /
+    QC-fail toggles (None: the request's) and Min footprint quality (merge audit 63 Codex 32 r3 #6: a low-quality
+    terminal footprint never rescues a projected run the track drops). Max gap is the request's, judged per run."""
+    from services.signal_evidence import (request_hide_uncalled, request_include_duplicates, request_include_qcfail,
+                                          request_min_fp_quality)
+    return dict(hide_uncalled=request_hide_uncalled(),
+                include_duplicates=request_include_duplicates() if include_duplicates is None else bool(include_duplicates),
+                include_qcfail=request_include_qcfail() if include_qcfail is None else bool(include_qcfail),
+                min_fp_quality=request_min_fp_quality())
+
+
+def displayed_min_footprints(rows: list) -> list:
+    """The lifted rows Min footprints leaves on the read track: its viewport step judges every lifted row on its source
+    record's whole count (working_sets: ``count_footprints``), a QC-fail record shown by choice too (merge audit 63
+    Codex 321 r3 #10)."""
+    from services.signal_evidence import request_min_footprints
+    from services.read_selection import count_footprints
+    m = request_min_footprints()
+    return [r for r in rows if count_footprints(r) >= m] if m > 0 else list(rows)
+
+
+def displayed_lifted_rows(dataset, chrom: str, start: int, end: int, *, include_duplicates=None, include_qcfail=None,
+                          names=None, span: Optional[tuple] = None, display_filter: bool = True,
+                          raw: bool = False) -> list:
+    """The lifted rows the read track shows over ``[start, end)``: its read rules (displayed_lift_options), Max gap on
+    each projected run, and its display filter (filter_lift_display: supplementary rows and alternatives as set).
+    ``names``: decode only these source QNAMEs, all of them (membership asked by name, never sampled down). ``span``:
+    with Spanning reads only, only rows covering it (the window is widened to hold it). ``raw``: no read rule (every
+    record that projects here; the caller sets Max gap and Min footprints off)."""
+    lo, hi = int(start), int(end)
+    if span is not None:
+        lo, hi = min(lo, int(span[0])), max(hi, int(span[1]))
+    sampler = None
+    if names is not None:
+        from services.read_sampling import Sampler
+        sampler = Sampler(0, only_ids=frozenset(str(n) for n in names))
+    options = displayed_lift_options(include_duplicates, include_qcfail)
+    if raw:
+        options.update(hide_uncalled=False, min_fp_quality=0)
+    rows = lifted_reads_for_region(dataset, chrom, lo, hi, options, sampler=sampler)
+    if not raw:
+        rows = displayed_min_footprints(rows)
+    if display_filter:
+        rows = filter_lift_display(rows, dataset, None)
+    if span is not None:
+        vs, ve = int(span[0]), int(span[1])
+        # (as the read track judges a lifted row: a continuous body over the view, never a connector's envelope;
+        # working_sets._read_bounds. Body spans are relative to the decoded window's start.)
+        rows = [r for r in rows if body_spans_view(r.get("live_lift") or {}, vs - lo, ve - lo)]
+    return rows
+
+
 # ── Coverage ────────────────────────────────────────────────────────────────
 
 def lifted_coverage(dataset, chrom: str, start: int, end: int, bins: int, *, lift_hap: Optional[str] = None,

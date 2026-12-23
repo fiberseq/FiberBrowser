@@ -4,6 +4,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { formatTimeAgo } from '../../utils/time';
 import { AnalysisButton, AnalysisStatus } from './shared';
 import { describeStepLocus, panelLociChanged } from '../../utils/historyLabels';
+import { useCheckpointStore } from '../../stores/checkpointStore';
+import { checkpointsEnabledHere } from '../../features/checkpoints/summary';
 
 const SNAPSHOT_CHANGE_FIELDS = {
   view: ['chrom', 'start', 'end', 'isReversed', 'showRelativeCoords', 'relativeTSS'],
@@ -78,9 +80,24 @@ export function HistoryPanel() {
 
   if (labels.length === 0) {
     return (
-      <AnalysisStatus kind="empty" center title="No history yet" className="m-3">
-        Actions like clustering, sorting, and navigation are tracked here.
-      </AnalysisStatus>
+      <div className="m-3 space-y-2">
+        <AnalysisStatus kind="empty" center title="No history yet">
+          Actions like clustering, sorting, and navigation are tracked here.
+        </AnalysisStatus>
+        {checkpointsEnabledHere() && (
+          <div className="flex justify-center">
+            <AnalysisButton
+              onClick={() => useCheckpointStore.getState().openSaveForm()}
+              variant="outline"
+              theme="blue"
+              size="sm"
+              data-testid="history-save-checkpoint-button"
+            >
+              Save current state as checkpoint
+            </AnalysisButton>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -91,6 +108,18 @@ export function HistoryPanel() {
         <span className="text-[11px] font-medium text-gray-700 dark:text-gray-200">History</span>
         <span className="text-[11px] text-ink-secondary">click a step to restore it · View also jumps there</span>
         <div className="flex-1" />
+        {checkpointsEnabledHere() && (
+          <AnalysisButton
+            onClick={() => useCheckpointStore.getState().openSaveForm()}
+            variant="outline"
+            theme="blue"
+            size="sm"
+            title="Save current state as a durable checkpoint (Shift+C)"
+            data-testid="history-save-checkpoint-button"
+          >
+            Save checkpoint
+          </AnalysisButton>
+        )}
         <AnalysisButton onClick={clearHistory} variant="dangerOutline" size="sm" title="Clear history" data-tour="history-clear">
           Clear
         </AnalysisButton>

@@ -4,12 +4,13 @@
  * first SNP only), generated per test into a temp dir. Finds the SNPs, lists the three combinations, splits the
  * reads into three panels by combination, and is warned (and asked) when the split opens more panels than allowed.
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openRailTile } from './fixtures/panelActions';
 
 const REPO_ROOT = process.env.FIBERBROWSER_TEST_DIR
   ? path.resolve(process.env.FIBERBROWSER_TEST_DIR)
@@ -41,7 +42,7 @@ test('Variants: two SNPs, three combinations, split into three panels, a warning
 
   // The rail tile is Variants now (the Insertions tile's place).
   const scan = page.waitForResponse(r => r.url().endsWith('/api/variants/snps') && r.request().method() === 'POST');
-  await panelButton(page, 'variants').click();
+  await openRailTile(page, 'variants');
   const panel = page.getByTestId('variants-panel');
   await expect(panel).toBeVisible();
   const scanJson = await (await scan).json();

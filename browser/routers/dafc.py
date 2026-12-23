@@ -10,9 +10,10 @@ import asyncio
 import numpy as np
 from importlib.util import find_spec
 from typing import Optional
-from fastapi import APIRouter, Query, Depends, Response
+from fastapi import APIRouter, Query, Depends, Response, HTTPException
 
 from state.dependencies import get_state, get_dafc_state
+from fastapi.params import Param as _FastAPIParam
 from models.domain import ChromInfo, ContactSelection
 from utils.validation import is_s3_url, validate_s3_url
 from services.dafc_reads import (
@@ -86,12 +87,21 @@ def _resolve_cooler_chrom(dafc_state, chrom: str) -> Optional[str]:
 
 @router.post("/api/dafc/load")
 async def dafc_load(cool_file: str = Query(...), bigbed_file: str = Query(None),
+                        resolution: Optional[int] = Query(None),
+                        expected_generation: Optional[int] = Query(None),
+                        state=Depends(get_state),
                         dafc_state=Depends(get_dafc_state)):
     """Load a cool/mcool file and optional BigBed for DAF-C visualization.
 
     Supports both local files and S3 URLs (s3://bucket/path).
     s3:// maps are read by range through boto3's URL (services/cooler_open.py).
     """
+    if isinstance(bigbed_file, _FastAPIParam):
+        bigbed_file = bigbed_file.default
+    if isinstance(resolution, _FastAPIParam):
+        resolution = resolution.default
+    if isinstance(expected_generation, _FastAPIParam):
+        expected_generation = expected_generation.default
     original_cool_file = cool_file
     original_bigbed_file = bigbed_file
     from services.lab.paths import confine
@@ -104,13 +114,11 @@ async def dafc_load(cool_file: str = Query(...), bigbed_file: str = Query(None),
 
     cooler_module, h5py_module = _load_cooler_modules()
     if not HAS_COOLER or cooler_module is None or h5py_module is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=500, detail="cooler not installed")
 
     # Validate cool file path
     is_s3_cool = is_s3_url(cool_file)
     if not is_s3_cool and not os.path.exists(cool_file):
-        from fastapi import HTTPException
         detail = path_access_error(cool_file, original_path=original_cool_file, expected="file") or f"File not found: {cool_file}"
         raise HTTPException(status_code=404, detail=detail)
 
@@ -119,10 +127,8 @@ async def dafc_load(cool_file: str = Query(...), bigbed_file: str = Query(None),
         if _has_s3_support():
             validation = validate_s3_url(cool_file)
             if not validation['valid']:
-                from fastapi import HTTPException
                 raise HTTPException(status_code=404, detail=f"S3 file not accessible: {validation.get('error', 'Unknown error')}")
         else:
-            from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="S3 support not available. Install boto3: pip install boto3")
 
     is_mcool = cool_file.endswith('.mcool')
@@ -135,21 +141,35 @@ async def dafc_load(cool_file: str = Query(...), bigbed_file: str = Query(None),
         if is_mcool:
             # s3:// maps are read by range through boto3's URL (services/cooler_open.py)
             new_resolutions = mcool_resolutions(cool_file, h5py_module)
-            # Use finest (smallest bin size) resolution by default for best detail
-            # The server will switch resolutions as needed per-request
-            new_res = new_resolutions[0]
+            if resolution is not None:
+                if int(resolution) not in new_resolutions:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Requested contact map resolution {resolution} is not available (available: {new_resolutions})",
+                    )
+                new_res = int(resolution)
+            else:
+                # Use finest (smallest bin size) resolution by default for best detail
+                # The server will switch resolutions as needed per-request
+                new_res = new_resolutions[0]
             new_clr = open_cooler(cooler_module, cool_file, new_res, h5py_module)
         else:
             new_clr = open_cooler(cooler_module, cool_file, None, h5py_module)
             new_resolutions = [int(new_clr.binsize)]
+            if resolution is not None and int(resolution) != new_resolutions[0]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Requested contact map resolution {resolution} does not match binsize {new_resolutions[0]}",
+                )
             new_res = new_resolutions[0]
 
         new_chroms = [
             ChromInfo(name=name, size=int(size))
             for name, size in new_clr.chromsizes.items()
         ]
+    except HTTPException:
+        raise
     except Exception as e:
-        from fastapi import HTTPException
         from services.remote_sources.opening import redact
         raise HTTPException(status_code=500, detail=f"Failed to load cool file: {redact(str(e))}")
 
@@ -178,27 +198,73 @@ async def dafc_load(cool_file: str = Query(...), bigbed_file: str = Query(None),
             from fastapi import HTTPException
             raise HTTPException(status_code=500, detail=f"Failed to load BigBed: {e}")
 
-    # Install the new map, its reads and fresh caches together.
-    previous_bb = dafc_state.bb
-    dafc_state.clr = new_clr
-    dafc_state.resolutions = new_resolutions
-    dafc_state.current_resolution = new_res
-    dafc_state.cool_file = cool_file
-    dafc_state.chroms = new_chroms
-    dafc_state.bigbed_file = bigbed_file or None
-    dafc_state.bb = new_bb
-    if previous_bb is not None and previous_bb is not new_bb:
-        previous_bb.close()
-
-    # A fresh expected cache for this map (from previous file): new objects, so a
-    # computation still running for the old map sees the swap and drops its result.
+    # Atomically revalidate workspace generation AND install the prepared handles together under
+    # state_lock(state) on a worker thread (never acquiring state_lock on the asyncio event loop,
+    # and closing disposed handles strictly outside state_lock, R11-H13, R12-H12)!
+    import asyncio
+    from fastapi.responses import JSONResponse
     from services.byte_cache import shared_cache
-    dafc_state.chrom_expected_cache = shared_cache('profiles')
-    dafc_state.chrom_expected_computing = set()
+    from services.genome_loading import state_lock
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        bump_workspace_mutation_rev,
+        check_expected_generation,
+        check_request_generation,
+    )
+    req_expected_gen = None
+    try:
+        from services.workspace_generation import _REQUEST_EXPECTED_GENERATION
+        req_expected_gen = _REQUEST_EXPECTED_GENERATION.get()
+    except Exception:
+        req_expected_gen = None
+    eff_expected_gen = expected_generation if expected_generation is not None else req_expected_gen
+
+    def _install_contact_map_locked():
+        if state is not None:
+            with state_lock(state):
+                if eff_expected_gen is not None:
+                    check_expected_generation(state, eff_expected_gen, context="Load contact map")
+                prev_bb = dafc_state.bb
+                dafc_state.clr = new_clr
+                dafc_state.resolutions = new_resolutions
+                dafc_state.current_resolution = new_res
+                dafc_state.cool_file = cool_file
+                dafc_state.chroms = new_chroms
+                dafc_state.bigbed_file = bigbed_file or None
+                dafc_state.bb = new_bb
+                dafc_state.chrom_expected_cache = shared_cache('profiles')
+                dafc_state.chrom_expected_computing = set()
+                bump_workspace_mutation_rev(state)
+                return prev_bb
+        prev_bb = dafc_state.bb
+        dafc_state.clr = new_clr
+        dafc_state.resolutions = new_resolutions
+        dafc_state.current_resolution = new_res
+        dafc_state.cool_file = cool_file
+        dafc_state.chroms = new_chroms
+        dafc_state.bigbed_file = bigbed_file or None
+        dafc_state.bb = new_bb
+        dafc_state.chrom_expected_cache = shared_cache('profiles')
+        dafc_state.chrom_expected_computing = set()
+        return prev_bb
+
+    try:
+        previous_bb = await asyncio.to_thread(_install_contact_map_locked)
+    except WorkspaceReplacedError as exc:
+        if new_bb is not None:
+            try:
+                new_bb.close()
+            except Exception:
+                pass
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    if previous_bb is not None and previous_bb is not new_bb:
+        try:
+            previous_bb.close()
+        except Exception:
+            pass
 
     # Start background precomputation of expected values for all chromosomes
     # This makes O/E global normalization fast when switching chromosomes
-    import asyncio
     from concurrent.futures import ThreadPoolExecutor
 
     def precompute_all_chroms(resolution: int, chroms: list):
@@ -217,6 +283,8 @@ async def dafc_load(cool_file: str = Query(...), bigbed_file: str = Query(None),
 
     return {
         "success": True,
+        "cool_file": dafc_state.cool_file,
+        "bigbed_file": dafc_state.bigbed_file,
         "chroms": [c.model_dump() for c in dafc_state.chroms],
         "resolutions": dafc_state.resolutions,
         "current_resolution": dafc_state.current_resolution,

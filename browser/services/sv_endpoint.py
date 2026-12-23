@@ -26,7 +26,7 @@ def _using_sv_mg_override(mg):
     finally:
         _SV_MG_OVERRIDE.reset(tok)
 
-from services.bam_tags import read_has_footprint_calls, record_footprint_count, record_footprint_qualities
+from services.bam_tags import read_has_footprint_calls, record_footprint_count, record_footprint_qualities, record_is_legacy_quality_gated
 
 from services.sv_events import (
     SV_MIN_LEN_DEFAULT,
@@ -124,6 +124,8 @@ def _compact_record(read, file_chrom: str, floor: int, reference=None) -> dict:
         "fp_calls": None if read.is_supplementary else record_footprint_count(read),
         # And their qualities, for a footprint-quality gate (None: no quality bytes, every call counts).
         "fp_quals": None if read.is_supplementary else record_footprint_qualities(read),
+        # A legacy record the loader drops when no call reaches the footprint quality (B-H4), at any threshold.
+        "legacy_q_gated": (not read.is_supplementary) and record_is_legacy_quality_gated(read),
         "file_chrom": file_chrom,
         **alignment_evidence(read),
     }
@@ -354,7 +356,7 @@ def scan_view(state, dataset_id: str, chrom: str, start: int, end: int, floor: i
                 eff['read_ids'] = list(read_ids)
             read_scope = compile_scope_predicate(validate_scope_dict(eff))
             read_ids = None
-    return _drop_terminal_gap_molecules(
+    out = _drop_terminal_gap_molecules(
         select_cohort(
             entries,
             read_ids=read_ids,
@@ -362,6 +364,55 @@ def scan_view(state, dataset_id: str, chrom: str, start: int, end: int, floor: i
         ),
         state, dataset_id, chrom, start, end,
     )
+    hidden = getattr(state, '_variant_hidden_ids', None)
+    # (the reads hidden with Hide read, a molecule with its primary: merge audit 63 Codex 32 r3 #3, as 3.2.1 G4 #3)
+    if hidden:
+        out = [c for c in out if c['id'] not in hidden]
+    variant_strand = getattr(state, '_variant_strand', None)
+    if variant_strand and out:
+        out = _filter_molecules_by_daf_strand(out, state, dataset_id, chrom, start, end, variant_strand)
+    return out
+
+
+def _filter_molecules_by_daf_strand(entries, state, dataset_id, chrom, start, end, strand: str):
+    """Filter compact SV entries to molecules whose primary BAM record matches DAF strand ('CT'/'GA').
+
+    A molecule's supplementaries follow its primary, keyed by ``(path, query_name)`` (matching
+    ``_drop_terminal_gap_molecules``; Round 44 H8).
+    """
+    from services.bam_handles import get_bam_handle
+    from services.plasmid_reconcile import contig_links
+    from services.read_strand import record_strand
+    from utils.chrom import resolve_reference_name
+
+    _, dataset = _dataset(state, dataset_id)
+    if dataset is None or getattr(dataset, "data_type", None) != "bam":
+        return entries
+    wanted_names = {c["id"] for c in entries}
+    kept_molecules: set[tuple[Optional[str], str]] = set()
+    kept_names: set[str] = set()
+    for path in dataset.paths:
+        bam = get_bam_handle(path)
+        if bam is None:
+            continue
+        actual = resolve_reference_name(chrom, bam.references, getattr(state, "chrom_map", None) or {},
+                                        links=contig_links(state, path=path))
+        if actual is None:
+            continue
+        for read in bam.fetch(actual, max(0, int(start)), max(int(end), int(start) + 1)):
+            if read.is_unmapped or read.is_secondary or read.is_supplementary:
+                continue
+            qname = read.query_name
+            if qname not in wanted_names:
+                continue
+            if record_strand(read) == strand:
+                kept_molecules.add((path, qname))
+                kept_names.add(qname)
+    return [
+        c for c in entries
+        if ((((c.get("_key") or (None,))[0], c["id"]) in kept_molecules)
+            if c.get("_key") else (c["id"] in kept_names))
+    ]
 
 
 def _drop_terminal_gap_molecules(entries, state, dataset_id, chrom, start, end, max_terminal_gap=None):
@@ -401,10 +452,12 @@ def _drop_terminal_gap_molecules(entries, state, dataset_id, chrom, start, end, 
 def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int, t: str, ref: int,
                      length: int, margin: Optional[int] = None, include_duplicates: bool = False, include_qcfail: bool = False,
                      include_putative: bool = True, include_ambiguous: bool = False, include_conflicting: bool = False, conflict_options=None, target_end=None, payload_version=1, allele_target=None,
-                     hide_uncalled=None, molecule_groups_override=None, include_molecule_meta: bool = False) -> dict:
+                     hide_uncalled=None, spanning=None, molecule_groups_override=None, include_molecule_meta: bool = False) -> dict:
     """Every primary read in ``[start, end)`` as carrier (0), reference (1) or
     not informative (2) for the SV ``t``/``ref``/``length`` (an insertion's
-    clipped reads are carriers: sv_events.carrier_evidence). ``hide_uncalled``: Min footprints'
+    clipped reads are carriers: sv_events.carrier_evidence). ``spanning``: a view ``(start, end)``: only molecules whose
+    eligible primary spans it (3.2.1's G3 #10 / r1 #13, ported for the Differences workspace: merge audit 63 Codex
+    321 r3 #2); off by default. ``hide_uncalled``: Min footprints'
     uncalled-read rule (None: as the request asked, default hide)."""
     from services.sv_evidence import resolve_hide_uncalled
     hide_uncalled = resolve_hide_uncalled(hide_uncalled)
@@ -431,7 +484,7 @@ def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int
     if dataset is not None and fvl.has_layer(dataset, fvl.SV_LAYER):
         return fvl.sv_split_payload(state, dataset, chrom=chrom, start=int(start), end=int(end), t=t, ref=ref,
                                     length=length, margin=margin, include_duplicates=include_duplicates,
-                                    include_qcfail=include_qcfail, include_putative=include_putative,
+                                    include_qcfail=include_qcfail, spanning=spanning, include_putative=include_putative,
                                     include_ambiguous=include_ambiguous, include_conflicting=include_conflicting,
                                     conflict_options=conflict_options)
     # Freeze canonical molecule_groups once for both SV scan and optional sequence enrichment (Round 41 H8 + M1).
@@ -452,6 +505,12 @@ def sv_split_payload(state, *, dataset_id: str, chrom: str, start: int, end: int
         include_qcfail=include_qcfail,
         hide_uncalled=hide_uncalled,
     )
+    if spanning:
+        vs, ve = (int(spanning[0]), int(spanning[1]))
+        mol = lambda c: (c.get('library_id') or c.get('_path') or c.get('_key', (None,))[0], c["id"])  # noqa: E731
+        spans = {mol(c) for c in eligible_entries if not c.get("supplementary")
+                 and c["reference_start"] <= vs and c["reference_end"] >= ve}
+        eligible_entries = [c for c in eligible_entries if mol(c) in spans]
     by_name = classify_compact(((c, c) for c in eligible_entries), t=t, ref=ref, length=length,
                                margin=margin, include_duplicates=include_duplicates, include_qcfail=include_qcfail, include_putative=include_putative, include_ambiguous=include_ambiguous, include_conflicting=include_conflicting, conflict_options=conflict_options,
                                target_end=target_end, hide_uncalled=hide_uncalled)

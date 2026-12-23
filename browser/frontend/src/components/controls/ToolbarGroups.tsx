@@ -7,6 +7,7 @@ import { create } from 'zustand';
 import { ChevronDown } from '../ui/Icons';
 import { fitToolbar, nextGroupToFold, readsMinHeight } from '../../utils/toolbarFit';
 import { useBrowserStore } from '../../stores/browserStore';
+import { useClampedShift } from '../../utils/clampedShift';
 
 /**
  * The read-operations toolbar (Reads, Layers, Peaks, Cluster, Sort, Filter,
@@ -393,26 +394,9 @@ function ClampedDropdown({ children, className = '', align = 'left', elRef, ...r
   [key: `data-${string}`]: string | undefined;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const [shift, setShift] = useState(0);
-  const shiftRef = useRef(0);
-  useLayoutEffect(() => {
-    const place = () => {
-      const el = ref.current;
-      if (!el || typeof window === 'undefined') return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0) return;
-      // Screen px → this element's own (possibly zoomed) px; measured without the current shift.
-      const zoom = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
-      const left = rect.left - shiftRef.current * zoom;
-      const right = rect.right - shiftRef.current * zoom;
-      const over = right - (window.innerWidth - 8);
-      const next = over > 0 ? Math.max(-over, 8 - left) / zoom : left < 8 ? (8 - left) / zoom : 0;
-      if (Math.abs(next - shiftRef.current) > 0.5) { shiftRef.current = next; setShift(next); }
-    };
-    place();
-    window.addEventListener('resize', place);
-    return () => window.removeEventListener('resize', place);
-  }, []);
+  // Its content arrives after the first layout (the More menu's groups are portaled in) and changes its width:
+  // useClampedShift places it again then (and on a resize), in its own zoomed px.
+  const shift = useClampedShift(ref);
   return (
     <div
       ref={el => { ref.current = el; elRef?.(el); }}
@@ -436,6 +420,7 @@ export function ToolbarGroup({
   summary,
   summaryInPanel = true,
   action,
+  head,
   defaultOpen = false,
   children,
 }: {
@@ -445,6 +430,9 @@ export function ToolbarGroup({
   /** Show the summary with the open group's controls (off when the controls already say it). */
   summaryInPanel?: boolean;
   action?: ReactNode;
+  /** Always on show beside the group's name or action, folded or open (a setting people must see at a glance).
+   *  It is part of the group's folded width. */
+  head?: ReactNode;
   /** Open until the user first folds it (afterwards their choice is remembered). */
   defaultOpen?: boolean;
   children: ReactNode;
@@ -535,6 +523,7 @@ export function ToolbarGroup({
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] font-medium text-ink-muted">{label}</span>
           {action}
+          {head}
         </div>
         {summary && summaryInPanel && <div className="flex flex-wrap items-center gap-1"><SummaryShownCtx.Provider value>{summary}</SummaryShownCtx.Provider></div>}
         <div className="flex flex-wrap items-center gap-1">{children}</div>
@@ -581,6 +570,9 @@ export function ToolbarGroup({
     >
       <div ref={headRef} className="flex w-max shrink-0 flex-nowrap items-center gap-0.5 whitespace-nowrap">
         {action ? <>{action}{toggleButton}</> : toggleButton}
+        {/* Part of the head, folded or open: its width counts as the group's folded width, so the folded row stays
+            one row (less used groups go to More first). */}
+        {head && <span className="ml-0.5 inline-flex items-center" data-toolbar-head-extra="">{head}</span>}
       </div>
       {expanded && (
         // The open group's controls, in the row; they wrap inside the group rather than run off the window.

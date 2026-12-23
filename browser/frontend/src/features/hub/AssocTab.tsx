@@ -9,7 +9,7 @@ import { JobStatus } from '../../components/controls/shared/JobStatus';
 import type { ScanInfo } from './api';
 import { MODE_LABELS, MODE_SHORT, MODE_UNITS, type AssocMode } from './assocApi';
 import { useAssocJob } from './assocJob';
-import { buildRequest, choicesFor, DEFAULT_DRAFT, hasClusters, markChoices, presets, RESPONSES, setChoices, type AssocDraft } from './assocRequest';
+import { buildRequest, choicesFor, DEFAULT_DRAFT, hasClusters, markChoices, presets, RESPONSES, setChoices, type AssocDraft, withCurrentPolicy } from './assocRequest';
 import { AssocResults } from './AssocResults';
 import type { FeatureSet } from './types';
 
@@ -65,7 +65,7 @@ export function AssocTab({ sets, scans, seed }: { sets: FeatureSet[]; scans: Sca
     if (!run) return;
     // a kept run whose browser-set hits were cut can't be run again as it was: rebuild it in the builder
     if (run.definition.truncated) { setProblem('This run\'s browser-set hits were cut when it was kept with the session: rebuild it in the builder to run it again.'); return; }
-    void useAssocJob.getState().submit(run.definition);
+    void useAssocJob.getState().submit(withCurrentPolicy(run.definition, useBrowserStore.getState()));
   };
   const remove = (id: string) => {
     setHub(h => ({ assocRuns: h.assocRuns.filter(r => r.id !== id) }));
@@ -96,10 +96,10 @@ export function AssocTab({ sets, scans, seed }: { sets: FeatureSet[]; scans: Sca
 
     <section className="space-y-1 rounded-fb border border-line px-2 py-1.5 dark:border-white/10" data-testid="assoc-builder">
       <label className="flex items-center gap-1 text-[11px]">
-        <span className="w-14 shrink-0 font-medium">Mode</span>
+        <span className="w-14 shrink-0 font-medium">Question</span>
         <select className="input-tool min-h-0 flex-1 rounded px-1.5 py-0.5 text-[11px]" value={draft.mode} data-testid="assoc-mode" aria-label="Mode"
           onChange={e => patch({ mode: e.target.value as AssocMode, datasets: null, aKey: '', bKey: e.target.value === 'M3' ? 'tf' : '' })}>
-          {MODES.map(m => <option key={m} value={m}>{m} · {MODE_SHORT[m]}: {MODE_LABELS[m]}</option>)}
+          {MODES.map(m => <option key={m} value={m}>{MODE_SHORT[m]}: {MODE_LABELS[m]}</option>)}
         </select>
       </label>
       {pick('a', aChoices, draft.aKey, v => patch({ aKey: v }), 'assoc-a', draft.mode === 'M2' ? 'A (anchors)' : 'A', draft.mode === 'M1')}
@@ -109,11 +109,11 @@ export function AssocTab({ sets, scans, seed }: { sets: FeatureSet[]; scans: Sca
             onChange={e => patch({ response: e.target.value, datasets: null })}>{RESPONSES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}</select></label>
         : pick('b', bChoices, draft.bKey, v => patch({ bKey: v }), 'assoc-b', 'B', draft.mode === 'M1')}
       <div className="text-[11px] text-ink-muted" data-testid="assoc-unit">Unit: {MODE_UNITS[draft.mode]}</div>
-      <label className="flex items-center gap-1 text-[11px]"><span className="w-14 shrink-0 font-medium">Group</span>
+      <label className="flex items-center gap-1 text-[11px]"><span className="w-14 shrink-0 font-medium">Split by</span>
         <select className="input-tool min-h-0 flex-1 rounded px-1.5 py-0.5 text-[11px]" value={draft.group} data-testid="assoc-group" aria-label="Group"
           onChange={e => patch({ group: e.target.value as AssocDraft['group'] })}>
           <option value="none">None (pooled)</option>
-          <option value="dataset">Datasets (interaction)</option>
+          <option value="dataset">Datasets (test the difference)</option>
           <option value="haplotype">Haplotypes (HP tags or MAT/PAT; unphased shown apart)</option>
           <option value="cluster" disabled={!clusters}>Cluster labels of the shown run{clusters ? '' : ' (none shown)'}</option>
         </select></label>
@@ -129,7 +129,7 @@ export function AssocTab({ sets, scans, seed }: { sets: FeatureSet[]; scans: Sca
           })} />{dataset.label}
         </label>)}
       </fieldset>
-      <div className="flex flex-wrap items-center gap-1 text-[11px]"><span className="w-14 shrink-0 font-medium">Scope</span>
+      <div className="flex flex-wrap items-center gap-1 text-[11px]"><span className="w-14 shrink-0 font-medium">Where</span>
         <select className="input-tool min-h-0 rounded px-1.5 py-0.5 text-[11px]" value={draft.scope} data-testid="assoc-scope" aria-label="Scope"
           onChange={e => patch({ scope: e.target.value as AssocDraft['scope'] })}>
           <option value="view">In view</option><option value="bed">Regions (BED file)</option>
@@ -145,30 +145,30 @@ export function AssocTab({ sets, scans, seed }: { sets: FeatureSet[]; scans: Sca
         </>}
       </div>
       <details className="text-[11px]">
-        <summary className="cursor-pointer text-ink-secondary">Strata and settings</summary>
+        <summary className="cursor-pointer text-ink-secondary">Advanced</summary>
         <p className="text-ink-muted" data-testid="assoc-strata">{STRATA_TEXT[draft.mode]}</p>
         <div className="flex flex-wrap items-center gap-2">
           {draft.mode === 'M1' && <>
             <label>Pairs within <input type="number" min={0} step={1000} className="input-tool w-20 text-[11px]" value={draft.options.maxDistance}
               onChange={e => patchOptions({ maxDistance: Math.max(0, Number(e.target.value) || 0) })} /> bp</label>
             <label>Pooled test <select className="input-tool min-h-0 rounded px-1 py-0.5 text-[11px]" value={draft.options.test} onChange={e => patchOptions({ test: e.target.value as 'adjusted' | 'strata' })}>
-              <option value="adjusted">adjusted score (default)</option><option value="strata">design strata (MH)</option></select></label>
-            <label>Density <select className="input-tool min-h-0 rounded px-1 py-0.5 text-[11px]" value={draft.options.density} onChange={e => patchOptions({ density: e.target.value as 'rho_read' | 'lambda_acc' })}>
-              <option value="rho_read">mark density (rho_read)</option><option value="lambda_acc">accessible-mark rate (lambda_acc)</option></select></label>
+              <option value="adjusted">Adjusted score (default)</option><option value="strata">Mantel–Haenszel over strata</option></select></label>
+            <label>Adjust for <select className="input-tool min-h-0 rounded px-1 py-0.5 text-[11px]" value={draft.options.density} onChange={e => patchOptions({ density: e.target.value as 'rho_read' | 'lambda_acc' })}>
+              <option value="rho_read">Mark density per read (default)</option><option value="lambda_acc">Mark rate in accessible DNA</option></select></label>
           </>}
           {draft.mode === 'M2' && draft.response === 'phasing' && <>
-            <label><input type="checkbox" checked={Boolean(draft.options.heldOut)} onChange={e => patchOptions({ heldOut: e.target.checked })} data-testid="assoc-held-out" /> Rediscover NFR anchors on held-out molecule halves</label>
+            <label><input type="checkbox" checked={Boolean(draft.options.heldOut)} onChange={e => patchOptions({ heldOut: e.target.checked })} data-testid="assoc-held-out" /> Find anchors on one half of the reads, test on the other</label>
             <label>Metric <select className="input-tool min-h-0 rounded px-1 py-0.5 text-[11px]" value={draft.options.metric} onChange={e => patchOptions({ metric: e.target.value as 'R' | 'R_minus_null' })}>
               <option value="R_minus_null">R − null (default)</option><option value="R">R</option></select></label>
-            <label><input type="checkbox" checked={draft.options.frames?.includes('molecule')} onChange={e => patchOptions({ frames: e.target.checked ? ['anchor', 'molecule'] : ['anchor'] })} /> molecule frame too</label>
+            <label><input type="checkbox" checked={draft.options.frames?.includes('molecule')} onChange={e => patchOptions({ frames: e.target.checked ? ['anchor', 'molecule'] : ['anchor'] })} /> Also measure along each read</label>
           </>}
-          {draft.mode === 'M2' && draft.response !== 'phasing' && <label>Anchor BED (others are backgrounds) <input className="input-tool w-48 text-[11px]" value={draft.options.anchorBed ?? ''}
+          {draft.mode === 'M2' && draft.response !== 'phasing' && <label>Anchor sites (BED); other sites are background <input className="input-tool w-48 text-[11px]" value={draft.options.anchorBed ?? ''}
             onChange={e => patchOptions({ anchorBed: e.target.value || undefined })} /></label>}
-          {draft.mode === 'M4' && <label>Strata BED (chrom start end label) <input className="input-tool w-48 text-[11px]" value={draft.options.strataBed ?? ''}
+          {draft.mode === 'M4' && <label>Strata (BED with a label column) <input className="input-tool w-48 text-[11px]" value={draft.options.strataBed ?? ''}
             onChange={e => patchOptions({ strataBed: e.target.value || undefined })} /></label>}
           <label>Permutations <input type="number" min={20} step={100} className="input-tool w-20 text-[11px]" value={draft.options.nPerm} onChange={e => patchOptions({ nPerm: Number(e.target.value) || 1000 })} /></label>
-          <label>Bootstrap <input type="number" min={0} step={100} className="input-tool w-20 text-[11px]" value={draft.options.nBoot} onChange={e => patchOptions({ nBoot: Number(e.target.value) || 0 })} /></label>
-          <label>Seed <input type="number" min={0} className="input-tool w-16 text-[11px]" value={draft.options.seed} onChange={e => patchOptions({ seed: Number(e.target.value) || 0 })} /></label>
+          <label>Bootstrap resamples <input type="number" min={0} step={100} className="input-tool w-20 text-[11px]" value={draft.options.nBoot} onChange={e => patchOptions({ nBoot: Number(e.target.value) || 0 })} /></label>
+          <label>Random seed <input type="number" min={0} className="input-tool w-16 text-[11px]" value={draft.options.seed} onChange={e => patchOptions({ seed: Number(e.target.value) || 0 })} /></label>
         </div>
       </details>
       <div className="flex items-center gap-2">

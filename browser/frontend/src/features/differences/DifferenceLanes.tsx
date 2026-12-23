@@ -8,7 +8,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Dataset, PanelConfig } from '../../types';
 import { useBrowserStore } from '../../stores/browserStore';
 import { usePanelDisplayStore } from '../../hooks/usePanelDisplayStore';
-import { getDifferences } from '../liveLift/api';
+import { differenceSpanView, getDifferences } from '../liveLift/api';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
+import { readDiscoveryBody } from './api';
 import { useLiveLiftStore } from '../liveLift/store';
 import { liveLiftHaplotypeColor } from '../liveLift/palette';
 import { liftHapLabels } from '../liveLift/types';
@@ -107,6 +109,8 @@ export function DifferenceLanes({ panel, dataset, width, gutter = 0, height }: {
     } catch (e) { if (!controller.signal.aborted) setError(String((e as Error).message)); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   };
+  // Every read filter the request carries, and the Spanning view: another population is another discovery.
+  const lanePolicyKey=useBrowserStore(s=>readPolicyKeyOf(s)+'|'+JSON.stringify(differenceSpanView(dataset.id,chrom,s,panel.id)));
   const [readItems,setReadItems]=useState<import('../liveLift/differenceTypes').Difference[]>([]);
   const [readScope,setReadScope]=useState('');
   const [readComplete,setReadComplete]=useState(false);
@@ -115,8 +119,8 @@ export function DifferenceLanes({ panel, dataset, width, gutter = 0, height }: {
     const controller=new AbortController();
     const timer=setTimeout(()=>{void fetchJson<WorkspaceCalls>('/api/lift/analysis/summary',{
       method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
-      body:JSON.stringify({dataset_id:dataset.id,chrom,start:Math.floor(start),end:Math.ceil(end),analysis_scope:'lifted_only',
-        projection_policy:{min_mapq:analysisMinMapq(useBrowserStore.getState())}}),
+      // (the read track's population: its toggles, and with Spanning reads only this panel's view; Codex 321 r3 #3)
+      body:JSON.stringify(readDiscoveryBody(dataset.id,chrom,start,end,panel.id)),
     }).then(r=>{if(controller.signal.aborted)return;
       setReadScope(r.status?`${r.status}: ${r.reason}`:r.scope.search_complete?'Read discovery complete in loaded cohort':'Read discovery partial');
       setReadComplete(!r.status&&Boolean(r.scope.search_complete));
@@ -125,7 +129,7 @@ export function DifferenceLanes({ panel, dataset, width, gutter = 0, height }: {
         src:{contig:null,start:null,end:null},chain:null,strand:null,grch38:null,alt:null})));
     }).catch(e=>{if(!controller.signal.aborted)setReadScope(String(e.message??e));});},140);
     return()=>{clearTimeout(timer);controller.abort();};
-  },[dataset.id,liftKey,chrom,start,end,sources.reads,enabled,minMapq]);
+  },[dataset.id,liftKey,chrom,start,end,sources.reads,enabled,minMapq,lanePolicyKey]);
   // Assembly comparison of the read lane (labels, typed links, novelty; the ledger is saved with the session).
   const [comparison,setComparison]=useState<ComparisonResponse|null>(null);
   useEffect(()=>{

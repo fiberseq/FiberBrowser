@@ -15,6 +15,8 @@ export const TOUR_WALKED_TITLES = [
   // Variants (released in 3.0), on the structural-variant demo
   'The Variants panel', 'SNPs in view', 'Reads split by haplotype', 'Structural variants', 'Insertions on the reads', 'The insert, expanded',
   'Inside the insert: a CTCF site',
+  // 3.2: the Feature hub (full window, on by default)
+  'Feature hub', 'Finding features in the hub',
 ];
 
 /** Steps about a whole panel: the panel's header flashes, no control is ringed. */
@@ -36,4 +38,5 @@ export const TOUR_CHECKED = {
   splitByHaplotype: 'Reads split by haplotype',
   svsTab: 'Structural variants',
   insertCtcf: 'Inside the insert: a CTCF site',
+  hubFind: 'Finding features in the hub',
 } as const;

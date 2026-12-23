@@ -49,7 +49,7 @@ describe('download size warning', () => {
     const res = await loadGenome('big', { confirm });
     expect(confirm).toHaveBeenCalledWith('Big genome', NEEDS.download);
     expect(res.success).toBe(true);
-    expect(String(fetchMock.mock.calls[1][0])).toBe('/api/load_genome?genome_id=big&confirm_large=true');
+    expect(String(fetchMock.mock.calls[1][0])).toMatch(/^\/api\/load_genome\?genome_id=big&confirm_large=true&download_token=fb-/);
   });
 
   it('loadGenome declined changes nothing and says why', async () => {

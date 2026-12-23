@@ -19,6 +19,7 @@ import { nucObservations, observationDatasets, observationViews } from '../../..
 import { regularitySeries, type RegSeries } from '../../../features/nucleosomes/RegularityView';
 import { analyseUnlessBusy, autoAnalyseVetoed, isNucBusy, useNucJob } from '../../../features/nucleosomes/nucJob';
 import { autoAnalyseAction, consumeAutoAnalyse } from '../../../features/nucleosomes/firstOpen';
+import { activeNucAnalysis, type HubFindState } from '../../../features/hub/findState';
 import { clusterViewNucSettings, seriesIdentity, seriesView, type NucViewSettings } from '../../../features/nucleosomes/regParams';
 
 export type ClusterNucStatus = 'idle' | 'loading' | 'analysing' | 'needs-analyse' | 'ready' | 'error';
@@ -38,7 +39,8 @@ export function useClusterNucSeries(active: boolean, stateKeys: readonly string[
     return regularitySeries(obs, clusterAssignments).filter(s => s.cluster !== undefined);
   }, [active, keysKey, clusterAssignments, splitReads, ...deps]);   // eslint-disable-line react-hooks/exhaustive-deps
   const panels = deps[0] as Parameters<typeof clusterViewNucSettings>[0];
-  const settings = useMemo(() => clusterViewNucSettings(panels), [panels]);
+  const hubAnalysis = useBrowserStore(s => activeNucAnalysis((s as { featureHub?: { find?: HubFindState } }).featureHub?.find));
+  const settings = useMemo(() => clusterViewNucSettings(panels, hubAnalysis), [panels, hubAnalysis]);
   // The datasets' content (a reload, a scan) changes what the server answers.
   // ... and the toolbar's QC-fail toggle (the nucleosome routes send it with the duplicate policy).
   const content = useBrowserStore(s => s.datasets.map(d => `${d.id}:${d.source_identity ?? ''}`).join(',') + `|qc${Boolean(s.showQcFailReads)}`);

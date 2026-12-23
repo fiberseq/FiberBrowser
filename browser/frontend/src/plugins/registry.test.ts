@@ -32,17 +32,29 @@ describe('analysis panel registry metadata', () => {
     expect(description).toContain('/api/footprint/analyze');
   });
 
-  it('groups panels as Analyze, View and Tools in a fixed order', () => {
+  it('groups panels in the rail\'s groups (layout A) in a fixed order; Tutorial has no tile but stays in the palette list', () => {
     const groups = getGroupedAnalysisPanels();
 
-    expect(groups.map(group => group.group)).toEqual(['analysis', 'view', 'tools']);
-    expect(groups.map(group => group.label)).toEqual(['Analyze', 'View', 'Tools']);
+    expect(groups.map(group => group.group)).toEqual(['find', 'reads', 'compare', 'data', 'view', 'tools']);
+    expect(groups.map(group => group.label)).toEqual(['Find', 'Reads', 'Compare', 'Data', 'View', 'Tools']);
     const ids = (g: string) => groups.find(group => group.group === g)!.plugins.map(plugin => plugin.contentType);
-    expect(ids('analysis').slice(0, 5)).toEqual(['cluster-detail', 'footprint-analysis', 'transcription-state', 'read-stats', 'contact-map']);
+    expect(ids('find')).toEqual(['cluster-detail', 'footprint-analysis', 'peak-detection']);
+    expect(ids('reads')).toEqual(['read-stats', 'transcription-state']);
+    expect(ids('compare')).toEqual(['contact-map']);
     // Co-accessibility moved into Plots (3.1.0): no panel.
     expect(groups.flatMap(group => group.plugins.map(plugin => plugin.contentType))).not.toContain('co-accessibility');
-    expect(ids('view').slice(0, 5)).toEqual(['track-browser', 'colormap', 'cluster-features', 'dataset-layout', 'circular-genome']);
-    expect(groups.flatMap(group => group.plugins.map(plugin => plugin.contentType))).toContain('colormap');
+    expect(ids('data').slice(0, 3)).toEqual(['track-browser', 'circular-genome', 'dataset-layout']);
+    expect(ids('view')).toEqual(['colormap', 'cluster-features']);
+    expect(ids('tools')).toEqual(['primer-design', 'capture']);
+    expect(groups.flatMap(group => group.plugins.map(plugin => plugin.contentType))).not.toContain('history');
+    const all = getGroupedAnalysisPanels({ launchers: 'all' }).flatMap(group => group.plugins.map(plugin => plugin.contentType));
+    expect(all).toContain('history');
+  });
+
+  it('sets the 3.2 tile colours (Find sequence, Rules, Labeling) and leaves Read Stats violet', () => {
+    expect(getAnalysisPanel('cluster-features')?.headerColor).toBe('#701a75');
+    expect(getAnalysisPanel('colormap')?.headerColor).toBe('#9f1239');
+    expect(getAnalysisPanel('read-stats')?.headerColor).toBe('#8b5cf6');
   });
 
   it('routes settings provenance chips to panels or sidebar sections', () => {

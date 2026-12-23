@@ -60,6 +60,8 @@ export interface AssocOptions {
   strataBed?: string; anchorBed?: string; heldOut?: boolean;
   /** The toolbar's Show QC-fail reads (incl. FiberHMM chimeras), added when the request is built. */
   includeQcFail?: boolean;
+  /** Duplicate-flagged reads too (the read track's toggle). */
+  includeDuplicates?: boolean;
 }
 
 export interface AssocRequest {
@@ -76,6 +78,14 @@ export interface AssocRequest {
   question?: string;
   /** Inline hits were cut when the run was kept (sessions stay small): it can't be run again as it was. */
   truncated?: boolean;
+  /** The read filters the run read under (explicitReadFilterQuery, '?…'): sent on its URL, so every run of one plan
+   *  reads one population, and kept so its results are matched to the filters they were read under (merge audit 63). */
+  readQuery?: string;
+  /** With Spanning reads only, the view the shown reads span (browser hits' states keep the reads spanning it). */
+  view?: { chrom: string; start: number; end: number };
+  /** The reads hidden with Hide read in any of a dataset's panels, {dataset: read ids} (assocHidden.ts): no molecule of
+   *  theirs is read (merge audit 63 Codex r2 #5). */
+  hidden_reads?: Record<string, string[]>;
 }
 
 export interface AssocEffect {
@@ -137,6 +147,7 @@ export interface AssocJob {
 
 const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-export const submitAssoc = (request: AssocRequest) => fetchJson<AssocJob>('/api/hub/assoc/jobs', json(request));
+export const submitAssoc = ({ readQuery, ...request }: AssocRequest) =>
+  fetchJson<AssocJob>(`/api/hub/assoc/jobs${readQuery ?? ''}`, json(request));
 export const getAssocJob = (jobId: string) => fetchJson<AssocJob>(`/api/hub/assoc/jobs/${encodeURIComponent(jobId)}`);
 export const cancelAssocJob = (jobId: string) => fetchJson<AssocJob>(`/api/hub/assoc/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });

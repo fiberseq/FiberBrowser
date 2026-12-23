@@ -13,13 +13,24 @@ interface ConsensusView {
   selections:FamilySelection[];curation:ConsensusCuration|null;curationLoading:boolean;curationBusy:boolean;curationError:string;
   callSelection:{jobId:string;datasetId:string;readId:string;record:ConsensusRecord}|null;
   latticeEnabled:boolean;latticeHits:boolean;latticeStyle:'ticks'|'dots';chemistries:Record<string,string>;
-  load:(jobId:string,force?:boolean)=>Promise<void>;select:(value:FamilySelection|null,additive?:boolean)=>void;
+  load:(jobId:string,force?:boolean)=>Promise<void>;
+  /** What the last {@link ConsensusView.reloadFor} loaded this run's catalog for (its inputs as a key); '' when this
+   * run's catalog came from a plain load (a run that just completed, the class track). */
+  catalogKey:string;
+  /**
+   * Force-reload a run's catalog when its inputs (`key`: stage, filters, manual revision) changed since the last
+   * reload for them; nothing when this run's catalog is loaded for the same inputs (a remount of the Find tab or
+   * panel), so the catalog revision, and every result keyed on it (Find Δ / q), stays as it was. A plain load of this
+   * run (loaded or in flight, with no keyed reload yet) already reads its current inputs: it is adopted for `key`.
+   */
+  reloadFor:(jobId:string,key:string)=>Promise<void>;
+  select:(value:FamilySelection|null,additive?:boolean)=>void;
   loadCuration:(jobId:string)=>Promise<void>;curate:(jobId:string,operation:CurationOperation)=>Promise<boolean>;
   configure:(value:Partial<Pick<ConsensusView,'showTrack'|'trackMinimumCount'|'trackLabels'|'trackComparableOnly'|'latticeEnabled'|'latticeHits'|'latticeStyle'|'chemistries'>>)=>void;
 }
 let pending:Promise<void>|null=null;let pendingId='';let generation=0;
 export const useConsensusViewStore=create<ConsensusView>((set,get)=>({
-  jobId:null,catalog:null,catalogRevision:0,loading:false,error:'',selection:null,showTrack:true,trackMinimumCount:0,trackLabels:false,
+  jobId:null,catalog:null,catalogRevision:0,catalogKey:'',loading:false,error:'',selection:null,showTrack:true,trackMinimumCount:0,trackLabels:false,
   selections:[],callSelection:null,curation:null,curationLoading:false,curationBusy:false,curationError:'',
   trackComparableOnly:false,latticeEnabled:false,latticeHits:true,latticeStyle:'ticks',chemistries:{},
   select:(selection,additive=false)=>set(state=>{
@@ -49,11 +60,21 @@ export const useConsensusViewStore=create<ConsensusView>((set,get)=>({
       return false;
     }finally{if(get().jobId===jobId)set({curationBusy:false});}
   },
+  reloadFor:async(jobId,key)=>{
+    const state=get();
+    if(state.jobId===jobId&&(state.catalog||state.loading)&&(state.catalogKey===key||state.catalogKey==='')){
+      if(state.catalogKey!==key)set({catalogKey:key});
+      return;
+    }
+    const loading=get().load(jobId,true);   // (a load of another run clears the key first)
+    set({catalogKey:key});
+    return loading;
+  },
   load:async(jobId,force=false)=>{
     if(!force&&get().jobId===jobId&&get().catalog)return;
     if(!force&&pendingId===jobId&&pending)return pending;
     const sameJob=get().jobId===jobId;
-    const seq=++generation;pendingId=jobId;set({jobId,catalog:sameJob?get().catalog:null,
+    const seq=++generation;pendingId=jobId;set({jobId,...(sameJob?{}:{catalogKey:''}),catalog:sameJob?get().catalog:null,
       selection:sameJob?get().selection:null,selections:sameJob?get().selections:[],
       callSelection:sameJob&&!force?get().callSelection:null,
       curation:sameJob?get().curation:null,curationLoading:sameJob?get().curationLoading:false,

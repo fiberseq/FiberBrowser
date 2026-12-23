@@ -7,6 +7,7 @@ import { useFeatureStore, type FeatureRef } from '../../../stores/featureStore';
 import { variantTypeHelp } from './nfrHelp';
 import { CheckboxRow } from '../../../components/controls/shared/CheckboxRow';
 import { ClassLanes } from '../../../components/charts/ClassLanes';
+import { NfrDeltaQCells, type NfrDeltaQ } from './nfrDeltaQ';
 /** Stacked bars of an NFR's variants over its region (one lane per variant, edge SD as faint whiskers): the shared
  * ClassLanes, as the nucleosome panel's geometries. */
 export function VariantLanes({ nfr, width, highlight }: { nfr: NfrRegionResult; width: number; highlight?: string | null }) {
@@ -33,12 +34,14 @@ export function MiniProfile({ profiles, name, color, width = 96, height = 20 }: 
   );
 }
 
-export function VariantRow({ v, nfr, profiles, checked, focused, onToggle, onHover, feature, featureSelected, featureHovered }: {
+export function VariantRow({ v, nfr, profiles, checked, focused, onToggle, onHover, feature, featureSelected, featureHovered, deltaQ }: {
   v: NfrVariant; nfr: NfrRegionResult; profiles: NfrProfiles | null; checked: boolean;
   /** Clicked in the NFR channel or on the arcs (ringed until another is). */
   focused?: boolean;
   onToggle: (on: boolean) => void; onHover: (on: boolean) => void;
   feature?: FeatureRef | null; featureSelected?: boolean; featureHovered?: boolean;
+  /** Δ and q per dataset (hub only, two or more datasets): cells after the row. */
+  deltaQ?: NfrDeltaQ | null;
 }) {
   const color = variantColor(v.name);
   const members = profiles?.variants[v.name]?.n;
@@ -62,6 +65,8 @@ export function VariantRow({ v, nfr, profiles, checked, focused, onToggle, onHov
         useBrowserStore.getState().selectFeature(feature, true);
       }}
       className={`rounded hover:bg-fuchsia-50/50 dark:hover:bg-white/[0.03] ${featureSelected ? 'ring-2 ring-inset ring-gray-900 dark:ring-gray-100' : ''} ${featureHovered ? 'bg-fuchsia-50 dark:bg-white/[0.05]' : ''} ${focused && !featureSelected ? 'ring-2 ring-inset ring-fuchsia-400' : ''}`}>
+      <div className={deltaQ ? 'flex items-center gap-x-2' : ''}>
+      <div className={deltaQ ? 'min-w-0 flex-1' : ''}>
       <CheckboxRow checked={checked} onChange={on => { if (!modifier.current) onToggle(on); }} testId="nfr-variant-check" className="py-1 text-[12px] hover:!bg-transparent [&_input]:accent-fuchsia-600"
         title={`Ticked: ${nfr.id} ${v.name} is in this card's views (motif map, V-plots, ...) and its split by combination pattern. Shift-click: select it for Cluster, Sort and Filter in the main toolbar`}
         label={
@@ -82,6 +87,9 @@ export function VariantRow({ v, nfr, profiles, checked, focused, onToggle, onHov
             <span className="hidden sm:block"><MiniProfile profiles={profiles} name={v.name} color={color} /></span>
           </span>
         } />
+      </div>
+      {deltaQ && <NfrDeltaQCells dq={deltaQ} variantId={v.id} />}
+      </div>
     </div>
   );
 }

@@ -60,6 +60,17 @@ _REVISIONS: dict = {}
 _REVISION_TTL_S = 30.0
 
 
+def _dataset_key_paths(d) -> tuple:
+    pool = getattr(d, "read_pool", None)
+    if isinstance(pool, dict) and hasattr(d, "logical_paths"):
+        return (
+            tuple(str(p) for p in (d.logical_paths() or ())),
+            pool.get("membership_digest"),
+            pool.get("generation"),
+        )
+    return tuple(str(p) for p in (getattr(d, "paths", None) or ()))
+
+
 def _dataset_revision(d) -> str:
     """A dataset's revision (files and live-lift identity: map, settings), recomputed at most every 30 s per
     dataset object: it stats files and map payloads, too much for every tab's heartbeat."""
@@ -67,7 +78,7 @@ def _dataset_revision(d) -> str:
 
     now = time.monotonic()
     # A re-configured live lift is a new config object (services/lift/registration.update_settings): a new key.
-    key = (str(getattr(d, "id", "")), id(d), id(getattr(d, "live_lift", None)), tuple(getattr(d, "paths", None) or ()))
+    key = (str(getattr(d, "id", "")), id(d), id(getattr(d, "live_lift", None)), _dataset_key_paths(d))
     hit = _REVISIONS.get(key)
     if hit and now - hit[0] < _REVISION_TTL_S:
         return hit[1]
@@ -83,17 +94,24 @@ def _dataset_revision(d) -> str:
     return rev
 
 
+def datasets_key_from_items(dataset_items: list[tuple[str, object]]) -> str:
+    """Compute datasets_key from a pre-snapshotted ``[(id, dataset), ...]`` list strictly outside ``state_lock`` (R9-M01)."""
+    import hashlib
+
+    items = sorted(
+        (str(d_id), _dataset_key_paths(d), _dataset_revision(d))
+        for d_id, d in dataset_items
+    )
+    return hashlib.sha1(repr(items).encode()).hexdigest()[:12]
+
+
 def datasets_key(state) -> str:
     """A short key of the server's loaded datasets: IDs, files and each dataset's revision (its files' size and
     mtime and its live-lift identity: map and settings; at most 30 s old). It changes when a dataset is added,
     removed, replaced or re-configured, also by another tab or a script, so an open page can notice without listing
     them. A re-configured live lift (a new config object) or other files are picked up at once; a file rewritten in
     place within 30 s."""
-    import hashlib
-
-    items = sorted((str(d_id), tuple(str(p) for p in (getattr(d, "paths", None) or ())), _dataset_revision(d))
-                   for d_id, d in list((getattr(state, "datasets", None) or {}).items()))
-    return hashlib.sha1(repr(items).encode()).hexdigest()[:12]
+    return datasets_key_from_items(list((getattr(state, "datasets", None) or {}).items()))
 
 
 def _cached_datasets_key(state) -> str | None:
@@ -105,122 +123,185 @@ def _cached_datasets_key(state) -> str | None:
     now = time.monotonic()
     items = []
     for d_id, d in list((getattr(state, "datasets", None) or {}).items()):
-        key = (str(getattr(d, "id", "")), id(d), id(getattr(d, "live_lift", None)), tuple(getattr(d, "paths", None) or ()))
+        key_paths = _dataset_key_paths(d)
+        key = (str(getattr(d, "id", "")), id(d), id(getattr(d, "live_lift", None)), key_paths)
         hit = _REVISIONS.get(key)
         if not hit or now - hit[0] >= _REVISION_TTL_S:
             return None
-        items.append((str(d_id), tuple(str(p) for p in (getattr(d, "paths", None) or ())), hit[1]))
+        items.append((str(d_id), key_paths, hit[1]))
     items.sort()
     return hashlib.sha1(repr(items).encode()).hexdigest()[:12]
 
 
-_LAST_DATASETS_KEY: dict[int, tuple[object, str]] = {}
-_KEY_REFRESH_INFLIGHT: dict[int, object] = {}
+# Bound cached dataset keys strictly to (id(state), workspace_generation, mutation_rev) so a heartbeat
+# timeout after workspace replacement or dataset mutation NEVER leaks an older generation's dataset key (R16-M03).
+_LAST_DATASETS_KEY: dict[tuple[int, int, int], str] = {}
 
 
-def _get_last_datasets_key(skey: int, state) -> str:
-    entry = _LAST_DATASETS_KEY.get(skey)
-    if entry is None:
-        return ""
-    ref, val = entry
-    if ref is not None and ref() is None:
-        _LAST_DATASETS_KEY.pop(skey, None)
-        return ""
-    return val
-
-
-def _set_last_datasets_key(skey: int, state, val: str) -> None:
-    import weakref
-    from services.server_activity import unwrap_owner_state
-    root = unwrap_owner_state(state)
-    ref = None
-    if root is not None:
-        try:
-            ref = weakref.ref(root)
-        except TypeError:
-            ref = None
-    _LAST_DATASETS_KEY[skey] = (ref, val)
-    if len(_LAST_DATASETS_KEY) > 512:
-        dead = [k for k, (r, _) in _LAST_DATASETS_KEY.items() if r is not None and r() is None]
-        for k in dead:
-            _LAST_DATASETS_KEY.pop(k, None)
-        while len(_LAST_DATASETS_KEY) > 512:
-            _LAST_DATASETS_KEY.pop(next(iter(_LAST_DATASETS_KEY)), None)
-
-
-def _schedule_datasets_key_refresh(skey: int, state):
-    """Singleflight off-loop datasets_key refresh per live state token."""
-    import asyncio
-    existing = _KEY_REFRESH_INFLIGHT.get(skey)
-    if existing is not None and not existing.done():
-        return existing
-    loop = asyncio.get_running_loop()
-
-    async def _refresh() -> str:
-        try:
-            val = await asyncio.to_thread(datasets_key, state)
-            if val:
-                _set_last_datasets_key(skey, state, val)
-            return val or ""
-        except Exception:
-            return ""
-        finally:
-            if _KEY_REFRESH_INFLIGHT.get(skey) is task:
-                _KEY_REFRESH_INFLIGHT.pop(skey, None)
-
-    task = loop.create_task(_refresh())
-    _KEY_REFRESH_INFLIGHT[skey] = task
-    return task
+def _remember_datasets_key(state_id: int, ws_gen: int, mut_rev: int, ds_key: str) -> None:
+    if len(_LAST_DATASETS_KEY) >= 512:
+        for old_k in list(_LAST_DATASETS_KEY.keys())[:256]:
+            _LAST_DATASETS_KEY.pop(old_k, None)
+    _LAST_DATASETS_KEY[(int(state_id), int(ws_gen), int(mut_rev))] = str(ds_key)
 
 
 @router.post("/api/tabs/heartbeat")
-async def tab_heartbeat(request: Request, tab: str = Query(..., max_length=64)):
+async def tab_heartbeat(
+    request: Request,
+    tab: str = Query(..., max_length=64),
+    window_id: str | None = Query(None, max_length=64),
+    visible: bool | None = Query(None),
+):
     """An open browser tab checking in; keeps the server alive. ``datasets``: the loaded datasets' key (a page
-    compares it with the last one it saw). ``activity``: lock-free snapshot of running server operations, with
-    monotonic ``activity_rev`` and ``activity_server_id`` so out-of-order responses never overwrite newer progress."""
+    compares it with the last one it saw; ``null`` with ``datasets_timed_out: true`` when a fresh key could not
+    be computed within the timeout for the current generation/revision). ``activity``: lock-free snapshot of
+    running server operations, with monotonic ``activity_rev`` so out-of-order responses never overwrite newer
+    polling progress. Also reports lock-free workspace generation, read-settings revision, checkpoint revision
+    and pending checkpoint bridge ops."""
     import asyncio
     import time
-    from services.server_activity import activity_response_payload, peek_request_state, state_key_for
+    from services.checkpoints import note_browser_tab, pending_checkpoint_op
+    from services.read_auxiliary_endpoint import read_settings_revision
+    from services.server_activity import activity_response_payload, peek_request_state
+    from services.workspace_generation import (
+        active_checkpoint_id,
+        checkpoint_revision,
+        published_workspace_metadata,
+        workspace_generation,
+        workspace_mutation_rev,
+    )
 
     refusal = lifecycle_refusal(request)
     if refusal is not None:
         return refusal
     if tab in _closed_tabs:  # a report sent just before the page closed
         return {"ok": False}
+    from services.checkpoint_schema import CheckpointRefusalError, check_lab_session_identity
+    try:
+        check_lab_session_identity(request)
+    except CheckpointRefusalError as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
     _tab_last_seen[tab] = time.monotonic()
     # Resolve existing state lock-free on the event loop (never blocks behind AnyIO workers or creates sessions).
-    state, skey, _ = peek_request_state(request)
+    state, _, _ = peek_request_state(request)
+    datasets_timed_out = False
     if state is None:
-        ds_key = ""
+        ds_key: str | None = ""
+        ws_gen = 1
+        rs_rev = 0
+        cp_rev = 0
+        active_cp = None
+        pending_op = None
     else:
-        if skey is None:
-            skey = state_key_for(state)
-        ds_key = _cached_datasets_key(state)
-        if ds_key is not None:
-            if skey is not None and ds_key:
-                _set_last_datasets_key(skey, state, ds_key)
+        note_browser_tab(state, tab, window_id=window_id, visible=visible)
+        pub = published_workspace_metadata(state)
+        if pub.get("publishing") and "datasets_key" in pub:
+            # R15-M06: While workspace publication is in flight, return ALL heartbeat fields coherently
+            # from the pre-publication snapshot (never mixing masked generation with live replacement datasets/revisions).
+            ws_gen = pub["workspace_generation"]
+            cp_rev = pub["checkpoint_revision"]
+            active_cp = pub["active_checkpoint_id"]
+            rs_rev = int(pub.get("read_settings_revision", 0))
+            ds_key = str(pub.get("datasets_key") or "")
+            pending_op = None
         else:
-            prev_key = _get_last_datasets_key(skey, state) if skey is not None else ""
-            task = _schedule_datasets_key_refresh(skey, state) if skey is not None else None
-            if prev_key:
-                # Stale cache with a known fallback: answer immediately and let the singleflight task refresh.
-                ds_key = prev_key
-            elif task is not None:
-                # First heartbeat for a state: wait briefly so fast local stats answer right away without stalling.
+            ws_gen = pub["workspace_generation"]
+            mut_rev = workspace_mutation_rev(state)
+            rs_rev = read_settings_revision(state)
+            cp_rev = pub["checkpoint_revision"]
+            active_cp = pub["active_checkpoint_id"]
+            pending_op = None if pub["publishing"] else pending_checkpoint_op(state)
+            ds_key = _cached_datasets_key(state)
+            if ds_key is None:
                 try:
-                    ds_key = await asyncio.wait_for(asyncio.shield(task), timeout=0.05)
+                    ds_key = await asyncio.wait_for(asyncio.to_thread(datasets_key, state), timeout=0.25)
                 except asyncio.TimeoutError:
-                    ds_key = ""
-            else:
-                ds_key = ""
+                    exact_hit = _LAST_DATASETS_KEY.get((id(state), int(ws_gen), int(mut_rev)))
+                    if exact_hit is not None:
+                        ds_key = exact_hit
+                    else:
+                        ds_key = None
+                        datasets_timed_out = True
+            # Re-check published metadata after off-loop datasets_key so a replacement or dataset mutation
+            # that entered publication or completed mid-heartbeat never pairs stale datasets_key with a new gen/rev (R15-M06, R16-M03).
+            pub2 = published_workspace_metadata(state)
+            mut_rev2 = workspace_mutation_rev(state)
+            if pub2.get("publishing") and "datasets_key" in pub2:
+                ws_gen = pub2["workspace_generation"]
+                cp_rev = pub2["checkpoint_revision"]
+                active_cp = pub2["active_checkpoint_id"]
+                rs_rev = int(pub2.get("read_settings_revision", 0))
+                ds_key = str(pub2.get("datasets_key") or "")
+                pending_op = None
+                datasets_timed_out = False
+            elif pub2["workspace_generation"] != ws_gen or mut_rev2 != mut_rev:
+                ws_gen = pub2["workspace_generation"]
+                mut_rev = mut_rev2
+                cp_rev = pub2["checkpoint_revision"]
+                active_cp = pub2["active_checkpoint_id"]
+                rs_rev = read_settings_revision(state)
+                pending_op = None if pub2["publishing"] else pending_checkpoint_op(state)
+                datasets_timed_out = False
+                ds_key2 = _cached_datasets_key(state)
+                if ds_key2 is None:
+                    try:
+                        ds_key2 = await asyncio.wait_for(asyncio.to_thread(datasets_key, state), timeout=0.25)
+                    except asyncio.TimeoutError:
+                        exact_hit2 = _LAST_DATASETS_KEY.get((id(state), int(ws_gen), int(mut_rev)))
+                        if exact_hit2 is not None:
+                            ds_key2 = exact_hit2
+                        else:
+                            ds_key2 = None
+                            datasets_timed_out = True
+                ds_key = ds_key2
+            # Final coherence validation on the response itself (R17-M01): if a workspace replacement or
+            # dataset mutation also raced with the second computation, NEVER emit another generation's key!
+            pub3 = published_workspace_metadata(state)
+            mut_rev3 = workspace_mutation_rev(state)
+            if pub3.get("publishing") and "datasets_key" in pub3:
+                ws_gen = pub3["workspace_generation"]
+                cp_rev = pub3["checkpoint_revision"]
+                active_cp = pub3["active_checkpoint_id"]
+                rs_rev = int(pub3.get("read_settings_revision", 0))
+                ds_key = str(pub3.get("datasets_key") or "")
+                pending_op = None
+                datasets_timed_out = False
+            elif pub3["workspace_generation"] != ws_gen or mut_rev3 != mut_rev:
+                ws_gen = pub3["workspace_generation"]
+                mut_rev = mut_rev3
+                cp_rev = pub3["checkpoint_revision"]
+                active_cp = pub3["active_checkpoint_id"]
+                rs_rev = read_settings_revision(state)
+                pending_op = None if pub3["publishing"] else pending_checkpoint_op(state)
+                # R18-M01: Consult ONLY an exact (state, generation, mutation_rev) cache entry in the
+                # terminal fallback — NEVER call unqualified _cached_datasets_key(state) which could race
+                # with a third workspace replacement and return a newer generation's key!
+                exact_hit3 = _LAST_DATASETS_KEY.get((id(state), int(ws_gen), int(mut_rev)))
+                if exact_hit3 is not None:
+                    ds_key = exact_hit3
+                    datasets_timed_out = False
+                else:
+                    ds_key = None
+                    datasets_timed_out = True
+            elif isinstance(ds_key, str) and ds_key and not datasets_timed_out:
+                _remember_datasets_key(id(state), ws_gen, mut_rev, ds_key)
     act_payload = activity_response_payload(request)
-    return {
+    resp = {
         "ok": True,
         "datasets": ds_key,
         "activity": act_payload["activities"],
         "activity_rev": act_payload["rev"],
         "activity_server_id": act_payload["server_id"],
+        "workspace_generation": ws_gen,
+        "read_settings_revision": rs_rev,
+        "checkpoint_revision": cp_rev,
+        "active_checkpoint_id": active_cp,
+        "pending_checkpoint_op": pending_op,
     }
+    if datasets_timed_out:
+        resp["datasets_timed_out"] = True
+    return resp
 
 
 @router.get("/api/shutdown", operation_id="shutdown_get")
@@ -328,15 +409,20 @@ async def _launch_new_window(state, dafc_state, new_port: int):
     # 2. Reconstruct command from current state
     cmd = [sys.executable, sys.argv[0]]
 
-    # Add datasets (covers both CLI and drag-and-drop loaded datasets)
+    # Add datasets (covers both CLI and drag-and-drop loaded datasets); never pass private
+    # materialized read-pool scratch BAMs as permanent --dataset arguments.
+    added_any_ds = False
     for ds_id in state.dataset_order:
         ds = state.datasets[ds_id]
+        if getattr(ds, "read_pool", None):
+            continue
         paths = ",".join(ds.paths)
         label = ds.label or ds_id
         cmd.extend(["--dataset", f"{paths}:{label}"])
+        added_any_ds = True
 
-    # If no datasets, run standalone
-    if not state.dataset_order:
+    # If no non-pool datasets, run standalone
+    if not added_any_ds:
         cmd.append("--standalone")
 
     # Add GTF if loaded

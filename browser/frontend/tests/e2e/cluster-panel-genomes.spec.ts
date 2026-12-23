@@ -13,11 +13,12 @@
  * Needs a dm6 DddB amplicon BAM (FIBERBROWSER_TEST_DM6_BAM)
  * and dm6 in ~/.fiberhmm/genomes (it is never downloaded here).
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page, Request } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -55,7 +56,7 @@ async function select(page: Page, which: 'human' | 'fly' | 'both') {
 
 async function openChart(page: Page, tab: 'projection' | 'enrichment') {
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
-  if (!(await panel.count())) await panelButton(page, 'cluster-detail').click();
+  if (!(await panel.count())) await openRailTile(page, 'cluster-detail');
   await panel.locator(`[data-analysis-tab="${tab}"]`).first().click({ force: true });
   return panel;
 }

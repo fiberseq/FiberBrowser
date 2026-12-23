@@ -15,6 +15,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openRailTile } from './fixtures/panelActions';
 
 const REPO_ROOT = process.env.FIBERBROWSER_TEST_DIR
   ? path.resolve(process.env.FIBERBROWSER_TEST_DIR)
@@ -108,7 +109,7 @@ test('Show preview features: off hides the Preview entry points, on shows them w
   await page.keyboard.press('Escape');
 
   // The Variants panel: no Preview mark, its known limitations (local patterns, not phasing).
-  await panelButton(page, 'variants').click();
+  await openRailTile(page, 'variants');
   await expect(page.getByTestId('variants-panel')).toBeVisible();
   await expect(page.getByTestId('analysis-panel-header-variants').getByTestId('preview-badge')).toHaveCount(0);
   const limits = page.getByTestId('variants-limitations');

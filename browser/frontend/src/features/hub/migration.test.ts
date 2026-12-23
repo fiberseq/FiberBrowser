@@ -14,6 +14,7 @@ import { peakHitId } from './peakMigration';
 import { snpSets } from '../variants/snpHubProvider';
 import { graphSets, publishGraphHub } from '../graphPanel/hubProvider';
 import { adoptLegacyRuns, legacySets, resetLegacyRuns } from './legacyRuns';
+import { findMigrationOptions, migrateFindState } from './hubMigration';
 import type { BrowserState } from '../../stores/browserStore';
 import type { FirePeak } from '../../types';
 
@@ -39,7 +40,9 @@ beforeEach(reset);
 describe('3.0.x session corpus', () => {
   for (const { name, session } of corpus) {
     it(`${name}: panels and peak controls equal the release importer`, () => {
-      restore(session, restore301);
+      // 3.2: the hub workspace is on, so the Find and Transcription panels land in the docked hub (hubMigration):
+      // the release importer is given the session as that migration leaves it.
+      restore({ ...session, frontend: migrateFindState(plain(session.frontend), findMigrationOptions()).state }, restore301);
       const expected = panels(), expectedPeaks = peakView();
       reset();
       restore(session);

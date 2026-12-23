@@ -7,9 +7,10 @@
  *
  * Pinned to the tracked NAPA demo BAM (chr19:47514000-47518000).
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -52,7 +53,7 @@ async function cluster(page: Page) {
 }
 
 async function openChart(page: Page, tab: string) {
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.getByRole('button', { name: 'Charts', exact: true }).click();
   await panel.getByRole('group', { name: 'Chart', exact: true }).locator(`[data-analysis-tab="${tab}"]`).click();
@@ -63,7 +64,7 @@ test('Profiles deep-link target stays separate from the Overview map target', as
   test.setTimeout(180_000);
   await openAt(page, server);
   await cluster(page);
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await expect(panel.getByTestId('cluster-detail-run-note')).toBeVisible();
   // Exercise browser hit testing: adjacent hidden targets must not cover each other.
@@ -92,7 +93,7 @@ test('Footprint sizes → Plots: Size enrichment per cluster, V-plot in one clic
   test.setTimeout(180_000);
   await openAt(page, server);
   await cluster(page);
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.getByRole('button', { name: 'Charts', exact: true }).click();
   await expect(panel.getByRole('group', { name: 'Chart', exact: true }).locator('[data-analysis-tab="vplot"]')).toHaveCount(0);
@@ -145,38 +146,8 @@ test('picking a cluster by its name filters Profiles and selects it in the app',
   await expect(chart).toHaveAttribute('data-series', all.join(','));
 });
 
-test('metaprofile cards draw the full legend: a layer one cluster lacks keeps every plot the same width', async ({ server, page }) => {
-  test.setTimeout(240_000);
-  await openAt(page, server);
-  // A second channel on the default metaprofile (a secondary layer the demo BAM carries), so the cards have a legend.
-  const candidates = await getState(page, s => {
-    const track = s.compositeTracks.find((c: any) => c.id === '__default_metaprofile__');
-    return (track?.sources ?? []).filter((x: any) => !x.visible).map((x: any) => x.ref.ruleId);
-  });
-  const layer = ['fire', 'm6a', 'deam'].find(k => candidates.includes(k));
-  expect(layer, `a secondary layer among ${candidates.join(',')}`).toBeTruthy();
-  await page.getByTestId(`layer-checkbox-${layer}`).setChecked(true);
-  await cluster(page);
-  await panelButton(page, 'cluster-detail').click();
-  const panel = page.locator('[data-panel-content-type="cluster-detail"]');
-  await panel.locator('[data-analysis-tab="overview"]').click();
-  const cards = panel.getByTestId('cluster-overview-profile');
-  await expect.poll(() => panel.locator('canvas').count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
-  // The read panel recomputes the cluster profiles once the clustering and the added layer land (an idle callback,
-  // up to 1.2 s later, later still under load): the fixture goes in after that, or the recompute puts the layer
-  // back and the card rightly draws it.
-  await page.evaluate(() => {
-    const store = (window as any).__FIBERBROWSER_STORE__;
-    const w = window as any;
-    w.__clusterProfilesChangedAt = performance.now();
-    let prev = store.getState().clusterProfiles;
-    store.subscribe((s: any) => { if (s.clusterProfiles !== prev) { prev = s.clusterProfiles; w.__clusterProfilesChangedAt = performance.now(); } });
-  });
-  await expect.poll(() => page.evaluate(() => performance.now() - (window as any).__clusterProfilesChangedAt),
-    { timeout: 30_000 }).toBeGreaterThan(2500);
-
-  // Fixture: one cluster loses the layer (as when none of its reads carry it).
-  const dropped = await page.evaluate(key => {
+/** Drop `key` from the first cluster that has it, in every panel's cluster profiles; returns that cluster. */
+const dropLayer = (page: Page, key: string) => page.evaluate(key => {
     const store = (window as any).__FIBERBROWSER_STORE__;
     const profiles = store.getState().clusterProfiles as Record<string, Record<number, Record<string, number[]>>>;
     const next: typeof profiles = {};
@@ -191,8 +162,42 @@ test('metaprofile cards draw the full legend: a layer one cluster lacks keeps ev
     }
     store.setState({ clusterProfiles: next });
     return target;
-  }, layer!);
+  }, key) as Promise<number | null>;
+
+test('metaprofile cards draw the full legend: a layer one cluster lacks keeps every plot the same width', async ({ server, page }) => {
+  test.setTimeout(240_000);
+  await openAt(page, server);
+  // A second channel on the default metaprofile (a secondary layer the demo BAM carries), so the cards have a legend.
+  const candidates = await getState(page, s => {
+    const track = s.compositeTracks.find((c: any) => c.id === '__default_metaprofile__');
+    return (track?.sources ?? []).filter((x: any) => !x.visible).map((x: any) => x.ref.ruleId);
+  });
+  const layer = ['fire', 'm6a', 'deam'].find(k => candidates.includes(k));
+  expect(layer, `a secondary layer among ${candidates.join(',')}`).toBeTruthy();
+  await page.getByTestId(`layer-checkbox-${layer}`).setChecked(true);
+  await cluster(page);
+  await openRailTile(page, 'cluster-detail');
+  const panel = page.locator('[data-panel-content-type="cluster-detail"]');
+  await panel.locator('[data-analysis-tab="overview"]').click();
+  const cards = panel.getByTestId('cluster-overview-profile');
+  await expect.poll(() => panel.locator('canvas').count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+
+  // Fixture: one cluster loses the layer (as when none of its reads carry it). The profiles are settled first (the layer
+  // switched on above recomputes them, and a recompute that lands after the edit would put the layer back), and the
+  // edit is re-applied until it holds.
+  const profileKeys = () => page.evaluate(() => JSON.stringify(Object.entries((window as any).__FIBERBROWSER_STORE__.getState().clusterProfiles ?? {})
+    .map(([sk, bc]: [string, any]) => [sk, Object.entries(bc).map(([c, ch]: [string, any]) => [c, Object.keys(ch ?? {}).sort()])])));
+  const lacks = (key: string, c: number) => page.evaluate(([k, cl]) => Object.values((window as any).__FIBERBROWSER_STORE__.getState().clusterProfiles ?? {})
+    .every((bc: any) => !(bc?.[cl as number]?.[k as string]?.length)), [key, c] as const);
+  let dropped: number | null = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await expect.poll(async () => { const a = await profileKeys(); await page.waitForTimeout(1000); return a.includes(`"${layer}"`) && a === await profileKeys(); }, { timeout: 60_000 }).toBe(true);
+    dropped = await dropLayer(page, layer!);
+    await page.waitForTimeout(1000);
+    if (dropped != null && await lacks(layer!, dropped)) break;
+  }
   expect(dropped).not.toBeNull();
+  expect(await lacks(layer!, dropped!)).toBe(true);
   await page.waitForTimeout(800);
   if (SHOTS) await panel.screenshot({ path: `${SHOTS}/overview_cards.png` });
   await expect.poll(() => cards.count(), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);

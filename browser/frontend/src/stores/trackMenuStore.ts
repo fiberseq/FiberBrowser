@@ -17,6 +17,9 @@ export interface OpenTrackMenu {
   onOwn?: (action: string) => void;
   /** The menu's heading (default: the track's label). */
   title?: string;
+  /** Only the own items: a menu opened from outside the track rows (a panel's class list), where the track's
+   * height / remove / tracks items would act on a row the pointer is not on. */
+  bare?: boolean;
 }
 
 export interface OpenHeightEdit { panelId: string; type: SubTrackType; x: number; y: number }

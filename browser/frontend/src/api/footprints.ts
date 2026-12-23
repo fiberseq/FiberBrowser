@@ -1,4 +1,5 @@
 import type { Dataset, FootprintGroup } from '../types';
+import type { PanelScope } from '../utils/panelDisplayScope';
 import { fetchJson } from './sharedFetch';
 import { useBrowserStore } from '../stores/browserStore';
 
@@ -163,7 +164,7 @@ export async function analyzeFootprints(
       minFamilyConfidence?: number;
     }>;
     readIdsByDataset?: Record<string, string[]>;
-    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+    readScopesByDataset?: Record<string, PanelScope>;
     /** DAF-seq panels showing one strand: dataset id -> strand. */
     strandByDataset?: Record<string, 'CT' | 'GA'>;
     maxReads?: number;

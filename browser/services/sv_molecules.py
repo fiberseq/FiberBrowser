@@ -24,6 +24,17 @@ MOLECULE_RAW_BYTES = 64 * 1024 * 1024
 MOLECULE_MEMORY_BYTES = 64 * 1024 * 1024
 MOLECULE_MAX_GROUPS = 250_000
 _BAM_TAG_WIDTHS = {'A': 1, 'c': 1, 'C': 1, 's': 2, 'S': 2, 'i': 4, 'I': 4, 'f': 4, 'd': 8}
+_configured_molecule_memory_bytes: int | None = None
+
+
+def configure_molecule_memory_bytes(limit: int | None) -> None:
+    """Set the runtime per-load in-RAM molecule buffer budget (None: default policy)."""
+    global _configured_molecule_memory_bytes
+    _configured_molecule_memory_bytes = None if limit is None else max(0, int(limit))
+
+
+def current_molecule_memory_bytes() -> int | None:
+    return _configured_molecule_memory_bytes
 
 
 class MoleculeBudgetError(MemoryError):
@@ -63,7 +74,7 @@ def _buffered_record_size(read):
 
 def molecule_bundles(records, eligible, *, keep=None, on_skipped=None,
                      raw_budget_bytes=MOLECULE_RAW_BYTES, max_groups=MOLECULE_MAX_GROUPS,
-                     memory_budget_bytes=None):
+                     memory_budget_bytes=None, record_order=False):
     """Buffer small selections; spill larger ones losslessly to a BAM spool.
 
     Coordinate order cannot close a molecule before its later segments arrive.
@@ -76,7 +87,14 @@ def molecule_bundles(records, eligible, *, keep=None, on_skipped=None,
     from services.background_work import checkpoint, is_interactive_read
     import pysam
     if memory_budget_bytes is None:
-        memory_budget_bytes = MOLECULE_MEMORY_BYTES if is_interactive_read() else 0
+        if _configured_molecule_memory_bytes is not None:
+            memory_budget_bytes = (
+                max(MOLECULE_MEMORY_BYTES, _configured_molecule_memory_bytes)
+                if is_interactive_read()
+                else _configured_molecule_memory_bytes
+            )
+        else:
+            memory_budget_bytes = MOLECULE_MEMORY_BYTES if is_interactive_read() else 0
     groups = {}
     offsets = array('Q')
     with ExitStack() as handles:
@@ -89,7 +107,7 @@ def molecule_bundles(records, eligible, *, keep=None, on_skipped=None,
             if writer is None:
                 directory = handles.enter_context(tempfile.TemporaryDirectory(prefix='fiberbrowser-molecules-'))
                 path = os.path.join(directory, 'alignments.bam')
-                writer = handles.enter_context(pysam.AlignmentFile(path, 'wb0', header=read.header))
+                writer = handles.enter_context(pysam.AlignmentFile(path, 'wb', header=read.header))
             offset = writer.tell()
             writer.write(read)
             end = writer.tell()
@@ -111,7 +129,7 @@ def molecule_bundles(records, eligible, *, keep=None, on_skipped=None,
             if name not in groups:
                 if len(groups) >= max_groups:
                     raise MoleculeBudgetError('Regional molecule index exceeds its collection budget; narrow the region')
-                groups[name] = dict(primary=False, primaries=[], supp=None, selected=None, records=[], size=0)
+                groups[name] = dict(primary=False, primaries=[], supp=None, selected=None, records=[], size=0, first_idx=i)
             group = groups[name]
             group['primary'] |= not read.is_supplementary
             if not status:
@@ -189,11 +207,11 @@ def molecule_bundles(records, eligible, *, keep=None, on_skipped=None,
                     bundle.append(entry)
             if bundle:
                 bundle.sort(key=alignment_order)
-                yield MoleculeBundle(bundle, first_order)
+                yield MoleculeBundle(bundle, group['first_idx'] if record_order else first_order)
 
 
-def molecule_alignments(records, eligible, *, with_source_order=False, **collection):
-    for bundle in molecule_bundles(records, eligible, **collection):
+def molecule_alignments(records, eligible, *, with_source_order=False, record_order=False, **collection):
+    for bundle in molecule_bundles(records, eligible, record_order=record_order, **collection):
         primaries = [read for read in bundle if not read.is_supplementary]
         supps = [read for read in bundle if read.is_supplementary]
         # Primary source occurrences remain addressable for consensus overlays;
@@ -202,7 +220,8 @@ def molecule_alignments(records, eligible, *, with_source_order=False, **collect
         for i, anchor in enumerate(primaries or [bundle[0]]):
             evidence = [anchor, *[r for r in supps if r is not anchor]] if supps else [anchor]
             if with_source_order:
-                yield anchor, evidence, bundle.source_order + i + 1
+                order = (bundle.source_order, i) if record_order else (bundle.source_order + i + 1)
+                yield anchor, evidence, order
             else:
                 yield anchor, evidence
 

@@ -461,8 +461,8 @@ def test_bad_wheel_paths_and_declared_python_rejected(index):
 def test_override_during_download_prevents_activation(index, monkeypatch):
     updater.check(force=True)
     original_read = updater._read_url
-    def download(url, limit):
-        data = original_read(url, limit)
+    def download(url, limit, **kw):
+        data = original_read(url, limit, **kw)
         monkeypatch.setenv('FIBERHMM_SOURCE_DIR', str(index.bundle))
         return data
     monkeypatch.setattr(updater, '_read_url', download)
@@ -867,6 +867,47 @@ def test_a_312_app_bundling_322_offers_331_as_an_overlay(index):
     check = updater.check(force=True)
     assert check['current'] == '3.2.2' and check['status'] == 'update_available' and check['latest'] == '3.3.1'
     assert check['tested_below'] == '3.4'
+def test_install_reports_the_wheel_download_in_bytes(index, monkeypatch):
+    """3.2: the install showed only "Installing FiberHMM…" while a multi-MB wheel came over a slow link."""
+    monkeypatch.setattr(updater, '_DOWNLOAD_BLOCK', 512)
+    seen = []
+    original = updater._install_progress
+
+    def record(received, total):
+        seen.append((received, total))
+        original(received, total)
+    monkeypatch.setattr(updater, '_install_progress', record)
+    updater.check(force=True)
+    size = len(index.routes['/fiberhmm-3.2.3-py3-none-any.whl'])
+    assert finish_install()['state'] == 'ready'
+    counts = [r for r, _ in seen]
+    assert counts[0] == 0 and counts[-1] == size and counts == sorted(counts) and len(counts) > 2
+    assert updater.status()['received'] == size
+
+
+def test_cancelling_the_install_while_the_wheel_downloads_changes_nothing(index, monkeypatch):
+    monkeypatch.setattr(updater, '_DOWNLOAD_BLOCK', 512)
+    original = updater._install_progress
+
+    def cancel_midway(received, total):
+        if received > 0:
+            assert updater.cancel_install()['cancelling'] is True
+        original(received, total)
+    monkeypatch.setattr(updater, '_install_progress', cancel_midway)
+    updater.check(force=True)
+    status = finish_install()
+    assert status['state'] == 'cancelled' and 'Nothing was changed' in status['message']
+    assert 'activating' not in status and 'cancelling' not in status
+    assert app_settings.load()['fiberhmm']['source'] == 'bundled'
+    assert not updater.overlay_site('3.2.3').exists()
+    assert not list(updater.overlays_dir().glob('.install-*'))
+    # The next install starts uncancelled.
+    monkeypatch.setattr(updater, '_install_progress', original)
+    assert finish_install()['state'] == 'ready'
+
+
+def test_cancel_with_no_install_running_does_nothing(index):
+    assert updater.cancel_install() == {'state': 'idle'}
 
 
 def test_invalid_stored_overlay_versions_are_not_supported_and_do_not_stop_pruning(monkeypatch, tmp_path):

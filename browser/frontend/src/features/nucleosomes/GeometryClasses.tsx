@@ -10,10 +10,11 @@
  * - A click on a geometry focuses it (as a click on a footprint class highlights it): its carriers are highlighted in
  *   the reads, the other patches in the patch lane dim; alt-click adds to the focus. Shift / ctrl / cmd-click selects it
  *   for the main toolbar's Cluster, Sort and Filter (the feature hub's identity: geoHub.ts), as NFR variants and
- *   footprint classes are selected. The star saves it (savedGeometries.ts). Inspect opens its details under the
+ *   footprint classes are selected. A right-click on a row or a lane selects it and opens the class-selection menu
+ *   (Filter / Cluster into combinations / Sort / the hub; classSelect/menu.ts), as on the geometry track. The star saves it (savedGeometries.ts). Inspect opens its details under the
  *   list (span, edge spread, density-matched shares, member stack, nested pairs, read actions).
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { featureKey, useFeatureStore } from '../../stores/featureStore';
 import { useNucGeoFocusStore } from '../../stores/nucGeoFocusStore';
@@ -27,6 +28,8 @@ import { DisclosureChevron } from '../../components/ui/Disclosure';
 import { HowItWorks } from '../../components/ui/HowItWorks';
 import { ChartBox, fmt } from './charts';
 import { carriersOf, clickGeometry, focusKeyOf, refocusAfter } from './geoActions';
+import { openClassMenu } from '../classSelect/menu';
+import { GEO_TRACK_TYPE } from './GeometryFeatureTrack';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 import { geoChrom, geoDatasetCounts, geoFeatureRef } from './geoHub';
 import { sameChrom } from '../../utils/chromAliases';
@@ -36,6 +39,10 @@ import { matchSaved } from './savedGeometries';
 import { geometryTolerance } from './SavedGeometryCard';
 import type { RegSeries } from './RegularityView';
 import type { NucGeometryResult, NucGeometryRow, NucNestedRow, NucPatchKind } from './types';
+import { useShallow } from 'zustand/react/shallow';
+import { useFindDeltaQ, type FindFeature } from '../hub/findDeltaQ';
+import { DeltaQCell, DeltaQHeader } from '../hub/findDeltaQCell';
+import { useHubWorkspaceFlagStore } from '../plots/hubWorkspaceFlag';
 
 const NO_SAVED: import('./savedGeometries').SavedGeometry[] = [];
 const pct = (v: number | null | undefined, d = 0) => (v == null || !Number.isFinite(v) ? '–' : `${(100 * v).toFixed(d)}%`);
@@ -158,6 +165,22 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
   const saved = useBrowserStore(s => s.savedNucGeometries ?? NO_SAVED);
   const refs = useMemo(() => (run ? G.map((g, i) => geoFeatureRef(useBrowserStore.getState(), run, g, i)) : null), [run, G]);
   const selectedKeys = useMemo(() => new Set(selectedFeatures.map(featureKey)), [selectedFeatures]);
+  // Δ and q per dataset against the first open one (HUB_32 P5): the hub's Differential over this analysis' geometries
+  // (their hub refs), in the hub only and with two or more datasets open; computed once per geometry run.
+  const hubOn = useHubWorkspaceFlagStore(s => s.enabled);
+  const openDatasets = useBrowserStore(useShallow(s => s.datasets.map(d => d.id)));
+  const openLabels = useBrowserStore(useShallow(s => Object.fromEntries(s.datasets.map(d => [d.id, d.label || d.id]))));
+  const dqFeatures = useMemo<FindFeature[]>(() => (refs ? G.map((g, i) => ({ key: g.id, label: g.id, kind: 'nuc.geometry', chrom: geoChrom(g, res),
+    start: g.start, end: g.end, refs: [refs[i]] })) : []), [refs, G, res]);
+  const dqRunId = run ? `nuc:${run.panelId}:${run.updatedAt}` : null;
+  // The open datasets this analysis covers (in panel order).
+  const runDatasets = useMemo(() => openDatasets.filter(id => run?.datasets.includes(id)), [openDatasets, run]);
+  const dq = useFindDeltaQ(dqRunId, dqFeatures, { enabled: hubOn, datasets: runDatasets });
+  const showDq = hubOn && dq.available && dqFeatures.length > 0;
+  const dqReference = dq.result?.reference ?? runDatasets[0];
+  const dqDatasets = dq.result?.datasets ?? runDatasets.slice(1);
+  const dsName = (id: string) => openLabels[id] ?? id;
+  const dqMissing = dq.error ? `Not computed this time: ${dq.error}` : 'Not in the Differential’s answer';
   const isSelected = (i: number) => !!refs && selectedKeys.has(featureKey(refs[i]));
   const hoveredIndex = refs && hoveredFeature ? refs.findIndex(r => featureKey(r) === featureKey(hoveredFeature)) : -1;
   const tol = geometryTolerance(res);
@@ -192,6 +215,14 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
 
   /** A click: focus it (alt: add to the focus), or select it (shift / ctrl / cmd) for Cluster, Sort and Filter. */
   const click = (i: number, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey?: boolean }) => clickGeometry(run, res, i, e);
+  /** A right-click: select it and open the class menu (the class actions only: the list is not a track row). The menu
+   * is drawn for a read panel of one of the analysis' datasets (the geometry track's own panel). */
+  const menu = (i: number, e: ReactMouseEvent) => {
+    if (!refs) return;
+    const ds = new Set(series.map(s => s.datasetId));
+    const panelId = useBrowserStore.getState().panels.find(p => p.contentType === 'dataset' && p.datasetId != null && ds.has(p.datasetId))?.id ?? null;
+    openClassMenu(e, { panelId, type: GEO_TRACK_TYPE, bare: true }, [refs[i]]);
+  };
   const byId = new Map(G.map((g, i) => [g.id, i]));
   const counts = { high: G.filter(g => kindOf(g) === 'high').length, low: G.filter(g => kindOf(g) === 'low').length };
   // The map is drawn over the analysis window: geometries on another chromosome (observations on several) stay in the
@@ -226,7 +257,8 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
       {list === 'saved' ? savedView : <>
       <div ref={mapRef} className="w-full" data-testid="nuc-geo-map">
         {order.length ? <ChartBox filename="nucleosome_geometry_map"><ClassLanes lanes={lanes} width={Math.max(200, mapWidth)} region={res.window} highlight={hover ?? (hoveredIndex >= 0 ? G[hoveredIndex].id : null)} picked={pickedIds}
-          onPick={(id, add) => { const i = byId.get(id); if (i != null) click(i, { shiftKey: add, ctrlKey: false, metaKey: false }); }} testId="nuc-geo-lanes" format={pos}
+          onPick={(id, add) => { const i = byId.get(id); if (i != null) click(i, { shiftKey: add, ctrlKey: false, metaKey: false }); }}
+          onContext={(id, e) => { const i = byId.get(id); if (i != null) menu(i, e); }} testId="nuc-geo-lanes" format={pos}
           tintClassName="fill-emerald-50/60 dark:fill-emerald-900/20"
           ariaLabel={`${order.length} shared geometries across the window`} /></ChartBox>
           : <p className="text-gray-500" data-testid="nuc-geo-empty">No geometry reaches the minimum share; lower it or widen the tolerance (Settings).</p>}
@@ -240,6 +272,12 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
         <span className="whitespace-nowrap">‹ › open end</span>
       </p>
       <div ref={listRef} className={`${inspecting ? '' : 'max-h-80 overflow-auto'} rounded border border-gray-200 dark:border-gray-700`} data-testid="nuc-geo-table" data-layout={narrow ? 'narrow' : 'wide'}>
+        {showDq && order.length > 0 && (
+          <div className="sticky top-0 z-[1] flex items-end gap-x-2 border-b border-gray-200 bg-gray-50 px-2 py-0.5 text-[11px] dark:border-gray-700 dark:bg-gray-900" data-testid="nuc-geo-delta-q-head">
+            <span className="flex-1 text-[10px] text-ink-muted">Δ and q against {dsName(dqReference)}</span>
+            {dqDatasets.map(ds => <DeltaQHeader key={ds} as="span" datasetLabel={dsName(ds)} referenceLabel={dsName(dqReference)} />)}
+          </div>
+        )}
         {!order.length && <p className="px-2 py-1 text-gray-500">No shared geometry at these settings.</p>}
         {order.map(i => {
           const g = G[i];
@@ -260,6 +298,7 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
               data-feature-selected={picked || undefined} data-hovered={hoveredIndex === i || undefined}
               onMouseEnter={() => { setHover(g.id); if (refs) useFeatureStore.getState().setHover(refs[i]); }}
               onMouseLeave={() => { setHover(null); useFeatureStore.getState().setHover(null); }}
+              onContextMenu={e => menu(i, e)}
               className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-l-4 border-b-gray-100 px-2 py-0.5 last:border-b-0 dark:border-b-gray-800 ${marked ? 'border-l-emerald-600 bg-emerald-50 dark:border-l-emerald-400 dark:bg-emerald-950/40' : picked ? 'border-l-gray-800 dark:border-l-gray-200' : 'border-l-transparent'} ${hoveredIndex === i && !marked ? 'bg-gray-50 dark:bg-white/[0.04]' : ''}`}>
               <button type="button" onClick={() => setInspecting(open ? null : g.id)} aria-expanded={open} aria-label={`${open ? 'Close' : 'Inspect'} ${g.id}`}
                 data-testid="nuc-geo-inspect" title="Inspect: span, edges, density-matched shares, member patches, nested pairs and read actions"
@@ -268,7 +307,7 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
               </button>
               <button type="button" className={`flex w-[7.5rem] flex-shrink-0 items-center gap-1 whitespace-nowrap text-left ${folded ? 'pl-3' : ''}`} aria-pressed={marked}
                 data-testid="nuc-geo-name" onClick={e => click(i, e)}
-                title={`Highlight ${g.id}'s carriers in the reads and dim the other patches in the patch lane (Alt-click adds); Shift-click selects it for Cluster, Sort and Filter (main toolbar)${folded ? `; folded into ${g.parent}` : ''}`}>
+                title={`Highlight ${g.id}'s carriers in the reads and dim the other patches in the patch lane (Alt-click adds); Shift-click selects it for Cluster, Sort and Filter (main toolbar); right-click: class actions${folded ? `; folded into ${g.parent}` : ''}`}>
                 <span className="h-2.5 w-2.5 flex-shrink-0 rounded-sm" style={{ backgroundColor: color, opacity: folded ? 0.55 : 1 }} />
                 <span className={`font-medium text-gray-800 dark:text-gray-100 ${picked ? 'underline decoration-2 underline-offset-2' : ''}`}>{g.id}</span>
                 {g.parent && <span className="text-[10px] text-ink-muted" data-testid="nuc-geo-parent">part of {g.parent}</span>}
@@ -286,6 +325,7 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
               <span className="w-[4.5rem] flex-shrink-0 text-right tabular-nums text-[10px] text-gray-500" data-testid="nuc-geo-spread"
                 title="Edge spread: median distance of the member patches' edges from the consensus (start / end; open ends left out)">
                 ±{g.openLeft ? '–' : fmt(g.startMad, 0)} / {g.openRight ? '–' : fmt(g.endMad, 0)}</span>
+              {showDq && dqDatasets.map(ds => <DeltaQCell key={ds} as="span" dataset={ds} value={dq.cellsFor(g.id)[ds]} pending={dq.loading} missing={dqMissing} />)}
               {narrow && lines}
             </div>
             {open && <div className="border-b border-b-gray-100 px-1 py-1 dark:border-b-gray-800"><GeometryInspect res={res} index={i} series={series} pos={pos} span={span} width={Math.max(260, listWidth - 30)}
@@ -294,6 +334,12 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
           );
         })}
       </div>
+      {showDq && order.length > 0 && (
+        <p className="text-[11px] text-ink-muted" data-testid="nuc-geo-delta-q-note">
+          Δ and q come from the hub’s Differential: the share of molecules carrying each geometry, each dataset against {dsName(dqReference)}, Fisher’s exact test, q adjusted across this analysis’ geometries.
+          {dq.error ? <span data-testid="nuc-geo-delta-q-error"> Not computed this time: {dq.error}</span> : null}
+        </p>
+      )}
       <HowItWorks summary="How to read this" testId="nuc-geo-how-to-read">
         <p>A <strong>geometry</strong> is a span many molecules share as one patch: every series is pooled, patches whose two ends both
         lie within the tolerance of the most common (start, end) form a geometry if enough molecules carry them, and its span is the
@@ -302,7 +348,8 @@ export function GeometryClasses({ res, run, series, pos, span, kinds, kindFilter
         partly: they carry a shorter geometry folded into it (nested, one end shared). The last number is the median patch score above
         random packing. The whiskers on the map are the edge spread; ‹ › mark ends cut by a read or the window.</p>
         <p>Click a geometry (on the map, its name or its chip above the reads) to highlight its carriers in the reads and dim the other
-        patches in the patch lane; the arrow inspects it. Shift-click selects it for the main toolbar’s Cluster, Sort and Filter, and the
+        patches in the patch lane; the arrow inspects it. Shift-click selects it for the main toolbar’s Cluster, Sort and Filter;
+        right-click selects it and opens the class actions (filter or cluster the reads by the selected classes), and the
         Feature hub lists it with the other features, so its carriage can be tested against TF occupancy, NFR state and other features in
         the hub’s Assoc tab. The star saves it. Group reads by geometry puts each read in the geometry it carries.</p>
       </HowItWorks>

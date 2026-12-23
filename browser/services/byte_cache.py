@@ -154,6 +154,34 @@ class ByteCache(OrderedDict):
             if hasattr(self, 'budget_group'):
                 _trim_shared(self.budget_group)
 
+    def replace_in_place(self, key, value, *, expected=None) -> bool:
+        """Replace an existing entry without disturbing LRU order.
+
+        Computes retained size before acquiring the lock. When ``expected`` is
+        provided, swaps only if the current entry (or its first tuple element)
+        is ``expected`` by identity. Returns True if replaced.
+        """
+        size = retained_size(key) + retained_size(value) + 128
+        with self._lock:
+            if key not in self:
+                return False
+            current = super().__getitem__(key)
+            if expected is not None:
+                cur_obj = current[0] if isinstance(current, tuple) and current else current
+                if cur_obj is not expected:
+                    return False
+            if size > self.max_bytes:
+                return False
+            old_size = self._sizes.get(key, 0)
+            super().__setitem__(key, value)
+            self._sizes[key] = size
+            self.retained_bytes += size - old_size
+            while self and self.retained_bytes > self.max_bytes:
+                self.popitem(last=False)
+            if hasattr(self, 'budget_group'):
+                _trim_shared(self.budget_group)
+            return True
+
     def __delitem__(self, key):
         with self._lock:
             super().__delitem__(key)

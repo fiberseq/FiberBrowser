@@ -8,7 +8,8 @@ import { DEBUG, LAST_GENOME_STORAGE_KEY, LAST_FASTA_PATH_STORAGE_KEY, loadBookma
 import { useEphemeralStore } from './ephemeralStore';
 import { computeRuleOffset } from './peakRuleSlice';
 import { findChromInfo, sameChrom } from '../utils/chromAliases';
-import { isPanOrZoom, moveLikewise, siteLockSuppressed } from './siteLock';
+import { isPanOrZoom, isWithinLoadedWindow, moveLikewise, siteLockSuppressed } from './siteLock';
+import { isClusterRefiningActive } from '../utils/clusterRunner';
 import { hasViewLinks, linkedPanelMoving, linkedPanelView } from '../utils/panelExtensions';
 import { PER_PANEL_STATE_KEYS } from './panelSlice';
 import { currentMatchedRun } from '../utils/clusterMatchedRun';
@@ -446,9 +447,15 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
     // Check if dynamic clustering should be preserved (either combinatorial patterns or centroids).
     // Peaks need to be at least partially visible (overlap with viewport).
     const hasDynamic = state.dynamicClustering;
-    const hasPatterns = Object.keys(state.clusterPatterns).length > 0 || Object.keys(state.clusterCentroids).length > 0;
+    const hasPatterns = Object.keys(state.clusterPatterns).length > 0 || Object.keys(state.clusterCentroids ?? {}).length > 0;
     const hasPeakRegions = state.clusterPeakRegions.length > 0;
     const peaksVisible = state.clusterPeakRegions.some(p => p.start < end && p.end > start);
+    const benignPanOrZoom = isWithinLoadedWindow(
+      { chrom: state.chrom, start: state.start, end: state.end },
+      { chrom, start, end },
+      state.prefetchMultiplier,
+    );
+    const clusterRefining = isClusterRefiningActive();
 
     if (DEBUG_VIEWPORT) {
       console.log(`[setViewport] Dynamic check: hasDynamic=${hasDynamic}, hasPatterns=${hasPatterns}, hasPeakRegions=${hasPeakRegions}, peaksVisible=${peaksVisible}`);
@@ -458,6 +465,23 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
           console.log(`[setViewport]   Peak ${i}: ${p.start}-${p.end}, visible=${visible} (${p.start} < ${end} && ${p.end} > ${start})`);
         });
       }
+    }
+
+    // Benign pan/zoom while cluster refinement is running must not wipe cluster/filter/peak state.
+    if (clusterRefining && benignPanOrZoom) {
+      if (DEBUG_VIEWPORT) console.log(`[setViewport] PATH: clusterRefining benign pan/zoom -> preserving clustering & inputs`);
+      return {
+        chrom, start, end,
+        peakDrawMode: false,
+        peakDrawStart: null,
+        clusterProfiles: EMPTY_OBJ,
+        readStateDetails: EMPTY_OBJ,
+        selectedReadIds: EMPTY_OBJ,
+        transcriptionStateFilters: EMPTY_TRANSCRIPTION_FILTERS,
+        showRelativeCoords: false,
+        relativeTSS: null,
+        relativeGene: null,
+      };
     }
 
     const preserveDynamic = hasDynamic && hasPatterns && hasPeakRegions && peaksVisible;
@@ -488,6 +512,32 @@ export function createViewportSlice(rawSet: (partial: Partial<BrowserState> | ((
     }
 
     if (state.peaksLocked) {
+      const lockedAllPeaks = state.getAllPeaks();
+      const lockedVisible = Array.from(state.selectedPeaks)
+        .map(idx => lockedAllPeaks.find(p => p.index === idx))
+        .some(p => p !== undefined && p.start < end && p.end > start);
+      const lockedHasClusters = Object.values(state.clusterAssignments).some(a => Object.keys(a).length > 0);
+      if ((lockedVisible || peaksVisible) && lockedHasClusters) {
+        if (DEBUG_VIEWPORT) console.log(`[setViewport] PATH: peaksLocked with visible peaks -> preserving peaks and clustering`);
+        return {
+          chrom, start, end,
+          peakDrawMode: false,
+          peakDrawStart: null,
+          readSortOrder: EMPTY_OBJ,
+          clusterProfiles: EMPTY_OBJ,
+          filteredReadIds: EMPTY_OBJ,
+          readFilterSources: EMPTY_OBJ,
+          clusterFocus: EMPTY_OBJ,
+          selectedClusters: EMPTY_OBJ,
+          selectedGenes: EMPTY_ARR,
+          readStateDetails: EMPTY_OBJ,
+          selectedReadIds: EMPTY_OBJ,
+          transcriptionStateFilters: EMPTY_TRANSCRIPTION_FILTERS,
+          showRelativeCoords: false,
+          relativeTSS: null,
+          relativeGene: null,
+        };
+      }
       if (DEBUG_VIEWPORT) console.log(`[setViewport] PATH: peaksLocked -> preserving current peak set, clearing stale analysis state`);
       return {
         chrom, start, end,

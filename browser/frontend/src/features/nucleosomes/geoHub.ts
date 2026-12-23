@@ -105,7 +105,8 @@ export function geoSet(s: BrowserState, run: NucGeoRun, hits: FeatureHit[]): Fea
   const w = run.result.window!;
   // Observations on several chromosomes: each geometry is on its own (its hit's chrom); the territory is not one region.
   const multi = (run.result.chromosomes?.length ?? 1) > 1;
-  const label = s.panels.find(p => p.id === run.panelId) ? 'Nucleosome panel' : 'Nucleosomes';
+  const hubAnalysis = (s as { featureHub?: { find?: { nucleosomes?: { analyses: Array<{ id: string; label: string }> } } } }).featureHub?.find?.nucleosomes?.analyses.find(a => a.id === run.panelId);
+  const label = s.panels.find(p => p.id === run.panelId) ? 'Nucleosome panel' : hubAnalysis ? `Nucleosomes › ${hubAnalysis.label}` : 'Nucleosomes';
   return {
     setId: geoSetId(run.panelId), typeId: GEO_TYPE_ID, type: GEO_TYPE, frame: { kind: 'linear', chrom: w.chrom },
     datasets: run.datasets, groups: datasetGroups(s, run.datasets), coverage: multi ? { territory: 'regions' } : { territory: 'regions', ref: `${w.chrom}:${w.start}-${w.end}` },
@@ -143,6 +144,8 @@ export function registerGeometryFeatures(): void {
     groupingNote: 'the nucleosome panel\'s "Group reads" buttons',
     shortName: f => f.label || f.id.replace(/^geometry(-low)?:/, ''),
     regionMode: () => 'nuc.reg',
+    // The geometry track marks a selected geometry, picked in the track or in the hub (one selection).
+    drawsSelection: true,
   });
   registerHubProvider({ id: 'nuc-geometries', sets: geoSets, subscribe: fn => useNucGeoRuns.subscribe(fn) });
 }
@@ -151,8 +154,17 @@ export function registerGeometryFeatures(): void {
  * A panel's new geometry run: toolbar selections of its earlier run's geometries carry that run's request (the
  * stateSpec the server replays), which the server refuses once the panel's settings moved on. Each selected geometry
  * of this panel is matched in the new run (its stable id, else the same kind with both ends within the grouping
- * tolerance, as the Saved list matches) and re-selected with the new run's request; one that is gone is dropped.
+ * tolerance on the same chromosome, as the Saved list matches) and re-selected with the new run's request.
+ *
+ * One the new run does not find again:
+ * - when only the reads changed (a read filter or a grouping: the same settings over other observations), it stays
+ *   selected, unchanged, marked `notHere` (the selection bar's "not here"; Cluster / Sort / Filter leave it out, its
+ *   reads never counted as absent); a later run that finds it again clears the mark;
+ * - when the settings changed (the server refuses its replay), it is dropped.
  */
+/** Why a kept geometry is not available: the panel's analysis of the current reads did not find it again. */
+export const GEO_NOT_HERE = 'not found again in the nucleosome panel\'s analysis of the filtered or grouped reads';
+
 /** Fields of a geometry request that are not its settings: the observations it pools, and the request's routing
  * (which panel/tab asked, whether it may move the lanes), which never change what a replay computes. */
 const NOT_SETTINGS = new Set(['observations', 'requestScope', 'adopt', 'relabel']);
@@ -195,23 +207,43 @@ export function reconcileGeoSelection(run: NucGeoRun): void {
         if (geoKindOf(g) === kind && Math.abs(g.start - f.start!) <= tol && Math.abs(g.end - f.end!) <= tol && d < best) { best = d; i = j; }
       });
     }
+    const sameSettings = settingsOf(spec?.request) === settingsOf(run.request);
     // A geometry on a chromosome the new run does not cover (the panel moved to another chromosome) stays selected
-    // with its own request (a replay computes with it); one gone from a chromosome the run covers is dropped.
+    // with its own request (a replay computes with it).
     if (i < 0 && f.chrom && !G.some(g => sameChrom(geoChrom(g, run.result), f.chrom!))) return [f];
-    if (i < 0) { changed = true; return []; }
+    if (i < 0) {
+      // Only the reads changed (a filter, a grouping): kept, not available here. The settings changed: dropped.
+      if (!sameSettings) { changed = true; return []; }
+      if (f.notHere === GEO_NOT_HERE) return [f];
+      changed = true;
+      return [{ ...f, notHere: GEO_NOT_HERE }];
+    }
     const ref = geoFeatureRef(s, run, G[i], i);
     // Only when the geometry moved or the settings it was found with changed (the server refuses those): a new
     // request over other series (a cluster run, a filter) with the same settings replays as it is, and churning the
     // selection would stop a running Cluster refinement or add an undo step.
-    if (ref.id !== f.id || settingsOf(spec?.request) !== settingsOf(run.request)) { changed = true; return [ref]; }
+    if (ref.id !== f.id || !sameSettings) { changed = true; return [ref]; }
+    if (f.notHere) { changed = true; const { notHere: _gone, ...rest } = f; return [rest]; }   // found again: available
     return [f];
   });
   if (changed) s.setSelectedFeatures(next);
 }
 
-/** The panel's run found no geometries: its toolbar selections name nothing any more. */
-export function dropGeoSelection(panelId: string): void {
+/** The panel's run (`request`) found no geometries: its selected geometries found with the same settings stay selected,
+ * not available here (only the reads changed); the others name nothing any more and are dropped. */
+export function dropGeoSelection(panelId: string, request?: unknown): void {
   const s = useBrowserStore.getState();
   const src = geoSetId(panelId);
-  if (s.selectedFeatures.some(f => f.source === src)) s.setSelectedFeatures(s.selectedFeatures.filter(f => f.source !== src));
+  if (!s.selectedFeatures.some(f => f.source === src)) return;
+  const want = request === undefined ? null : settingsOf(request);
+  let changed = false;
+  const next = s.selectedFeatures.flatMap(f => {
+    if (f.source !== src) return [f];
+    const spec = f.hubHit?.stateSpec as { request?: unknown } | undefined;
+    if (want == null || settingsOf(spec?.request) !== want) { changed = true; return []; }
+    if (f.notHere === GEO_NOT_HERE) return [f];
+    changed = true;
+    return [{ ...f, notHere: GEO_NOT_HERE }];
+  });
+  if (changed) s.setSelectedFeatures(next);
 }

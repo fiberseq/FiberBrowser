@@ -105,6 +105,9 @@ export interface SessionManifest {
 function pathsForDataset(dataset: any): string[] {
   if (Array.isArray(dataset.paths) && dataset.paths.length > 0) return dataset.paths.filter(Boolean);
   if (dataset.path) return [dataset.path];
+  if (Array.isArray(dataset.read_pool?.source_paths) && dataset.read_pool.source_paths.length > 0) {
+    return dataset.read_pool.source_paths.filter(Boolean);
+  }
   return [];
 }
 
@@ -234,6 +237,16 @@ export function buildSessionManifest(
     paths: pathsForDataset(dataset),
     dataType: dataset.data_type,
     layers: enabledKeys(dataset.available_layers),
+    ...(dataset.read_pool ? {
+      readPool: {
+        sourceDatasetId: dataset.read_pool.source_dataset_id,
+        clusterIds: dataset.read_pool.cluster_ids,
+        mode: dataset.read_pool.mode,
+        membership: dataset.read_pool.membership,
+        membershipDigest: dataset.read_pool.membership_digest,
+        count: dataset.read_pool.count,
+      },
+    } : {}),
   }));
 
   const unavailableCatalogEntries = (state.catalog ?? []).filter(entry => entry.unavailable).length;

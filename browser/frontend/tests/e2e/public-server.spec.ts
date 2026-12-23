@@ -11,6 +11,7 @@ import { startServer, stopServer, pickRandomPort, requireTestPorts, testPorts } 
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { test as base, expect } from './fixtures/nativeDialogs';
+import { openRailTile } from './fixtures/panelActions';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = process.env.FIBERBROWSER_TEST_DIR
@@ -69,7 +70,7 @@ test.describe('public server', () => {
       .toBeGreaterThan(0);
 
     // The Tracks panel: motifs and combined tracks, nothing that names a file or URL.
-    await page.locator('[data-testid="panel-rail-track-browser"], [data-testid="analysis-strip-button-track-browser"]').click();
+    await openRailTile(page, 'track-browser');
     const box = page.getByTestId('add-track-box');
     await expect(box).toBeVisible();
     await expect(box.getByRole('button', { name: 'Browse files…' })).toHaveCount(0);

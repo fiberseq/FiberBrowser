@@ -324,7 +324,12 @@ def _union_bam_diagnostics(left: dict, right: dict) -> dict:
     return merged
 
 
-def configure_bam_dataset_layers(dataset: Dataset, primary_path: str) -> None:
+def configure_bam_dataset_layers(
+    dataset: Dataset,
+    primary_path: str,
+    *,
+    skip_derived_discovery: bool = False,
+) -> None:
     try:
         # Recalled DAF/FiberHMM BAMs can have sparse MA/TF blocks. The
         # diagnostic probe samples deterministic random windows so sorted-file
@@ -362,7 +367,8 @@ def configure_bam_dataset_layers(dataset: Dataset, primary_path: str) -> None:
         dataset.circular_contigs = dict(diag.get('circular_contigs') or {})
         add_legacy_inferred_layers(dataset)
         log_dataset_diagnostic(f"  BAM layers: {dataset.available_layers}")
-        discover_derived_layer_files(dataset, primary_path)
+        if not skip_derived_discovery:
+            discover_derived_layer_files(dataset, primary_path)
     except Exception as exc:
         print(f"  Warning: Could not detect BAM layers: {exc}")
         dataset.layer_type = 'bam'
@@ -376,7 +382,8 @@ def configure_bam_dataset_layers(dataset: Dataset, primary_path: str) -> None:
         dataset.has_circular_annotations = False
         dataset.circular_contigs = {}
         add_legacy_inferred_layers(dataset)
-        discover_derived_layer_files(dataset, primary_path)
+        if not skip_derived_discovery:
+            discover_derived_layer_files(dataset, primary_path)
 
     try:
         metadata = inspect_dataset_chemistry(list(dataset.paths))
@@ -417,7 +424,14 @@ def refresh_dataset_capabilities(state: Any, dataset_id: str) -> Dataset:
     return dataset
 
 
-def configure_bigbed_dataset_layers(state: Any, dataset_id: str, dataset: Dataset, primary_path: str) -> None:
+def configure_bigbed_dataset_layers(
+    state: Any,
+    dataset_id: str,
+    dataset: Dataset,
+    primary_path: str,
+    *,
+    deferred_ann_paths: Optional[list[str]] = None,
+) -> None:
     local_bigbeds = _local_bigbed_files(dataset.paths if len(dataset.paths) > 1 else primary_path)
     # Remote members of a merge are sources too: grouping only the local files
     # dropped the remote reads, and an all-remote [footprint, m6a] pair was read
@@ -492,9 +506,17 @@ def configure_bigbed_dataset_layers(state: Any, dataset_id: str, dataset: Datase
         if dataset.companion_layers:
             log_dataset_diagnostic(f"  Companion layers: {dataset.companion_layers}")
 
-        for ann_path in annotation_paths:
-            register_dataset_annotation_bigbed(state, dataset_id, ann_path)
-        discover_annotation_bigbeds(state, dataset_id, primary_path)
+        if deferred_ann_paths is not None:
+            for ann_path in annotation_paths:
+                if ann_path not in deferred_ann_paths:
+                    deferred_ann_paths.append(ann_path)
+            for ann_path in find_annotation_bigbed_files(primary_path):
+                if ann_path not in deferred_ann_paths:
+                    deferred_ann_paths.append(ann_path)
+        else:
+            for ann_path in annotation_paths:
+                register_dataset_annotation_bigbed(state, dataset_id, ann_path)
+            discover_annotation_bigbeds(state, dataset_id, primary_path)
         discover_derived_layer_files(dataset, primary_path)
         return
 
@@ -525,8 +547,13 @@ def configure_bigbed_dataset_layers(state: Any, dataset_id: str, dataset: Datase
         tidy_dataset_layers(dataset)
         log_dataset_diagnostic(f"  Companion layers: {companions}")
 
-    update_existing_companion_layers(state, dataset_id)
-    discover_annotation_bigbeds(state, dataset_id, primary_path)
+    if deferred_ann_paths is not None:
+        for ann_path in find_annotation_bigbed_files(primary_path):
+            if ann_path not in deferred_ann_paths:
+                deferred_ann_paths.append(ann_path)
+    else:
+        update_existing_companion_layers(state, dataset_id)
+        discover_annotation_bigbeds(state, dataset_id, primary_path)
     discover_derived_layer_files(dataset, primary_path)
 
 
@@ -571,7 +598,14 @@ def _same_file(a: Any, b: Any) -> bool:
     return os.path.abspath(a) == os.path.abspath(b)
 
 
-def register_dataset_annotation_bigbed(state: Any, dataset_id: str, ann_path: str) -> Any:
+def register_dataset_annotation_bigbed(
+    state: Any,
+    dataset_id: str,
+    ann_path: str,
+    *,
+    preloaded_manifest: Any = None,
+    manifest_preloaded: bool = False,
+) -> Any:
     """Register an annotation BigBed found with ``dataset_id``.
 
     Files are identified by their full path: two samples' ``calls.annotations.bb``
@@ -590,7 +624,7 @@ def register_dataset_annotation_bigbed(state: Any, dataset_id: str, ann_path: st
         index += 1
     ann_file = AnnotationFile(ann_id, ann_path)
     ann_file.dataset_ids.append(dataset_id)
-    manifest = load_annotation_manifest(ann_path)
+    manifest = preloaded_manifest if manifest_preloaded else load_annotation_manifest(ann_path)
     if manifest:
         ann_file.manifest = manifest
     files[ann_id] = ann_file
@@ -671,11 +705,23 @@ def add_dataset_to_state(
     runs after its layers are configured, before it is published."""
     from services.genome_loading import state_lock
     from services.server_activity import track_phase_or_activity
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        bump_workspace_mutation_rev,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+    )
     primary_path, is_bam = validate_dataset_source(path)
     display_label = label or dataset_id or os.path.basename(primary_path)
     lock = state_lock(state)
+    is_staged = bool(getattr(state, "_is_staged_candidate", False))
     with track_phase_or_activity("bam_open", f"Opening {display_label}…", state=state, dataset=dataset_id, phase="reading index") as act:
         with lock:
+            if not is_staged:
+                check_request_generation(state, context="Add dataset")
+            init_gen = workspace_generation(state)
+            init_epoch = workspace_project_epoch(state)
             dataset_id = unique_dataset_id(dataset_id, {**state.datasets, **dict.fromkeys(_reserved(state))})
             _reserved(state).add(dataset_id)
         act.update(dataset=dataset_id, datasets=[dataset_id])
@@ -695,6 +741,31 @@ def add_dataset_to_state(
                 chroms = None if state.chroms else detect(primary_path)
                 while True:
                     with lock:
+                        # Revalidate initiating generation, project epoch, and ID availability BEFORE publishing
+                        # so a delayed add NEVER overwrites a dataset from a replacement workspace (R13-H08)!
+                        if not is_staged:
+                            from services.workspace_generation import assert_workspace_not_publishing
+                            check_request_generation(state, context="Add dataset")
+                            assert_workspace_not_publishing(state, context="Add dataset")
+                        cur_gen = workspace_generation(state)
+                        if cur_gen != init_gen:
+                            raise WorkspaceReplacedError(
+                                init_gen,
+                                cur_gen,
+                                f"Workspace was replaced while adding dataset {dataset_id!r}.",
+                            )
+                        if workspace_project_epoch(state) != init_epoch:
+                            raise WorkspaceReplacedError(
+                                init_gen,
+                                cur_gen,
+                                f"Workspace project changed while adding dataset {dataset_id!r}.",
+                            )
+                        if dataset_id in state.datasets:
+                            raise WorkspaceReplacedError(
+                                init_gen,
+                                cur_gen,
+                                f"Dataset id {dataset_id!r} was taken by a concurrent workspace change.",
+                            )
                         if state.chroms or chroms is not None:
                             dataset.color = DATASET_COLORS[len(state.datasets) % len(DATASET_COLORS)]
                             state.datasets[dataset_id] = dataset
@@ -706,12 +777,12 @@ def add_dataset_to_state(
                                     log_dataset_diagnostic(f"  Chromosome mapping enabled (detected {len(state.chroms)} chromosomes)")
                             if hasattr(state, "infer_circular_chroms_from_dataset"):
                                 state.infer_circular_chroms_from_dataset(dataset)
+                            bump_workspace_mutation_rev(state)
                             break
                     # The chromosomes were cleared meanwhile: read the header (outside the lock) and try again.
                     chroms = detect(primary_path)
-            except Exception:
-                # A failed registration leaves nothing behind: the caller reports the
-                # failure, so the dataset must not stay half-loaded in the state.
+            except BaseException:
+                # A failed or superseded registration leaves nothing behind and disposes handles outside lock.
                 from services.file_handles import release_dataset_handles
                 release_dataset_handles(dataset)
                 raise
@@ -720,3 +791,279 @@ def add_dataset_to_state(
                 _reserved(state).discard(dataset_id)
 
         return dataset
+
+
+def prepare_lazy_read_pool_dataset(
+    dataset_id: str,
+    source: Dataset,
+    label: str | None = None,
+    *,
+    configure: Callable[[Dataset], None] | None = None,
+) -> Dataset:
+    """Prepare a cluster pop-out Dataset without writing or probing its private BAM yet.
+
+    Inherits static layer/chemistry metadata from the already-probed source BAM dataset;
+    file-based consumers transparently materialize the subset BAM on first `.paths` access.
+    """
+    import copy
+
+    dataset = Dataset(dataset_id, [], label=label or dataset_id, data_type="bam")
+    dataset.available_layers = copy.deepcopy(getattr(source, "available_layers", None) or {})
+    dataset.has_signal_tags = bool(getattr(source, "has_signal_tags", False))
+    dataset.has_circular_annotations = bool(getattr(source, "has_circular_annotations", False))
+    dataset.consensus_chemistry = getattr(source, "consensus_chemistry", None)
+    dataset.chemistry_metadata = copy.deepcopy(getattr(source, "chemistry_metadata", None) or dataset.chemistry_metadata)
+    if configure is not None:
+        configure(dataset)
+    return dataset
+
+
+def prepare_dataset_off_state(
+    state: Any,
+    dataset_id: str,
+    path,
+    label: str | None = None,
+    *,
+    detect_bam_chroms: Callable[[str], list],
+    detect_bigbed_chroms: Callable[[str], list],
+    data_type: str | None = None,
+    configure: Callable[[Dataset], None] | None = None,
+) -> dict[str, Any]:
+    """Construct and inspect a Dataset privately without mutating ``state`` at all.
+
+    Used by atomic operations (such as merge and unmerge) so slow file I/O runs
+    outside ``state_lock(state)`` and nothing is ever published into a replaced
+    workspace before final generation, project-epoch, and source-identity checks.
+    """
+    from services.file_handles import release_dataset_handles
+    from services.server_activity import track_phase_or_activity
+    from services.tracks_endpoint import _held_url
+
+    resolved_path = [_held_url(p) for p in path] if isinstance(path, (list, tuple)) else _held_url(path)
+    primary_path, is_bam = validate_dataset_source(resolved_path)
+    display_label = label or dataset_id or os.path.basename(primary_path)
+    deferred_ann_paths: list[str] = []
+    dataset = Dataset(dataset_id, resolved_path, label, data_type=data_type)
+    with track_phase_or_activity("bam_open", f"Opening {display_label}…", state=state, dataset=dataset_id, phase="reading index") as act:
+        try:
+            if is_bam:
+                act.update(phase="inspecting BAM tags")
+                configure_bam_dataset_layers(dataset, primary_path)
+            else:
+                act.update(phase="inspecting BigBed")
+                configure_bigbed_dataset_layers(
+                    state,
+                    dataset_id,
+                    dataset,
+                    primary_path,
+                    deferred_ann_paths=deferred_ann_paths,
+                )
+            if configure is not None:
+                configure(dataset)
+            act.update(phase="reading header")
+            detect = detect_bam_chroms if is_bam else detect_bigbed_chroms
+            chroms = None if getattr(state, "chroms", None) else detect(primary_path)
+            # Pre-load annotation BigBed manifests strictly OUTSIDE state_lock so
+            # publish_prepared_dataset_locked performs zero os.stat / disk I/O (R10-M01).
+            deferred_ann_entries = [
+                (ann_path, load_annotation_manifest(ann_path))
+                for ann_path in deferred_ann_paths
+            ]
+            return {
+                "dataset": dataset,
+                "requested_id": dataset_id,
+                "primary_path": primary_path,
+                "is_bam": is_bam,
+                "chroms": chroms,
+                "deferred_ann_paths": deferred_ann_paths,
+                "deferred_ann_entries": deferred_ann_entries,
+                "is_single_local_bigbed": (not is_bam and not dataset.is_remote and len(dataset.paths) == 1),
+            }
+        except Exception:
+            release_dataset_handles(dataset)
+            raise
+
+
+def publish_prepared_dataset_locked(state: Any, prepared: dict[str, Any]) -> Dataset:
+    """Publish a privately prepared dataset into ``state``. Caller MUST hold ``state_lock(state)``."""
+    dataset: Dataset = prepared["dataset"]
+    requested_id = str(prepared["requested_id"])
+    final_id = unique_dataset_id(requested_id, {**state.datasets, **dict.fromkeys(_reserved(state))})
+    dataset.id = final_id
+    dataset.color = DATASET_COLORS[len(state.datasets) % len(DATASET_COLORS)]
+    state.datasets[final_id] = dataset
+    state.dataset_order.append(final_id)
+    chroms = prepared.get("chroms")
+    if not state.chroms and chroms is not None:
+        state.chroms = chroms
+        state.chrom_map = build_chrom_map(state.chroms)
+        if state.chrom_map:
+            log_dataset_diagnostic(f"  Chromosome mapping enabled (detected {len(state.chroms)} chromosomes)")
+    if hasattr(state, "infer_circular_chroms_from_dataset"):
+        state.infer_circular_chroms_from_dataset(dataset)
+    # Companion discovery & manifest I/O run strictly off-lock (R8-M01, R10-M01).
+    deferred_entries = prepared.get("deferred_ann_entries")
+    if deferred_entries is not None:
+        for ann_path, manifest in deferred_entries:
+            register_dataset_annotation_bigbed(
+                state,
+                final_id,
+                ann_path,
+                preloaded_manifest=manifest,
+                manifest_preloaded=True,
+            )
+    elif prepared.get("deferred_ann_paths"):
+        # Direct callers that constructed `prepared` manually without `deferred_ann_entries`:
+        # still avoid os.stat under state_lock by registering metadata-only and deferring manifest load
+        # to finalize_published_dataset() if needed.
+        for ann_path in prepared.get("deferred_ann_paths") or []:
+            register_dataset_annotation_bigbed(
+                state,
+                final_id,
+                ann_path,
+                preloaded_manifest=None,
+                manifest_preloaded=True,
+            )
+        prepared["_pending_ann_manifest_paths"] = list(prepared.get("deferred_ann_paths") or [])
+    from services.workspace_generation import bump_workspace_mutation_rev
+    bump_workspace_mutation_rev(state)
+    return dataset
+
+
+def _update_existing_companion_layers_off_lock(state: Any, dataset_id: str) -> None:
+    """Discover reciprocal BigBed companions strictly outside ``state_lock(state)``, then publish in-memory (R8-M01)."""
+    from services.genome_loading import state_lock
+    with state_lock(state):
+        candidates = [
+            (eid, eds, eds.paths[0], eds.layer_type)
+            for eid, eds in state.datasets.items()
+            if eid != dataset_id
+            and eds.data_type == 'bigbed'
+            and not eds.is_remote
+            and len(eds.paths) == 1
+        ]
+    updates = []
+    for eid, eds, path0, layer_type in candidates:
+        companions = find_companion_bigbed_files(path0, layer_type)
+        if companions:
+            updates.append((eid, eds, companions))
+    if not updates:
+        return
+    with state_lock(state):
+        for eid, eds, companions in updates:
+            if state.datasets.get(eid) is not eds:
+                continue
+            new_companions = {ctype: [path] for ctype, path in companions.items()}
+            if eds.companion_layers != new_companions:
+                eds.companion_layers = new_companions
+                for layer_type in companions:
+                    eds.available_layers[layer_type] = True
+                add_m5c_interval_layer(eds)
+                tidy_dataset_layers(eds)
+                invalidate_dataset_caches(state, eid)
+                log_dataset_diagnostic(f"  Reciprocal companion update for {eid}: {companions}")
+
+
+def finalize_published_dataset(state: Any, dataset: Dataset) -> None:
+    """Run post-publication companion discovery & upload/plasmid/plugin/library hooks AFTER releasing ``state_lock(state)``."""
+    from plugins.packs import run_hooks
+    from services.library_hooks import note_dataset_opened
+    from services.plasmid_reconcile import after_dataset_added
+    from services.upload_store import dataset_file_paths, mark_uploads_used
+
+    if dataset.data_type == 'bigbed' and not dataset.is_remote and len(dataset.paths) == 1:
+        _update_existing_companion_layers_off_lock(state, dataset.id)
+    mark_uploads_used(dataset.paths)
+    mark_uploads_used(dataset_file_paths(dataset))
+    after_dataset_added(state, dataset)
+    run_hooks("dataset_opened", state, dataset)
+    note_dataset_opened(dataset)
+
+
+def prepare_read_pool_dataset(
+    dataset_id: str,
+    path,
+    label: str | None = None,
+    *,
+    configure: Callable[[Dataset], None] | None = None,
+    need_chroms: bool = False,
+) -> tuple[Dataset, Any]:
+    """Prepare and probe a materialized cluster pop-out BAM dataset completely off-state
+    so atomic batch publication can commit all datasets + pool records under one `state_lock`."""
+    from state.browser_state import detect_chroms_from_bam
+
+    primary_path, is_bam = validate_dataset_source(path)
+    if not is_bam:
+        raise ValueError("Cluster pop-out materialization must be a BAM file")
+    dataset = Dataset(dataset_id, path, label, data_type="bam")
+    try:
+        configure_bam_dataset_layers(dataset, primary_path, skip_derived_discovery=True)
+        if configure is not None:
+            configure(dataset)
+        chroms = detect_chroms_from_bam(primary_path) if need_chroms else None
+        return dataset, chroms
+    except Exception:
+        from services.file_handles import release_dataset_handles
+        release_dataset_handles(dataset)
+        raise
+
+
+def register_read_pool_dataset(
+    state: Any,
+    dataset_id: str,
+    path,
+    label: str | None = None,
+    *,
+    configure: Callable[[Dataset], None] | None = None,
+) -> Dataset:
+    """Register a materialized cluster pop-out BAM dataset without path deduplication,
+    unintended companion/derived-layer discovery, or Library history recording."""
+    from services.genome_loading import state_lock
+    from state.browser_state import detect_chroms_from_bam
+
+    primary_path, is_bam = validate_dataset_source(path)
+    if not is_bam:
+        raise ValueError("Cluster pop-out materialization must be a BAM file")
+    lock = state_lock(state)
+    with lock:
+        dataset_id = unique_dataset_id(dataset_id, {**state.datasets, **dict.fromkeys(_reserved(state))})
+        _reserved(state).add(dataset_id)
+    dataset, chroms = prepare_read_pool_dataset(
+        dataset_id,
+        path,
+        label,
+        configure=configure,
+        need_chroms=not bool(state.chroms),
+    )
+    inserted = False
+    try:
+        try:
+            while True:
+                with lock:
+                    if state.chroms or chroms is not None:
+                        if not dataset.color:
+                            dataset.color = DATASET_COLORS[len(state.datasets) % len(DATASET_COLORS)]
+                        state.datasets[dataset_id] = dataset
+                        state.dataset_order.append(dataset_id)
+                        inserted = True
+                        if not state.chroms and chroms is not None:
+                            state.chroms = chroms
+                            state.chrom_map = build_chrom_map(state.chroms)
+                        if hasattr(state, "infer_circular_chroms_from_dataset"):
+                            state.infer_circular_chroms_from_dataset(dataset)
+                        break
+                chroms = detect_chroms_from_bam(primary_path)
+        except Exception:
+            if inserted:
+                with lock:
+                    if state.datasets.get(dataset_id) is dataset:
+                        state.datasets.pop(dataset_id, None)
+                        if dataset_id in state.dataset_order:
+                            state.dataset_order.remove(dataset_id)
+            from services.file_handles import release_dataset_handles
+            release_dataset_handles(dataset)
+            raise
+    finally:
+        with lock:
+            _reserved(state).discard(dataset_id)
+    return dataset

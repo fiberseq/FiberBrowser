@@ -11,6 +11,8 @@ import {
   setBackend as apiSetBackend,
   startCopilotDownload,
   getCopilotDownloadStatus,
+  startCopilotRuntimeInstall,
+  getCopilotRuntimeInstallStatus,
   getCopilotDoctor,
   streamNaturalLanguageCommand,
   type CopilotDoctorReport as DoctorReport,
@@ -18,6 +20,8 @@ import {
   type CopilotApiRoute,
   type CopilotEvent,
   type CopilotDownloadStatus,
+  type CopilotMcpCommand,
+  type CopilotRuntimeInstallStatus,
   type CopilotModelEntry,
   type NaturalLanguageAction,
   type ShareStatus,
@@ -33,16 +37,25 @@ import {
 import { executeBrowserAction } from '../../actions/browserActions';
 import { readTutorialMode, writeTutorialMode, COPILOT_ANCHORS, endPopoverSequence } from '../../utils/copilotAnchors';
 import { startTutorialTour } from '../../utils/tourLauncher';
-import { readPreferFp16, writePreferFp16 } from '../../utils/copilotSettings';
-import { COPILOT_TEACH_ACTIONS, COPILOT_TEACH_ONLY } from '../../utils/copilotTeach';
+import { readCopilotMode, writeCopilotMode, readPreferFp16, writePreferFp16, type CopilotMode } from '../../utils/copilotSettings';
+import { openCopilotBubble, useCopilotBubbleStore } from '../../utils/copilotBubbleStore';
+import { COPILOT_BUBBLE_SHORTCUT } from './CopilotQuickBubble';
+import { COPILOT_TEACH_ACTIONS } from '../../utils/copilotTeach';
 import { CopilotDoctorReport } from './copilot/CopilotDoctorReport';
+import { CopilotMcpSetup } from './copilot/CopilotMcpSetup';
 
 /** Example questions shown under the box (click to fill it in). */
-const EXAMPLE_QUESTIONS = [
-  'How do I change genomes?',
+const TEACH_EXAMPLE_QUESTIONS = [
   'How do I cluster reads?',
-  'How do I look at a haplotype?',
+  'How do I pop out a cluster?',
+  'How do I save a checkpoint?',
   'Why are no reads visible?',
+];
+const ACT_EXAMPLE_QUESTIONS = [
+  'Go to eve and scan peaks',
+  'Cluster selected peaks with k-means k=4',
+  'Hide reads with fewer than 5 footprints',
+  'Open the Clusters panel',
 ];
 import { useBrowserStore } from '../../stores/browserStore';
 import type { CommandHistoryActionRecord, CommandHistoryEntry } from '../../stores/historySlice';
@@ -91,6 +104,7 @@ interface StreamRunState {
 
 interface PlanResult {
   success: boolean;
+  mode?: CopilotMode;
   planner: string;
   actions: NaturalLanguageAction[];
   warnings: string[];
@@ -130,11 +144,22 @@ function actionId(action: NaturalLanguageAction, index: number): string {
 
 function actionSummary(action: NaturalLanguageAction): string {
   const type = valueAsString(action.type);
+  if (type === 'explain' || type === 'try_it') {
+    const body = valueAsString(action.text, valueAsString(action.label));
+    return body ? `${type === 'try_it' ? 'Try it: ' : ''}${truncateText(body, 96)}` : type;
+  }
+  if (type === 'open_panel') return `Open ${valueAsString(action.panel_type, 'panel')}${action.tab ? ` (${valueAsString(action.tab)})` : ''}`;
+  if (type === 'open_sidebar') return `Open ${valueAsString(action.section, 'sidebar')} sidebar`;
+  if (type === 'navigate_gene') return `Navigate to gene ${valueAsString(action.gene, valueAsString(action.gene_name))}`;
   if (type === 'navigate_region') {
     return `Navigate to ${valueAsString(action.label) || `${valueAsString(action.chrom)}:${action.start}-${action.end}`}`;
   }
   if (type === 'scan_peaks') return 'Scan enabled peak rules';
   if (type === 'set_peaks_locked') return valueAsBoolean(action.locked) ? 'Lock current peaks' : 'Unlock peaks';
+  if (type === 'set_cluster_method') return `Set clustering method to ${valueAsString(action.method)}`;
+  if (type === 'set_cluster_k') return `Set number of clusters K = ${String(action.k ?? '')}`;
+  if (type === 'toggle_layer') return `${action.visible === false ? 'Hide' : 'Show'} ${valueAsString(action.layer)} layer`;
+  if (type === 'set_min_footprints') return `Set min footprints = ${String(action.min_footprints ?? '')}`;
   if (type === 'add_region_label_rule') {
     return `Add ${valueAsString(action.color_name, valueAsString(action.color))} label rule for ${valueAsString(action.region_label, 'target region')}`;
   }
@@ -260,7 +285,33 @@ export function CopilotCommandPanel() {
   })));
 
   const [text, setText] = useState('');
+  const [copilotMode, setCopilotMode] = useState<CopilotMode>(() => readCopilotMode());
+  const [showMcpView, setShowMcpView] = useState<boolean>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage?.getItem('fiberhmm_copilot_tab') : null;
+      return saved ? saved === 'mcp' : true;
+    } catch {
+      return true;
+    }
+  });
+  const setMcpView = useCallback((show: boolean) => {
+    setShowMcpView(show);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem('fiberhmm_copilot_tab', show ? 'mcp' : 'local');
+      }
+    } catch { /* ignore */ }
+  }, []);
+  const mcpOpenRequest = useCopilotBubbleStore(s => s.mcpOpenRequest);
+  useEffect(() => {
+    if (mcpOpenRequest > 0) setMcpView(true);
+  }, [mcpOpenRequest, setMcpView]);
   const [model, setModel] = useState('');
+  const [servedModel, setServedModel] = useState<string | null>(null);
+  const [cachedModelIds, setCachedModelIds] = useState<string[]>([]);
+  const [mlxInstalled, setMlxInstalled] = useState<boolean>(true);
+  const [runtimeInstallStatus, setRuntimeInstallStatus] = useState<CopilotRuntimeInstallStatus | null>(null);
+  const runtimePollRef = useRef<number | null>(null);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [apiRoutes, setApiRoutes] = useState<CopilotApiRoute[]>([]);
   const [systemPrompt, setSystemPrompt] = useState('');
@@ -282,6 +333,7 @@ export function CopilotCommandPanel() {
     update_available?: Record<string, string>;
   } | null>(null);
   const [showOlderVersions, setShowOlderVersions] = useState<boolean>(false);
+  const [mcpCommand, setMcpCommand] = useState<CopilotMcpCommand | null>(null);
   const [shareEnabled, setShareEnabled] = useState<boolean>(() => readShareOptIn());
   const [shareFullDetails, setShareFullDetails] = useState<boolean>(() => readShareFullDetails());
   const [shareStatus, setShareStatus] = useState<ShareStatus | null>(null);
@@ -321,9 +373,47 @@ export function CopilotCommandPanel() {
   );
   const [ollamaProbing, setOllamaProbing] = useState(false);
 
+  const handleModeChange = (next: CopilotMode) => {
+    writeCopilotMode(next);
+    setCopilotMode(next);
+  };
+
   const handleTutorialToggle = (next: boolean) => {
     writeTutorialMode(next);
     setTutorialMode(next);
+  };
+
+  const handleInstallRuntime = async () => {
+    if (runtimePollRef.current) { window.clearInterval(runtimePollRef.current); runtimePollRef.current = null; }
+    setSetupMessage(null);
+    try {
+      const started = await startCopilotRuntimeInstall();
+      setRuntimeInstallStatus(started);
+      if (started.state === 'ready') {
+        await refreshCapabilities();
+        return;
+      }
+      if (started.state === 'error') {
+        setSetupMessage(started.message);
+        return;
+      }
+      runtimePollRef.current = window.setInterval(async () => {
+        try {
+          const st = await getCopilotRuntimeInstallStatus();
+          setRuntimeInstallStatus(st);
+          if (st.state === 'ready' || st.state === 'error') {
+            if (runtimePollRef.current) { window.clearInterval(runtimePollRef.current); runtimePollRef.current = null; }
+            if (st.state === 'ready') {
+              await refreshCapabilities();
+            } else {
+              setSetupMessage(st.message);
+            }
+          }
+        } catch { /* transient; keep polling */ }
+      }, 1500);
+    } catch (err) {
+      setSetupMessage(err instanceof Error ? err.message : 'Runtime install failed');
+    }
   };
 
 
@@ -450,9 +540,10 @@ export function CopilotCommandPanel() {
     }
   };
 
-  // Clear the progress poller on unmount.
+  // Clear the progress pollers on unmount.
   useEffect(() => () => {
     if (downloadPollRef.current) window.clearInterval(downloadPollRef.current);
+    if (runtimePollRef.current) window.clearInterval(runtimePollRef.current);
   }, []);
   const [apiCatalogOpen, setApiCatalogOpen] = useState(false);
   const [apiRouteFilter, setApiRouteFilter] = useState('');
@@ -496,25 +587,24 @@ export function CopilotCommandPanel() {
       const nextBackend = (res.backend as 'ollama' | 'mlx') ?? 'ollama';
       setAvailableModels(nextAvailableModels);
       setBackend(nextBackend);
+      setServedModel(res.served_model ?? null);
+      setCachedModelIds(res.cached_models ?? []);
+      if (typeof res.mlx_installed === 'boolean') setMlxInstalled(res.mlx_installed);
       setCopilotReady(Boolean(res.copilot_ready) || nextAvailableModels.length > 0);
       setMlxReachable(Boolean(res.mlx_reachable) || (nextBackend === 'mlx' && nextAvailableModels.length > 0));
       setModelRegistry(res.model_registry ?? null);
       setLocalCopilotProblem(res.local_copilot_problem ?? null);
-      // Prefer the registry's recommended id when it is actually served.
-      // If MLX has a different model loaded, keep the UI on that model
-      // instead of selecting an unavailable recommendation.
+      if (res.mcp?.command) setMcpCommand(res.mcp);
+      // On MLX, select the served registry id (or recommended registry id), NEVER an
+      // unrelated Hugging Face cache repo from /v1/models.
       const recommended = res.model_registry?.recommended_id;
       const fallback = nextBackend === 'mlx'
-        ? (
-          (recommended && nextAvailableModels.includes(recommended))
-            ? recommended
-            : (nextAvailableModels[0] || res.default_model || recommended || '')
-        )
+        ? (res.served_model || recommended || res.default_model || '')
         : (res.default_model || nextAvailableModels[0] || recommended || '');
       if (fallback) {
         setModel(prev => {
           if (!prev) return fallback;
-          if (nextBackend === 'mlx' && nextAvailableModels.length > 0 && !nextAvailableModels.includes(prev)) {
+          if (nextBackend === 'ollama' && nextAvailableModels.length > 0 && !nextAvailableModels.includes(prev)) {
             return fallback;
           }
           return prev;
@@ -685,6 +775,7 @@ export function CopilotCommandPanel() {
             apply(s => {
               s.plan = {
                 success: event.success,
+                mode: event.mode ?? copilotMode,
                 planner: event.planner,
                 actions: event.actions,
                 warnings: event.warnings,
@@ -699,7 +790,9 @@ export function CopilotCommandPanel() {
             apply(s => { s.streaming = false; });
           }
         },
-        { model, signal: controller.signal, previousTurns },
+        // On MLX, omit `model` so the backend always uses MLX_SERVED_MODEL ("default_model")
+        // rather than letting mlx_lm.server swap to an unrelated HF cache repo.
+        { model: backend === 'ollama' ? model : undefined, mode: copilotMode, signal: controller.signal, previousTurns },
       );
     } catch (err) {
       apply(s => {
@@ -763,10 +856,13 @@ export function CopilotCommandPanel() {
     // this plan was chosen alongside each step. Cap to ~3 lines so the
     // popover stays readable but the user gets the gist of the reasoning.
     const thinkingExcerpt = (run.thinking || '').split('\n').filter(Boolean).slice(0, 3).join(' ');
-    // Copilot teaches: every step is a spotlit tutorial step the user clicks
-    // through, in one popover that moves from control to control ("2 of 5").
-    const teach = COPILOT_TEACH_ONLY || tutorialMode;
-    const teachSteps = plan.actions.filter(a => !COPILOT_TEACH_ONLY || COPILOT_TEACH_ACTIONS.has(String(a.type ?? '')));
+    const planMode: CopilotMode = plan.mode ?? copilotMode;
+    const isTeachPlan = planMode === 'teach';
+    // In Guide me mode, every step is a spotlit tutorial step the user clicks
+    // through; in Run actions mode, validated safe operations execute directly
+    // (with optional spotlighting if Tutorial mode is checked).
+    const teach = isTeachPlan || tutorialMode;
+    const teachSteps = plan.actions.filter(a => !isTeachPlan || COPILOT_TEACH_ACTIONS.has(String(a.type ?? '')));
     // Steps with skip_if / requires may be dropped or gain a prerequisite note
     // when reached, so then the total isn't known: count "Step n" instead.
     const gated = teachSteps.some(a => 'skip_if' in a || 'requires' in a);
@@ -780,9 +876,9 @@ export function CopilotCommandPanel() {
           records[i] = { ...records[i], status: 'skipped', message: 'Walkthrough ended.', timestamp: Date.now() };
           continue;
         }
-        if (COPILOT_TEACH_ONLY && !COPILOT_TEACH_ACTIONS.has(String(action.type ?? ''))) {
-          // Defence in depth (the planner already drops these): Copilot never runs operations.
-          const skipped = `Skipped "${action.type}": Copilot shows you where to do this instead of doing it.`;
+        if (isTeachPlan && !COPILOT_TEACH_ACTIONS.has(String(action.type ?? ''))) {
+          // Defence in depth in Guide me mode (the planner already drops these).
+          const skipped = `Skipped "${action.type}": Guide me mode shows where to do this instead of running it. Switch to "Run actions" to execute directly.`;
           records[i] = { ...records[i], status: 'skipped', message: skipped, timestamp: Date.now() };
           messages.push(skipped);
           updateCommandHistoryEntry(entryId, { actions: [...records], messages: [...messages] });
@@ -918,9 +1014,199 @@ export function CopilotCommandPanel() {
   const showThinking = run.thinking.length > 0;
   const showTokens = run.tokens.length > 0;
   const isBusy = run.streaming || run.starting;
+  const hasCachedModel = cachedModelIds.length > 0;
+  const firstCachedId = cachedModelIds[0] ?? defaultDownloadEntry?.id;
+  const runtimeInstalling = runtimeInstallStatus?.state === 'installing';
+  const exampleQuestions = copilotMode === 'act' ? ACT_EXAMPLE_QUESTIONS : TEACH_EXAMPLE_QUESTIONS;
 
   return (
     <div className="flex h-full flex-col gap-3 px-3 py-2">
+      {/* Top-level mode bar: Connect AI (MCP, recommended) vs Local Copilot (Guide me / Run actions) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="radiogroup"
+          aria-label="Copilot mode"
+          data-testid="copilot-mode-switcher"
+          className="inline-flex rounded-md bg-slate-100 p-0.5 text-[11px] dark:bg-white/10"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={showMcpView}
+            data-testid="copilot-mode-mcp"
+            onClick={() => setMcpView(true)}
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              showMcpView
+                ? 'bg-brand-600 text-white shadow-sm'
+                : 'text-brand-700 hover:text-brand-900 dark:text-brand-300 dark:hover:text-white'
+            }`}
+            title="Recommended: connect Antigravity (agy), Codex, Claude, or Cursor via MCP (uses your existing subscription — no extra API credits)."
+          >
+            Connect AI (MCP)
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!showMcpView && copilotMode === 'teach'}
+            data-testid="copilot-mode-teach"
+            onClick={() => { setMcpView(false); handleModeChange('teach'); }}
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              !showMcpView && copilotMode === 'teach'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+            }`}
+            title="Offline local model: walks you step by step — opens panels and points at controls; you click them."
+          >
+            Guide me
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!showMcpView && copilotMode === 'act'}
+            data-testid="copilot-mode-act"
+            onClick={() => { setMcpView(false); handleModeChange('act'); }}
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              !showMcpView && copilotMode === 'act'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+            }`}
+            title="Offline local model: plans safe browser actions for you to review and execute with Run plan (Undo supported)."
+          >
+            Run actions
+          </button>
+        </div>
+        {!showMcpView && (
+          <button
+            type="button"
+            onClick={() => openCopilotBubble()}
+            className="flex items-center gap-1 truncate text-[11px] text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
+            title={`Open floating quick-ask Copilot bubble (${COPILOT_BUBBLE_SHORTCUT})`}
+          >
+            <span className="truncate">{copilotMode === 'teach' ? 'Spotlights controls' : 'Review then Run'}</span>
+            <kbd className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[10px] text-slate-500 dark:border-white/15 dark:bg-white/10 dark:text-slate-300">
+              {COPILOT_BUBBLE_SHORTCUT}
+            </kbd>
+          </button>
+        )}
+      </div>
+
+      {showMcpView ? (
+        <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+          <CopilotMcpSetup mcpCommand={mcpCommand} />
+        </div>
+      ) : (
+      <>
+      {/* Inline quick-start banner whenever Copilot isn't running yet so first-time
+          users never hit a dead-end error before knowing how to enable it. */}
+      {setupNeeded && !showSetupWizard && (
+        <div
+          className="rounded-lg border border-emerald-300/80 bg-emerald-50/80 px-3 py-2 text-[11.5px] text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/[0.08] dark:text-emerald-100"
+          data-testid="copilot-quickstart-banner"
+        >
+          {downloadInFlight ? (
+            <div className="space-y-1">
+              <div className="font-semibold">
+                {downloadStatus?.state === 'spawning'
+                  ? 'Starting Copilot model server…'
+                  : `Downloading ${downloadStatus?.label ?? 'Copilot model'} (${downloadStatus?.pct ?? 0}%)…`}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-200 dark:bg-emerald-900/50">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-[width] duration-500"
+                  style={{ width: `${downloadStatus?.state === 'spawning' ? 100 : (downloadStatus?.pct ?? 0)}%` }}
+                />
+              </div>
+            </div>
+          ) : runtimeInstalling ? (
+            <div className="font-medium">Installing MLX runtime (mlx-lm &amp; huggingface_hub)… this takes ~30–60s once.</div>
+          ) : canRunLocalModel && !mlxInstalled ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">Install Copilot runtime (1-click)</div>
+                <div className="text-[11px] opacity-85">Installs <code>mlx-lm</code> into your arm64 Python so the local model can run offline.</div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <AnalysisButton onClick={() => void handleInstallRuntime()} size="sm" theme="slate">
+                  Install MLX runtime
+                </AnalysisButton>
+                <button type="button" onClick={openWizard} className="rounded px-1.5 py-0.5 text-[11px] underline opacity-80 hover:opacity-100">
+                  Options
+                </button>
+              </div>
+            </div>
+          ) : canRunLocalModel && hasCachedModel ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">Copilot model is ready on disk</div>
+                <div className="text-[11px] opacity-85">Starts locally in a few seconds — no download needed.</div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <AnalysisButton
+                  onClick={() => handleDownloadModel(firstCachedId)}
+                  disabled={setupBusy}
+                  size="sm"
+                  theme="slate"
+                >
+                  {setupBusy ? 'Starting…' : 'Start Copilot'}
+                </AnalysisButton>
+                <button type="button" onClick={openWizard} className="rounded px-1.5 py-0.5 text-[11px] underline opacity-80 hover:opacity-100">
+                  Options
+                </button>
+              </div>
+            </div>
+          ) : canRunLocalModel && defaultDownloadEntry ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">Enable offline Copilot</div>
+                <div className="text-[11px] opacity-85">
+                  One-time {formatGb(defaultDownloadEntry.download_gb)} download ({defaultDownloadEntry.label}) — runs locally on Apple Silicon.
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <AnalysisButton
+                  onClick={() => handleDownloadModel(defaultDownloadEntry.id)}
+                  disabled={setupBusy}
+                  size="sm"
+                  theme="slate"
+                >
+                  {setupBusy ? 'Starting…' : 'Download & start'}
+                </AnalysisButton>
+                <button type="button" onClick={openWizard} className="rounded px-1.5 py-0.5 text-[11px] underline opacity-80 hover:opacity-100">
+                  Options
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">Connect Copilot via Ollama</div>
+                <div className="text-[11px] opacity-85">Run <code>ollama serve</code> &amp; <code>ollama pull qwen2.5-coder:7b</code>, then click Connect.</div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <AnalysisButton onClick={() => void handleProbeOllama()} disabled={ollamaProbing} size="sm" theme="slate">
+                  {ollamaProbing ? 'Connecting…' : 'Connect Ollama'}
+                </AnalysisButton>
+                <button type="button" onClick={openWizard} className="rounded px-1.5 py-0.5 text-[11px] underline opacity-80 hover:opacity-100">
+                  Help
+                </button>
+              </div>
+            </div>
+          )}
+          {setupMessage && (
+            <div className="mt-1 whitespace-pre-wrap text-[11px] text-rose-600 dark:text-rose-400">{setupMessage}</div>
+          )}
+          <div className="mt-1.5 border-t border-emerald-200/70 pt-1.5 text-[11px] dark:border-emerald-500/20">
+            Already have Antigravity (agy), Codex, Claude, or Cursor?{' '}
+            <button
+              type="button"
+              onClick={() => setMcpView(true)}
+              className="font-semibold underline hover:opacity-80"
+            >
+              Connect via MCP (no download or API key needed) →
+            </button>
+          </div>
+        </div>
+      )}
       {showSetupWizard && backend === 'mlx' && (
         <div className="relative rounded-lg border border-emerald-300 bg-emerald-50 p-3 shadow-sm dark:border-emerald-500/40 dark:bg-emerald-500/[0.05]">
           <button
@@ -1114,10 +1400,6 @@ ollama pull qwen2.5`}</pre>
         </div>
       )}
       <div className="rounded-lg border border-slate-200 bg-white p-2 shadow-sm dark:border-white/10 dark:bg-white/[0.03]">
-        {/* Header removed entirely — the viewport pill (dm6 · 2R:…) and the
-            subtitle were both clutter. The prompt textarea below is the
-            content. Viewport info is already in the URL/sidebar; the user
-            doesn't need a duplicate inside the Copilot panel. */}
         {/* Chat-style prompt area: Plan button lives inside the textarea as
             a send arrow, so the primary action sits where users naturally
             look after typing. Stop button replaces it during streaming. */}
@@ -1134,7 +1416,11 @@ ollama pull qwen2.5`}</pre>
               }
             }}
             className="input-tool min-h-[88px] w-full resize-y pb-9 text-xs leading-snug"
-            placeholder="Ask how to do anything, e.g. “how do I cluster reads?” or “why are no reads visible?”. Copilot opens the right panels and points at the controls; you click them."
+            placeholder={
+              copilotMode === 'act'
+                ? 'Tell Copilot what to do, e.g. “go to eve and scan peaks” or “cluster selected peaks with k-means k=4”. Review the plan before running.'
+                : 'Ask how to do anything, e.g. “how do I cluster reads?” or “why are no reads visible?”. Copilot opens the right panels and points at the controls; you click them.'
+            }
           />
           <div className="pointer-events-none absolute bottom-1.5 left-2 right-2 flex items-center justify-between">
             <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 dark:text-slate-500">
@@ -1167,7 +1453,7 @@ ollama pull qwen2.5`}</pre>
           </div>
         </div>
         <div className="flex flex-wrap gap-1" data-testid="copilot-example-questions">
-          {EXAMPLE_QUESTIONS.map(question => (
+          {exampleQuestions.map(question => (
             <button
               key={question}
               type="button"
@@ -1240,6 +1526,17 @@ ollama pull qwen2.5`}</pre>
                     );
                   })}
                 </select>
+                {model && servedModel !== model && (
+                  <button
+                    type="button"
+                    disabled={setupBusy || downloadInFlight}
+                    onClick={() => handleDownloadModel(model)}
+                    className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    title="Start or download this model tier on mlx_lm.server"
+                  >
+                    {cachedModelIds.includes(model) ? 'Switch' : 'Download & start'}
+                  </button>
+                )}
                 <label className="flex cursor-pointer select-none items-center gap-1 text-[11px] text-slate-500">
                   <input
                     type="checkbox"
@@ -1291,11 +1588,11 @@ ollama pull qwen2.5`}</pre>
               MLX reachable · waiting for model list
             </span>
           )}
-          {/* Copilot always teaches step by step when teach-only. */}
-          {!COPILOT_TEACH_ONLY && (
+          {/* Spotlight popovers option when in Run actions mode (Guide me always spotlights). */}
+          {copilotMode === 'act' && (
             <label
               className="ml-auto flex items-center gap-1 cursor-pointer"
-              title="Tutorial mode: spotlight each panel + button the plan affects, with explanatory popovers."
+              title="Spotlight each panel + button the plan affects while running."
             >
               <input
                 type="checkbox"
@@ -1303,7 +1600,7 @@ ollama pull qwen2.5`}</pre>
                 onChange={e => handleTutorialToggle(e.target.checked)}
                 className="h-3 w-3"
               />
-              Tutorial mode
+              Spotlight steps
             </label>
           )}
           <button
@@ -1656,7 +1953,7 @@ ollama pull qwen2.5`}</pre>
               } disabled:opacity-60`}
             ><ThumbsDown size={13} /></button>
             <span className="ml-2 text-[11px] text-slate-400">
-              feeds the v5 training corpus — comment box optional
+              feeds the next training round — comment box optional
             </span>
           </div>
           <textarea
@@ -1769,6 +2066,8 @@ ollama pull qwen2.5`}</pre>
             </div>
           ))}
         </div>
+      )}
+      </>
       )}
     </div>
   );

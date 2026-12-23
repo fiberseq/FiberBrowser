@@ -252,6 +252,9 @@ def add_dataset_for_request(state, req: AddDatasetRequest) -> dict:
             result["warnings"] = [*index_messages, *notes]
         return result
     except Exception as exc:
+        from services.workspace_generation import WorkspaceReplacedError
+        if isinstance(exc, WorkspaceReplacedError):
+            raise
         import traceback
         traceback.print_exc()
         return {"success": False, "error": str(exc)}
@@ -319,8 +322,27 @@ def add_grouped_datasets_for_request(state, req: AddDatasetRequest) -> dict:
     return out
 
 
-def merge_datasets_for_request(state, req: MergeDatasetsRequest) -> dict:
+def merge_datasets_for_request(
+    state,
+    req: MergeDatasetsRequest,
+    *,
+    expected_sources: Optional[dict] = None,
+    expected_generation: Optional[int] = None,
+    expected_project_epoch: Optional[int] = None,
+    expected_mutation_sig: Optional[tuple] = None,
+) -> dict:
     """Merge 2+ datasets into one multi-file dataset."""
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.checkpoints import _live_mutation_signature_locked
+    from services.file_handles import close_detached_handles, release_dataset_handles
+    from services.genome_loading import state_lock
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+    )
+    check_request_generation(state, context="Merge datasets")
     # Live-lift datasets are never merged (a merge would register their source BAMs as a plain
     # BAM dataset, drawn in source coordinates): refused (409) before anything changes.
     from services.lift.capability import require
@@ -344,6 +366,18 @@ def merge_datasets_for_request(state, req: MergeDatasetsRequest) -> dict:
             dataset = state.get_dataset(dataset_id)
             if dataset is None:
                 return {"success": False, "error": f"Dataset not found: {dataset_id}"}
+            if expected_sources is not None and dataset is not expected_sources.get(dataset_id):
+                raise CheckpointRefusalError(
+                    "workspace_mutated",
+                    f"Dataset {dataset_id!r} changed after safety backup was captured; refusing to merge a replacement dataset.",
+                    status_code=409,
+                    category="conflict",
+                )
+            if getattr(dataset, "read_pool", None):
+                return {
+                    "success": False,
+                    "error": f"{dataset.label} is a cluster pop-out dataset and cannot be merged; combine clusters when popping out instead.",
+                }
             sources[dataset_id] = dataset
             data_types.add(getattr(dataset, "data_type", None))
             all_paths.extend(dataset.paths)
@@ -385,46 +419,138 @@ def merge_datasets_for_request(state, req: MergeDatasetsRequest) -> dict:
             merged_id += f"_+{len(basenames) - 3}"
         merged_id = merged_id.replace(" ", "_").replace("(", "").replace(")", "")
 
-        # Build the merged dataset before removing the originals, so a failure
-        # leaves them in place.
+        # Build the merged dataset completely privately off-state (never touching state.datasets,
+        # state.dataset_order, or state.chroms until final generation/project/source validation passes).
         path_arg = all_paths if len(all_paths) > 1 else all_paths[0]
-        # The merged dataset is registered on its own (its file inspection outside the state lock); a failure
-        # registers nothing. The originals go in one step under the lock, only if they are all still there.
-        merged_dataset = state.add_dataset(merged_id, path_arg, label=merged_label)
-        for bundle_path in derived_bundles:
-            try:
-                register_derived_layer_file(merged_dataset, bundle_path)
-            except Exception as exc:
-                print(f"  Warning: could not attach derived layers {bundle_path}: {exc}")
+        from services.dataset_registration import (
+            finalize_published_dataset,
+            prepare_dataset_off_state,
+            publish_prepared_dataset_locked,
+        )
+        from state.browser_state import BrowserState, detect_chroms_from_bam
+
+        start_gen = expected_generation if expected_generation is not None else workspace_generation(state)
+        start_epoch = expected_project_epoch if expected_project_epoch is not None else workspace_project_epoch(state)
+        is_full_state = isinstance(state, BrowserState)
+        prepared = None
+        if is_full_state:
+            prepared = prepare_dataset_off_state(
+                state,
+                merged_id,
+                path_arg,
+                label=merged_label,
+                detect_bam_chroms=detect_chroms_from_bam,
+                detect_bigbed_chroms=state._detect_chroms_from_bigbed,
+            )
+            for bundle_path in derived_bundles:
+                try:
+                    register_derived_layer_file(prepared["dataset"], bundle_path)
+                except Exception as exc:
+                    print(f"  Warning: could not attach derived layers {bundle_path}: {exc}")
 
         removed_ids = list(resolved_ids)
-        from services.genome_loading import state_lock
-        with state_lock(state):
-            # Each source still the very dataset merged (not removed, nor replaced by another under its id).
-            gone = [d for d in removed_ids if state.datasets.get(d) is not sources[d]]
-            if gone:
-                # Undo only what this merge created.
-                _remove_created(state, [merged_dataset])
-                return {"success": False, "error": f"Dataset changed meanwhile: {', '.join(gone)}"}
-            # Annotation files tied to a merged dataset belong to the merge now.
-            annotation_state = getattr(state, "annotation_state", None)
-            for ann_file in (getattr(annotation_state, "files", None) or {}).values():
-                ids = getattr(ann_file, "dataset_ids", None)
-                if ids and any(dataset_id in ids for dataset_id in removed_ids):
-                    ann_file.dataset_ids = [i for i in ids if i not in removed_ids]
-                    if merged_dataset.id not in ann_file.dataset_ids:
-                        ann_file.dataset_ids.append(merged_dataset.id)
-            for dataset_id in removed_ids:
-                _remove_if(state, dataset_id, sources[dataset_id])
+        detached_pools: list = []
+        detached_handles: list = []
+        abort_error: Optional[str] = None
+        try:
+            with state_lock(state):
+                from services.workspace_generation import assert_workspace_not_publishing
+                check_request_generation(state, context="Merge datasets")
+                assert_workspace_not_publishing(state, context="Merge datasets")
+                if workspace_generation(state) != start_gen:
+                    raise WorkspaceReplacedError(start_gen, workspace_generation(state))
+                if workspace_project_epoch(state) != start_epoch:
+                    abort_error = "Workspace project changed while merging datasets"
+                elif expected_mutation_sig is not None and _live_mutation_signature_locked(state) != expected_mutation_sig:
+                    raise CheckpointRefusalError(
+                        "workspace_mutated",
+                        "Workspace datasets changed after safety backup was captured; refusing to merge replacement datasets.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                else:
+                    # Each source still the very dataset merged (and originally claimed, R13-H07).
+                    check_map = expected_sources if expected_sources is not None else sources
+                    gone = [d for d in removed_ids if state.datasets.get(d) is not check_map.get(d)]
+                    if gone:
+                        if expected_sources is not None:
+                            raise CheckpointRefusalError(
+                                "workspace_mutated",
+                                f"Dataset changed after safety backup was captured: {', '.join(gone)}",
+                                status_code=409,
+                                category="conflict",
+                            )
+                        abort_error = f"Dataset changed meanwhile: {', '.join(gone)}"
+                    else:
+                        if is_full_state and prepared is not None:
+                            merged_dataset = publish_prepared_dataset_locked(state, prepared)
+                            prepared = None
+                        else:
+                            merged_dataset = state.add_dataset(merged_id, path_arg, label=merged_label)
+                            for bundle_path in derived_bundles:
+                                try:
+                                    register_derived_layer_file(merged_dataset, bundle_path)
+                                except Exception as exc:
+                                    print(f"  Warning: could not attach derived layers {bundle_path}: {exc}")
+                        # Annotation files tied to a merged dataset belong to the merge now.
+                        annotation_state = getattr(state, "annotation_state", None)
+                        for ann_file in (getattr(annotation_state, "files", None) or {}).values():
+                            ids = getattr(ann_file, "dataset_ids", None)
+                            if ids and any(dataset_id in ids for dataset_id in removed_ids):
+                                ann_file.dataset_ids = [i for i in ids if i not in removed_ids]
+                                if merged_dataset.id not in ann_file.dataset_ids:
+                                    ann_file.dataset_ids.append(merged_dataset.id)
+                        for dataset_id in removed_ids:
+                            _removed, dpool, dhandles = _remove_if_locked(state, dataset_id, sources[dataset_id])
+                            if dpool is not None:
+                                detached_pools.append(dpool)
+                            if dhandles:
+                                detached_handles.extend(dhandles)
+        except BaseException:
+            if prepared is not None:
+                release_dataset_handles(prepared["dataset"])
+            close_detached_handles(detached_handles)
+            raise
+        if abort_error is not None:
+            if prepared is not None:
+                release_dataset_handles(prepared["dataset"])
+            return {"success": False, "error": abort_error}
+        close_detached_handles(detached_handles)
+        if detached_pools:
+            from services.read_pools import release_artifact_ref
+            for dpool in detached_pools:
+                release_artifact_ref(dpool.artifact_key, dpool.materialized_dir)
+        if is_full_state:
+            finalize_published_dataset(state, merged_dataset)
         return {
             "success": True,
             "dataset": merged_dataset.to_dict(),
             "removed_ids": removed_ids,
         }
+    except (WorkspaceReplacedError, CheckpointRefusalError):
+        raise
     except Exception as exc:
         import traceback
         traceback.print_exc()
         return {"success": False, "error": str(exc)}
+
+
+def _remove_if_locked(state, dataset_id, dataset):
+    """Remove ``dataset_id`` while caller ALREADY holds ``state_lock(state)`` (zero re-entry, R12-L01, R13-M07).
+
+    Returns ``(removed, detached_pool, detached_handles)``; caller MUST close handles & release pool outside lock.
+    """
+    remove_if_locked = getattr(state, "remove_dataset_if_locked", None)
+    if remove_if_locked is not None:
+        res = remove_if_locked(dataset_id, dataset)
+        if isinstance(res, tuple) and len(res) == 3:
+            return res
+        removed, dpool = res
+        return removed, dpool, []
+    if (getattr(state, "datasets", {}) or {}).get(dataset_id) is dataset:   # minimal states (tests)
+        state.remove_dataset(dataset_id)
+        return True, None, []
+    return False, None, []
 
 
 def _remove_if(state, dataset_id, dataset) -> bool:
@@ -448,13 +574,44 @@ def _remove_created(state, created) -> None:
             pass
 
 
-def unmerge_dataset_for_request(state, req: UnmergeDatasetsRequest) -> dict:
+def unmerge_dataset_for_request(
+    state,
+    req: UnmergeDatasetsRequest,
+    *,
+    expected_source: Optional[object] = None,
+    expected_generation: Optional[int] = None,
+    expected_project_epoch: Optional[int] = None,
+    expected_mutation_sig: Optional[tuple] = None,
+) -> dict:
     """Split a multi-file dataset back into individual single-file datasets."""
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.checkpoints import _live_mutation_signature_locked
+    from services.file_handles import close_detached_handles, release_dataset_handles
+    from services.genome_loading import state_lock
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+    )
     try:
+        check_request_generation(state, context="Unmerge dataset")
         dataset_id = resolve_dataset_id(state, req.dataset_id)
         dataset = state.get_dataset(dataset_id) if dataset_id else None
         if dataset is None:
             return {"success": False, "error": f"Dataset not found: {req.dataset_id}"}
+        if expected_source is not None and dataset is not expected_source:
+            raise CheckpointRefusalError(
+                "workspace_mutated",
+                f"Dataset {dataset_id!r} changed after safety backup was captured; refusing to unmerge a replacement dataset.",
+                status_code=409,
+                category="conflict",
+            )
+        if getattr(dataset, "read_pool", None):
+            return {
+                "success": False,
+                "error": f"{dataset.label} is a cluster pop-out dataset and cannot be unmerged.",
+            }
         source = dataset          # identity re-checked at commit
         if len(dataset.paths) < 2:
             return {"success": False, "error": "Dataset has only one file, nothing to unmerge"}
@@ -471,32 +628,192 @@ def unmerge_dataset_for_request(state, req: UnmergeDatasetsRequest) -> dict:
         primary_paths = [p for p in dataset.paths if p not in companion_paths] or list(dataset.paths)
         removed_id = dataset_id
 
-        # Create the single-file datasets first; the combined one goes only
-        # once they all exist, so a file that fails to open loses nothing.
+        # Prepare all single-file datasets completely privately off-state before mutating anything.
+        from services.dataset_registration import (
+            finalize_published_dataset,
+            prepare_dataset_off_state,
+            publish_prepared_dataset_locked,
+        )
+        from state.browser_state import BrowserState, detect_chroms_from_bam
+
+        start_gen = expected_generation if expected_generation is not None else workspace_generation(state)
+        start_epoch = expected_project_epoch if expected_project_epoch is not None else workspace_project_epoch(state)
+        is_full_state = isinstance(state, BrowserState)
+        prepared_list: list[dict] = []
+        if is_full_state:
+            try:
+                for path in primary_paths:
+                    base_name = _strip_dataset_extension(os.path.basename(path))
+                    new_id = base_name.replace(" ", "_").replace(".", "_")
+                    prepared_list.append(
+                        prepare_dataset_off_state(
+                            state,
+                            new_id,
+                            path,
+                            detect_bam_chroms=detect_chroms_from_bam,
+                            detect_bigbed_chroms=state._detect_chroms_from_bigbed,
+                        )
+                    )
+            except BaseException:
+                for item in prepared_list:
+                    release_dataset_handles(item["dataset"])
+                raise
+
+        published: list = []
         new_datasets = []
-        created: list = []
+        all_prepared = list(prepared_list)
+        detached_pools: list = []
+        detached_handles: list = []
+        abort_error: Optional[str] = None
+        committed = False
         try:
-            for path in primary_paths:
-                base_name = _strip_dataset_extension(os.path.basename(path))
-                new_id = base_name.replace(" ", "_").replace(".", "_")
-                new_dataset = state.add_dataset(new_id, path)
-                created.append(new_dataset)
-                new_datasets.append(new_dataset.to_dict())
-        except Exception:
-            _remove_created(state, created)
+            with state_lock(state):
+                from services.workspace_generation import assert_workspace_not_publishing
+                check_request_generation(state, context="Unmerge dataset")
+                assert_workspace_not_publishing(state, context="Unmerge dataset")
+                if workspace_generation(state) != start_gen:
+                    raise WorkspaceReplacedError(start_gen, workspace_generation(state))
+                if workspace_project_epoch(state) != start_epoch:
+                    abort_error = "Workspace project changed while unmerging dataset"
+                elif expected_mutation_sig is not None and _live_mutation_signature_locked(state) != expected_mutation_sig:
+                    raise CheckpointRefusalError(
+                        "workspace_mutated",
+                        "Workspace datasets changed after safety backup was captured; refusing to unmerge a replacement dataset.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                elif state.datasets.get(removed_id) is not (expected_source if expected_source is not None else source):
+                    if expected_source is not None:
+                        raise CheckpointRefusalError(
+                            "workspace_mutated",
+                            f"Dataset changed after safety backup was captured: {req.dataset_id}",
+                            status_code=409,
+                            category="conflict",
+                        )
+                    abort_error = f"Dataset changed meanwhile: {req.dataset_id}"
+                elif is_full_state:
+                    import copy as _copy
+                    orig_datasets = dict(state.datasets)
+                    orig_order = list(state.dataset_order)
+                    orig_chroms = list(state.chroms) if isinstance(state.chroms, list) else state.chroms
+                    orig_chrom_flags = [
+                        (getattr(c, "circular", False), getattr(c, "circular_source", None))
+                        for c in (orig_chroms or [])
+                    ]
+                    orig_chrom_map = dict(state.chrom_map) if isinstance(state.chrom_map, dict) else state.chrom_map
+                    has_circular_attr = hasattr(state, "circular_chroms")
+                    orig_circular = _copy.deepcopy(getattr(state, "circular_chroms", None))
+                    orig_ds_companions = {
+                        k: (
+                            _copy.deepcopy(getattr(ds, "companion_layers", None)),
+                            _copy.deepcopy(getattr(ds, "available_layers", None)),
+                        )
+                        for k, ds in state.datasets.items()
+                    }
+                    orig_ann_files = (
+                        {
+                            k: (v, list(getattr(v, "dataset_ids", []) or []))
+                            for k, v in state.annotation_state.files.items()
+                        }
+                        if hasattr(state, "annotation_state") and hasattr(state.annotation_state, "files")
+                        else None
+                    )
+                    try:
+                        for item in prepared_list:
+                            ds = publish_prepared_dataset_locked(state, item)
+                            published.append(ds)
+                        _removed, dpool, dhandles = _remove_if_locked(state, removed_id, source)
+                        if dpool is not None:
+                            detached_pools.append(dpool)
+                        if dhandles:
+                            detached_handles.extend(dhandles)
+                        committed = True
+                    except BaseException:
+                        state.datasets.clear()
+                        state.datasets.update(orig_datasets)
+                        state.dataset_order[:] = orig_order
+                        state.chroms = orig_chroms
+                        for c, (circ, src) in zip(orig_chroms or [], orig_chrom_flags):
+                            if hasattr(c, "circular"):
+                                c.circular = circ
+                            if hasattr(c, "circular_source"):
+                                c.circular_source = src
+                        state.chrom_map = orig_chrom_map
+                        if has_circular_attr:
+                            state.circular_chroms = orig_circular
+                        for k, (comp, avail) in orig_ds_companions.items():
+                            ds_orig = state.datasets.get(k)
+                            if ds_orig is not None:
+                                if hasattr(ds_orig, "companion_layers") and comp is not None:
+                                    ds_orig.companion_layers = comp
+                                if hasattr(ds_orig, "available_layers") and avail is not None:
+                                    ds_orig.available_layers = avail
+                        if orig_ann_files is not None and hasattr(state, "annotation_state"):
+                            restored_ann = {}
+                            for ak, (ann_obj, saved_ids) in orig_ann_files.items():
+                                if hasattr(ann_obj, "dataset_ids"):
+                                    ann_obj.dataset_ids = list(saved_ids)
+                                restored_ann[ak] = ann_obj
+                            state.annotation_state.files = restored_ann
+                        published.clear()
+                        new_datasets.clear()
+                        raise
+                else:
+                    created: list = []
+                    try:
+                        for path in primary_paths:
+                            base_name = _strip_dataset_extension(os.path.basename(path))
+                            new_id = base_name.replace(" ", "_").replace(".", "_")
+                            ds = state.add_dataset(new_id, path)
+                            created.append(ds)
+                            new_datasets.append(ds.to_dict())
+                        _removed, dpool, dhandles = _remove_if_locked(state, removed_id, source)
+                        if dpool is not None:
+                            detached_pools.append(dpool)
+                        if dhandles:
+                            detached_handles.extend(dhandles)
+                        committed = True
+                    except BaseException:
+                        for ds in created:
+                            try:
+                                _r, dp, dh = _remove_if_locked(state, ds.id, ds)
+                                if dp is not None:
+                                    detached_pools.append(dp)
+                                if dh:
+                                    detached_handles.extend(dh)
+                            except Exception:
+                                pass
+                        new_datasets.clear()
+                        raise
+        except BaseException:
+            if not committed:
+                for item in all_prepared:
+                    release_dataset_handles(item["dataset"])
+            close_detached_handles(detached_handles)
             raise
-        from services.genome_loading import state_lock
-        with state_lock(state):
-            if state.datasets.get(removed_id) is not source:
-                _remove_created(state, created)
-                return {"success": False, "error": f"Dataset changed meanwhile: {req.dataset_id}"}
-            _remove_if(state, removed_id, source)
+        if abort_error is not None:
+            for item in all_prepared:
+                release_dataset_handles(item["dataset"])
+            return {"success": False, "error": abort_error}
+        close_detached_handles(detached_handles)
+        if detached_pools:
+            from services.read_pools import release_artifact_ref
+            for dpool in detached_pools:
+                release_artifact_ref(dpool.artifact_key, dpool.materialized_dir)
+
+        if is_full_state:
+            for ds in published:
+                finalize_published_dataset(state, ds)
+            # Serialize Dataset.to_dict() (file_identity / read_group_samples os.stat) strictly OUTSIDE state_lock (R9-M01).
+            new_datasets = [ds.to_dict() for ds in published]
 
         return {
             "success": True,
             "datasets": new_datasets,
             "removed_id": removed_id,
         }
+    except (WorkspaceReplacedError, CheckpointRefusalError):
+        raise
     except Exception as exc:
         import traceback
         traceback.print_exc()

@@ -69,8 +69,11 @@ export interface NucViewSettings {
 
 /** The settings the cluster views compute with: the first open nucleosome panel's (the one whose Regularity view
  * they mirror), else FiberHMM's defaults. Never "whatever the server used last". */
-export function clusterViewNucSettings(panels: ReadonlyArray<{ id: string; contentType?: string; nucleosomes?: NucPanelState }>): NucViewSettings {
-  const panel = panels.find(p => p.contentType === 'nucleosomes') ?? null;
+export function clusterViewNucSettings(panels: ReadonlyArray<{ id: string; contentType?: string; nucleosomes?: NucPanelState }>,
+  hubAnalysis?: { id: string; config: NucPanelState } | null): NucViewSettings {
+  // 3.2: with no nucleosome panel open, the hub's active Nucleosomes analysis (its settings and id).
+  const panel = panels.find(p => p.contentType === 'nucleosomes')
+    ?? (hubAnalysis ? { id: hubAnalysis.id, nucleosomes: hubAnalysis.config } : null);
   const reg = panel?.nucleosomes?.regularity ?? {};
   return {
     panelId: panel?.id ?? null,

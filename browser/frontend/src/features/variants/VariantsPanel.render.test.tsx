@@ -268,7 +268,9 @@ describe('Variants panel', () => {
 
 
 it('a signal-filter change cancels the old scan and refetches the same panel', async () => {
-  useBrowserStore.setState(s => ({ panels: s.panels.map(p => p.contentType === 'variants' ? { ...p, variants: { autoScan: true } } : p) }));
+  // A signal-tagged dataset: without one the filters don't apply and a change is no new population (effectiveSignalFilters).
+  useBrowserStore.setState(s => ({ panels: s.panels.map(p => p.contentType === 'variants' ? { ...p, variants: { autoScan: true } } : p),
+    datasets: s.datasets.map(d => ({ ...d, signal_tags: true })) }));
   let answer!: (value: ReturnType<typeof scan>) => void;
   vi.mocked(scanSnps).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   act(() => root.render(<VariantsPanel />));

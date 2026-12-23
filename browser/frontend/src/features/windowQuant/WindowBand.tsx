@@ -7,7 +7,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { logicalOffset } from '../../utils/scaledCoordinates';
-import { relText, windowGenomic, type QuantWindow } from './spec';
+import { relText, windowGenomic, WINDOW_PALETTE, type QuantWindow } from './spec';
+import { useWindowBoxes } from './windows';
 import { useAxisAnchor } from './AxisControls';
 import { genomicToRelative } from './axisFrame';
 
@@ -40,6 +41,11 @@ export function WindowBand({ geom, view, reversed, armed, testId = 'quant-window
   const setSelecting = useBrowserStore(s => s.setQuantSelecting);
   const g = windowGenomic(win, view.chrom, anchor);
   const shown = draft ?? (g ? { chrom: view.chrom, from: g[0], to: g[1] } : null);
+  // All windows' boxes (named ones and families' own), in genome bp here; the active one is drawn editable below.
+  const boxes = useWindowBoxes(view);
+  const activeBox = boxes.find(b => b.active);
+  const activeColor = activeBox?.color ?? WINDOW_PALETTE[0];
+  const setActive = useBrowserStore(s => s.setActiveQuantWindow);
   /** Store the window: relative to the anchor while the axis is relative (it then means the same when the view moves). */
   const commit = (d: QuantWindow) => {
     if (frame.mode === 'relative' && anchor) { const [from, to] = genomicToRelative(d.from, d.to, anchor); setWindow({ chrom: view.chrom, from, to, relative: true }); }
@@ -61,9 +67,20 @@ export function WindowBand({ geom, view, reversed, armed, testId = 'quant-window
     return to - from >= 1 ? { chrom: view.chrom, from, to } : null;
   };
 
+  // The drag's window listeners must outlive re-renders: when they depended on geom/view, a re-render during the drag
+  // (reads arriving, a panel resizing, the hub's sets updating) ran the effect cleanup below and removed them, so the
+  // pointerup never arrived: the draft stayed and Select window stayed on (window-quant-multi under load). The
+  // handlers read the latest geometry from a ref instead and keep one identity.
+  const latest = useRef({ geom, view, reversed });
+  latest.current = { geom, view, reversed };
   const onMove = useCallback((e: PointerEvent) => {
     const d = drag.current;
     if (!d) return;
+    const { geom, view, reversed } = latest.current;
+    const span = (a: number, b: number): QuantWindow | null => {
+      const from = Math.max(view.start, Math.min(a, b)), to = Math.min(view.end, Math.max(a, b));
+      return to - from >= 1 ? { chrom: view.chrom, from, to } : null;
+    };
     const bp = pxToBp(localX(e.clientX), geom, view, reversed);
     const bp0 = pxToBp(d.x0, geom, view, reversed);
     if (d.mode === 'new') setDraft(span(bp0, bp));
@@ -77,7 +94,7 @@ export function WindowBand({ geom, view, reversed, armed, testId = 'quant-window
       const edgeIsFrom = (d.mode === 'left') !== reversed;
       setDraft(edgeIsFrom ? span(bp, d.to) : span(d.from, bp));
     }
-  }, [geom, view, reversed]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const onUp = useCallback(() => {
     drag.current = null;
@@ -86,7 +103,7 @@ export function WindowBand({ geom, view, reversed, armed, testId = 'quant-window
     if (d) commitRef.current(d);
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
-  }, [onMove, setWindow]);
+  }, [onMove]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); }, [onMove, onUp]);
 
@@ -107,16 +124,30 @@ export function WindowBand({ geom, view, reversed, armed, testId = 'quant-window
           title="Drag to set the quantification window"
           onPointerDown={e => start('new', e)} />
       )}
+      {/* Every other window: its box and label (click to make it the active, editable one). */}
+      {boxes.filter(b => !b.active || draft).map(b => {
+        const bx0 = bpToPx(reversed ? b.to : b.from, geom, view, reversed), bx1 = bpToPx(reversed ? b.from : b.to, geom, view, reversed);
+        if (!(bx1 > bx0)) return null;
+        return (
+          <div key={b.id} className={`absolute border-x-2 ${b.auto ? 'pointer-events-none border-dashed' : 'pointer-events-auto cursor-pointer'}`} data-testid={`${testId}-box`} data-window-id={b.id} data-color={b.color}
+            data-active="false" style={{ left: bx0, width: Math.max(2, bx1 - bx0), top: geom.top, height: geom.height, borderColor: b.color, backgroundColor: `${b.color}1f` }}
+            title={`${b.label}${b.auto ? ' (its family span)' : ': click to edit'}`}
+            onPointerDown={e => { if (b.auto) return; e.stopPropagation(); setActive?.(b.id); }}>
+            <span className="pointer-events-none absolute left-0.5 top-0 whitespace-nowrap rounded-sm px-0.5 text-[9px] font-medium leading-3 text-white" style={{ backgroundColor: b.color }}>{b.label}</span>
+          </div>
+        );
+      })}
       {shown && x1 > x0 && (
-        <div className="pointer-events-auto absolute border-x-2 border-amber-500/80 bg-amber-300/25 dark:bg-amber-400/20" data-testid={`${testId}-shade`}
-          style={{ left: x0, width: Math.max(2, x1 - x0), top: geom.top, height: geom.height, cursor: 'grab' }}
-          title={`Window ${shown.chrom}:${shown.from.toLocaleString('en-US')}–${shown.to.toLocaleString('en-US')} (${(shown.to - shown.from).toLocaleString('en-US')} bp)${anchor && frame.mode === 'relative' ? `, ${relText(...genomicToRelative(shown.from, shown.to, anchor))} from the ${anchor.name}` : ''}: drag to move, drag an edge to resize`}
+        <div className="pointer-events-auto absolute border-x-2" data-testid={`${testId}-shade`} data-window-id={activeBox?.id ?? ''} data-color={activeColor} data-active="true"
+          style={{ left: x0, width: Math.max(2, x1 - x0), top: geom.top, height: geom.height, cursor: 'grab', borderColor: activeColor, backgroundColor: `${activeColor}33` }}
+          title={`${activeBox?.label ?? 'Window'}: ${shown.chrom}:${shown.from.toLocaleString('en-US')}–${shown.to.toLocaleString('en-US')} (${(shown.to - shown.from).toLocaleString('en-US')} bp)${anchor && frame.mode === 'relative' ? `, ${relText(...genomicToRelative(shown.from, shown.to, anchor))} from the ${anchor.name}` : ''}: drag to move, drag an edge to resize`}
           onPointerDown={e => start('move', e)}>
           <div className="absolute inset-y-0 -left-1 w-2 cursor-ew-resize" data-testid={`${testId}-left`} onPointerDown={e => start('left', e)} />
           <div className="absolute inset-y-0 -right-1 w-2 cursor-ew-resize" data-testid={`${testId}-right`} onPointerDown={e => start('right', e)} />
+          {activeBox && <span className="pointer-events-none absolute left-0.5 top-0 whitespace-nowrap rounded-sm px-0.5 text-[9px] font-medium leading-3 text-white" style={{ backgroundColor: activeColor }} data-testid={`${testId}-label`}>{activeBox.label}</span>}
           {!draft && (
             <button type="button" aria-label="Clear the window" data-testid={`${testId}-clear`}
-              className="absolute -top-0.5 right-0.5 rounded px-0.5 text-[10px] leading-none text-amber-900 hover:bg-amber-200 dark:text-amber-100 dark:hover:bg-amber-800"
+              className="absolute -top-0.5 right-0.5 rounded bg-white/80 px-0.5 text-[10px] leading-none text-gray-800 hover:bg-white dark:bg-gray-900/80 dark:text-gray-100"
               onPointerDown={e => e.stopPropagation()} onClick={() => setWindow(null)}>×</button>
           )}
         </div>

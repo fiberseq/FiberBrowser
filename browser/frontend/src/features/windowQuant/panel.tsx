@@ -15,6 +15,7 @@ import { iconDefaults, type IconProps } from '../../components/ui/iconBase';
 import { useBrowserStore, type BrowserState } from '../../stores/browserStore';
 import { extendTrackMenu, openPanelItem, type TrackMenuContext } from '../../components/tracks/trackRegistry';
 import { DEFAULT_METAPROFILE_ID } from '../../types';
+import { setWorkspace } from '../plots/workspace';
 
 export const QUANT_PANEL = 'quantify-window';
 /** amber-700: Quantify's amber landmark (its card and buttons), apart from Transcription's amber-600 tile. */
@@ -98,6 +99,13 @@ export function openQuantifyFor(panelId: string): void {
   useBrowserStore.getState().openAnalysisPanel(QUANT_PANEL);
 }
 
+/** Open (or bring forward) the panel and show the browser: the hub's Compare › Quantify links here for the windows,
+ *  the x-axis and Select window, which act on the metaprofiles above the reads. */
+export function openQuantifyWindowPanel(): void {
+  setWorkspace('browser');
+  useBrowserStore.getState().openAnalysisPanel(QUANT_PANEL);
+}
+
 let done = false;
 
 export function registerQuantifyWindowPanel(): void {
@@ -111,7 +119,8 @@ export function registerQuantifyWindowPanel(): void {
     component: Panel,
     icon: QuantifyWindowIcon,
     description: 'Quantify each layer or footprint family in a window of the metaprofile, per dataset or cluster, with intervals; the metaprofile and its relative axis are turned on here',
-    group: 'analysis',
+    // Find, as 3.1's 'analysis' group mapped (Compare stays Contacts only, shown with a contact map).
+    group: 'find',
     stripOrder: 5.8,
     // The Quantify card was never offered on public servers (it reads every panel's reads).
     hostOnly: true,

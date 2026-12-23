@@ -382,6 +382,8 @@ def recall_entry(entry_id: str, body: dict[str, Any]) -> dict:
         choices["input_path"] = str(body["input"])
     if body.get("keep_old"):
         choices["keep_old"] = [str(k) for k in body["keep_old"]]
+    if body.get("cpg_mask_policy"):  # DddA: the CpG mask chosen for the re-call (the original's otherwise)
+        choices["cpg_mask_policy"] = str(body["cpg_mask_policy"])
     try:
         if body.get("dry_run"):
             plan = library_jobs.plan_recall(entry, **choices)

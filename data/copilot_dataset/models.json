@@ -340,6 +340,22 @@
       "version": 5,
       "quantized": true,
       "deprecated": false
+    },
+    {
+      "id": "fiberbrowser-copilot-4b-v6-q4",
+      "label": "Copilot 4B q4 (Qwen3, dual-mode) v6",
+      "base": "Qwen/Qwen3-4B-Instruct-2507",
+      "size_b": 4.0,
+      "min_ram_gb": 6,
+      "recommended_ram_gb": 12,
+      "tier": "light",
+      "trained": true,
+      "fused_path": "fused_models/copilot_4b_v6_q4",
+      "description": "Qwen3-4B-Instruct-2507 dual-mode (Guide me + Run actions) 4-bit model trained on the FiberBrowser 3.2 corpus (~2.2 GB, fast local inference).",
+      "hf_repo": "mtcicero26/fiberbrowser-copilot-4b-v6-q4",
+      "version": 6,
+      "quantized": true,
+      "deprecated": false
     }
   ]
 }

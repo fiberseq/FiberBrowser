@@ -12,6 +12,7 @@ import {
   datasetVariantLayers, mergeOverlay, overlayQuery, type FiberhmmLayerSettings, type FiberhmmOverlay, type FiberhmmRead,
 } from './model';
 import { useLayerSettings } from './state';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 
 const DEBOUNCE_MS = 250;
 const MAX_CACHED = 24;
@@ -32,7 +33,8 @@ export interface FiberhmmReadLayers {
 }
 
 export function useFiberhmmReadLayers(dataset: Pick<Dataset, 'id' | 'data_type' | 'companion_layers' | 'layer_type'> | undefined,
-  chrom: string, start: number, end: number, minSvLen: number): FiberhmmReadLayers {
+  chrom: string, start: number, end: number, minSvLen: number, hiddenReads?: ReadonlySet<string> | null,
+  spanningOnly?: boolean): FiberhmmReadLayers {
   const has = datasetVariantLayers(dataset);
   const raw = useLayerSettings(dataset?.id);
   const settings = useMemo(() => ({ ...raw, sv: raw.sv && has.sv, var: raw.var && has.var }), [raw, has.sv, has.var]);
@@ -41,9 +43,23 @@ export function useFiberhmmReadLayers(dataset: Pick<Dataset, 'id' | 'data_type' 
   const hideUncalled = useBrowserStore(s => s.minFootprints !== -1);
   const includeDuplicates = useBrowserStore(s => Boolean(s.showDuplicateReads));
   // Not on the meta-locus's virtual contig (no real assembly position for the layers' sites).
-  const url = dataset && !isMetaChrom(chrom) ? overlayQuery(dataset.id, chrom, start, end, settings, minSvLen,
-    { includeQcfail, hideUncalled, includeDuplicates }) : null;
+  // The request also carries every read filter (fetchJson's signalFilterUrl: Min footprints, Spanning, Max gap, signal
+  // filters, quality), so the cache key holds them too; and the panel's Hide read (merge audit 63 Codex 321 r3 #8).
+  const policy = useBrowserStore(readPolicyKeyOf);
+  const hiddenKey = hiddenReads?.size ? JSON.stringify([...hiddenReads].sort()) : '';
+  const query = dataset && !isMetaChrom(chrom) ? overlayQuery(dataset.id, chrom, start, end, settings, minSvLen,
+    { includeQcfail, hideUncalled, includeDuplicates, hiddenReads: hiddenKey ? JSON.parse(hiddenKey) as string[] : null,
+      spanning: spanningOnly ?? null }) : null;
+  const url = query ? `${query}#${policy}` : null;
   const [state, setState] = useState<{ url: string; overlay: FiberhmmOverlay | null; error: string | null }>({ url: '', overlay: null, error: null });
+  // (the population an overlay was made for: a retained one of another population is never drawn)
+  // (with Spanning on, its view too: a retained overlay of another view is another population; Codex 321 r4 #7)
+  const population = (u: string) => {
+    const q = new URLSearchParams(u.slice(u.indexOf('?') + 1, u.indexOf('#')));
+    const span = q.get('spanning') === 'true' || (q.get('spanning') == null && useBrowserStore.getState().spanningOnly)
+      ? `@${q.get('start')}-${q.get('end')}` : '';
+    return `${q.get('hidden_reads') ?? ''}${span}#${u.slice(u.indexOf('#') + 1)}`;
+  };
 
   useEffect(() => {
     if (!url) return;
@@ -51,7 +67,7 @@ export function useFiberhmmReadLayers(dataset: Pick<Dataset, 'id' | 'data_type' 
     if (hit) { setState({ url, overlay: hit, error: null }); return; }
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => {
-      fetchJson<FiberhmmOverlay>(url, { signal: ctrl.signal })
+      fetchJson<FiberhmmOverlay>(url.slice(0, url.indexOf('#')), { signal: ctrl.signal })
         .then(overlay => { remember(url, overlay); if (!ctrl.signal.aborted) setState({ url, overlay, error: null }); })
         .catch(err => {
           if (ctrl.signal.aborted || (err as { name?: string })?.name === 'AbortError') return;
@@ -62,7 +78,8 @@ export function useFiberhmmReadLayers(dataset: Pick<Dataset, 'id' | 'data_type' 
   }, [url]);
 
   // The last overlay of this dataset and chromosome stays drawn while the next one loads (no flicker on pan).
-  const overlay = url && state.overlay && state.overlay.dataset_id === dataset?.id && state.overlay.region.chrom === chrom ? state.overlay : null;
+  const overlay = url && state.overlay && state.overlay.dataset_id === dataset?.id && state.overlay.region.chrom === chrom
+    && population(state.url) === population(url) ? state.overlay : null;
   return { settings, active: Boolean(url), svActive: Boolean(url) && settings.sv, overlay, error: url && state.url === url ? state.error : null };
 }
 

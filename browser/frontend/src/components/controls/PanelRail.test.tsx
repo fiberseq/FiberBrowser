@@ -12,6 +12,10 @@ import { allSettings } from '../../utils/settingsRegistry';
 import { railTileColor, whiteContrast } from '../../utils/railTileColor';
 import { getAllAnalysisPanels } from '../../plugins/registry';
 import { HIDDEN_PANELS } from '../tracks/AnalysisStrip';
+import { useRailFoldStore } from '../../stores/railFoldStore';
+import { RAIL_FOLDS_STORAGE_KEY } from '../../plugins/railGroups';
+import { railLaunchers } from './PanelRail';
+import { getGroupedAnalysisPanels } from '../../plugins/registry';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,6 +42,8 @@ describe('analysis panel launchers in the sidebar rail', () => {
     } as never);
     usePanelLauncherStore.setState({ mode: 'rail', coachSeen: true });
     useDrawerTabsStore.setState({ hidden: {}, active: {}, inDrawer: [] });
+    useRailFoldStore.setState({ folds: {}, autoFold: true });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
   });
 
   afterEach(() => {
@@ -49,24 +55,29 @@ describe('analysis panel launchers in the sidebar rail', () => {
   const q = (sel: string) => container.querySelector(sel) as HTMLElement | null;
   const tiles = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-rail-tile]'));
 
-  it('strip mode: the rail has only the settings icons', async () => {
+  it('strip mode: the rail has only the single Settings gear icon', async () => {
     usePanelLauncherStore.setState({ mode: 'strip' });
     await act(async () => { root.render(<SidebarIconStrip />); });
     expect(q('[data-testid="panel-rail"]')).toBeNull();
-    expect(q('[data-testid="settings-rail-view"]')).not.toBeNull();
+    expect(q('[data-testid="settings-rail-toggle"]')).not.toBeNull();
   });
 
-  it('rail mode: one coloured tile per strip panel, under the settings icons, named for screen readers', async () => {
+  it('rail mode: one tile per strip panel, under the Settings gear icon, named for screen readers', async () => {
     await act(async () => { root.render(<SidebarIconStrip />); });
     const rail = q('[data-testid="panel-rail"]')!;
     expect(rail).not.toBeNull();
-    // Below the settings icons in the rail.
-    const settings = q('[data-testid="settings-rail-analysis"]')!;
+    // Below the Settings gear icon in the rail.
+    const settings = q('[data-testid="settings-rail-toggle"]')!;
     expect(settings.compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // At 900 px Reads, Data, View and Tools start folded; unfolded, every tile shows.
+    for (const g of ['reads', 'data', 'view', 'tools']) expect(q(`[data-testid="panel-rail-group-${g}-strip"]`)).not.toBeNull();
+    await act(async () => { for (const g of ['reads', 'data', 'view', 'tools'] as const) useRailFoldStore.getState().setFolded(g, false); });
     const labels = tiles().map(t => t.getAttribute('aria-label'));
-    for (const name of ['Clusters', 'Footprints', 'Transcription', 'Read Stats', 'Tracks', 'Labeling', 'Rules', 'Layout', 'Regions', 'Library']) {
+    for (const name of ['Clusters', 'Footprints', 'Transcription', 'Read Stats', 'Tracks', 'Labeling', 'Rules', 'Layout', 'Regions', 'Library', 'Primers']) {
       expect(labels).toContain(name);
     }
+    // Tutorial is help: no tile (the Help menu, the ⋮ menu and ⌘K open it).
+    expect(labels).not.toContain('Tutorial');
     // Co-accessibility moved into Plots (3.1.0): no tile.
     expect(labels).not.toContain('Co-accessibility');
     // Compatibility-only panels and Contacts without a contact map stay out (as in the strip).
@@ -80,14 +91,15 @@ describe('analysis panel launchers in the sidebar rail', () => {
   });
 
   it('puts the Library right after Tracks', async () => {
+    useRailFoldStore.setState({ folds: { data: false, view: false, tools: false } });
     await act(async () => { root.render(<SidebarIconStrip />); });
     const keys = tiles().map(t => t.getAttribute('data-panel-launcher'));
     expect(keys[keys.indexOf('track-browser') + 1]).toBe('library');
-    // Tracks hidden: the Library still ends the View group.
+    // Tracks hidden: the Library still heads the Data group.
     await act(async () => { useBrowserStore.setState({ hiddenStripPanels: new Set(['track-browser']) } as never); });
     const after = tiles().map(t => t.getAttribute('data-panel-launcher'));
     expect(after).toContain('library');
-    expect(after.indexOf('library')).toBeLessThan(after.indexOf('history'));
+    expect(after.indexOf('library')).toBe(after.indexOf('circular-genome') - 1);
   });
 
   it('a tile toggles its panel like the strip chip: opens, shows as pressed, closes', async () => {
@@ -112,18 +124,11 @@ describe('analysis panel launchers in the sidebar rail', () => {
     expect(useDrawerTabsStore.getState().active[0]).toBe(id);
   });
 
-  it('minimized dataset panels wait at the bottom of the rail; a click restores them', async () => {
+  it('minimized dataset panels are not rail tiles (3.2): they are labels in the minimized-panels bar', async () => {
     useBrowserStore.setState({ panels: [datasetPanel('p1'), datasetPanel('p2', true)] } as never);
     await act(async () => { root.render(<SidebarIconStrip />); });
-    const restore = q('[data-testid="panel-rail-restore-p2"]') as HTMLButtonElement;
-    expect(restore).not.toBeNull();
-    expect(restore.getAttribute('aria-label')).toBe('Restore second_run');
-    // Copilot's "restore a minimized panel" anchor (tutorialAnchors panel-expand) finds it in rail mode too.
-    expect(restore.getAttribute('data-tour')).toBe('panel-expand');
-    expect(tiles().at(-1)).toBe(restore);
-    await act(async () => { restore.click(); });
-    expect(useBrowserStore.getState().panels.find(p => p.id === 'p2')!.collapsed).toBe(false);
     expect(q('[data-testid="panel-rail-restore-p2"]')).toBeNull();
+    expect(document.querySelector('[data-panel-restore-id]')).toBeNull();
   });
 
   it('keyboard focus shows the full name and description, tied to the tile', async () => {
@@ -150,6 +155,7 @@ describe('analysis panel launchers in the sidebar rail', () => {
   });
 
   it('a cancelled long press leaves no state behind: the next click opens the panel', async () => {
+    useRailFoldStore.setState({ folds: { reads: false } });
     await act(async () => { root.render(<SidebarIconStrip />); });
     const a = q('[data-testid="panel-rail-cluster-detail"]') as HTMLButtonElement;
     const b = q('[data-testid="panel-rail-read-stats"]') as HTMLButtonElement;
@@ -203,53 +209,24 @@ describe('analysis panel launchers in the sidebar rail', () => {
     expect(q('[data-testid="panel-rail-cluster-features"]')).toBeNull();
   });
 
-  it('shows the one-time coach mark with data loaded, and remembers its dismissal', async () => {
+  it('does not show the retired floating coach mark popup over the reads', async () => {
     usePanelLauncherStore.setState({ coachSeen: false });
     await act(async () => { root.render(<SidebarIconStrip />); });
-    const coach = document.querySelector('[data-testid="panel-rail-coach"]');
-    expect(coach?.textContent).toContain('Analysis panels');
-    await act(async () => { (document.querySelector('[data-testid="panel-rail-coach-dismiss"]') as HTMLButtonElement).click(); });
     expect(document.querySelector('[data-testid="panel-rail-coach"]')).toBeNull();
-    expect(localStorage.getItem('fiberbrowser_panel_rail_coach_seen')).toBe('1');
   });
 
-  it('the coach mark never blocks: clicks go through it, it waits while settings are open, and an open panel ends it', async () => {
-    usePanelLauncherStore.setState({ coachSeen: false });
-    await act(async () => { root.render(<SidebarIconStrip />); });
-    const coach = () => document.querySelector('[data-testid="panel-rail-coach"]');
-    expect(coach()!.className).toContain('pointer-events-none');
-    expect(document.querySelector('[data-testid="panel-rail-coach-dismiss"]')!.className).toContain('pointer-events-auto');
-    // Settings open: hidden (it would sit over the sidebar), back when they close.
-    await act(async () => { useBrowserStore.setState({ sidebarOpen: true } as never); });
-    expect(coach()).toBeNull();
-    await act(async () => { useBrowserStore.setState({ sidebarOpen: false } as never); });
-    expect(coach()).not.toBeNull();
-    // A panel opened another way (palette, toolbar): the panels were found.
-    await act(async () => { useBrowserStore.getState().openAnalysisPanel('cluster-detail'); });
-    expect(coach()).toBeNull();
-    expect(usePanelLauncherStore.getState().coachSeen).toBe(true);
-  });
-
-  it('a panel whose tile is hidden (Panels menu) also ends the coach mark (Codex review)', async () => {
-    usePanelLauncherStore.setState({ coachSeen: false });
-    useBrowserStore.setState({ hiddenStripPanels: new Set(['cluster-detail']) } as never);
-    await act(async () => { root.render(<SidebarIconStrip />); });
-    expect(document.querySelector('[data-testid="panel-rail-coach"]')).not.toBeNull();
-    await act(async () => { useBrowserStore.getState().openAnalysisPanel('cluster-detail'); });
-    expect(usePanelLauncherStore.getState().coachSeen).toBe(true);
-  });
-
-  it('the rail stays beside the open settings sidebar (its icons switch the page); only rail mode has the launchers', async () => {
+  it('the rail stays beside the open settings sidebar with section tabs inside the drawer', async () => {
     useBrowserStore.setState({ sidebarOpen: true, activeSection: 'view' } as never);
     const props = { onExport: () => {}, onCopyLink: () => {}, linkCopied: false, onAutozoom: () => {} };
     await act(async () => { root.render(<Sidebar {...props} />); });
     expect(q('[data-testid="settings-sidebar"]')).not.toBeNull();
     expect(q('[data-testid="panel-rail"]')).not.toBeNull();
     expect(q('[data-testid="settings-toggle"]')).toBeNull();
-    expect(q('[data-testid="settings-rail-view"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(q('[data-testid="settings-rail-toggle"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(q('[data-testid="settings-tab-view"]')!.getAttribute('aria-selected')).toBe('true');
     await act(async () => { usePanelLauncherStore.setState({ mode: 'strip' }); });
     expect(q('[data-testid="panel-rail"]')).toBeNull();
-    expect(q('[data-testid="settings-rail-view"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(q('[data-testid="settings-rail-toggle"]')!.getAttribute('aria-pressed')).toBe('true');
   });
 });
 
@@ -296,6 +273,99 @@ describe('the Analysis panels setting', () => {
     PANEL_LAUNCHER_SETTINGS.mode.toggle!.set(true);
     expect(usePanelLauncherStore.getState().mode).toBe('rail');
     expect(PANEL_LAUNCHER_SETTINGS.mode.toggle!.get()).toBe(true);
+  });
+});
+
+describe('rail groups (layout A)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    localStorage.clear();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    useBrowserStore.setState({
+      panels: [datasetPanel('p1')], datasets: [{ id: 'ds-p1', label: 'napa_ddda', color: '#2563eb' }],
+      hiddenStripPanels: new Set(), sidebarOpen: false, publicMode: false,
+    } as never);
+    usePanelLauncherStore.setState({ mode: 'rail', coachSeen: true });
+    useRailFoldStore.setState({ folds: {}, autoFold: true });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    usePanelLauncherStore.setState({ mode: 'strip' });
+  });
+  const q = (sel: string) => container.querySelector(sel) as HTMLElement | null;
+
+  it('a header per group in rail order; folded groups show a colour strip of their tiles and no tiles', async () => {
+    await act(async () => { root.render(<SidebarIconStrip />); });
+    const headers = Array.from(container.querySelectorAll('[data-rail-group-header]')).map(el => el.getAttribute('data-rail-group-header'));
+    expect(headers).toEqual(['find', 'reads', 'data', 'view', 'tools']);
+    expect(q('[data-testid="panel-rail-group-find"]')!.getAttribute('aria-expanded')).toBe('true');
+    expect(q('[data-testid="panel-rail-group-view"]')!.getAttribute('aria-expanded')).toBe('false');
+    const strip = q('[data-testid="panel-rail-group-view-strip"]')!;
+    expect(strip.getAttribute('data-rail-group-panels')).toBe('colormap cluster-features');
+    expect(strip.querySelectorAll('.fb-rail-group-strip-bar > span')).toHaveLength(2);
+    expect(q('[data-testid="panel-rail-colormap"]')).toBeNull();
+    // Headers and strips are not tiles (arrow keys and tile order skip them).
+    expect(strip.hasAttribute('data-rail-tile')).toBe(false);
+    // The Library's colour is in the Data strip.
+    expect(q('[data-testid="panel-rail-group-data-strip"]')!.getAttribute('data-rail-group-panels')).toBe('track-browser library circular-genome dataset-layout');
+  });
+
+  it('the strip unfolds its group (remembered in localStorage, not the session) and the tile opens its panel', async () => {
+    await act(async () => { root.render(<SidebarIconStrip />); });
+    await act(async () => { q('[data-testid="panel-rail-group-view-strip"]')!.click(); });
+    expect(q('[data-testid="panel-rail-group-view-strip"]')).toBeNull();
+    expect(JSON.parse(localStorage.getItem(RAIL_FOLDS_STORAGE_KEY)!).folds).toEqual({ view: false });
+    await act(async () => { (q('[data-testid="panel-rail-colormap"]') as HTMLButtonElement).click(); });
+    expect(useBrowserStore.getState().panels.some(p => p.contentType === 'colormap')).toBe(true);
+    // The header folds it again.
+    await act(async () => { useBrowserStore.getState().closeAnalysisPanel(useBrowserStore.getState().panels.find(p => p.contentType === 'colormap')!.id); });
+    await act(async () => { q('[data-testid="panel-rail-group-view"]')!.click(); });
+    expect(q('[data-testid="panel-rail-group-view-strip"]')).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem(RAIL_FOLDS_STORAGE_KEY)!).folds).toEqual({ view: true });
+  });
+
+  it('auto-fold: the open panel\'s group never folds (railAutoFold); off, the viewer\'s fold wins', async () => {
+    await act(async () => { root.render(<SidebarIconStrip />); });
+    await act(async () => { useBrowserStore.getState().openAnalysisPanel('primer-design' as never); });
+    expect(q('[data-testid="panel-rail-group-tools-strip"]')).toBeNull();
+    expect(q('[data-testid="panel-rail-primer-design"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(q('[data-testid="panel-rail-group-tools"]')!.title).toContain('stays unfolded');
+    await act(async () => { useRailFoldStore.getState().setAutoFold(false); });
+    expect(q('[data-testid="panel-rail-group-tools-strip"]')).not.toBeNull();
+    await act(async () => { useRailFoldStore.getState().setAutoFold(true); });
+    // Minimized: its tile (with the dot) is the way back, so the group stays unfolded too.
+    const id = useBrowserStore.getState().panels.find(p => p.contentType === 'primer-design')!.id;
+    await act(async () => { useBrowserStore.getState().setPanelCollapsed(id, true); });
+    expect(q('[data-testid="panel-rail-group-tools-strip"]')).toBeNull();
+    expect(q('[data-testid="panel-rail-primer-design"] .fb-rail-tile-dot')).not.toBeNull();
+  });
+
+  it('expandRailGroupFor (tour) unfolds the group that holds a tile', async () => {
+    const { expandRailGroupFor } = await import('../../utils/guidedTour');
+    useRailFoldStore.setState({ folds: { view: true } });
+    await act(async () => { root.render(<SidebarIconStrip />); });
+    expect(q('[data-testid="panel-rail-cluster-features"]')).toBeNull();
+    let unfolded = false;
+    await act(async () => { unfolded = expandRailGroupFor('cluster-features'); });
+    expect(unfolded).toBe(true);
+    expect(q('[data-testid="panel-rail-cluster-features"]')).not.toBeNull();
+    expect(expandRailGroupFor('cluster-features')).toBe(false);
+  });
+
+  it('railLaunchers puts a header before each group and a strip in place of a folded group\'s tiles', () => {
+    const items = railLaunchers(getGroupedAnalysisPanels(), [], {
+      library: true, libraryOpen: false, datasets: [], folded: (g, open) => g === 'reads' && !open,
+    });
+    const kinds = items.map(i => `${i.kind}:${i.key}`);
+    expect(kinds.slice(0, 1)).toEqual(['header:group-find']);
+    const at = kinds.indexOf('header:group-reads');
+    expect(kinds[at + 1]).toBe('strip:group-reads-strip');
+    expect(kinds).not.toContain('panel:read-stats');
   });
 });
 

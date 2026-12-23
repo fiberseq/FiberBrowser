@@ -2,6 +2,10 @@ import { useState } from 'react';
 import { deleteLabSession, getLabSession, listLabSessions, saveLabSession, type LabSessionSummary } from '../../../../api/labSessions';
 import { importSession } from '../../../../api/session';
 import { useBrowserStore } from '../../../../stores/browserStore';
+import { useCheckpointStore } from '../../../../stores/checkpointStore';
+import { withDestructiveActionGuard } from '../../../../features/checkpoints/autoCheckpoint';
+import { broadcastWorkspaceReplaced } from '../../../../features/checkpoints/windowSync';
+import { getWorkspaceGeneration } from '../../../../features/checkpoints/workspaceGeneration';
 import { labInfo } from '../../../../utils/labServer';
 import { Trash } from '../../../ui/Icons';
 
@@ -39,16 +43,88 @@ export function LabSessionShelf({ setError }: { setError: (message: string) => v
   };
 
   const open = async (entry: LabSessionSummary) => {
-    setBusy(true);
-    try {
-      const result = await importSession(await getLabSession(entry.id));
-      // Parts of it this build leaves out (a plugin pack it doesn't have): said in one line.
-      setStatus(`Opened "${entry.name}" (${entry.user})${typeof result.pack_note === 'string' ? `. ${result.pack_note}` : ''}`);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not open the session');
-    } finally {
-      setBusy(false);
-    }
+    const originatingGen = getWorkspaceGeneration();
+    await withDestructiveActionGuard(
+      {
+        reason: 'before_session_replace',
+        name: `Before opening lab session "${entry.name}"`,
+        actionLabel: `open lab session "${entry.name}"`,
+      },
+      async (guard) => {
+        const boundGen = originatingGen ?? guard.workspaceGeneration;
+        setBusy(true);
+        try {
+          const result = await importSession(
+            await getLabSession(entry.id),
+            undefined,
+            {
+              ...(boundGen !== null ? { expectedGeneration: boundGen } : {}),
+              ...(guard.projectId ? { expectedProjectId: guard.projectId } : {}),
+              ...(guard.protectionToken ? { protectionToken: guard.protectionToken } : {}),
+            },
+          );
+          void useCheckpointStore.getState().refresh();
+          const nextGen = typeof result.workspace_generation === 'number'
+            ? result.workspace_generation
+            : (getWorkspaceGeneration() ?? 1);
+          broadcastWorkspaceReplaced({
+            workspaceGeneration: nextGen,
+            checkpointRevision: typeof result.checkpoint_revision === 'number' ? result.checkpoint_revision : undefined,
+            activeCheckpointId: typeof result.active_checkpoint_id === 'string' ? result.active_checkpoint_id : null,
+            checkpointName: entry.name,
+          });
+          // Propagate incomplete reconstruction (failed consensus runs, rejected refills, contact map errors)
+          // instead of silently reporting clean success (R13-M04)!
+          const importResults = (result.results ?? {}) as {
+            consensus_runs_failed?: unknown[];
+            contact_map_error?: string;
+            datasets_failed?: unknown[];
+          };
+          const failedConsensus = Array.isArray(importResults.consensus_runs_failed)
+            ? importResults.consensus_runs_failed.map(String)
+            : [];
+          const rejectedRefills = (result as { _rejectedRefills?: Record<string, string> })._rejectedRefills;
+          const rejectedRefillKeys = rejectedRefills ? Object.keys(rejectedRefills) : [];
+          const verification = (result as { _verification?: { verified?: boolean } })._verification;
+          const incomplete = Boolean(
+            result.incomplete_consensus_runs
+            || failedConsensus.length > 0
+            || rejectedRefillKeys.length > 0
+            || importResults.contact_map_error
+            || (verification && verification.verified === false),
+          );
+          if (incomplete) {
+            const parts = [
+              failedConsensus.length > 0 ? `Consensus runs not restored: ${failedConsensus.join(', ')}` : '',
+              rejectedRefillKeys.length > 0 ? `Cluster refills rejected for panel(s): ${rejectedRefillKeys.join(', ')}` : '',
+              importResults.contact_map_error ? `Contact map: ${importResults.contact_map_error}` : '',
+            ].filter(Boolean);
+            useCheckpointStore.getState().noteRestored(
+              typeof result.active_checkpoint_id === 'string' ? result.active_checkpoint_id : null,
+              {
+                checkpointName: entry.name,
+                projectId: typeof result.project_id === 'string' ? result.project_id : null,
+                workspaceGeneration: nextGen,
+                verification: {
+                  verified: false,
+                  timedOut: false,
+                  panels: {},
+                  ...(rejectedRefills ? { rejectedRefills } : {}),
+                },
+              },
+            );
+            setError(`Opened "${entry.name}" with incomplete reconstruction: ${parts.join('; ') || 'verification failed'}`);
+          } else {
+            // Parts of it this build leaves out (a plugin pack it doesn't have): said in one line.
+            setStatus(`Opened "${entry.name}" (${entry.user})${typeof result.pack_note === 'string' ? `. ${result.pack_note}` : ''}`);
+          }
+        } catch (error) {
+          setError(error instanceof Error ? error.message : 'Could not open the session');
+        } finally {
+          setBusy(false);
+        }
+      },
+    );
   };
 
   const remove = async (entry: LabSessionSummary) => {

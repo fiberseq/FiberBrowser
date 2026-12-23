@@ -224,7 +224,8 @@ def nuc_identity(dataset, regularity: bool = True) -> tuple:
     and revision (() when none): part of the read caches' identity. ``regularity``: with the regularity tiles' and
     patches' revisions (rows carrying nucreg or nucpatch depend on them; the others do not)."""
     out = []
-    for p in getattr(dataset, 'paths', None) or ():
+    paths = dataset.peek_paths() if hasattr(dataset, 'peek_paths') else (getattr(dataset, 'paths', None) or ())
+    for p in paths:
         if not isinstance(p, str) or '://' in p:
             continue
         rev = STORE.revision(p)
@@ -244,7 +245,8 @@ def regularity_identity(dataset) -> tuple:
     """The revisions of a dataset's regularity tiles and patches, per file with outputs (() when none): what rows
     carrying nucreg or nucpatch depend on beyond the dataset's source identity."""
     out = []
-    for p in getattr(dataset, 'paths', None) or ():
+    paths = dataset.peek_paths() if hasattr(dataset, 'peek_paths') else (getattr(dataset, 'paths', None) or ())
+    for p in paths:
         if not isinstance(p, str) or '://' in p or STORE.revision(p) is None:
             continue
         from .regularity import revision as reg_revision
@@ -257,7 +259,8 @@ def patch_labels_identity(dataset) -> str:
     """The content identity of a dataset's nucpatch geometry labels ('' without any): the read lanes fetch the labels
     (``/api/nuc/patch_labels``) when it moves, without reloading their rows."""
     out = []
-    for p in getattr(dataset, 'paths', None) or ():
+    paths = dataset.peek_paths() if hasattr(dataset, 'peek_paths') else (getattr(dataset, 'paths', None) or ())
+    for p in paths:
         if not isinstance(p, str) or '://' in p or STORE.revision(p) is None:
             continue
         from .nucgeo import labels_revision

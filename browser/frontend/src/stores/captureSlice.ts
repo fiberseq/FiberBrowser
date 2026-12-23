@@ -1,6 +1,7 @@
 import type { BrowserState } from './browserStore';
 import type { CaptureRegion } from '../types/capture';
 import { logActivity } from '../utils/activityLog';
+import { sequenceFor, stampReference } from '../utils/regionReference';
 
 const _log = (label: string, details: Record<string, unknown>) =>
   logActivity({ timestamp: Date.now(), kind: 'ui', label, details });
@@ -27,6 +28,13 @@ export interface CaptureSlice {
 // CAPTURE SLICE — Implementation
 // ============================================================
 
+/** The reference the page shows (utils/referenceContract pageReference), from the store itself. */
+const pageReferenceOf = (s: BrowserState) => {
+  const assembly = s.currentGenome ?? null;
+  const fasta = assembly ? null : (s.fastaPath ?? null);
+  return { assembly, fasta, sequence: sequenceFor(assembly, fasta) };
+};
+
 export function createCaptureSlice(
   set: (partial: Partial<BrowserState> | ((state: BrowserState) => Partial<BrowserState>)) => void,
   _get: () => BrowserState,
@@ -37,12 +45,13 @@ export function createCaptureSlice(
 
     addCaptureRegion: (region) => {
       _log('add_capture_region', { id: region.id, name: region.name });
-      set((s) => ({ captureRegions: [...s.captureRegions, region] }));
+      set((s) => ({ captureRegions: [...s.captureRegions, ...stampReference([region], pageReferenceOf(_get()))] }));
     },
 
     addCaptureRegions: (regions) => {
       _log('add_capture_regions', { count: regions.length });
-      set((s) => ({ captureRegions: [...s.captureRegions, ...regions] }));
+      // Each region names the reference its coordinates are on (audit 63 e8: a cart recovered on another reference).
+      set((s) => ({ captureRegions: [...s.captureRegions, ...stampReference(regions, pageReferenceOf(_get()))] }));
     },
 
     removeCaptureRegion: (id) => {
@@ -66,7 +75,8 @@ export function createCaptureSlice(
 
     setCaptureRegions: (regions) => {
       _log('set_capture_regions', { count: regions.length });
-      set({ captureRegions: regions });
+      // A cart set from outside (the notebook bridge): regions without a reference take the page's (audit 63 e9).
+      set({ captureRegions: stampReference(regions, pageReferenceOf(_get())) });
     },
 
     clearCaptureRegions: () => {

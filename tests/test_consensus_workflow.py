@@ -38,7 +38,7 @@ def state():
 def test_layer_registration_independent_of_cart_and_empty_xcr():
     s,job,dataset=state();_register(s,job)
     assert dataset.available_layers['tf_xcr']
-    assert dataset.derived_layers['tf_xcr']['label']=='Cross-dataset state relationships'
+    assert dataset.derived_layers['tf_xcr']['label']=='Cross-dataset class links'
 
 
 def test_live_assignment_reindexes_without_mutating_frozen_result(monkeypatch):

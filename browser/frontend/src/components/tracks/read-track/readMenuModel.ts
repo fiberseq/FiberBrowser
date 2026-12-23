@@ -43,6 +43,9 @@ export type ReadMenuAction =
   | 'sv-copy-inserted'
   | 'sv-clear-split'
   | 'sv-split-panels'
+  // Cluster pop-outs (3.2)
+  | 'pop-out-cluster-now'
+  | 'pop-out-cluster-picker'
   // Items plugin packs add (registerReadMenuContribution): `ext:<id>`, done by the contribution's `run`.
   | `ext:${string}`;
 
@@ -94,6 +97,10 @@ export interface ReadMenuContext {
   isMac: boolean;
   /** The panel shows BAM reads of its own (not a linked pair panel): plugin packs' read items may apply. */
   bamReads?: boolean;
+  /** Right-clicked directly on the read track's left cluster colour bar (3.2). */
+  clusterBar?: { clusterId: number; label: string; unsupported?: string | null } | null;
+  /** The clicked read belongs to a cluster (offers "Pop out as dataset…"). */
+  readCluster?: { clusterId: number; label: string; unsupported?: string | null } | null;
 }
 
 export interface ReadMenuSv {
@@ -226,6 +233,22 @@ const SEP: ReadMenuSeparator = { kind: 'separator' };
 const FOOTPRINT_SIZES_ITEM_TITLE = 'Footprint size by position for this view, coloured by where each size is enriched (one plot per dataset; per cluster when clustered). Opens Plots.';
 
 export function buildReadMenu(ctx: ReadMenuContext): ReadMenuEntry[] {
+  // Right-click on the cluster colour bar: dedicated cluster pop-out menu (3.2).
+  if (ctx.clusterBar) {
+    const blocked = ctx.clusterBar.unsupported || undefined;
+    return [
+      { kind: 'heading', label: ctx.clusterBar.label },
+      item('pop-out-cluster-now', `Pop out ${ctx.clusterBar.label} as dataset`, 'split', {
+        disabled: Boolean(blocked),
+        title: blocked ?? `Create a dataset panel holding ${ctx.clusterBar.label}'s reads (Follow mode, source minimized)`,
+      }),
+      item('pop-out-cluster-picker', 'Pop out as dataset…', 'split', {
+        disabled: Boolean(blocked),
+        title: blocked ?? 'Choose clusters, Follow/Freeze mode, refill inclusion, and source panel options',
+      }),
+    ];
+  }
+
   const mod = ctx.isMac ? '⌘' : 'Ctrl';
   const entries: ReadMenuEntry[] = [];
   const n = ctx.selectedCount;
@@ -240,6 +263,10 @@ export function buildReadMenu(ctx: ReadMenuContext): ReadMenuEntry[] {
         title: ctx.footprint ? undefined : 'No footprint under the cursor on this read',
       }),
       item('open-read-stats', 'Open in Read Stats', 'stats'),
+      ...(ctx.readCluster ? [item('pop-out-cluster-picker', `Pop out ${ctx.readCluster.label} as dataset…`, 'split', {
+        disabled: Boolean(ctx.readCluster.unsupported),
+        title: ctx.readCluster.unsupported ?? `Turn ${ctx.readCluster.label} into its own dataset panel`,
+      })] : []),
       SEP,
       item('copy-read-name', 'Copy read name', 'copy'),
       item('copy-read-locus', 'Copy locus of read', 'clipboard'),

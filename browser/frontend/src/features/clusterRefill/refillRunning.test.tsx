@@ -28,6 +28,7 @@ function base(): any {
     clusterPatterns: {}, clusterCentroids: { 0: [0, 1], 1: [1, 0] }, clusterPeakWidths: [2],
     clusterPeakRegions: [{ start: 2000, end: 2020, mode: 'accessibility' }],
     clusterAssignments: { A: { a: 0, b: 1 } }, clusterFocus: {}, clusterRefillInfo: {}, clusterRefillRunning: {},
+    clusterPreparationSamples: {},
     activeClusterTreeNodeId: null, clusterTreeNodes: {}, filteredReadIds: {},
     clusterLabelSpace: { A: 'fit:1' }, clusterModelLabelSpace: 'fit:1', clusterModelSignature: 'sig',
     clusterModelFitKeys: null, clusterFeatureRules: [],
@@ -110,6 +111,28 @@ describe('clusterRefillRunning', () => {
       act(() => { root.unmount(); });
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('skips warm-up during active cluster refinement and on displayed-reads preview fits', async () => {
+    const { setClusterRefiningActive } = await import('../../utils/clusterRunner');
+    try {
+      setClusterRefiningActive(true);
+      expect(warmRefillJobs(useBrowserStore.getState() as any)).toEqual([]);
+      setClusterRefiningActive(false);
+
+      useBrowserStore.setState({
+        clusterPreparationSamples: {
+          A: {
+            dataset_id: 'A', result_key: 'A', chrom: 'chr1', start: 1000, end: 5000,
+            method: 'displayed_reads_v1', sample_seed: 'seed', target_names: 2,
+            selected_names: 2, total_alignments: 2, prepared_reads: 2, used: 2, fingerprint: 'display:1:A',
+          },
+        },
+      } as any);
+      expect(warmRefillJobs(useBrowserStore.getState() as any)).toEqual([]);
+    } finally {
+      setClusterRefiningActive(false);
     }
   });
 

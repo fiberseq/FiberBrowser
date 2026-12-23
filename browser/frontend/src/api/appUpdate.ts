@@ -162,11 +162,24 @@ export interface FiberhmmUpdateCheck {
   pending_restart?: string;
 }
 export interface FiberhmmUpdateJob {
-  state: 'idle' | 'installing' | 'ready' | 'needs_app_update' | 'error' | 'restarting';
+  state: 'idle' | 'installing' | 'ready' | 'needs_app_update' | 'error' | 'restarting' | 'cancelled' | 'reverting';
   version?: string;
   message?: string;
+  /** While installing: the wheel download, then its checks. */
+  stage?: 'downloading' | 'checking';
+  received?: number;
+  /** Content-Length; null when the server does not say. */
+  total?: number | null;
+  cancelling?: boolean;
+  activating?: boolean;
+  /** The install this job is (a Cancel names it, so it never stops a retry). */
+  install?: number;
+  /** An install answer for a request that joined another request's install (it started nothing). */
+  joined?: boolean;
 }
 export const getFiberhmmUpdate = () => call<FiberhmmUpdateJob>('/api/app/fiberhmm/update');
 export const installFiberhmmUpdate = () => call<FiberhmmUpdateJob>('/api/app/fiberhmm/install', { method: 'POST' });
+export const cancelFiberhmmInstall = (install?: number) =>
+  call<FiberhmmUpdateJob>(`/api/app/fiberhmm/install/cancel${install != null ? `?install=${encodeURIComponent(String(install))}` : ''}`, { method: 'POST' });
 export const revertFiberhmmUpdate = () => call<FiberhmmUpdateJob>('/api/app/fiberhmm/revert', { method: 'POST' });
 export const restartFiberhmmUpdate = () => call<FiberhmmUpdateJob>('/api/app/fiberhmm/restart', { method: 'POST' });

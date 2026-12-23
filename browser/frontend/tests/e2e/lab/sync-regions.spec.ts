@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/server';
+import { openFindTool, openRailTile } from '../fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -128,7 +129,7 @@ test('Synchronise regions: an accepted frame survives opening the NFR panel, clo
     return [first.id, second];
   });
   // Opened from the rail, as the owner did.
-  await page.getByTestId('panel-rail-sync-regions').click();
+  await openRailTile(page, 'sync-regions');
   await expect(page.getByTestId('sync-find')).toBeVisible();
   await page.getByTestId('sync-metric-anchor-input').check();
   for (const id of ids) {
@@ -158,14 +159,14 @@ test('Synchronise regions: an accepted frame survives opening the NFR panel, clo
     }
   };
   await expectPanelRegions();
-  // The owner's step: open the NFR panel.
-  await page.getByTestId('panel-rail-accessibility').click();
+  // The owner's step: open the NFR panel (its tile; flag on, the docked hub's NFR families tab).
+  await openFindTool(page, 'nfrs');
   await expect(page.locator('[data-panel-content-type="accessibility"]')).toBeVisible();
   expect(await frameState()).toEqual([1, frameId]);
   await expectPanelRegions();
   // Close the Synchronise panel and open it again: the frame is still listed and active.
   await page.locator('[data-testid="analysis-panel-header-sync-regions"] [aria-label="Close panel"]').click();
-  await page.getByTestId('panel-rail-sync-regions').click();
+  await openRailTile(page, 'sync-regions');
   await expect(page.getByTestId('sync-active-frame')).toContainText('v1');
   // Full view and back.
   await page.locator('[data-testid="analysis-panel-header-sync-regions"] [aria-label="Expand to full view"]').click();

@@ -222,7 +222,7 @@ export function profileRequestKey(plot: PlotSpec, target: FootprintSizesTarget, 
   return JSON.stringify({
     features: plot.where === 'features' ? [features.map(f => f.id), plot.heatmap.windowBp] : null,
     kind: 'fiberbrowser.profile.v1', source: plot.source, group: plot.groupBy, chrom: target.chrom, start: target.start, end: target.end,
-    genome: target.genome, panels: target.panels.map(p => `${p.key}:${p.datasetId}`), bin: plot.profile.binBp, cap: plot.profile.readCap,
+    genome: target.genome, panels: target.panels.map(p => (p.poolGen != null ? `${p.key}:${p.datasetId}@p${p.poolGen}` : `${p.key}:${p.datasetId}`)), bin: plot.profile.binBp, cap: plot.profile.readCap,
     hist: plot.type === 'size-histogram' ? [plot.hist.binBp, plot.hist.sizeMin, plot.hist.sizeMax, plot.hist.normalization, plot.hist.weighting, plot.hist.inclusion] : null,
     clusters: plot.groupBy === 'cluster' && clusters ? clusters.assignmentSignature ?? null : null, groups: groupsSig || null, sampleSeed, settingsKey,
     sampling: plot.sampling.mode === 'random' ? [plot.sampling.n, plot.sampling.seed] : null,

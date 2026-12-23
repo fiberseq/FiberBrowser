@@ -1,54 +1,55 @@
-import { type ReactNode } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useShallow } from 'zustand/react/shallow';
-import { FolderOpen, Chromosome, Reads, FootprintClasses, Sun, Moon } from '../ui/Icons';
-import { SIDEBAR_SECTIONS } from '../../utils/settingsCatalog';
+import { Settings, Sparkles, Sun, Moon } from '../ui/Icons';
 import { setSettingsSearchQuery, useSettingsSearchStore } from '../../utils/settingsSearchStore';
 import { usePanelLauncherStore } from '../../stores/panelLauncherStore';
+import { findOpenAnalysisPanel } from '../../plugins/registry';
+import { showDrawerPanel } from '../../stores/drawerTabsStore';
+import { isPublicServerPage } from '../../utils/publicServerFlag';
+import { isCopilotIncluded } from '../../utils/copilotIncluded';
+import { requestOpenCopilotTab } from '../../utils/copilotBubbleStore';
 import { PanelRail } from './PanelRail';
-import { WorkspaceToggle } from '../../features/plots/WorkspaceToggle';
 
 const ICON_STRIP_WIDTH = 40;
 
-interface SectionDef {
-  id: string;
-  icon: ReactNode;
-  label: string;
-}
-
 export function SidebarIconStrip() {
   const {
-    sidebarOpen, activeSection, openSidebarSection, setSidebarOpen, darkMode, toggleDarkMode,
+    sidebarOpen, setSidebarOpen, darkMode, toggleDarkMode, panels,
+    openAnalysisPanel, closeAnalysisPanel, publicMode,
   } = useBrowserStore(useShallow(s => ({
     sidebarOpen: s.sidebarOpen,
-    activeSection: s.activeSection,
-    openSidebarSection: s.openSidebarSection,
     setSidebarOpen: s.setSidebarOpen,
     darkMode: s.darkMode,
     toggleDarkMode: s.toggleDarkMode,
+    panels: s.panels,
+    openAnalysisPanel: s.openAnalysisPanel,
+    closeAnalysisPanel: s.closeAnalysisPanel,
+    publicMode: s.publicMode,
   })));
   // Rail mode (Settings › Reads & Display › Analysis panels): the panel launchers sit
-  // under the settings icons.
+  // under the settings gear & AI button.
   const railMode = usePanelLauncherStore(s => s.mode) === 'rail';
+  const showAiButton = !publicMode && !isPublicServerPage() && isCopilotIncluded();
+  const copilotPanel = findOpenAnalysisPanel(panels, 'history');
+  const copilotOpen = Boolean(copilotPanel);
 
-  const sections: SectionDef[] = [
-    { id: 'file', icon: <FolderOpen size={16} />, label: SIDEBAR_SECTIONS.file.label },
-    { id: 'genome', icon: <Chromosome size={16} />, label: SIDEBAR_SECTIONS.genome.label },
-    { id: 'view', icon: <Reads size={16} />, label: SIDEBAR_SECTIONS.view.label },
-    { id: 'analysis', icon: <FootprintClasses size={16} />, label: SIDEBAR_SECTIONS.analysis.label },
-  ];
-
-  // While the settings search lists its matches, no page is on show (clearing it returns to the page).
-  const searching = useSettingsSearchStore(s => s.query.trim().length > 0);
-  const shownPage = sidebarOpen && !searching ? activeSection : null;
-
-  // Like an activity bar: an icon opens its settings page, another icon switches
-  // the page, and the icon of the page on show closes the sidebar.
-  const handleClick = (sectionId: string) => {
-    if (shownPage === sectionId) { setSidebarOpen(false); return; }
-    // A page asked for: the settings search (which lists matches instead) is cleared.
+  const handleToggleSettings = () => {
+    if (sidebarOpen) {
+      setSidebarOpen(false);
+      return;
+    }
     if (useSettingsSearchStore.getState().query) setSettingsSearchQuery('');
-    openSidebarSection(sectionId);
+    setSidebarOpen(true);
+  };
+
+  const handleToggleCopilot = () => {
+    if (copilotPanel) {
+      if (showDrawerPanel(copilotPanel.id)) return;
+      closeAnalysisPanel(copilotPanel.id);
+      return;
+    }
+    requestOpenCopilotTab();
+    openAnalysisPanel('history');
   };
 
   return (
@@ -58,28 +59,38 @@ export function SidebarIconStrip() {
       data-testid="sidebar-rail"
       data-panel-launcher-mode={railMode ? 'rail' : 'strip'}
     >
-      {/* Browser · Hub · Plots (P / H / Esc): on show in both workspaces. */}
-      <WorkspaceToggle />
-      {/* The settings pages (the only settings control: no cog elsewhere). The page
-          on show is marked by a brand bar and tint; nothing is marked while closed. */}
+      {/* Top rail actions: Settings gear + AI / Copilot (MCP & local) */}
       <div className="flex shrink-0 flex-col items-center gap-0.5" role="group" aria-label="Settings" data-testid="settings-rail-sections">
-        {sections.map(s => {
-          const active = shownPage === s.id;
-          return (
-            <button
-              key={s.id}
-              onClick={() => handleClick(s.id)}
-              className={`relative fb-rail-btn h-8 w-8 shrink-0 ${active ? 'fb-icon-btn-active' : ''}`}
-              title={active ? `Settings: ${s.label} (click to close)` : `Settings: ${s.label}`}
-              aria-label={`Settings: ${s.label}`}
-              aria-pressed={active}
-              data-testid={`settings-rail-${s.id}`}
-            >
-              {active && <span className="absolute -left-1 top-1.5 bottom-1.5 w-[3px] rounded-full bg-brand-600 dark:bg-brand-400" aria-hidden="true" />}
-              {s.icon}
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          onClick={handleToggleSettings}
+          className={`relative fb-rail-btn h-8 w-8 shrink-0 ${sidebarOpen ? 'fb-icon-btn-active' : ''}`}
+          title={sidebarOpen ? 'Settings (click to close, Cmd/Ctrl+B)' : 'Settings (Cmd/Ctrl+B)'}
+          aria-label="Settings"
+          aria-pressed={sidebarOpen}
+          data-testid="settings-rail-toggle"
+        >
+          {sidebarOpen && <span className="absolute -left-1 top-1.5 bottom-1.5 w-[3px] rounded-full bg-brand-600 dark:bg-brand-400" aria-hidden="true" />}
+          <Settings size={16} />
+        </button>
+        {showAiButton && (
+          <button
+            type="button"
+            onClick={handleToggleCopilot}
+            className={`relative fb-rail-btn h-8 w-8 shrink-0 ${
+              copilotOpen
+                ? 'fb-icon-btn-active'
+                : 'text-brand-600 hover:text-brand-700 dark:text-brand-400 dark:hover:text-brand-300'
+            }`}
+            title={copilotOpen ? 'AI & Copilot (click to close)' : 'AI & Copilot — Connect Antigravity / Codex (MCP) or local Copilot (⌘J)'}
+            aria-label="AI and Copilot"
+            aria-pressed={copilotOpen}
+            data-testid="ai-rail-toggle"
+          >
+            {copilotOpen && <span className="absolute -left-1 top-1.5 bottom-1.5 w-[3px] rounded-full bg-brand-600 dark:bg-brand-400" aria-hidden="true" />}
+            <Sparkles size={16} />
+          </button>
+        )}
       </div>
 
       {/* The analysis panel launchers (rail mode), else a spacer. */}

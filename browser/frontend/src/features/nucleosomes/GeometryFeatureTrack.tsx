@@ -15,6 +15,7 @@ import { DisclosureChevron } from '../../components/ui/Disclosure';
 import { HoverLabel, useTrackLabels } from '../../components/tracks/TrackLabels';
 import { TRACK_BACKGROUND } from '../../components/tracks/TrackContainerConstants';
 import { clickGeometry, focusKeyOf } from './geoActions';
+import { openClassMenu } from '../classSelect/menu';
 import { geoColour, geoFeatureRef, geoKindOf } from './geoHub';
 import { geoRunFor, runGeoChrom, useNucGeoRuns, type NucGeoRun } from './geoRuns';
 import type { NucGeometryRow } from './types';
@@ -137,10 +138,11 @@ export function GeometryFeatureTrack({ width, height, datasetId, panelId, collap
                   className="cursor-pointer focus:outline-none"
                   onMouseEnter={() => useFeatureStore.getState().setHover(ref)} onMouseLeave={() => useFeatureStore.getState().setHover(null)}
                   onClick={e => { e.stopPropagation(); clickGeometry(run, res, i, e); }}
+                  onContextMenu={e => openClassMenu(e, { panelId, type: GEO_TRACK_TYPE }, [ref])}
                   onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clickGeometry(run, res, i, e); } }}>
                   <title>{`${g.id} (${geoKindOf(g)} regularity${g.parent ? `, folded into ${g.parent}` : ''}): ${g.start.toLocaleString()}–${g.end.toLocaleString()} `
                     + `(${(g.width / 1000).toFixed(2)} kb), carried in full by up to ${Math.round(100 * share)}% of a series' molecules. `
-                    + 'Click: highlight its carriers; shift-click: select it for Cluster, Sort and Filter.'}</title>
+                    + 'Click: highlight its carriers; shift-click: select it for Cluster, Sort and Filter; right-click: class actions.'}</title>
                   <rect x={r.x} y={y} width={r.w} height={h} rx={2} fill={colour} fillOpacity={folded ? 0.5 : 0.9}
                     stroke={sel || hov || foc ? '#111827' : '#ffffff'} strokeWidth={sel ? 2.5 : foc ? 2 : hov ? 1.5 : 0.75} />
                   {sel && <rect x={r.x} y={y + h} width={r.w} height={2} fill="#111827" pointerEvents="none" />}

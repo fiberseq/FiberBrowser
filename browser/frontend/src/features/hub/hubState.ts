@@ -2,17 +2,22 @@ import { hubForSave, normalizePeakSelection, type PinnedHit } from './migration'
 import type { PeakSelection } from './peakMigration';
 /**
  * The feature hub's session state (store extension `featureHub`, DESIGN §5.6): the scans it opened (by path, with
- * the manifest digest), its list settings, saved anchor sets and the hub selection. Hub refs (scan hits) live only
- * here, never in the legacy `selectedFeatures` (sessions from this build still open in 3.0.x, which ignores this
- * key). Browser providers (Find classes runs, NFR runs, SVs, peaks, Differences) register here and feed sets.
+ * the manifest digest), its list settings and saved anchor sets. The selection is the browser store's
+ * `selectedFeatures` (HUB_32 P2, selectionModel.ts); `featureHub.selected` is the hub's view of it, derived and
+ * mirrored (hubSelectionStore.ts), written into sessions only for 3.1.x readers. Hub refs (scan hits) never go into
+ * the legacy top-level `selectedFeatures` of a saved session (3.0.x ignores `featureHub`; migration.ts).
+ * Browser providers (Find classes runs, NFR runs, SVs, peaks, Differences) register here and feed sets.
  */
 import { registerStoreExtension } from '../../stores/storeExtensions';
 import type { BrowserState } from '../../stores/browserStore';
-import { featureKindDef, normalizeFeatureRefs, registerFeatureKind, type FeatureRef } from '../../stores/featureStore';
+import { featureKindDef, normalizeFeatureRefs, setFeatureKindFallback, type FeatureRef } from '../../stores/featureStore';
+import { ensureHubKind, ensureKindOfTypeId, hubSelectionOf, selectionWithEntries } from './selectionModel';
 import type { AnchorSet, FeatureHit, FeatureSet, FeatureTypeDecl, Frame, GraphAlias, LiftStatus, TargetSpan } from './types';
 import { kindOfType } from './kinds';
 import type { AssocMode, AssocRequest, AssocResult } from './assocApi';
 import { normalizeOverlay, type OverlayState } from './overlayTypes';
+import { normalizeHubTabId } from './tabRegistry';
+import { normalizeHubFind, type HubFindState } from './findState';
 
 export interface HubOpenedScan {
   path: string;
@@ -42,8 +47,9 @@ export interface HubUi {
   compare: [string, string] | null;
   /** Only hits matched in another frame or set ("find shared", DESIGN §5.4). */
   sharedOnly?: boolean;
-  /** The hub's tab: the hit list, the association builder and runs (A2), the patch overlay (V1). */
-  tab?: 'hits' | 'assoc' | 'overlay';
+  /** The hub's tab: any registered hub tab id (tabRegistry.ts). Unset: the default (the Overview in the 3.2 shell,
+   * the hit list in the 3.1.1 docked hub). 3.1.1 ids: 'combos', 'assoc', 'overlay'; its 'hits' is 'sets' now. */
+  tab?: string;
 }
 
 /** An association run kept with the session (DESIGN §5.6): its definition and its result (rows capped at 5,000). */
@@ -98,11 +104,15 @@ export interface FeatureHubState {
   scans: HubOpenedScan[];
   ui: HubUi;
   anchors: AnchorSet[];
+  /** The hub's view of the selection (derived from `selectedFeatures`; read-only: writing it through setFeatureHub
+   * writes `selectedFeatures`). */
   selected: HubSelected[];
   /** Association runs (A2), newest last. */
   assocRuns: AssocRun[];
   /** The patch overlay's settings and last result (V1). */
   overlay?: OverlayState | null;
+  /** The Find tabs' state (3.2: the Nucleosomes tab's analyses; findState.ts). */
+  find?: HubFindState;
 }
 
 export const DEFAULT_HUB_UI: HubUi = { hiddenSets: [], typeFilter: '', minPrevalence: null, sort: { key: 'locus', dir: 'asc' }, compare: null };
@@ -219,7 +229,8 @@ export function normalizeHub(value: unknown): FeatureHubState {
     sort: { key: (sortKeys.includes(str(sort.key)) ? sort.key : 'locus') as HubUi['sort']['key'], dir: sort.dir === 'desc' ? 'desc' : 'asc' },
     compare: Array.isArray(u.compare) && u.compare.length === 2 && u.compare.every(x => typeof x === 'string') ? [u.compare[0], u.compare[1]] as [string, string] : null,
     ...(u.sharedOnly === true ? { sharedOnly: true } : {}),
-    ...(u.tab === 'assoc' || u.tab === 'overlay' ? { tab: u.tab } : {}),
+    // Any plausible tab id is kept (a pack's tab registers later); which one shows is resolved at render time.
+    ...(normalizeHubTabId(u.tab) ? { tab: normalizeHubTabId(u.tab) } : {}),
   };
   const anchors = (Array.isArray(v.anchors) ? v.anchors : []).flatMap(raw => {
     const a = raw as Record<string, unknown>;
@@ -243,7 +254,7 @@ export function normalizeHub(value: unknown): FeatureHubState {
   const selected = (Array.isArray(v.selected) ? v.selected : []).flatMap(raw => {
     const h = raw as Record<string, unknown>;
     if (!h || !str(h.setId) || !str(h.hitId) || !str(h.chrom) || num(h.start) === null || num(h.end) === null) return [];
-    if (str(h.typeId)) ensureHubKind({ typeId: str(h.typeId), module: str(h.typeId).split('.')[0], label: str(h.typeId), plural: str(h.typeId), provides: ['hit'], anchor: 'centre', zeroWidth: true, scores: [] });
+    if (str(h.typeId)) ensureKindOfTypeId(str(h.typeId));
     return [{ setId: str(h.setId), hitId: str(h.hitId), typeId: str(h.typeId), chrom: str(h.chrom), start: num(h.start)!, end: num(h.end)!,
       ...(h.stateSpec && typeof h.stateSpec === 'object' ? { stateSpec: h.stateSpec as Record<string, unknown> } : {}),
       ...(Array.isArray(h.idAliases) ? { idAliases: h.idAliases.filter((x): x is string => typeof x === 'string') } : {}),
@@ -269,7 +280,29 @@ export function normalizeHub(value: unknown): FeatureHubState {
     ...(normalizePeakSelection(v.peakSelection) ? { peakSelection: normalizePeakSelection(v.peakSelection) } : {}),
     ...(Array.isArray(v.selectedFeatures) ? { selectedFeatures: normalizeFeatureRefs(v.selectedFeatures) } : {}),
     ...(v.splitRules && typeof v.splitRules === 'object' ? { splitRules: v.splitRules as Record<string, unknown> } : {}),
-    assocRuns: normalizeAssocRuns(v.assocRuns), ...(overlay ? { overlay } : {}) };
+    assocRuns: normalizeAssocRuns(v.assocRuns), ...(overlay ? { overlay } : {}),
+    ...(normalizeHubFind(v.find) ? { find: normalizeHubFind(v.find) } : {}) };
+}
+
+// A saved ref carrying its hub entry registers its type's kind before normalisation would drop it (session import,
+// undo, crash recovery, the setter).
+setFeatureKindFallback(raw => {
+  const hit = raw.hubHit as { typeId?: unknown } | undefined;
+  if (hit && typeof hit.typeId === 'string' && hit.typeId && kindOfType(hit.typeId) === raw.kind) ensureKindOfTypeId(hit.typeId);
+});
+
+/** The store's change for a hub patch: `selected` (the hub's view) is written to `selectedFeatures`, the one
+ * selection; a function patch sees the selection's current hub view. */
+export function applyHubPatch(s: BrowserState, patch: Partial<FeatureHubState> | ((hub: FeatureHubState) => Partial<FeatureHubState>)): Partial<BrowserState> {
+  const hub = typeof patch === 'function' ? { ...s.featureHub, selected: hubSelectionOf(s.selectedFeatures) } : s.featureHub;
+  const p = typeof patch === 'function' ? patch(hub) : patch;
+  if (!('selected' in p)) return { featureHub: { ...s.featureHub, ...p } };
+  const { selected, ...rest } = p;
+  const next = normalizeFeatureRefs(selectionWithEntries(s.selectedFeatures ?? [], selected ?? []));
+  // Unchanged (a patch that passes the hub's view back as it is): the same array, so nothing downstream restarts.
+  const same = next.length === (s.selectedFeatures ?? []).length && JSON.stringify(next) === JSON.stringify(s.selectedFeatures ?? []);
+  const selectedFeatures = same ? s.selectedFeatures : next;
+  return { featureHub: { ...s.featureHub, ...rest, selected: hubSelectionOf(selectedFeatures) }, selectedFeatures };
 }
 
 export function registerHubState(): void {
@@ -279,7 +312,7 @@ export function registerHubState(): void {
     create: set => ({
       featureHub: EMPTY_HUB,
       setFeatureHub: (patch: Partial<FeatureHubState> | ((hub: FeatureHubState) => Partial<FeatureHubState>)) =>
-        set(s => ({ featureHub: { ...s.featureHub, ...(typeof patch === 'function' ? patch(s.featureHub) : patch) } })),
+        set(s => applyHubPatch(s, patch)),
     }),
     serialize: s => ({ featureHub: hubForSave(s) }),
     restoreSnapshot: saved => ('featureHub' in saved ? { featureHub: normalizeHub(saved.featureHub) } : {}),
@@ -329,19 +362,8 @@ export function onHubProvidersChanged(fn: () => void): () => void {
 }
 
 // ------------------------------------------------------------------ kinds of hub types
-/** Register the selection kind of a hub type once (scan types the build has no kind for yet). */
-export function ensureHubKind(type: FeatureTypeDecl): string {
-  const kind = kindOfType(type.typeId);
-  if (!featureKindDef(kind)) {
-    registerFeatureKind({
-      kind, typeId: type.typeId, layerLabel: 'scan states', stateNote: type.stateRule || undefined,
-      zeroWidth: type.zeroWidth || undefined,
-      shortName: f => f.label || f.id.split(':').slice(-2, -1)[0] || f.id,
-      regionMode: () => (type.module === 'fp' ? 'tf' : 'accessibility'),
-    });
-  }
-  return kind;
-}
+/** Register the selection kind of a hub type once (selectionModel.ts; re-exported for the hub's callers). */
+export { ensureHubKind };
 
 /** The refs whose per-read states Filter, Sort and Cluster read for hub selection entries. */
 export function selectionRefs(selected: HubSelected[]): FeatureRef[] {

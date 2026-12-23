@@ -1,0 +1,393 @@
+{
+ "_about": "Saved selections and the hit spans bounds hits uses after the browser restores them (hubSelectionTwin.test.ts writes it).",
+ "cases": [
+  {
+   "name": "native_32_export",
+   "frontend": {
+    "selectedFeatures": [
+     {
+      "kind": "fp-class",
+      "source": "job1",
+      "id": "fam3",
+      "datasetId": "dsA",
+      "chrom": "chrT",
+      "start": 2000,
+      "end": 2040,
+      "label": "fam3"
+     },
+     {
+      "kind": "fp-class",
+      "source": "job1",
+      "id": "fam3",
+      "datasetId": "dsB",
+      "chrom": "chrT",
+      "start": 2000,
+      "end": 2040,
+      "label": "fam3"
+     }
+    ],
+    "featureHub": {
+     "selected": [
+      {
+       "setId": "browser:fp-class:job1",
+       "hitId": "fp-class:job1:fam3",
+       "typeId": "fp.class",
+       "chrom": "chrT",
+       "start": 2000,
+       "end": 2040,
+       "hasStates": true,
+       "scores": {},
+       "provenance": {
+        "producer": "browser",
+        "module": "t",
+        "inputs": [],
+        "units": "view"
+       },
+       "anchor": 2020,
+       "label": "fam3",
+       "datasets": [
+        "dsA",
+        "dsB"
+       ],
+       "legacyRefs": [
+        {
+         "kind": "fp-class",
+         "source": "job1",
+         "id": "fam3",
+         "datasetId": "dsA",
+         "chrom": "chrT",
+         "start": 2000,
+         "end": 2040,
+         "label": "fam3"
+        },
+        {
+         "kind": "fp-class",
+         "source": "job1",
+         "id": "fam3",
+         "datasetId": "dsB",
+         "chrom": "chrT",
+         "start": 2000,
+         "end": 2040,
+         "label": "fam3"
+        }
+       ]
+      },
+      {
+       "setId": "browser:peaks:r1",
+       "hitId": "peak:r1:4000",
+       "typeId": "peaks.peak",
+       "chrom": "chrT",
+       "start": 4000,
+       "end": 4040,
+       "hasStates": true,
+       "stateSpec": {
+        "kind": "open"
+       },
+       "scores": {},
+       "provenance": {
+        "producer": "browser",
+        "module": "t",
+        "inputs": [],
+        "units": "view"
+       },
+       "anchor": 4020,
+       "label": "4000",
+       "datasets": [
+        "dsA",
+        "dsB"
+       ]
+      },
+      {
+       "setId": "hub:abc:fp",
+       "hitId": "h1",
+       "typeId": "fp.tfsite",
+       "chrom": "chrT",
+       "start": 7000,
+       "end": 7040,
+       "hasStates": true,
+       "scores": {},
+       "provenance": {
+        "producer": "scan",
+        "module": "t",
+        "inputs": [],
+        "units": "view"
+       },
+       "anchor": 7020,
+       "label": "h1",
+       "datasets": [
+        "dsA",
+        "dsB"
+       ]
+      }
+     ],
+     "selectedFeatures": [
+      {
+       "kind": "fp-class",
+       "source": "job1",
+       "id": "fam3",
+       "datasetId": "dsA",
+       "chrom": "chrT",
+       "start": 2000,
+       "end": 2040,
+       "label": "fam3"
+      },
+      {
+       "kind": "fp-class",
+       "source": "job1",
+       "id": "fam3",
+       "datasetId": "dsB",
+       "chrom": "chrT",
+       "start": 2000,
+       "end": 2040,
+       "label": "fam3"
+      },
+      {
+       "kind": "peaks-peak",
+       "source": "browser:peaks:r1",
+       "id": "peak:r1:4000",
+       "hubHit": {
+        "setId": "browser:peaks:r1",
+        "hitId": "peak:r1:4000",
+        "typeId": "peaks.peak",
+        "chrom": "chrT",
+        "start": 4000,
+        "end": 4040,
+        "hasStates": true,
+        "stateSpec": {
+         "kind": "open"
+        },
+        "scores": {},
+        "provenance": {
+         "producer": "browser",
+         "module": "t",
+         "inputs": [],
+         "units": "view"
+        },
+        "anchor": 4020,
+        "label": "4000",
+        "datasets": [
+         "dsA",
+         "dsB"
+        ]
+       },
+       "chrom": "chrT",
+       "start": 4000,
+       "end": 4040,
+       "label": "4000"
+      },
+      {
+       "kind": "fp-tfsite",
+       "source": "hub:abc:fp",
+       "id": "h1",
+       "hubHit": {
+        "setId": "hub:abc:fp",
+        "hitId": "h1",
+        "typeId": "fp.tfsite",
+        "chrom": "chrT",
+        "start": 7000,
+        "end": 7040,
+        "hasStates": true,
+        "scores": {},
+        "provenance": {
+         "producer": "scan",
+         "module": "t",
+         "inputs": [],
+         "units": "view"
+        },
+        "anchor": 7020,
+        "label": "h1",
+        "datasets": [
+         "dsA",
+         "dsB"
+        ]
+       },
+       "chrom": "chrT",
+       "start": 7000,
+       "end": 7040,
+       "label": "h1"
+      }
+     ]
+    }
+   },
+   "spans": [
+    [
+     "chrT",
+     2000,
+     2040
+    ],
+    [
+     "chrT",
+     4000,
+     4040
+    ],
+    [
+     "chrT",
+     7000,
+     7040
+    ]
+   ]
+  },
+  {
+   "name": "hub_only_310",
+   "frontend": {
+    "selectedFeatures": [],
+    "featureHub": {
+     "selected": [
+      {
+       "setId": "hub:abc:fp",
+       "hitId": "h1",
+       "typeId": "fp.tfsite",
+       "chrom": "chrT",
+       "start": 7000,
+       "end": 7040,
+       "hasStates": true,
+       "scores": {},
+       "provenance": {
+        "producer": "scan",
+        "module": "t",
+        "inputs": [],
+        "units": "view"
+       },
+       "anchor": 7020,
+       "label": "h1",
+       "datasets": [
+        "dsA",
+        "dsB"
+       ]
+      },
+      {
+       "setId": "browser:fp-class:job1",
+       "hitId": "fp-class:job1:fam3",
+       "typeId": "fp.class",
+       "chrom": "chrT",
+       "start": 2000,
+       "end": 2040,
+       "hasStates": true,
+       "scores": {},
+       "provenance": {
+        "producer": "browser",
+        "module": "t",
+        "inputs": [],
+        "units": "view"
+       },
+       "anchor": 2020,
+       "label": "fam3",
+       "datasets": [
+        "dsA",
+        "dsB"
+       ],
+       "legacyRefs": [
+        {
+         "kind": "fp-class",
+         "source": "job1",
+         "id": "fam3",
+         "datasetId": "dsA",
+         "chrom": "chrT",
+         "start": 2000,
+         "end": 2040,
+         "label": "fam3"
+        },
+        {
+         "kind": "fp-class",
+         "source": "job1",
+         "id": "fam3",
+         "datasetId": "dsB",
+         "chrom": "chrT",
+         "start": 2000,
+         "end": 2040,
+         "label": "fam3"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "spans": [
+    [
+     "chrT",
+     7000,
+     7040
+    ],
+    [
+     "chrT",
+     2000,
+     2040
+    ]
+   ]
+  },
+  {
+   "name": "top_level_30",
+   "frontend": {
+    "selectedFeatures": [
+     {
+      "kind": "fp-class",
+      "source": "job1",
+      "id": "fam3",
+      "datasetId": "dsA",
+      "chrom": "chrT",
+      "start": 2000,
+      "end": 2040,
+      "label": "fam3"
+     }
+    ]
+   },
+   "spans": [
+    [
+     "chrT",
+     2000,
+     2040
+    ]
+   ]
+  },
+  {
+   "name": "both_lists_31x",
+   "frontend": {
+    "selectedFeatures": [
+     {
+      "kind": "fp-class",
+      "source": "job1",
+      "id": "fam3",
+      "datasetId": "dsA",
+      "chrom": "chrT",
+      "start": 2000,
+      "end": 2040,
+      "label": "fam3"
+     }
+    ],
+    "featureHub": {
+     "selected": [
+      {
+       "setId": "hub:abc:fp",
+       "hitId": "h1",
+       "typeId": "fp.tfsite",
+       "chrom": "chrT",
+       "start": 7000,
+       "end": 7040,
+       "hasStates": true,
+       "scores": {},
+       "provenance": {
+        "producer": "scan",
+        "module": "t",
+        "inputs": [],
+        "units": "view"
+       },
+       "anchor": 7020,
+       "label": "h1",
+       "datasets": [
+        "dsA",
+        "dsB"
+       ]
+      }
+     ]
+    }
+   },
+   "spans": [
+    [
+     "chrT",
+     2000,
+     2040
+    ]
+   ]
+  }
+ ]
+}

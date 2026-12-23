@@ -6,7 +6,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useBrowserStore } from '../stores/browserStore';
-import { DEFAULT_MIN_FOOTPRINTS, MIN_FOOTPRINTS_ALL_READS, autoAllReadsText, minFootprintsNoticeApplies } from '../stores/uiSlice';
+import { DEFAULT_MIN_FOOTPRINTS, MIN_FOOTPRINTS_ALL_READS, autoAllReadsText, minFootprintsNoticeApplies, normalizeMinFootprintsRelaxed } from '../stores/uiSlice';
+import { minFootprintsLabel } from './minFootprintsSummary';
 import { clusterAllReads, fetchFootprintSizes } from '../api/clustering';
 import { fetchEngineReads } from '../features/plots/useProfileData';
 import { analysisSettingsKey } from '../hooks/useAnalysisSettingsKey';
@@ -89,6 +90,27 @@ describe('Min footprints reaches every analysis', () => {
     st().setMinFootprints(3);
     expect(st().relaxToAllReadsMinFootprints({ datasetId: 'raw', label: 'raw.bam', hidden: 40 })).toBe(false);
     expect(st().minFootprints).toBe(3);
+  });
+
+  it('3.2 toolbar: the auto-relax switch governs both relaxes, and the toolbar labels the automatic All reads', () => {
+    const st = () => useBrowserStore.getState();
+    const notice = { datasetId: 'raw', label: 'raw.bam', hidden: 40 };
+    useBrowserStore.setState({ minFootprints: DEFAULT_MIN_FOOTPRINTS, minFootprintsAuto: true, minFootprintsNotice: null, minFootprintsRelaxed: null, minFootprintsAutoRelax: false });
+    expect(st().relaxDefaultMinFootprints(notice)).toBe(false);
+    expect(st().relaxToAllReadsMinFootprints(notice)).toBe(false);
+    expect(st().minFootprints).toBe(DEFAULT_MIN_FOOTPRINTS);
+    useBrowserStore.setState({ minFootprintsAutoRelax: true });
+    expect(st().relaxToAllReadsMinFootprints(notice)).toBe(true);
+    expect(st().minFootprintsRelaxed).toMatchObject({ from: DEFAULT_MIN_FOOTPRINTS, allReads: true });
+    const label = minFootprintsLabel(st().minFootprints, st().minFootprintsRelaxed);
+    expect(label.allReads).toBe(true);
+    expect(label.relaxed?.allReads).toBe(true);
+    expect(label.note).toContain('auto: no footprint calls in this file');
+    expect(normalizeMinFootprintsRelaxed(JSON.parse(JSON.stringify(st().minFootprintsRelaxed)))).toEqual(st().minFootprintsRelaxed);
+    // A choice of the user's ends the record.
+    st().leaveAllReadsMinFootprints();
+    expect(st().minFootprintsRelaxed).toBeNull();
+    expect(minFootprintsLabel(st().minFootprints, st().minFootprintsRelaxed).note).toBe('(default)');
   });
 
   it('the relax needs every panel with reads in view emptied: a mixed view keeps the threshold', () => {

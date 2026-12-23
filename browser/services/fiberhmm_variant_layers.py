@@ -876,8 +876,68 @@ def qcfail_read_ids(dataset, chrom: str) -> frozenset:
     return frozenset(out)
 
 
+def _footprint_paths(dataset) -> list:
+    """The footprint-layer bigBeds the read track counts Min footprints on (companion + a footprint dataset's own)."""
+    companions = getattr(dataset, "companion_layers", None) or {}
+    value = companions.get("footprint") or []
+    paths = list(value if isinstance(value, (list, tuple)) else [value])
+    if getattr(dataset, "layer_type", None) in ("footprint", None, "unknown"):   # (the read track's rule)
+        variant = set(p for layer in VARIANT_LAYER_TYPES for p in layer_paths(dataset, layer))
+        paths += [p for p in getattr(dataset, "paths", None) or [] if p not in variant]
+    return list(dict.fromkeys(p for p in paths if str(p).lower().endswith((".bb", ".bigbed"))))
+
+
+def _rows_of(dataset, paths, chrom: str, start: int, end: int):
+    """(name, start, end, block count) of each bigBed row of ``paths`` over ``[start, end)``, lifted to the target for
+    a lifted dataset (rows that do not lift are left out)."""
+    mapper = _lift_of(dataset)
+    for path in paths:
+        try:
+            windows = [(chrom, start, end)] if mapper is None else mapper.source_intervals(chrom, start, end)
+            for wchrom, wa, wb in windows:
+                _actual, entries = _entries(path, wchrom, wa, wb)
+                for s0, e0, rest in entries:
+                    a, b = int(s0), int(e0)
+                    if mapper is not None:
+                        hit = _lift_span(wchrom, a, b, mapper.map_interval, chrom, [])
+                        if hit is None:
+                            continue
+                        a, b = hit
+                    fields = rest.split("\t")
+                    n = int(fields[6]) if len(fields) > 6 and fields[6].strip().isdigit() else 1
+                    yield fields[0], a, b, n
+        except Exception:
+            continue
+
+
+def row_visible_names(dataset, chrom: str, start: int, end: int, *, min_footprints: int = 0,
+                      span: Optional[tuple] = None) -> Optional[frozenset]:
+    """The read names the read track shows under Min footprints and Spanning, by its per-row rule
+    (compact_read_loader: each row is tested on its own, never a read's rows summed or their extents joined; Codex
+    audit 63 G5 #15): with Min footprints, a read shows when one of its footprint rows has that many footprints (and
+    spans ``span`` when given); with Spanning alone, when one of its footprint / MSP / FIRE / TF rows spans ``span``.
+    None when no rule applies or the dataset has no rows to judge by (a variant-only dataset: nothing is hidden, the
+    same answer for the read list and a split)."""
+    if not (min_footprints and min_footprints > 0) and span is None:
+        return None
+    vs, ve = (int(span[0]), int(span[1])) if span is not None else (None, None)
+    spans = (lambda a, b: True) if span is None else (lambda a, b: a <= vs and b >= ve)  # noqa: E731
+    if min_footprints and min_footprints > 0:
+        paths = _footprint_paths(dataset)
+        if paths:
+            return frozenset(name for name, a, b, n in _rows_of(dataset, paths, chrom, start, end)
+                             if n >= min_footprints and spans(a, b))
+        if span is None:
+            return None                      # (no footprint layer: nothing to count, as the read track)
+    paths = _extent_paths(dataset, _EXTENT_LAYERS)
+    if not paths:
+        return None
+    return frozenset(name for name, a, b, _n in _rows_of(dataset, paths, chrom, start, end) if spans(a, b))
+
+
 def read_set_filter(dataset, chrom: str, start: int, end: int, *, hide_uncalled: bool = True,
-                    include_qcfail: bool = False) -> Callable[[str], bool]:
+                    include_qcfail: bool = False, min_footprints: int = 0, spanning: bool = False,
+                    span: Optional[tuple] = None) -> Callable[[str], bool]:
     """Whether a read of the var / sv layers is in the read track's read set.
 
     The layers carry no call status: a read is called when it has a row in the sample's
@@ -886,15 +946,26 @@ def read_set_filter(dataset, chrom: str, start: int, end: int, *, hide_uncalled:
     variant layers) has no call status to go by: nothing is hidden as uncalled. QC-fail
     reads (sv ``flag`` 0x200; fiberhmm-extract leaves FiberHMM chimeras out of every
     layer) are hidden unless ``include_qcfail``; shown by choice, they are exempt from the
-    uncalled rule."""
+    uncalled rule. ``min_footprints`` (> 0): reads with fewer footprint calls are hidden, as the read track hides them
+    (footprint_counts; no footprint layer: nothing to count). ``spanning``: only reads whose extent spans the view
+    (Spanning reads only). (Audit 63 read-filter parity: the layers followed only the uncalled rule.)"""
     qcfail = qcfail_read_ids(dataset, chrom) if has_layer(dataset, SV_LAYER) else frozenset()
     called = None
     if hide_uncalled and _call_layer_paths(dataset):
         called = set(read_extents(dataset, chrom, start, end, layers=_CALL_LAYERS))
+    # (each row on its own, as the read track: G5 #15)
+    view = (tuple(span) if span is not None else (start, end)) if spanning else None
+    shown = row_visible_names(dataset, chrom, start, end, min_footprints=min_footprints, span=view)
+    # A QC-fail read shown by choice is exempt from the call rules (Min footprints, uncalled), never from Spanning: one of
+    # its rows must span the view (merge audit 63 Codex 321 r3 #9).
+    spanned = (shown if not (min_footprints and min_footprints > 0)
+               else row_visible_names(dataset, chrom, start, end, span=view)) if view is not None else None
 
     def visible(read_id: str) -> bool:
         if read_id in qcfail:
-            return include_qcfail
+            return include_qcfail and (spanned is None or read_id in spanned)
+        if shown is not None and read_id not in shown:
+            return False
         return called is None or read_id in called
     return visible
 
@@ -1012,6 +1083,44 @@ def _read_ids(body: dict):
     return frozenset(ids) if isinstance(ids, list) else None
 
 
+def _request_gap_rule() -> int:
+    """The request's Max gap (bp; 0: off); outside a request, off (signal_evidence.given_max_terminal_gap)."""
+    from services.signal_evidence import given_max_terminal_gap
+    gap = given_max_terminal_gap()
+    return max(0, int(gap)) if gap is not None else 0
+
+
+def gap_rejected_read_ids(dataset, chrom: str, start: int, end: int, rule: Optional[int] = None) -> frozenset:
+    """The reads the read track leaves out for a terminal gap longer than Max gap: the compact bigBed loader's own
+    decision over the sample's call layers (footprint / MSP / FIRE / TF rows; merge audit 63 Codex 321 r1 #1). A
+    dataset with no call layer (only variant layers) has no calls to judge: nothing is left out. A lifted dataset is
+    judged by its lift's compose (not here)."""
+    rule = _request_gap_rule() if rule is None else max(0, int(rule))
+    paths = _call_layer_paths(dataset)
+    if rule <= 0 or not paths or _lift_of(dataset) is not None:
+        return frozenset()
+    from services.read_route_helpers import build_direct_bigbed_reads
+    out: set = set()
+    build_direct_bigbed_reads(paths, chrom, start, end, include_methylation=False, include_layers=False,
+                              min_footprints=0, terminal_gap_rule=rule, terminal_gap_rejected_out=out,
+                              # every row judged for its gap: duplicate / QC-fail eligibility is the row filters'
+                              # (Codex 321 r2 #1: a shown duplicate's gap escaped the rejection)
+                              include_duplicates=True, include_qcfail=True, spanning_only=False)
+    return frozenset(str(x) for x in out)
+
+
+def body_spanning_view(body: dict, start: int, end: int) -> Optional[tuple]:
+    """The displayed view Spanning reads only is judged on for a list request: the body's ``view`` ([start, end]; null:
+    a search window with no displayed view, never judged), else the request's own window (Codex audit 63 G5 #14:
+    Inspect's padded Find lookup is not a displayed view)."""
+    if "view" in body:
+        v = body.get("view")
+        if isinstance(v, (list, tuple)) and len(v) == 2:
+            return int(v[0]), int(v[1])
+        return None
+    return int(start), int(end)
+
+
 def _read_scope(body: dict, dataset_id: Optional[str] = None):
     """Parse and compile the complete structured read scope for FiberHMM variant layers
     (read_ids, exact_read_ids, filter_groups, exclude_read_ids, union_scopes) plus any active
@@ -1038,13 +1147,49 @@ def _read_scope(body: dict, dataset_id: Optional[str] = None):
     return compile_scope_predicate(validated), json.dumps(validated, sort_keys=True)
 
 
-def _visible(dataset, chrom, start, end, body: dict):
+def _visible(dataset, chrom, start, end, body: dict, view=False, spans=None):
+    """The read set of the layers. ``view``: True, ``[start, end)`` is the displayed view (the SNP scans), so Spanning
+    reads only is judged on it; a (start, end) pair, the displayed view to judge it on; padded windows (the SV split's
+    callers) never judge it. ``spans``: a displayed view the reads must span whatever the request says (an SV split's
+    ``spanning``), judged with Min footprints on the same row (merge audit 63 Codex 321 r2 #2)."""
+    from services.signal_evidence import body_min_footprints, request_spanning, signal_keeps
+    # Signal filters: a bigBed sample's rows carry no signal evidence, so an active filter hides every one of its reads
+    # in the read track (working_sets: ``signal_keeps(None)``); the layers' reads follow (merge audit 63 Codex 321 r2 #1).
+    if not signal_keeps(None):
+        return lambda _read_id: False
     hide_uncalled, include_qcfail = request_read_policy(body)
-    return read_set_filter(dataset, chrom, start, end, hide_uncalled=hide_uncalled, include_qcfail=include_qcfail)
+    span = (start, end) if view is True else (tuple(view) if isinstance(view, tuple) else None)
+    spanning = bool(span) and request_spanning()
+    if spans is not None:
+        span, spanning = (int(spans[0]), int(spans[1])), True
+    shown = read_set_filter(dataset, chrom, start, end, hide_uncalled=hide_uncalled, include_qcfail=include_qcfail,
+                            min_footprints=body_min_footprints(body), spanning=spanning, span=span)
+    # (the reads hidden with Hide read: never in a scan, a group or a list, Codex audit 63 G5 #7)
+    hidden = _hidden_ids(body)
+    # Max gap (3.1.4's read policy): a read the read track leaves out for its terminal gap is out here too.
+    rejected = gap_rejected_read_ids(dataset, chrom, start, end)
+    if rejected:
+        hidden = frozenset(hidden or ()) | rejected
+    return (lambda name: shown(name) and name not in hidden) if hidden else shown
 
 
-def _scan_key(dataset, chrom, start, end, params, scope_key: Optional[str] = None) -> str:
+def _hidden_ids(body: dict) -> frozenset:
+    ids = body.get("hidden_read_ids")
+    return frozenset(map(str, ids)) if isinstance(ids, list) else frozenset()
+
+
+def _signal_key():
+    from services.signal_evidence import signal_filter_key
+    return "".join("1" if v else "0" for v in signal_filter_key(None))
+
+def _fp_quality():
+    from services.signal_evidence import request_min_fp_quality
+    return request_min_fp_quality()
+
+
+def _scan_key(dataset, chrom, start, end, params, read_ids=None, hidden=None, scope_key: Optional[str] = None) -> str:
     import hashlib
+    from services.signal_evidence import body_min_footprints, request_spanning
     ident = repr((tuple(layer_paths(dataset, VAR_LAYER)), tuple(_stamp(p) for p in layer_paths(dataset, VAR_LAYER)),
                   id(_lift_of(dataset)), scope_key))
     digest = hashlib.sha1(ident.encode()).hexdigest()[:10]
@@ -1053,6 +1198,18 @@ def _scan_key(dataset, chrom, start, end, params, scope_key: Optional[str] = Non
                                      params.get("include_duplicates"), params.get("include_qcfail"),
                                      # Min footprints' uncalled rule: the read set differs.
                                      "uncalled_shown" if not request_read_policy(params)[0] else "uncalled_hidden",
+                                     # the rest of the read set (audit 63 M1 #10: disjoint read subsets shared a key)
+                                     f"min-footprints-{body_min_footprints(params)}",
+                                     *(("spanning",) if request_spanning() else ()),
+                                     *((f"reads-{hashlib.sha1(repr(sorted(read_ids)).encode()).hexdigest()[:10]}",)
+                                       if read_ids is not None else ()),
+                                     *((f"hidden-{hashlib.sha1(repr(sorted(hidden)).encode()).hexdigest()[:10]}",)
+                                       if hidden else ()),
+                                     # Max gap: the read set differs (Codex 321 r1 #1)
+                                     f"gap{_request_gap_rule()}",
+                                     # signal filters and footprint quality: the client stores scans by this key, so
+                                     # different read settings must not share one (Codex 321 r2 #11)
+                                     f"sig{_signal_key()}", f"fpq{_fp_quality()}",
                                      "fiberhmm_var", digest))
 
 
@@ -1064,7 +1221,7 @@ def snps_payload(state, dataset, body: dict) -> dict:
     params = {**scan_params(body), **{k: body[k] for k in ("hide_uncalled", "min_footprints") if k in body}}
     read_scope, scope_key = _read_scope(body, getattr(dataset, "id", None))
     sites, rows = sites_in_view(dataset, chrom, start, end, params, None,
-                                _visible(dataset, chrom, start, end, body), read_scope=read_scope)
+                                _visible(dataset, chrom, start, end, body, view=True), read_scope=read_scope)
     depths = []
     for site, t in sites:
         depths.append(sum(t["alleles"].values()) + t["other"] + t["deleted"])
@@ -1074,7 +1231,7 @@ def snps_payload(state, dataset, body: dict) -> dict:
     hp_counts = Counter(str(r.hp) for r in rows if r.hp >= 0)
     vcf = next((source_vcf_name(p) for p in layer_paths(dataset, VAR_LAYER) if source_vcf_name(p)), None)
     return {
-        "scan_key": _scan_key(dataset, chrom, start, end, params, scope_key),
+        "scan_key": _scan_key(dataset, chrom, start, end, params, hidden=_hidden_ids(body), scope_key=scope_key),
         "dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end},
         "params": params, "mode": "basecall", "chemistry": "FiberHMM var layer",
         "reference": "fasta" if any(s["ref"] for s in snps) else "none",
@@ -1131,10 +1288,10 @@ def alleles_payload(state, dataset, body: dict) -> dict:
     params = {**scan_params(body), **{k: body[k] for k in ("hide_uncalled", "min_footprints") if k in body}}
     read_scope, scope_key = _read_scope(body, getattr(dataset, "id", None))
     sites, rows = sites_in_view(dataset, chrom, start, end, params, None,
-                                _visible(dataset, chrom, start, end, body), read_scope=read_scope)
+                                _visible(dataset, chrom, start, end, body, view=True), read_scope=read_scope)
     names = [r.read_id for r in rows]
     meta = {"dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end},
-            "scan_key": _scan_key(dataset, chrom, start, end, params, scope_key), "mode": "basecall", "tags": None,
+            "scan_key": _scan_key(dataset, chrom, start, end, params, hidden=_hidden_ids(body), scope_key=scope_key), "mode": "basecall", "tags": None,
             "source": "fiberhmm_var"}
     if str(body.get("source") or "snps") == "hp":
         values = sorted({r.hp for r in rows if r.hp >= 0})
@@ -1341,6 +1498,19 @@ def _duplicate_field(path: str) -> Optional[int]:
     return index
 
 
+def _extent_paths(dataset, layers) -> list:
+    """The footprint / MSP / TF (``layers``) bigBeds a read's extent is read from (never a variant layer)."""
+    paths: list[str] = []
+    companions = getattr(dataset, "companion_layers", None) or {}
+    for layer in layers:
+        value = companions.get(layer) or []
+        paths.extend(value if isinstance(value, (list, tuple)) else [value])
+    variant = set(p for layer in VARIANT_LAYER_TYPES for p in layer_paths(dataset, layer))
+    other_companions = {p for v in companions.values() for p in (v if isinstance(v, (list, tuple)) else [v])}
+    paths.extend(p for p in getattr(dataset, "paths", None) or [] if p not in other_companions)
+    return [p for p in dict.fromkeys(paths) if p not in variant and str(p).lower().endswith((".bb", ".bigbed"))]
+
+
 def read_extents(dataset, chrom: str, start: int, end: int, layers=_EXTENT_LAYERS,
                  include_duplicates: bool = True) -> dict[str, tuple[int, int]]:
     """Each read's extent from the sample's footprint / MSP / TF rows overlapping ``[start, end)``
@@ -1397,17 +1567,18 @@ def _reference_extents(dataset, chrom, start, end, sv_rows, visible, include_dup
 
 def sv_split_payload(state, dataset, *, chrom: str, start: int, end: int, t: str, ref: int, length: int,
                      margin: Optional[int] = None, include_duplicates: bool = False,
-                     include_qcfail: bool = False, include_putative: bool = True,
+                     include_qcfail: bool = False, spanning=None, include_putative: bool = True,
                      include_ambiguous: bool = False, include_conflicting: bool = False,
                      conflict_options=None) -> dict:
     """``/api/sv/split`` from the sv layer: primary records as carrier (0),
-    reference (1) or not informative (2), of the read track's read set."""
+    reference (1) or not informative (2), of the read track's read set. ``spanning``: a view the reads must span
+    (judged with Min footprints on one row; merge audit 63 Codex 321 r3 #2)."""
     from services.analysis_query import notebook_read_filters
     from services.read_selection import compile_filter_groups, read_matches_compiled_groups, read_matches_compiled_scope
     from services.sv_endpoint import allele_floor, classify_compact
     from services.sv_events import SV_SPAN_MARGIN, allele_label
     margin = SV_SPAN_MARGIN if margin is None else max(0, int(margin))
-    visible = _visible(dataset, chrom, start, end, {"include_qcfail": include_qcfail})
+    visible = _visible(dataset, chrom, start, end, {"include_qcfail": include_qcfail}, spans=spanning)
     read_scope = getattr(state, "_variant_read_scope", None)
     ds_id = getattr(dataset, "id", None)
     # Honor the request-level notebook snapshot when _scoped_state already captured it
@@ -1424,7 +1595,6 @@ def sv_split_payload(state, dataset, *, chrom: str, start: int, end: int, t: str
         if compiled_nb is not None and not read_matches_compiled_groups(rid, compiled_nb):
             return False
         return True
-
     all_rows = dataset_rows(dataset, SV_LAYER, chrom, start, end)
     rows = [r for r in _filter_sv_rows(all_rows, hide_supplementary=True, include_duplicates=include_duplicates)
             if visible(r.read_id) and in_scope(r.read_id)]
@@ -1472,7 +1642,7 @@ def svs_payload(state, dataset, body: dict) -> dict:
     chrom, start, end = _region(body)
     min_len = normalize_min_sv_len(body.get("min_len"))
     read_scope, _scope_key = _read_scope(body, getattr(dataset, "id", None))
-    visible = _visible(dataset, chrom, start, end, body)
+    visible = _visible(dataset, chrom, start, end, body, view=body_spanning_view(body, start, end) or False)
     include_duplicates = bool(body.get("include_duplicates", False))
     all_rows = dataset_rows(dataset, SV_LAYER, chrom, start, end)
     rows = [r for r in _filter_sv_rows(all_rows, hide_supplementary=True, include_duplicates=include_duplicates)
@@ -1490,7 +1660,8 @@ def svs_payload(state, dataset, body: dict) -> dict:
 def read_overlay_payload(state, dataset, *, chrom: str, start: int, end: int, layers: Sequence[str],
                          min_sv_len: int = 50, min_mapq: int = 0, hide_supplementary: bool = False,
                          link_split: bool = True, include_qcfail: bool = False,
-                         hide_uncalled: Optional[bool] = None, include_duplicates: bool = False) -> dict:
+                         hide_uncalled: Optional[bool] = None, include_duplicates: bool = False,
+                         hidden_reads: Sequence[str] = (), min_footprints: Optional[int] = None) -> dict:
     """What the read rows draw from the variant layers when toggled on:
 
     ``reads``: ``{read_id: {'sv': [...], 'var': [[pos, ref_len, allele], ...],
@@ -1500,12 +1671,17 @@ def read_overlay_payload(state, dataset, *, chrom: str, start: int, end: int, la
     draw as their own rows unless hidden; ``sv_summary``: the SV band's clusters
     for these records (``sv_events.sv_summary_for_reads``); ``sites``: the var
     sites in view (``pos``, ``ref_len``, ``id``). Only the read track's read set
-    (``read_set_filter``)."""
+    (``read_set_filter``): Min footprints per row, with Spanning reads only the reads spanning ``[start, end)`` (the
+    panel's view), and never ``hidden_reads`` (the panel's Hide read): the SV band it replaces counts the panel's
+    population (merge audit 63 Codex 321 r3 #8)."""
     from services.sv_events import sv_events_in_view, sv_summary_for_reads
     if end - start > MAX_SPAN:
         raise VariantLayerError(f"Zoom in to {MAX_SPAN // 1_000_000} Mb or less for the variant layers", 413)
     visible = _visible(dataset, chrom, start, end, {"include_qcfail": include_qcfail,
-                                                    **({} if hide_uncalled is None else {"hide_uncalled": hide_uncalled})})
+                                                    **({} if hide_uncalled is None else {"hide_uncalled": hide_uncalled}),
+                                                    **({} if min_footprints is None else {"min_footprints": min_footprints}),
+                                                    **({"hidden_read_ids": sorted(map(str, hidden_reads))} if hidden_reads else {})},
+                       view=True)
     reads: dict[str, dict] = {}
     pieces: list[dict] = []
     payload: dict = {"dataset_id": getattr(dataset, "id", ""), "region": {"chrom": chrom, "start": start, "end": end}}

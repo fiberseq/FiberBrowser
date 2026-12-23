@@ -18,12 +18,17 @@ LEGACY_ONLY = {
 # shows signals as composite tracks and coverage above the reads instead).
 LEGACY_ONLY_TRACKS = {"signal", "coverage"}
 
-# Charts the browser draws itself (Plots, the Gallery, Quantify a window, analysis panels): no figure engine draws
-# them. Asking for one is an error that says where to export it, not a figure silently without it.
-BROWSER_ONLY_TRACKS = {"plots", "plot", "gallery", "quantify", "window-quant", "panels"}
-BROWSER_ONLY_MESSAGE = ("Plots, Gallery, Quantify and analysis-panel charts are drawn by the browser, not by figure "
-                        "engines: export them from the browser (Plots → Save, a Gallery card's Save, a panel's chart "
-                        "Save). Figures draw the read view: axis, peaks, reads, genes, sequence and composite tracks.")
+# Charts the browser draws itself (Plots, the Gallery, Quantify a window, analysis panels, the Feature hub's views):
+# no figure engine draws them. Asking for one is an error that says where to export it, not a figure silently
+# without it.
+BROWSER_ONLY_TRACKS = {"plots", "plot", "gallery", "quantify", "window-quant", "panels", "hub", "feature-hub"}
+# Graph panels and the carriers / graph Quantify charts on them (3.2): drawn by the browser too.
+BROWSER_ONLY_TRACKS = BROWSER_ONLY_TRACKS | {"graph", "graph-view", "graph-quant", "carriers"}
+BROWSER_ONLY_MESSAGE = ("Plots, Gallery, Quantify, Feature hub and analysis-panel charts are drawn by the browser, not "
+                        "by figure engines: export them from the browser (Plots → Save, a Gallery card's Save, a panel's "
+                        "chart Save, the hub's Export). Their numbers are in Python: get_feature_sets(), query_hits() and "
+                        "run_overlay() for the hub. Figures draw the read view: axis, peaks, reads, genes, sequence and "
+                        "composite tracks.")
 
 # Limits: page size in CSS px, output scale, and total output pixels.
 MAX_WIDTH = 12000

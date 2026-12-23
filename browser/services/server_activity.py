@@ -2,7 +2,7 @@
 
 Every slow backend step (startup position / BAM open / index, genome/GTF load,
 working-set build, compact read loads, SV summary, peak scan, clustering fit,
-refill pass, sort, exports, hub/assoc/nuc/consensus/
+refill pass, pop-out materialization, sort, exports, hub/assoc/nuc/consensus/
 pipeline jobs) registers itself here via :func:`track_activity` or
 :func:`track_phase_or_activity`.
 
@@ -46,6 +46,7 @@ CORE_OPERATION_KINDS: frozenset[str] = frozenset({
     "scan_peaks",
     "cluster_fit",
     "refill",
+    "popout_materialize",
     "sort_reads",
     "export",
     "hub_scan",

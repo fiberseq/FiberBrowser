@@ -32,7 +32,7 @@ export function liftedLeftOutNotice(labels: readonly string[] | null | undefined
 
 /** A target's identity for Follow (locus, reference, panels, and which read is in which cluster). */
 export function targetKey(t: FootprintSizesTarget & { assignmentSignature?: string }): string {
-  return `${t.genome ?? ''}|${t.chrom}:${t.start}-${t.end}|${t.panels.map(p => `${p.key}:${p.datasetId}`).join(',')}|${t.assignmentSignature ?? ''}`;
+  return `${t.genome ?? ''}|${t.chrom}:${t.start}-${t.end}|${t.panels.map(p => (p.poolGen != null ? `${p.key}:${p.datasetId}@p${p.poolGen}` : `${p.key}:${p.datasetId}`)).join(',')}|${t.assignmentSignature ?? ''}`;
 }
 
 export const locusOf = (t: Pick<FootprintSizesTarget, 'chrom' | 'start' | 'end' | 'genome'>): PlotLocus => ({
@@ -69,6 +69,7 @@ export function usePlotTargets(invokedFrom?: string | null): PlotTargets {
     return {
       key, datasetId, label: split ? `${ds?.label ?? key} · ${split.readSubset!.label}` : ds?.label ?? key,
       datasetLabel: ds?.label, color: split?.readSubset!.colour ?? ds?.color,
+      ...(ds?.read_pool?.generation != null ? { poolGen: ds.read_pool.generation } : {}),
     };
   }, [stateKeyToDs, datasets, panels]);
 

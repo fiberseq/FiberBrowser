@@ -10,7 +10,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
-import { getFeatureStates } from '../../api/features';
+import { getFeatureStates, stateRefBody } from '../../api/features';
+import { useConsensusViewStore } from '../../stores/consensusViewStore';
+import { selectionMembershipKey, selectionSettingsKey } from '../windowQuant/selectionSource';
+import { featureHasStates } from '../../stores/featureStore';
 import { getClusterColor } from '../../components/tracks/read-track/constants';
 import type { PlotGroupBy } from './plotModel';
 
@@ -33,17 +36,29 @@ export interface ReadGroupsState {
 
 const EMPTY: ReadGroupsState = { groups: [], loading: false, blocker: null, signature: '' };
 
+/** FNV-1a over a string (a group's member ids: an equal-sized replacement is another signature; Codex r2 #10). */
+const fnv = (text: string): string => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+};
+
 export const readGroupsSignature = (groups: ReadGroupDef[]): string =>
-  groups.map(g => `${g.id}:${Object.entries(g.members).map(([d, s]) => `${d}=${s.size}`).join(',')}`).join(';');
+  groups.map(g => `${g.id}:${Object.entries(g.members).map(([d, s]) => `${d}=${s.size}#${fnv([...s].sort().join('\n'))}`).join(',')}`).join(';');
 
 /** The read groups of a Group by choice (empty for the others). */
 export function useReadGroups(groupBy: PlotGroupBy): ReadGroupsState {
   const panels = useBrowserStore(s => s.panels);
   const splitReads = useSplitPanelStore(s => s.reads);
-  const selectedFeatures = useBrowserStore(useShallow(s => s.selectedFeatures));
+  // Hub hits selected without per-read states can't group reads ("selected, not combinable", HUB_32 P2).
+  const selectedFeatures = useBrowserStore(useShallow(s => s.selectedFeatures.filter(featureHasStates)));
   const datasets = useBrowserStore(s => s.datasets);
   const [classes, setClasses] = useState<{ key: string; state: ReadGroupsState } | null>(null);
-  const featureKey = JSON.stringify(selectedFeatures.map(f => [f.kind, f.source, f.id, f.datasetId ?? '']));
+  // The classes as the providers get them, their runs' membership revision and the read settings and Spanning view the
+  // states are answered under: a change to any reloads the groups (a relaxed Max gap is new membership; Codex r2 #10).
+  const settingsKey = useBrowserStore(s => selectionSettingsKey(s));
+  const membershipKey = useConsensusViewStore(cv => selectionMembershipKey(cv));
+  const featureKey = JSON.stringify([selectedFeatures.map(f => stateRefBody(f)), membershipKey, settingsKey]);
 
   const split = useMemo<ReadGroupsState>(() => {
     if (groupBy !== 'read-groups') return EMPTY;

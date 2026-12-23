@@ -1,7 +1,8 @@
 /**
  * Quantify window as an analysis panel (3.1.2; it was a floating card over the reads): the metaprofile and its x-axis
- * (the relative axis band under the metaprofiles is turned on and sized here), Select window and the window's
- * coordinates, then the Quantify card. The panel's own header closes, minimizes and docks it like every other
+ * (the relative axis band under the metaprofiles is turned on and sized here), Select window, the window's
+ * coordinates and + Window (3.2: several windows), then the Quantify card. The hub's Compare › Quantify shows the same
+ * Metaprofile section and links here for the windows. The panel's own header closes, minimizes and docks it like every other
  * analysis panel; its body scrolls, so picking measures or a result arriving never resizes the panel.
  */
 import { useEffect } from 'react';
@@ -15,32 +16,35 @@ import { RELATIVE_AXIS_ROW_MAX, RELATIVE_AXIS_ROW_MIN, relativeAxisHeight } from
 
 const box = 'rounded-md border border-gray-200 p-2 dark:border-gray-700';
 
-/** Show the default metaprofile, and the relative axis band under the metaprofiles (with its height). */
-export function MetaprofileDisplayControls() {
+/**
+ * Show the default metaprofile, and the relative axis band under the metaprofiles (with its height). The panel's
+ * Metaprofile section, also shown in the hub's Compare › Quantify (`testId` = that host's prefix).
+ */
+export function MetaprofileDisplayControls({ testId = 'quant-panel' }: { testId?: string }) {
   const meta = useBrowserStore(s => s.compositeTracks.find(c => c.id === DEFAULT_METAPROFILE_ID) ?? null);
   const updateComposite = useBrowserStore(s => s.updateComposite);
   const frame = useBrowserStore(s => s.windowQuant?.axis ?? DEFAULT_AXIS_FRAME);
   const setAxis = useBrowserStore(s => s.setQuantAxis);
   const relative = frame.mode === 'relative';
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" data-testid="quant-panel-metaprofile">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" data-testid={`${testId}-metaprofile`}>
       {meta && (
         <label className="inline-flex items-center gap-1" title="The metaprofile row in the dataset panels (the profile of the active layers)">
-          <input type="checkbox" data-testid="quant-panel-show-metaprofile" checked={meta.visible !== false}
+          <input type="checkbox" data-testid={`${testId}-show-metaprofile`} checked={meta.visible !== false}
             onChange={e => updateComposite(DEFAULT_METAPROFILE_ID, { visible: e.target.checked })} />
           Metaprofile in the main view
         </label>
       )}
       <label className={`inline-flex items-center gap-1 ${relative ? '' : 'text-ink-muted'}`}
         title={relative ? 'A relative x-axis under each metaprofile in the main view (the row grows by its height; the plot keeps its size)' : 'Set the x-axis to Relative first'}>
-        <input type="checkbox" data-testid="quant-panel-relative-axis" disabled={!relative} checked={relative && frame.ruler !== false}
+        <input type="checkbox" data-testid={`${testId}-relative-axis`} disabled={!relative} checked={relative && frame.ruler !== false}
           onChange={e => setAxis({ ruler: e.target.checked })} />
         Relative axis under the metaprofiles
       </label>
       {relative && frame.ruler !== false && (
         <label className="inline-flex items-center gap-1" title="The axis band's height (px); the metaprofile row grows by it">
           height
-          <input type="number" className="input-tool min-h-0 w-14 py-0.5 text-[11px]" data-testid="quant-panel-axis-height" min={RELATIVE_AXIS_ROW_MIN} max={RELATIVE_AXIS_ROW_MAX}
+          <input type="number" className="input-tool min-h-0 w-14 py-0.5 text-[11px]" data-testid={`${testId}-axis-height`} min={RELATIVE_AXIS_ROW_MIN} max={RELATIVE_AXIS_ROW_MAX}
             value={relativeAxisHeight(frame)} onChange={e => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setAxis({ rulerHeight: v }); }} />
           px
         </label>
@@ -63,7 +67,7 @@ export function WindowQuantPanel({ width }: AnalysisPanelProps) {
         <MetaprofileDisplayControls />
       </section>
       <section className={box}>
-        <QuantWindowBar view={{ chrom: view.chrom, start: view.start, end: view.end, genome: view.genome }} origin="track" testId="quant-host-window-bar" />
+        <QuantWindowBar view={{ chrom: view.chrom, start: view.start, end: view.end, genome: view.genome }} origin="track" testId="quant-host-window-bar" addButton />
       </section>
       <QuantifyCard origin="track" width={cardWidth} testId="quant-host-card" closable={false} />
     </div>

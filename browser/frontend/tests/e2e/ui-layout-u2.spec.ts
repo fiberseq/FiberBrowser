@@ -6,8 +6,9 @@
  * - N12: the Welcome card is a dialog; Escape closes it (not while the Library is over it).
  * - N13: skip links to the reads and the side panels, first in the tab order.
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Locator, Page } from '@playwright/test';
+import { openRailTile } from './fixtures/panelActions';
 
 async function openApp(page: Page, baseUrl: string) {
   await page.addInitScript(() => {
@@ -35,7 +36,7 @@ test('N4: edge cues count the panels past each edge; opening a panel keeps the w
   await page.setViewportSize({ width: 1024, height: 760 });
   await openApp(page, server.baseUrl);
   // Reads + one side panel fit at 1024: no scrolling, no cues.
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const clusters = page.locator('[data-panel-content-type="cluster-detail"]');
   await expect(clusters).toBeVisible();
   await expect(page.getByTestId('panel-row-more-left')).toHaveCount(0);
@@ -43,8 +44,9 @@ test('N4: edge cues count the panels past each edge; opening a panel keeps the w
 
   // Work in the side panel, then open another: the row scrolls just enough, and both side panels stay in view.
   await clusters.click({ position: { x: 200, y: 120 } });
-  await panelButton(page, 'footprint-analysis').click();
-  const footprints = page.locator('[data-panel-content-type="footprint-analysis"]');
+  // (3.2: Footprints is a hub tab; Read Stats is the other side panel here.)
+  await openRailTile(page, 'read-stats');
+  const footprints = page.locator('[data-panel-content-type="read-stats"]');
   await expect(footprints).toBeVisible();
   const scroller = page.getByTestId('panel-row-scroll');
   await expect(scroller).toHaveCount(1);
@@ -64,12 +66,12 @@ test('N4: edge cues count the panels past each edge; opening a panel keeps the w
   await expect.poll(() => wholeInRow(reads, scroller), { timeout: 5_000 }).toBe(true);
   const right = page.getByTestId('panel-row-more-right');
   await expect(right).toBeVisible();
-  await expect(right).toHaveAttribute('title', /Off-screen to the right:\n• .*Footprints/);
+  await expect(right).toHaveAttribute('title', /Off-screen to the right:\n• .*Read Stats/);
   await expect(page.getByTestId('panel-row-more-left')).toHaveCount(0);
   await right.click();
   await expect.poll(() => wholeInRow(footprints, scroller), { timeout: 5_000 }).toBe(true);
   // Its tile again, with it in view: it closes (asking for a visible panel never scrolls instead).
-  await panelButton(page, 'footprint-analysis').click();
+  await openRailTile(page, 'read-stats');
   await expect(footprints).toHaveCount(0);
 });
 
@@ -106,7 +108,7 @@ test('N13: skip links first in the tab order jump to the reads and to the side p
   await page.keyboard.press('Enter');
   await expect(page.locator('canvas[data-copilot-track="reads"]').first()).toBeFocused();
   // The second one goes to the side panels.
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   await expect(page.locator('[data-panel-content-type="cluster-detail"]')).toBeVisible();
   const toPanels = page.getByTestId('skip-to-panels');
   await toPanels.focus();

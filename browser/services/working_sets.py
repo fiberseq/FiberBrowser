@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from services.dataset_generation import dataset_generation
+import atexit
+import concurrent.futures
 import os
 import re
 import time
@@ -11,8 +13,10 @@ from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from services.byte_cache import ByteCache
-from services.read_columns import IntColumn
+from functools import lru_cache
+from services.background_work import checkpoint
+from services.byte_cache import ByteCache, retained_size
+from services.read_columns import IntColumn, read_only, wrap
 from services.packed_reads import pack_reads, PackedReads, PackedReadBuilder, bounded_analysis, compact_read_bounds
 from typing import Callable, Iterable, Optional
 
@@ -40,6 +44,210 @@ LayerKey = Optional[tuple[str, ...]]
 WORKING_SET_DIAGNOSTICS_ENV = "FIBERBROWSER_WORKING_SET_DIAGNOSTICS"
 BROAD_CACHE_SCHEMA_VERSION = 7  # 7: broad keys gain hide_uncalled (slot 11)
 _BROAD_CACHE_SYNC_INIT_LOCK = threading.Lock()
+_COMPACT_MIN_BUDGET_BYTES = 512 * 1024 * 1024
+_COMPACT_LOCK = threading.RLock()
+_COMPACT_EXECUTOR: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_COMPACT_INFLIGHT: dict[tuple[int, object], concurrent.futures.Future] = {}
+
+
+def _shutdown_compact_executor() -> None:
+    global _COMPACT_EXECUTOR
+    with _COMPACT_LOCK:
+        ex = _COMPACT_EXECUTOR
+        _COMPACT_EXECUTOR = None
+        _COMPACT_INFLIGHT.clear()
+    if ex is not None:
+        try:
+            ex.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+
+
+def _compact_executor() -> concurrent.futures.ThreadPoolExecutor:
+    global _COMPACT_EXECUTOR
+    with _COMPACT_LOCK:
+        if _COMPACT_EXECUTOR is None:
+            _COMPACT_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix="fb-cache-compact",
+            )
+            atexit.register(_shutdown_compact_executor)
+        return _COMPACT_EXECUTOR
+
+
+def _should_defer_pack(state, cache, reads, *, lifted: bool = False) -> bool:
+    """Return True when a deep interactive cohort can be retained raw first and compacted off-thread."""
+    if not isinstance(cache, ByteCache):
+        return False
+    if not isinstance(reads, list) or len(reads) < 4096:
+        return False
+    if lifted or bounded_analysis.get():
+        return False
+    if getattr(state, "performance", {}).get("effective") == "low":
+        return False
+    if cache.max_bytes < _COMPACT_MIN_BUDGET_BYTES:
+        return False
+    first = reads[0]
+    if isinstance(first, dict) and first.get("live_lift"):
+        return False
+    return True
+
+
+def _raw_entry_reads(entry, *, is_working_set: bool = False):
+    if not isinstance(entry, tuple) or not entry:
+        return None, None
+    obj = entry[0]
+    if is_working_set:
+        if isinstance(obj, WorkingSet) and isinstance(obj.reads, list) and len(obj.reads) >= 4096:
+            return obj.reads, obj
+        return None, None
+    if isinstance(obj, list) and len(obj) >= 4096:
+        return obj, obj
+    return None, None
+
+
+def _submit_entry_compaction(
+    state,
+    cache: ByteCache,
+    key,
+    entry,
+    *,
+    display_index: bool,
+    is_working_set: bool = False,
+):
+    raw_reads, orig_obj = _raw_entry_reads(entry, is_working_set=is_working_set)
+    if raw_reads is None:
+        return None
+    token = (id(cache), key)
+    with _COMPACT_LOCK:
+        existing = _COMPACT_INFLIGHT.get(token)
+        if existing is not None:
+            return existing
+        ex = _compact_executor()
+
+        def _compact_one():
+            try:
+                cache_lock, _ = _broad_cache_sync(state)
+                with cache_lock:
+                    cur = cache.get(key)
+                    if cur is None or not isinstance(cur, tuple) or not cur or cur[0] is not orig_obj:
+                        return
+                packed = pack_reads(raw_reads, display_index=display_index, parallel=True)
+                if packed is raw_reads:
+                    return
+                if not is_working_set and display_index and isinstance(packed, PackedReads):
+                    with cache_lock:
+                        hot_map = getattr(state, "_broad_hot_indices", None)
+                        hot_indices = hot_map.pop(key, None) if isinstance(hot_map, dict) else None
+                    if hot_indices:
+                        packed.seed_selected(raw_reads, hot_indices)
+                if is_working_set:
+                    import copy as _copy
+                    ws_copy = _copy.copy(orig_obj)
+                    ws_copy.reads = packed
+                    new_val = (ws_copy, entry[1])
+                else:
+                    new_val = (packed, entry[1])
+                with cache_lock:
+                    cache.replace_in_place(key, new_val, expected=orig_obj)
+            except Exception:
+                pass
+            finally:
+                with _COMPACT_LOCK:
+                    _COMPACT_INFLIGHT.pop(token, None)
+
+        fut = ex.submit(_compact_one)
+        _COMPACT_INFLIGHT[token] = fut
+        return fut
+
+
+def compact_stale_cache_entries(
+    state,
+    cache,
+    *,
+    display_index: bool,
+    keep_key=None,
+    dataset_id: Optional[str] = None,
+    is_working_set: bool = False,
+    min_fill_ratio: float = 0.0,
+) -> list:
+    """Schedule background compaction for any raw entries in ``cache`` other than ``keep_key``.
+
+    When ``dataset_id`` is provided, only compacts stale raw entries belonging to that
+    dataset so loading a co-displayed companion dataset never compacts the primary
+    dataset's active hot view. When ``min_fill_ratio > 0``, skips proactive compaction
+    while ``cache.retained_bytes`` is below that fraction of ``cache.max_bytes``.
+    """
+    if not isinstance(cache, ByteCache) or cache.max_bytes < _COMPACT_MIN_BUDGET_BYTES:
+        return []
+    cache_lock, _ = _broad_cache_sync(state)
+    with cache_lock:
+        if min_fill_ratio > 0.0 and cache.retained_bytes < int(cache.max_bytes * min_fill_ratio):
+            return []
+        items = []
+        for k, v in list(cache.items()):
+            if k == keep_key:
+                continue
+            if dataset_id is not None and not (isinstance(k, tuple) and k and k[0] == dataset_id):
+                continue
+            if is_working_set and isinstance(k, tuple) and k and isinstance(k[-1], tuple) and k[-1] and k[-1][0] == "scoped-read-ids":
+                continue
+            items.append((k, v))
+    futures = []
+    for k, v in items:
+        fut = _submit_entry_compaction(
+            state, cache, k, v,
+            display_index=display_index,
+            is_working_set=is_working_set,
+        )
+        if fut is not None:
+            futures.append(fut)
+    return futures
+
+
+def _prepare_deferred_store(
+    state,
+    cache: ByteCache,
+    key,
+    entry,
+    *,
+    display_index: bool,
+    is_working_set: bool = False,
+) -> bool:
+    """Ensure ``entry`` fits raw in ``cache`` without evicting older raw entries that are compacting.
+
+    Returns True if ``entry`` can be stored raw immediately; False if the caller should pack synchronously.
+    """
+    incoming_size = retained_size(key) + retained_size(entry) + 128
+    if incoming_size > cache.max_bytes:
+        return False
+    cache_lock, _ = _broad_cache_sync(state)
+    with cache_lock:
+        existing_size = cache._sizes.get(key, 0)
+        projected = cache.retained_bytes - existing_size + incoming_size
+    if projected <= cache.max_bytes:
+        return True
+    futures = compact_stale_cache_entries(
+        state, cache,
+        display_index=display_index,
+        keep_key=key,
+        is_working_set=is_working_set,
+    )
+    for fut in futures:
+        checkpoint()
+        try:
+            fut.result()
+        except Exception:
+            pass
+        with cache_lock:
+            existing_size = cache._sizes.get(key, 0)
+            if cache.retained_bytes - existing_size + incoming_size <= cache.max_bytes:
+                return True
+    with cache_lock:
+        existing_size = cache._sizes.get(key, 0)
+        return cache.retained_bytes - existing_size + incoming_size <= cache.max_bytes
+
+
 # Independent cross-namespace filter groups (e.g. qualified alignment-record + QNAME restrictions)
 # evaluated against each row's complete identity keys BEFORE applying max_working_reads (Round 24 M2).
 conjunctive_filter_groups: ContextVar[Optional[tuple[frozenset[str], ...]]] = ContextVar("conjunctive_filter_groups", default=None)
@@ -116,13 +324,20 @@ def layer_epoch(state, dataset_id: str, layer_key) -> tuple:
 
 
 def _store_broad_cache_entry(state, key: tuple, reads: list[dict], generation: Optional[int] = None,
-                             epoch: Optional[tuple] = None):
+                             epoch: Optional[tuple] = None, *, lifted: bool = False):
     from services.read_sampling import decode_read_scope
     if decode_read_scope.get() is not None:
         return  # An explicit capped cohort must never populate an unfiltered key.
     # Packing can take time; don't hold the navigation cache lock while doing
     # it, and don't publish a cohort whose source changed during the work.
-    retained = pack_reads(reads) if isinstance(state._broad_cache, ByteCache) else reads
+    defer = (
+        _should_defer_pack(state, state._broad_cache, reads, lifted=lifted)
+        and _prepare_deferred_store(state, state._broad_cache, key, (reads, 0.0), display_index=True)
+    )
+    if defer:
+        retained = reads
+    else:
+        retained = pack_reads(reads) if isinstance(state._broad_cache, ByteCache) else reads
     cache_lock, _inflight = _broad_cache_sync(state)
     with cache_lock:
         # Loaded for a source since replaced under the same ID: not cached.
@@ -258,9 +473,17 @@ def read_load_token(state, chrom: str, terminal_bp: Optional[int] = None, *, sam
     policy = read_policy_key()
     if policy:
         token += ("policy", policy)
-    sources = dataset_identity(state, getattr(state, "dataset_order", ()))
+    ds_map = getattr(state, "datasets", None) or {}
+    non_pool_ids = [
+        did for did in getattr(state, "dataset_order", ())
+        if not isinstance(getattr(ds_map.get(did), "read_pool", None), dict)
+    ]
+    sources = dataset_identity(state, non_pool_ids)
     if sources:
         token += ("sources", sources)
+    from services.read_route_helpers import unclipped_spans
+    if unclipped_spans.get():
+        token += ("unclipped_spans",)
     if terminal_bp is None:
         terminal_bp = short_terminal_footprint_bp_for(state)
     # The default setting keeps the plain topology token.
@@ -329,6 +552,16 @@ def _expand_layer_aliases(names: Iterable[str]) -> set[str]:
     return expanded
 
 
+@lru_cache(maxsize=256)
+def _expand_layer_key_cached(layer_key: tuple[str, ...]) -> frozenset[str]:
+    expanded = {str(name) for name in layer_key}
+    if "fire" in expanded:
+        expanded.add("msp")
+    if "msp" in expanded:
+        expanded.add("fire")
+    return frozenset(expanded)
+
+
 #: Layers a load of every layer leaves out or fills only partly (services/nuc/layers.py): regularity patches are
 #: computed only when a load names them, and regularity tiles only for a load naming nucreg (an all-layer load
 #: uses cached tiles). Rows cached for every layer therefore never stand in for a request naming one of these.
@@ -345,7 +578,9 @@ def layer_key_covers(cached_layer_key: LayerKey, requested_layer_key: LayerKey) 
         return requested_layer_key == ()
     if requested_layer_key is None:
         return False
-    return _expand_layer_aliases(requested_layer_key).issubset(_expand_layer_aliases(cached_layer_key))
+    req = requested_layer_key if type(requested_layer_key) is tuple else tuple(requested_layer_key)
+    cached = cached_layer_key if type(cached_layer_key) is tuple else tuple(cached_layer_key)
+    return _expand_layer_key_cached(req).issubset(_expand_layer_key_cached(cached))
 
 
 def layer_key_includes(layer_key: LayerKey, *names: str) -> bool:
@@ -353,7 +588,9 @@ def layer_key_includes(layer_key: LayerKey, *names: str) -> bool:
         return True
     if layer_key == ():
         return False
-    return bool(_expand_layer_aliases(names) & _expand_layer_aliases(layer_key))
+    key = layer_key if type(layer_key) is tuple else tuple(layer_key)
+    allowed = _expand_layer_key_cached(key)
+    return any(str(name) in allowed for name in names)
 
 
 def _derived_layer_paths_for_request(dataset, layer_key: LayerKey) -> list[str]:
@@ -696,6 +933,113 @@ def _find_broad_cache_entry_locked(
 _find_broad_cache_entry = find_broad_cache_entry
 
 
+def _filter_pool_reads_from_source_broad(
+    src_reads,
+    src_key: tuple,
+    *,
+    broad_start: int,
+    broad_end: int,
+    pool_windows: list[tuple[int, int]],
+    members: frozenset[str],
+    sampler,
+    sample_level: int,
+):
+    """Project an unmaterialized read-pool's members directly out of the source dataset's warm broad cache.
+
+    Every kept read must belong to `members`, have BAM alignment coordinates overlapping `pool_windows`
+    (its admission window), AND overlap `[broad_start, broad_end)` (preserving alignment tails outside
+    `pool_windows` identically to the materialized subset BAM). Returns None if exact alignment bounds
+    are unavailable on any member so caller can fall back cleanly.
+    """
+    from services.read_sampling import SampledReads
+
+    src_bc_start = int(src_key[2])
+    shift = src_bc_start - int(broad_start)
+    use_sampler = sampler is not None and (sample_level > 0 or getattr(sampler, "only_ids", None) is not None)
+
+    def _overlaps_pool(abs_lo: int, abs_hi: int) -> bool:
+        for w_lo, w_hi in pool_windows:
+            if abs_lo < w_hi and abs_hi > w_lo:
+                return True
+        return False
+
+    def _shift_read(read: dict) -> dict:
+        if shift == 0:
+            return read
+        out = shift_compact_read(read, shift)
+        for pkey in ("possible_deam_ct", "possible_deam_ga"):
+            if pkey in read and read[pkey]:
+                out[pkey] = [int(p) + shift for p in read[pkey]]
+        return out
+
+    kept_reads: list[dict] = []
+    skipped_starts: list[int] = []
+    skipped_ends: list[int] = []
+    kept_starts: list[int] = []
+    kept_ends: list[int] = []
+
+    if isinstance(src_reads, PackedReads):
+        display_index = getattr(src_reads, "_display_index", None)
+        meta_list = display_index.metadata if display_index is not None else None
+        if meta_list is None or len(meta_list) != len(src_reads):
+            return None
+        kept_indices: list[int] = []
+        for idx, meta in enumerate(meta_list):
+            qname = meta.get("id", "")
+            if qname not in members:
+                continue
+            rs = meta.get("reference_start")
+            re_ = meta.get("reference_end")
+            if not (isinstance(rs, int) and isinstance(re_, int) and re_ > rs):
+                return None
+            if re_ <= broad_start or rs >= broad_end or not _overlaps_pool(rs, re_):
+                continue
+            if use_sampler and not sampler.keep(qname):
+                skipped_starts.append(rs)
+                skipped_ends.append(re_)
+                continue
+            if use_sampler:
+                kept_starts.append(rs)
+                kept_ends.append(re_)
+            kept_indices.append(idx)
+        hydrated = src_reads.take(kept_indices) if kept_indices else {}
+        for idx in kept_indices:
+            read = hydrated.get(idx)
+            if read is None:
+                continue
+            kept_reads.append(_shift_read(read))
+    else:
+        for read in src_reads:
+            rid = read.get("id", "")
+            if rid not in members:
+                continue
+            rs = read.get("reference_start")
+            re_ = read.get("reference_end")
+            if not (isinstance(rs, int) and isinstance(re_, int) and re_ > rs):
+                return None
+            if re_ <= broad_start or rs >= broad_end or not _overlaps_pool(rs, re_):
+                continue
+            if use_sampler and not sampler.keep(rid):
+                skipped_starts.append(rs)
+                skipped_ends.append(re_)
+                continue
+            if use_sampler:
+                kept_starts.append(rs)
+                kept_ends.append(re_)
+            kept_reads.append(_shift_read(read))
+
+    if use_sampler:
+        return SampledReads(
+            kept_reads,
+            level=sampler.level,
+            skipped_starts=skipped_starts,
+            skipped_ends=skipped_ends,
+            kept_starts=kept_starts,
+            kept_ends=kept_ends,
+        )
+    return kept_reads
+
+
 def _load_broad_reads(
     *,
     dataset,
@@ -719,6 +1063,7 @@ def _load_broad_reads(
     short_terminal_footprint_bp: Optional[int] = None,
     sample_level: int = 0,
     hide_uncalled: bool = True,
+    state=None,
 ) -> list[dict]:
     """Load reads with every layer source the dataset has (companions, derived
     sidecars, marks). ``bam_read_options`` / ``bigbed_read_options`` pass the
@@ -809,6 +1154,120 @@ def _load_broad_reads(
             scope = dict(only_ids=cluster_sample.names, exact_ids=True)
         sampler = Sampler(sample_level or 1, keep_ids=keep_ids, **(scope or {})) if sample_level or scope is not None else None
         derived_paths = _derived_layer_paths_for_request(dataset, layer_key) if include_layers else []
+        if getattr(dataset, "is_unmaterialized_pool", None) and dataset.is_unmaterialized_pool() and state is not None:
+            from services.read_pools import get_pool_record, pool_chrom_windows, pool_clipped_windows, source_cache_matches_pool
+            from services.read_policy import ReadPolicy
+            from services.signal_evidence import given_max_terminal_gap
+            rec = get_pool_record(state, dataset_id)
+            if rec is not None:
+                chrom_wins = pool_chrom_windows(rec.windows, chrom)
+                if not chrom_wins:
+                    return SampledReads([], level=sampler.level) if sampler is not None else []
+                clipped = pool_clipped_windows(rec.windows, chrom, broad_start, broad_end)
+                cur_policy = ReadPolicy.capture(state)
+                if (
+                    len(rec.admissions) == 1
+                    and cur_policy.as_dict() == rec.source_policy
+                    and rec.exact_qname_only
+                ):
+                    src_id = rec.metadata.get("source_dataset_id")
+                    has_direct_opts = bool(
+                        (bam_read_options or {}).get("include_cigar")
+                        or (bam_read_options or {}).get("hide_terminal_gaps")
+                        or (bam_read_options or {}).get("spanning_only")
+                        or (bam_read_options or {}).get("include_sv_seq")
+                        or ((bam_read_options or {}).get("min_fp_quality") or 0) > 0
+                    )
+                    gap_aligned = (cur_policy.max_terminal_gap == 0) or (given_max_terminal_gap() == cur_policy.max_terminal_gap)
+                    if (
+                        src_id
+                        and source_cache_matches_pool(state, rec)
+                        and gap_aligned
+                        and not has_direct_opts
+                        and not derived_paths
+                        and not getattr(dataset, "molecule_groups", None)
+                    ):
+                        from services.compact_read_loader import short_terminal_footprint_bp_for
+                        tbp = short_terminal_footprint_bp if short_terminal_footprint_bp is not None else short_terminal_footprint_bp_for(state)
+                        src_token = read_load_token(state, chrom, tbp, sample_level=0)
+                        pool_span_start, pool_span_end = chrom_wins[0][0], chrom_wins[-1][1]
+                        lookup_spans = [(pool_span_start, pool_span_end)]
+                        if len(clipped) == 1 and clipped[0][0] <= broad_start and clipped[0][1] >= broad_end and (broad_start, broad_end) != (pool_span_start, pool_span_end):
+                            lookup_spans.append((broad_start, broad_end))
+                        src_reads, src_key = None, None
+                        for l_start, l_end in lookup_spans:
+                            src_reads, src_key = find_broad_cache_entry(
+                                state, src_id, chrom, l_start, l_end,
+                                include_methylation, layer_key, time.time(),
+                                include_layer_qualities=include_layer_qualities,
+                                infer_legacy_layers=infer_legacy_layers,
+                                legacy_nuc_min_size=legacy_nuc_min_size,
+                                min_footprints=min_footprints,
+                                load_token=src_token,
+                                hide_uncalled=hide_uncalled,
+                            )
+                            if src_reads is not None and src_key is not None:
+                                break
+                        if src_reads is not None and src_key is not None:
+                            projected = _filter_pool_reads_from_source_broad(
+                                src_reads, src_key, broad_start=broad_start, broad_end=broad_end,
+                                pool_windows=chrom_wins, members=rec.members, sampler=sampler,
+                                sample_level=sample_level,
+                            )
+                            if projected is not None:
+                                return projected
+                    # Tier 2: decode only pool members straight from native source BAM(s) when
+                    # either (a) [broad_start, broad_end) covers all pool admission windows on chrom
+                    # (fetching_edges(chrom_wins) returns every admitted read including tails), or
+                    # (b) [broad_start, broad_end) is strictly inside the pool admission windows
+                    # (every overlapping read is guaranteed to overlap an admission window).
+                    # Partial/outside tail queries fall through to lazy BAM materialization for exactness.
+                    tier2_exact = (
+                        clipped == chrom_wins
+                        or (len(clipped) == 1 and clipped[0][0] <= broad_start and clipped[0][1] >= broad_end)
+                    )
+                    if tier2_exact:
+                        from services.read_edge_cache import fetching_edges
+                        pool_sampler = Sampler(
+                            sample_level or 0,
+                            keep_ids=keep_ids,
+                            pool_members=rec.members,
+                            **(scope or {}),
+                        )
+                        all_reads = []
+                        with sampling(pool_sampler), fetching_edges(clipped):
+                            options = dict(
+                                include_methylation=include_methylation,
+                                ml_threshold=ml_threshold,
+                                include_layers=include_layers,
+                                requested_layers=requested_layers,
+                                include_layer_qualities=include_layer_qualities,
+                                infer_legacy_layers=infer_legacy_layers,
+                                legacy_nuc_min_size=legacy_nuc_min_size,
+                                min_footprints=min_footprints,
+                                hide_uncalled=bool(hide_uncalled),
+                                **terminal_option,
+                                **{"spanning_only": False, "min_fp_quality": 0, **(bam_read_options or {})},
+                            )
+                            for bam_path in rec.source_paths:
+                                all_reads.extend(build_bam_reads(bam_path, chrom, broad_start, broad_end, **options))
+                        if getattr(dataset, "molecule_groups", None):
+                            from services.differences.native import qualified_display_rows
+                            all_reads = qualified_display_rows(all_reads, dataset)
+                        if sampler is not None:
+                            all_reads = SampledReads(
+                                all_reads, level=pool_sampler.level,
+                                skipped_starts=pool_sampler.skipped_starts,
+                                skipped_ends=pool_sampler.skipped_ends,
+                                kept_starts=pool_sampler.kept_starts,
+                                kept_ends=pool_sampler.kept_ends,
+                            )
+                        from services.background_work import is_interactive_read
+                        if is_interactive_read() and isinstance(all_reads, list):
+                            from services.compact_read_loader import _lift_columns
+                            for read in all_reads:
+                                _lift_columns(read)
+                        return all_reads
         # Only this source shape can retain packed blocks without a later
         # sidecar merge mutating the decoded read dictionaries.
         retain_blocks = (bounded_analysis.get() and sampler is None and len(dataset.paths) == 1
@@ -879,7 +1338,8 @@ def _load_broad_reads(
                     f"from {len(derived_paths)} bundle(s)"
                 )
         from services.background_work import is_interactive_read
-        if is_interactive_read() and isinstance(all_reads, list):
+        if (is_interactive_read() and isinstance(all_reads, list) and all_reads
+                and not any(type(v) is IntColumn for r in all_reads[:16] for v in r.values())):
             # Native display caches can use row format 2 too: arrays avoid
             # retaining and sizing a Python object for every coordinate, and
             # the viewport projector already handles their numeric columns.
@@ -1221,6 +1681,17 @@ def _load_and_cache_broad_reads_singleflight(
             continue
 
         try:
+            if not bounded_analysis.get() and getattr(state, "performance", {}).get("effective") != "low":
+                # Compact previously hot raw entries for THIS dataset off-thread while its new
+                # decode runs in worker processes so older views shrink with zero GIL contention
+                # against foreground scans/clusters, without compacting co-loaded companion datasets.
+                compact_stale_cache_entries(
+                    state, state._broad_cache, display_index=True, keep_key=exact_key, dataset_id=dataset_id,
+                )
+                if hasattr(state, "_working_set_cache"):
+                    compact_stale_cache_entries(
+                        state, state._working_set_cache, display_index=False, dataset_id=dataset_id, is_working_set=True,
+                    )
             from services.server_activity import track_phase_or_activity
             with track_phase_or_activity("working_set", "Loading reads…", state=state, dataset=dataset_id, phase="building working set"):
                 loaded_reads = _load_broad_reads(
@@ -1242,11 +1713,15 @@ def _load_and_cache_broad_reads_singleflight(
                     short_terminal_footprint_bp=short_terminal_footprint_bp,
                     sample_level=sample_level,
                     hide_uncalled=hide_uncalled,
+                    state=state,
                 )
-            retained = _store_broad_cache_entry(state, exact_key, loaded_reads, generation, epoch)
+            is_lifted_ds = getattr(dataset, "data_type", None) == "bam_livelift"
+            retained = _store_broad_cache_entry(state, exact_key, loaded_reads, generation, epoch, lifted=is_lifted_ds)
             log_working_set_diagnostic(
                 f"  Broad cache stored: {dataset_id} {len(loaded_reads)} reads"
             )
+            if isinstance(loaded_reads, list) and not is_lifted_ds and not bounded_analysis.get():
+                return loaded_reads, exact_key
             return retained if retained is not None else loaded_reads, exact_key
         finally:
             with cache_lock:
@@ -1259,24 +1734,32 @@ def geometry_filter(layer_key: LayerKey):
     shows: its own intervals always, FIRE calls and each layer as the projection keeps them. None: all."""
     if layer_key is None:
         return None
+    if layer_key == ():
+        def include_primary_only(name: str) -> bool:
+            return name == 'intervals' or name == 'live_lift'
+        return include_primary_only
+    key = layer_key if type(layer_key) is tuple else tuple(layer_key)
+    allowed = _expand_layer_key_cached(key)
+    allow_fire = 'fire' in allowed
 
     def include(name: str) -> bool:
-        if name in ('intervals', 'live_lift'):
+        if name == 'intervals' or name == 'live_lift':
             return True
         if name == 'fire':
-            return layer_key_includes(layer_key, 'fire', 'msp')
-        return layer_key_has_payload(layer_key) and layer_key_includes(layer_key, name)
+            return allow_fire
+        return name in allowed
     return include
 
 
 def _read_viewport_bounds(read: dict, viewport_offset: int, region_width: int,
-                          layer_key: LayerKey = None) -> Optional[tuple[int, int, bool]]:
+                          layer_key: LayerKey = None, *, geom_filter=None) -> Optional[tuple[int, int, bool]]:
     # An offscreen call beyond a deletion or a distant layer must not extend
     # this view's read across an empty edge. Count the same geometry a cold,
     # viewport-sized load would retain: only the layers this request shows (a
     # broad load cached for more layers is reused for fewer).
+    include = geom_filter if geom_filter is not None else geometry_filter(layer_key)
     absolute_bounds = compact_read_bounds(read, viewport_offset, viewport_offset + region_width,
-                                          include=geometry_filter(layer_key))
+                                          include=include)
     if absolute_bounds is None:
         return None
 
@@ -1465,32 +1948,73 @@ def _column_view(intervals, viewport_offset: int, region_width: int, calls=()):
         return None
     import numpy as np
     arr = intervals.array
+    if not len(arr):
+        empty = np.empty(0, dtype=np.int64)
+        return empty, empty, empty, empty
     rel_start = arr[:, 0] - viewport_offset
     rel_end = arr[:, 1] - viewport_offset
     clipped_start = np.maximum(rel_start, 0)
     clipped_end = np.minimum(rel_end, region_width)
     keep = clipped_end > clipped_start
-    marker = ~keep & (rel_start == rel_end) & (rel_start >= 0) & (rel_start <= region_width)
-    if marker.any():
-        for i in np.flatnonzero(marker).tolist():
-            marker[i] = i < len(calls) and calls[i] is not None
-        keep |= marker
+    if calls:
+        marker = ~keep & (rel_start == rel_end) & (rel_start >= 0) & (rel_start <= region_width)
+        if marker.any():
+            for i in np.flatnonzero(marker).tolist():
+                marker[i] = i < len(calls) and calls[i] is not None
+            keep |= marker
     kept = np.flatnonzero(keep)
     return kept, clipped_start[kept], clipped_end[kept], arr[kept, 2]
 
 
-def _project_primary_intervals(read: dict, viewport_offset: int, region_width: int, *, index_intervals=True):
-    column = _column_view(read.get("intervals"), viewport_offset, region_width,
+def _project_primary_intervals(read: dict, viewport_offset: int, region_width: int, *, index_intervals=True,
+                               sources_out: Optional[list] = None, preserve_columns: bool = False):
+    """``sources_out``: receives the kept intervals' ``source_intervals`` rows (whole spans), re-based."""
+    src = read.get("source_intervals") if sources_out is not None else None
+    raw_intervals = read.get("intervals")
+    if type(raw_intervals) is IntColumn and raw_intervals.width is not None and raw_intervals.width >= 3:
+        arr = raw_intervals.array
+        qualities = read.get("qualities")
+        if not len(arr):
+            return (), ([] if qualities is not None else None)
+        if src is None:
+            s0, e0 = arr[:, 0], arr[:, 1]
+            if (int(s0.min()) >= viewport_offset and int(e0.max()) <= viewport_offset + region_width
+                    and bool((e0 > s0).all())):
+                use_col = preserve_columns and len(arr) >= 4
+                if viewport_offset == 0 and arr.shape[1] == 3:
+                    adjusted_intervals = raw_intervals if use_col else tuple(map(tuple, arr.tolist()))
+                else:
+                    out = arr[:, :3].copy()
+                    if viewport_offset:
+                        out[:, :2] -= viewport_offset
+                    adjusted_intervals = wrap(read_only(out)) if use_col else tuple(map(tuple, out.tolist()))
+                if qualities is None:
+                    return adjusted_intervals, None
+                n_pos = int((arr[:, 2] > 0).sum())
+                return adjusted_intervals, list(qualities[:n_pos])
+
+    def keep_source(idx, clipped):
+        if src is not None:
+            row = src[idx] if idx < len(src) else clipped
+            sources_out.append([int(row[0]) - (viewport_offset if idx < len(src) else 0),
+                                int(row[1]) - (viewport_offset if idx < len(src) else 0), int(row[2])])
+    column = _column_view(raw_intervals, viewport_offset, region_width,
                           ((read.get("live_lift") or {}).get("calls") or {}).get("intervals") or ())
     if column is not None:
         # The loop below on the column's array (same intervals, qualities and types).
         kept, starts, ends, sizes = column
+        if src is not None:
+            for idx, a, b, c in zip(kept.tolist(), starts.tolist(), ends.tolist(), sizes.tolist()):
+                keep_source(idx, (a, b, c))
         qualities = read.get("qualities")
-        adjusted_intervals = tuple(zip(starts.tolist(), ends.tolist(), sizes.tolist()))
+        if preserve_columns and len(starts) >= 4:
+            adjusted_intervals = _stacked_column(starts, ends, sizes)
+        else:
+            adjusted_intervals = tuple(zip(starts.tolist(), ends.tolist(), sizes.tolist()))
         if qualities is None:
             return adjusted_intervals, None
         import numpy as np
-        positive = read["intervals"].array[:, 2] > 0
+        positive = raw_intervals.array[:, 2] > 0
         index = np.cumsum(positive) - positive  # positive intervals before each
         take = kept[positive[kept]]
         return adjusted_intervals, [qualities[i] for i in index[take].tolist() if i < len(qualities)]
@@ -1503,7 +2027,7 @@ def _project_primary_intervals(read: dict, viewport_offset: int, region_width: i
     if index_intervals and not calls:
         intervals, visible_range, positive_prefix = _visible_interval_range(read, view_start, view_end)
     else:
-        intervals = read.get("intervals") or []
+        intervals = raw_intervals or []
         visible_range, positive_prefix = range(len(intervals)), None
     positive_count = 0
 
@@ -1525,16 +2049,42 @@ def _project_primary_intervals(read: dict, viewport_offset: int, region_width: i
                 continue
         size = interval[2] if len(interval) > 2 else interval[1] - interval[0]
         adjusted_intervals.append((clipped_start, clipped_end, size))
+        keep_source(idx, (clipped_start, clipped_end, size))
         if is_positive and qualities is not None and positive_index < len(qualities):
             adjusted_qualities.append(qualities[positive_index])
 
+    if preserve_columns and len(adjusted_intervals) >= 4:
+        import numpy as np
+        try:
+            arr_out = np.asarray(adjusted_intervals)
+            if arr_out.dtype == np.int64 and arr_out.ndim == 2:
+                return wrap(read_only(arr_out)), adjusted_qualities if qualities is not None else None
+        except (ValueError, OverflowError):
+            pass
     return tuple(adjusted_intervals), adjusted_qualities if qualities is not None else None
 
 
-def _project_positions(positions, viewport_offset: int, region_width: int) -> list[int]:
+def _project_positions(positions, viewport_offset: int, region_width: int, *, preserve_columns: bool = False):
     if type(positions) is IntColumn and positions.width is None:
-        rel = positions.array - viewport_offset
-        return rel[(rel >= 0) & (rel < region_width)].tolist()
+        arr = positions.array
+        if not len(arr):
+            return []
+        if viewport_offset == 0:
+            lo, hi = int(arr.min()), int(arr.max())
+            if lo >= 0 and hi < region_width:
+                return positions if preserve_columns else arr.tolist()
+            if hi < 0 or lo >= region_width:
+                return []
+            sub = arr[(arr >= 0) & (arr < region_width)]
+            return wrap(read_only(sub)) if preserve_columns else sub.tolist()
+        rel = arr - viewport_offset
+        lo, hi = int(rel.min()), int(rel.max())
+        if lo >= 0 and hi < region_width:
+            return wrap(read_only(rel)) if preserve_columns else rel.tolist()
+        if hi < 0 or lo >= region_width:
+            return []
+        sub = rel[(rel >= 0) & (rel < region_width)]
+        return wrap(read_only(sub)) if preserve_columns else sub.tolist()
     adjusted = []
     for pos in positions or []:
         rel = pos - viewport_offset
@@ -1543,7 +2093,32 @@ def _project_positions(positions, viewport_offset: int, region_width: int) -> li
     return adjusted
 
 
-def _project_deam_events(events, viewport_offset: int, region_width: int) -> list[list[int]]:
+def _project_deam_events(events, viewport_offset: int, region_width: int, *, preserve_columns: bool = False):
+    if type(events) is IntColumn and events.width == 2:
+        arr = events.array
+        if not len(arr):
+            return []
+        if viewport_offset == 0:
+            pos = arr[:, 0]
+            lo, hi = int(pos.min()), int(pos.max())
+            if lo >= 0 and hi < region_width:
+                return events if preserve_columns else arr.tolist()
+            if hi < 0 or lo >= region_width:
+                return []
+            sub = arr[(pos >= 0) & (pos < region_width)]
+            return wrap(read_only(sub)) if preserve_columns else sub.tolist()
+        pos = arr[:, 0] - viewport_offset
+        lo, hi = int(pos.min()), int(pos.max())
+        if lo >= 0 and hi < region_width:
+            out = arr.copy()
+            out[:, 0] = pos
+            return wrap(read_only(out)) if preserve_columns else out.tolist()
+        if hi < 0 or lo >= region_width:
+            return []
+        keep = (pos >= 0) & (pos < region_width)
+        out = arr[keep].copy()
+        out[:, 0] = pos[keep]
+        return wrap(read_only(out)) if preserve_columns else out.tolist()
     adjusted = []
     for event in events or []:
         if not event:
@@ -1558,6 +2133,12 @@ def _stacked_rows(starts, ends, sizes) -> list:
     """``[[start, end, size], ...]`` as Python ints: the rows ``zip`` of the three arrays' lists gives, in one pass."""
     import numpy as np
     return np.stack((starts, ends, sizes), axis=1).tolist() if len(starts) else []
+
+
+def _stacked_column(starts, ends, sizes):
+    """Row-format-2 ``IntColumn`` of ``[start, end, size]``, or ``[]`` when empty."""
+    import numpy as np
+    return wrap(read_only(np.stack((starts, ends, sizes), axis=1))) if len(starts) else []
 
 
 def _whole_track(track, n: int) -> list:
@@ -1577,22 +2158,42 @@ def _project_layer_intervals(
     include_qualities: bool = True,
     index_intervals: bool = True,
     calls=(),
+    preserve_columns: bool = False,
 ) -> Optional[dict]:
     intervals = layer.get("intervals") or []
     adjusted_intervals = []
-    kept_indices = []
+    kept_indices = None
+    every_kept = False
     view_start = viewport_offset
     view_end = viewport_offset + region_width
-    column = _column_view(intervals, viewport_offset, region_width, calls)
-    if column is not None:
-        kept, starts, ends, sizes = column
-        adjusted_intervals = _stacked_rows(starts, ends, sizes)
-        kept_indices = kept.tolist()
-        visible_range = ()
-    elif index_intervals and not calls:
-        intervals, visible_range, _positive_prefix = _visible_interval_range(layer, view_start, view_end)
+    if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 3:
+        arr = intervals.array
+        if not len(arr):
+            return None
+        s0, e0 = arr[:, 0], arr[:, 1]
+        if (int(s0.min()) >= viewport_offset and int(e0.max()) <= viewport_offset + region_width
+                and bool((e0 > s0).all())):
+            every_kept = True
+            if viewport_offset == 0 and arr.shape[1] == 3:
+                adjusted_intervals = intervals if preserve_columns else arr.tolist()
+            else:
+                out = arr[:, :3].copy()
+                if viewport_offset:
+                    out[:, :2] -= viewport_offset
+                adjusted_intervals = wrap(read_only(out)) if preserve_columns else out.tolist()
+            visible_range = ()
+        else:
+            column = _column_view(intervals, viewport_offset, region_width, calls)
+            kept, starts, ends, sizes = column
+            adjusted_intervals = _stacked_column(starts, ends, sizes) if preserve_columns else _stacked_rows(starts, ends, sizes)
+            kept_indices = kept.tolist()
+            visible_range = ()
     else:
-        visible_range = range(len(intervals))
+        kept_indices = []
+        if index_intervals and not calls:
+            intervals, visible_range, _positive_prefix = _visible_interval_range(layer, view_start, view_end)
+        else:
+            visible_range = range(len(intervals))
     for idx in visible_range:
         interval = intervals[idx]
         if len(interval) < 2:
@@ -1612,9 +2213,11 @@ def _project_layer_intervals(
     if not adjusted_intervals:
         return None
 
+    n_kept = len(adjusted_intervals)
     adjusted_layer = {"intervals": adjusted_intervals}
     source_intervals = layer.get("source_intervals")
     if source_intervals is not None:
+        idx_iter = range(n_kept) if every_kept else kept_indices
         adjusted_layer["source_intervals"] = [
             [
                 int(source_intervals[idx][0]) - viewport_offset,
@@ -1625,17 +2228,17 @@ def _project_layer_intervals(
                     else int(source_intervals[idx][1]) - int(source_intervals[idx][0])
                 ),
             ]
-            if idx < len(source_intervals)
+            if idx < len(source_intervals) and source_intervals[idx] is not None
             else list(adjusted_intervals[position])
-            for position, idx in enumerate(kept_indices)
+            for position, idx in enumerate(idx_iter)
         ]
     qualities = layer.get("qualities")
     if include_qualities and qualities is not None:
-        every = len(kept_indices) == len(intervals) and (not kept_indices or kept_indices[-1] == len(kept_indices) - 1)
+        every = every_kept or (len(kept_indices) == len(intervals) and (not kept_indices or kept_indices[-1] == len(kept_indices) - 1))
         adjusted_layer["qualities"] = [
             # Malformed short AQ tracks fail closed at the missing interval
             # instead of compressing later values onto the wrong calls.
-            _whole_track(track, len(kept_indices)) if every else
+            _whole_track(track, n_kept) if every else
             [track[idx] if idx < len(track) else 0 for idx in kept_indices]
             for track in qualities
         ]
@@ -1644,9 +2247,10 @@ def _project_layer_intervals(
     for meta_key in ("annotation_names", "circular_ids"):
         meta_values = layer.get(meta_key)
         if meta_values:
+            idx_iter = range(n_kept) if every_kept else kept_indices
             projected_values = [
                 str(meta_values[idx]) if idx < len(meta_values) else ""
-                for idx in kept_indices
+                for idx in idx_iter
             ]
             if any(projected_values):
                 adjusted_layer[meta_key] = projected_values
@@ -1664,12 +2268,139 @@ def _project_layer_intervals(
     return adjusted_layer
 
 
-def _positive_primary_interval_payload(adjusted_intervals) -> list[list[int]]:
+def _positive_primary_interval_payload(adjusted_intervals):
+    if type(adjusted_intervals) is IntColumn and adjusted_intervals.width is not None and adjusted_intervals.width >= 3:
+        arr = adjusted_intervals.array
+        sub = arr[arr[:, 2] > 0, :3]
+        if not len(sub):
+            return []
+        return wrap(read_only(sub if sub.base is None else sub.copy()))
     return [
         [int(start), int(end), int(size)]
         for start, end, size in adjusted_intervals
         if size > 0
     ]
+
+
+_IDENTITY_KEYS = (
+    "library_id", "source_path", "record_sha256", "alignment_occurrence",
+    "reference_start", "reference_end", "alignment_orientation",
+    "chemical_strand", "daf_strand", "strand", "_original_id", "_display_id",
+    "alignment_spans", "signal",
+    # st/SEQ strand disagreement and graph-lift provenance (record-level).
+    "strand_conflict", "lift", "analysis_id", "_fiberbrowser_inferred_strand", "lift_flipped", "strand_frame",
+    # SV events are in absolute reference coordinates: never shifted.
+    "sv", "sv_evidence", "file_chrom",
+    "aligned_blocks", "sv_segments", "sequence_span",
+    "sv_alignments", "supplementary",
+    # The molecule's scalars (nucmol / nfrmol: services/nuc/scalars.py), the same in every view, and the receipt
+    # that its nucleosome groups are live outputs.
+    "_fiberbrowser_scalars", "_fiberbrowser_nuc_without_calls", "nuc_live",
+    # The dataset's regularity reference for the row's nucreg tiles (cluster fill, frac_above_ref).
+    "_fiberbrowser_nucreg_ref",
+    # A meta-locus row's provenance (site, real coordinates, shared flag) and its record's own read name.
+    "meta", "source_id",
+)
+
+_EXACT_DROP_KEYS = frozenset({
+    "_fiberbrowser_terminal_gaps",
+    "_fiberbrowser_source_order",
+    "_fiberbrowser_nuc_duplicates_primary",
+})
+_EXACT_NONEMPTY_KEYS = (
+    "qualities", "methyl", "methyl_m6a", "methyl_m5c", "deam",
+    "possible_deam_ct", "possible_deam_ga", "fire", "layers",
+)
+_EXACT_CANONICAL_KEYS = (
+    "id", "intervals", *_IDENTITY_KEYS,
+    "methyl", "methyl_m6a", "methyl_m5c", "deam",
+    "possible_deam_ct", "possible_deam_ga",
+    "qualities", "fire", "fire_quality_source", "layers",
+)
+_EXACT_ALLOWED_KEYS = frozenset(_EXACT_CANONICAL_KEYS) | _EXACT_DROP_KEYS
+_EXACT_LAYER_ALLOWED_KEYS = frozenset({
+    "intervals", "qualities", "quality_names", "scale", "params_digest", "lk", "pg", "quality_source",
+})
+
+
+def _exact_view_passthrough_read(
+    read: dict,
+    start: int,
+    end: int,
+    *,
+    include_layer_qualities: bool = True,
+) -> Optional[dict]:
+    """Fast shallow passthrough for an exact-view BAM read whose alignment lies strictly inside ``(start, end)``.
+
+    Returns an exact projected read dict (canonical key order, is_spanning guaranteed False) when every invariant
+    matches ``project_broad_read_to_viewport(..., viewport_offset=0, preserve_columns=True)``; else None.
+    """
+    rs = read.get("reference_start")
+    re_ = read.get("reference_end")
+    if type(rs) is not int or type(re_) is not int or rs <= start or re_ >= end:
+        return None
+    if not read.get("intervals"):
+        return None
+    if not _EXACT_ALLOWED_KEYS.issuperset(read):
+        return None
+    for key in _EXACT_NONEMPTY_KEYS:
+        if key in read and not read[key]:
+            return None
+    if "fire_quality_source" in read and not read.get("fire"):
+        return None
+    raw_layers = read.get("layers")
+    cleaned_layers = None
+    derived_layers = None
+    if raw_layers:
+        if include_layer_qualities:
+            for layer_name, layer in raw_layers.items():
+                if type(layer) is not dict or not _EXACT_LAYER_ALLOWED_KEYS.issuperset(layer):
+                    return None
+                ivs = layer.get("intervals")
+                if not ivs:
+                    return None
+                if "qualities" in layer:
+                    quals = layer["qualities"]
+                    if quals is None:
+                        if cleaned_layers is None:
+                            cleaned_layers = dict(raw_layers)
+                        cleaned_layers[layer_name] = {k: v for k, v in layer.items() if k != "qualities"}
+                    else:
+                        n = len(ivs)
+                        if not all(type(track) is list and len(track) == n for track in quals):
+                            return None
+        else:
+            cleaned_layers = {}
+            for layer_name, layer in raw_layers.items():
+                if type(layer) is not dict or not _EXACT_LAYER_ALLOWED_KEYS.issuperset(layer):
+                    return None
+                ivs = layer.get("intervals")
+                if not ivs:
+                    return None
+                if layer_name == "nuc":
+                    if nuc_layer_duplicates_primary(read):
+                        if derived_layers is None:
+                            derived_layers = ["nuc"]
+                        else:
+                            derived_layers.append("nuc")
+                        continue
+                    return None
+                if "qualities" in layer or "quality_names" in layer:
+                    cleaned_layers[layer_name] = {
+                        k: v for k, v in layer.items()
+                        if k != "qualities" and k != "quality_names"
+                    }
+                else:
+                    cleaned_layers[layer_name] = layer
+    adjusted = {k: read[k] for k in _EXACT_CANONICAL_KEYS if k in read}
+    if cleaned_layers is not None:
+        if cleaned_layers:
+            adjusted["layers"] = cleaned_layers
+        else:
+            adjusted.pop("layers", None)
+    if derived_layers:
+        adjusted["derived_layers"] = derived_layers
+    return adjusted
 
 
 def project_broad_read_to_viewport(
@@ -1682,105 +2413,124 @@ def project_broad_read_to_viewport(
     include_layer_qualities: bool = True,
     index_intervals: bool = True,
     bounds=False,
+    geom_filter=None,
+    preserve_columns: bool = False,
     elide_duplicate_nuc: bool = True,
 ) -> tuple[Optional[dict], bool]:
     """Project a broad-cache read into viewport-relative compact coordinates.
     ``bounds``: this read's ``_read_viewport_bounds`` for the same view and layers, when the caller has them."""
-    from services.background_work import checkpoint
     checkpoint()
     if bounds is False:
-        bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key)
+        bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key, geom_filter=geom_filter)
     if bounds is None:
         return None, False
     _read_start, _read_end, is_spanning = bounds
+    primary_sources = [] if read.get("source_intervals") is not None else None
     adjusted_intervals, adjusted_qualities = _project_primary_intervals(
-        read, viewport_offset, region_width, index_intervals=index_intervals)
+        read, viewport_offset, region_width, index_intervals=index_intervals,
+        sources_out=primary_sources, preserve_columns=preserve_columns)
 
     adjusted_read = {"id": read["id"], "intervals": adjusted_intervals}
+    if primary_sources is not None and len(primary_sources) == len(adjusted_intervals):
+        adjusted_read["source_intervals"] = primary_sources
     # These identify the source alignment, not viewport-relative geometry.
     # Keep them unchanged so consensus overlays cannot cross-project between
     # same-QNAME records after a broad-cache read is cropped.
-    for identity_key in (
-        "library_id", "source_path", "record_sha256", "alignment_occurrence",
-        "reference_start", "reference_end", "alignment_orientation",
-        "chemical_strand", "daf_strand", "strand", "_original_id", "_display_id",
-        "alignment_spans", "signal",
-        # st/SEQ strand disagreement and graph-lift provenance (record-level).
-        "strand_conflict", "lift", "analysis_id", "_fiberbrowser_inferred_strand", "lift_flipped", "strand_frame",
-        # SV events are in absolute reference coordinates: never shifted.
-        "sv", "sv_evidence", "file_chrom",
-        "aligned_blocks", "sv_segments", "sequence_span",
-        "sv_alignments", "supplementary",
-        # The molecule's scalars (nucmol / nfrmol: services/nuc/scalars.py), the same in every view, and the receipt
-        # that its nucleosome groups are live outputs.
-        "_fiberbrowser_scalars", "_fiberbrowser_nuc_without_calls", "nuc_live",
-        # The dataset's regularity reference for the row's nucreg tiles (cluster fill, frac_above_ref).
-        "_fiberbrowser_nucreg_ref",
-        # A meta-locus row's provenance (site, real coordinates, shared flag) and its record's own read name.
-        "meta", "source_id",
-    ):
+    for identity_key in _IDENTITY_KEYS:
         if identity_key in read:
             adjusted_read[identity_key] = read[identity_key]
     if include_methylation:
         if read.get("methyl"):
-            projected_methyl = _project_positions(read["methyl"], viewport_offset, region_width)
+            projected_methyl = _project_positions(
+                read["methyl"], viewport_offset, region_width, preserve_columns=preserve_columns
+            )
             if projected_methyl:
                 adjusted_read["methyl"] = projected_methyl
         if read.get("methyl_m6a"):
-            projected_m6a = _project_positions(read["methyl_m6a"], viewport_offset, region_width)
+            projected_m6a = _project_positions(
+                read["methyl_m6a"], viewport_offset, region_width, preserve_columns=preserve_columns
+            )
             if projected_m6a:
                 adjusted_read["methyl_m6a"] = projected_m6a
         if read.get("methyl_m5c"):
-            projected_m5c = _project_positions(read["methyl_m5c"], viewport_offset, region_width)
+            projected_m5c = _project_positions(
+                read["methyl_m5c"], viewport_offset, region_width, preserve_columns=preserve_columns
+            )
             if projected_m5c:
                 adjusted_read["methyl_m5c"] = projected_m5c
         if read.get("deam"):
-            projected_deam = _project_deam_events(read["deam"], viewport_offset, region_width)
+            projected_deam = _project_deam_events(
+                read["deam"], viewport_offset, region_width, preserve_columns=preserve_columns
+            )
             if projected_deam:
                 adjusted_read["deam"] = projected_deam
         if read.get("possible_deam_ct"):
-            projected_ct = _project_positions(read["possible_deam_ct"], viewport_offset, region_width)
+            projected_ct = _project_positions(
+                read["possible_deam_ct"], viewport_offset, region_width, preserve_columns=preserve_columns
+            )
             if projected_ct:
                 adjusted_read["possible_deam_ct"] = projected_ct
         if read.get("possible_deam_ga"):
-            projected_ga = _project_positions(read["possible_deam_ga"], viewport_offset, region_width)
+            projected_ga = _project_positions(
+                read["possible_deam_ga"], viewport_offset, region_width, preserve_columns=preserve_columns
+            )
             if projected_ga:
                 adjusted_read["possible_deam_ga"] = projected_ga
         # Recompute generic `methyl` from the cropped typed signals (m6A -> m5C -> deam)
         # when cropping emptied the primary generic list, matching compact_read_loader.py.
         if not adjusted_read.get("methyl"):
             if adjusted_read.get("methyl_m6a"):
-                adjusted_read["methyl"] = list(adjusted_read["methyl_m6a"])
+                adjusted_read["methyl"] = adjusted_read["methyl_m6a"] if preserve_columns else list(adjusted_read["methyl_m6a"])
             elif adjusted_read.get("methyl_m5c"):
-                adjusted_read["methyl"] = list(adjusted_read["methyl_m5c"])
+                adjusted_read["methyl"] = adjusted_read["methyl_m5c"] if preserve_columns else list(adjusted_read["methyl_m5c"])
             elif adjusted_read.get("deam"):
-                adjusted_read["methyl"] = [p for p, _ in adjusted_read["deam"]]
+                deam_vals = adjusted_read["deam"]
+                adjusted_read["methyl"] = [int(p) for p in deam_vals.array[:, 0]] if hasattr(deam_vals, "array") else [p for p, _ in deam_vals]
     if adjusted_qualities:
         adjusted_read["qualities"] = adjusted_qualities
-    if layer_key_includes(layer_key, "fire", "msp") and read.get("fire"):
+    live_lift = read.get("live_lift")
+    lift_calls = (live_lift.get("calls") or {}) if live_lift else None
+    allowed_layers = (None if layer_key is None else frozenset() if layer_key == ()
+                      else _expand_layer_key_cached(layer_key if type(layer_key) is tuple else tuple(layer_key)))
+    fire_raw = read.get("fire")
+    if fire_raw and (allowed_layers is None or "fire" in allowed_layers):
         adjusted_fire = []
-        calls = ((read.get("live_lift") or {}).get("calls") or {}).get("fire") or ()
-        column = _column_view(read["fire"], viewport_offset, region_width, calls)
-        if column is not None:
-            _kept, starts, ends, sizes = column
-            adjusted_fire = _stacked_rows(starts, ends, sizes)
-        for i, iv in enumerate(read["fire"] if column is None else ()):
-            clipped = _clip_interval_to_viewport(iv, viewport_offset, region_width,
-                                                 call=calls[i] if i < len(calls) else None)
-            if clipped is not None:
-                adjusted_fire.append([clipped[0], clipped[1], clipped[2]])
+        calls = (lift_calls.get("fire") or ()) if lift_calls is not None else ()
+        if type(fire_raw) is IntColumn and fire_raw.width is not None and fire_raw.width >= 3:
+            arr = fire_raw.array
+            if len(arr):
+                s0, e0 = arr[:, 0], arr[:, 1]
+                if (int(s0.min()) >= viewport_offset and int(e0.max()) <= viewport_offset + region_width
+                        and bool((e0 > s0).all())):
+                    if viewport_offset == 0 and arr.shape[1] == 3:
+                        adjusted_fire = fire_raw if preserve_columns else arr.tolist()
+                    else:
+                        out = arr[:, :3].copy()
+                        if viewport_offset:
+                            out[:, :2] -= viewport_offset
+                        adjusted_fire = wrap(read_only(out)) if preserve_columns else out.tolist()
+                else:
+                    _kept, starts, ends, sizes = _column_view(fire_raw, viewport_offset, region_width, calls)
+                    adjusted_fire = _stacked_column(starts, ends, sizes) if preserve_columns else _stacked_rows(starts, ends, sizes)
+        else:
+            for i, iv in enumerate(fire_raw):
+                clipped = _clip_interval_to_viewport(iv, viewport_offset, region_width,
+                                                     call=calls[i] if i < len(calls) else None)
+                if clipped is not None:
+                    adjusted_fire.append([clipped[0], clipped[1], clipped[2]])
         if adjusted_fire:
             adjusted_read["fire"] = adjusted_fire
             if read.get("fire_quality_source"):
                 adjusted_read["fire_quality_source"] = read["fire_quality_source"]
-    if layer_key_has_payload(layer_key) and read.get("layers"):
+    raw_layers = read.get("layers")
+    if (allowed_layers is None or allowed_layers) and raw_layers:
         adjusted_layers = {}
         derived_layers = []
         positive_primary_intervals = None
-        for layer_name, layer in read["layers"].items():
-            if not layer_key_includes(layer_key, layer_name):
+        for layer_name, layer in raw_layers.items():
+            if allowed_layers is not None and layer_name not in allowed_layers:
                 continue
-            if elide_duplicate_nuc and layer_name == "nuc" and not read.get("live_lift") and not include_layer_qualities and nuc_layer_duplicates_primary(read):
+            if elide_duplicate_nuc and layer_name == "nuc" and not live_lift and not include_layer_qualities and nuc_layer_duplicates_primary(read):
                 derived_layers.append("nuc")
                 continue
             adjusted_layer = _project_layer_intervals(
@@ -1789,10 +2539,11 @@ def project_broad_read_to_viewport(
                 region_width,
                 include_qualities=include_layer_qualities,
                 index_intervals=index_intervals,
-                calls=(((read.get("live_lift") or {}).get("calls") or {}).get(f"layer:{layer_name}") or ()),
+                calls=(lift_calls.get(f"layer:{layer_name}") or ()) if lift_calls is not None else (),
+                preserve_columns=preserve_columns,
             )
             if adjusted_layer is not None:
-                if elide_duplicate_nuc and layer_name == "nuc" and not read.get("live_lift") and not include_layer_qualities:
+                if elide_duplicate_nuc and layer_name == "nuc" and not live_lift and not include_layer_qualities:
                     if positive_primary_intervals is None:
                         positive_primary_intervals = _positive_primary_interval_payload(adjusted_intervals)
                     if adjusted_layer.get("intervals") == positive_primary_intervals:
@@ -1868,6 +2619,7 @@ def _viewport_reads_from_broad(
     cohort_out: Optional[dict] = None,
     overlay: Optional[Callable] = None,
     methylation_reparse_out: Optional[list] = None,
+    broad_cache_key: Optional[tuple] = None,
     exact_read_ids: bool = False,
 ) -> tuple[list[dict], int, int]:
     """``row_filter``: rows that never enter the working set (a lifted display's
@@ -1970,11 +2722,68 @@ def _viewport_reads_from_broad(
     if selected_analysis.get() and read_id_set is not None:
         from services.packed_reads import select_read_ids
         candidates = select_read_ids(all_reads, select_id_set, aliases=not exact_read_ids)
+    geom_filter = geometry_filter(layer_key)
+    preserve_columns = not is_lifted(dataset)
+    bc_include_layer_qualities = (
+        bool(broad_cache_key[6]) if (broad_cache_key is not None and len(broad_cache_key) > 8) else True
+    )
+    exact_passthrough = (
+        exact_view
+        and broad_cache_key is not None
+        and preserve_columns
+        and getattr(dataset, "data_type", None) == "bam"
+        and not getattr(dataset, "derived_layers", None)
+        and not str(broad_cache_key[1]).startswith("meta:")
+        and not isinstance(all_reads, PackedReads)
+        and not isinstance(viewport_reads, PackedReadBuilder)
+        and not quality_filters
+        and overlay is None
+        and row_filter is None
+        and read_ids is None
+        and conjunctive_filter_groups.get() is None
+        and excluded_read_ids.get() is None
+        and structured_read_scope.get() is None
+        and pre_qf_spanning_sink.get() is None
+        and (broad_cache_key[4] if len(broad_cache_key) > 4 else True) == bool(include_methylation)
+        and broad_cache_layer_key(broad_cache_key) == layer_key
+        and (bc_include_layer_qualities or not include_layer_qualities)
+    )
+    if exact_passthrough:
+        ilq = bool(include_layer_qualities)
+        for idx_r, read in enumerate(candidates):
+            if not idx_r & 255:
+                checkpoint()
+            fast_read = _exact_view_passthrough_read(read, start, end, include_layer_qualities=ilq)
+            if fast_read is not None:
+                total_overlapping += 1
+                if not spanning:
+                    viewport_reads.append(fast_read)
+                continue
+            adjusted_read, is_spanning = project_broad_read_to_viewport(
+                read,
+                viewport_offset=viewport_offset,
+                region_width=region_width,
+                include_methylation=include_methylation,
+                layer_key=layer_key,
+                include_layer_qualities=include_layer_qualities,
+                index_intervals=index_intervals,
+                geom_filter=geom_filter,
+                preserve_columns=preserve_columns,
+                elide_duplicate_nuc=False,
+            )
+            if adjusted_read is None:
+                continue
+            total_overlapping += 1
+            if is_spanning:
+                total_spanning += 1
+            if not spanning or is_spanning:
+                viewport_reads.append(adjusted_read)
+        return viewport_reads, total_overlapping, total_spanning
     for read in candidates:
         if row_filter is not None and not row_filter(read):
             continue
         if early_read_id_filter:
-            bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key)
+            bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key, geom_filter=geom_filter)
             if bounds is None:
                 continue
             _read_start, _read_end, is_spanning = bounds
@@ -1994,6 +2803,8 @@ def _viewport_reads_from_broad(
                 include_layer_qualities=include_layer_qualities,
                 index_intervals=index_intervals,
                 bounds=bounds,
+                geom_filter=geom_filter,
+                preserve_columns=preserve_columns,
                 elide_duplicate_nuc=False,
             )
             if adjusted_read is not None and methylation_reparse_out is not None and include_methylation:
@@ -2021,6 +2832,8 @@ def _viewport_reads_from_broad(
             layer_key=layer_key,
             include_layer_qualities=include_layer_qualities,
             index_intervals=index_intervals,
+            geom_filter=geom_filter,
+            preserve_columns=preserve_columns,
             elide_duplicate_nuc=False,
         )
         if adjusted_read is None:
@@ -2121,6 +2934,7 @@ def build_sampled_display_working_set(
     sv_min_len: Optional[int] = None,
     sv_conflict_options=None,
     full_working_set: bool = False,
+    sv_hidden: Iterable[str] = (),
     elide_duplicate_nuc: bool = True,
     min_broad_multiplier: int = 1,
 ) -> tuple[WorkingSet, int]:
@@ -2131,7 +2945,8 @@ def build_sampled_display_working_set(
     (kept and total counts) for the panel to say so.
 
     ``sv_min_len``: also summarise the SV events of every candidate read (not
-    only the sampled ones) as the working set's ``sv_summary``.
+    only the sampled ones) as the working set's ``sv_summary``; ``sv_hidden``: read names the summary leaves out (Hide
+    read, matched on every identity of a row as the read track does), before sampling (merge audit 63 Codex 32 r3 #2).
 
     The UI only receives a capped display pool, but the old path projected all
     overlapping reads with full layer payloads before sampling. This path keeps
@@ -2518,11 +3333,16 @@ def build_sampled_display_working_set(
     seen_candidate_keys: set[tuple] = set()
 
     phase_t0 = time.perf_counter()
+    geom_filter = geometry_filter(layer_key)
     display_index = getattr(all_reads, '_display_index', None)
-    overlapping = (display_index.overlapping(viewport_offset, viewport_offset + region_width,
-                                             include=geometry_filter(layer_key))
-                   if display_index is not None else
-                   iter_broad_read_overlaps(state, all_reads, viewport_offset, viewport_offset + region_width))
+    exact_view = bc_start == start and bc_end == end
+    if display_index is not None:
+        overlapping = display_index.overlapping(viewport_offset, viewport_offset + region_width,
+                                                include=geom_filter)
+    elif exact_view and not isinstance(all_reads, PackedReads):
+        overlapping = ((idx, read, 0, 0) for idx, read in enumerate(all_reads))
+    else:
+        overlapping = iter_broad_read_overlaps(state, all_reads, viewport_offset, viewport_offset + region_width)
     for idx, read, abs_read_start, abs_read_end in overlapping:
         if affected_owners and idx in affected_owners:
             continue
@@ -2530,7 +3350,7 @@ def build_sampled_display_working_set(
             lo, hi = abs_read_start - viewport_offset, abs_read_end - viewport_offset
             bounds = (lo, hi, lo <= 0 and hi >= region_width)
         else:
-            bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key)
+            bounds = _read_viewport_bounds(read, viewport_offset, region_width, layer_key, geom_filter=geom_filter)
         if bounds is None:
             continue
         read_start, read_end, is_spanning = bounds
@@ -2573,8 +3393,13 @@ def build_sampled_display_working_set(
     if sv_min_len is not None:
         from services.sv_events import sv_summary_for_reads
         phase_t0 = time.perf_counter()
+        summary_candidates = [read for _coverage, _idx, read, _is_spanning in candidates]
+        if sv_hidden:
+            from services.state_rules_runtime import _row_hidden
+            hidden_set = frozenset(sv_hidden)
+            summary_candidates = [read for read in summary_candidates if not _row_hidden(read, hidden_set)]
         sv_summary = sv_summary_for_reads(
-            [read for _coverage, _idx, read, _is_spanning in candidates],
+            summary_candidates,
             start, end, int(sv_min_len), scope="loaded", chrom=chrom, conflict_options=sv_conflict_options)
         if timings is not None:
             timings["sv_summary_ms"] = (time.perf_counter() - phase_t0) * 1000
@@ -2617,6 +3442,23 @@ def build_sampled_display_working_set(
             ]
         if timings is not None:
             timings['display_expand_ms'] = (time.perf_counter() - phase_t0) * 1000
+    elif broad_cache_key is not None and isinstance(all_reads, list) and len(all_reads) >= 4096:
+        # Remember displayed/profile indices while raw so background compaction into PackedReads
+        # seeds _selected directly (preserving warm-cache parity for follow-up scan/preview/pans).
+        hot_ids = []
+        if profile_candidates is not None:
+            hot_ids.extend(item[1] for item in profile_candidates)
+        hot_ids.extend(item[1] for item in selected)
+        if hot_ids:
+            cache_lock, _ = _broad_cache_sync(state)
+            with cache_lock:
+                hot_map = getattr(state, "_broad_hot_indices", None)
+                if not isinstance(hot_map, dict):
+                    hot_map = {}
+                    state._broad_hot_indices = hot_map
+                if len(hot_map) >= 64:
+                    hot_map.pop(next(iter(hot_map)), None)
+                hot_map[broad_cache_key] = hot_ids
     # Profile cap 0 means every eligible read, not no profile.
     if profile_layers:
         phase_t0 = time.perf_counter()
@@ -2681,9 +3523,35 @@ def build_sampled_display_working_set(
         and (bc_start < start or (bc_end is not None and bc_end > end))
     )
     phase_t0 = time.perf_counter()
-    for _coverage, _idx, read, is_spanning in selected:
+    bc_ilq = (
+        bool(broad_cache_key[6]) if (broad_cache_key is not None and len(broad_cache_key) > 8) else True
+    )
+    can_passthrough = (
+        exact_view
+        and not check_reparse_methyl
+        and elide_duplicate_nuc
+        and broad_cache_key is not None
+        and getattr(dataset, "data_type", None) == "bam"
+        and not getattr(dataset, "derived_layers", None)
+        and not str(broad_cache_key[1]).startswith("meta:")
+        and not quality_filters
+        and scan_overlay is None
+        and (broad_cache_key[4] if len(broad_cache_key) > 4 else True) == bool(include_methylation)
+        and broad_cache_layer_key(broad_cache_key) == layer_key
+        and (bc_ilq or not include_layer_qualities)
+    )
+    proj_index_intervals = not exact_view and display_index is None
+    ilq = bool(include_layer_qualities)
+    for idx_sel, (_coverage, _idx, read, is_spanning) in enumerate(selected):
         is_rescued = _idx in rescued_indices
         row_offset = 0 if is_rescued else viewport_offset
+        if can_passthrough and not is_rescued:
+            if not idx_sel & 255:
+                checkpoint()
+            fast_read = _exact_view_passthrough_read(read, start, end, include_layer_qualities=ilq)
+            if fast_read is not None:
+                viewport_reads.append(fast_read)
+                continue
         adjusted_read, _ = project_broad_read_to_viewport(
             read,
             viewport_offset=row_offset,
@@ -2691,7 +3559,9 @@ def build_sampled_display_working_set(
             include_methylation=include_methylation,
             layer_key=layer_key,
             include_layer_qualities=include_layer_qualities,
-            index_intervals=(display_index is None) or is_rescued,
+            index_intervals=proj_index_intervals or is_rescued,
+            geom_filter=geom_filter,
+            preserve_columns=True,
             elide_duplicate_nuc=elide_duplicate_nuc,
         )
         if adjusted_read is None:
@@ -3564,6 +4434,7 @@ def try_compact_all_display_from_broad(
                 include_layer_qualities=eff_include_qualities,
                 index_intervals=False,
                 bounds=r_bounds,
+                preserve_columns=True,
             )
             if r_proj is None:
                 continue
@@ -3683,6 +4554,7 @@ def try_compact_all_display_from_broad(
             include_layer_qualities=eff_include_qualities,
             index_intervals=False,
             bounds=bounds,
+            preserve_columns=True,
         )
         if projected is None:
             continue
@@ -3758,7 +4630,19 @@ def working_set_sample_level(state, dataset, chrom: str, start: int, end: int, *
     low_memory = getattr(state, 'performance', {}).get('effective') == 'low'
     if not (low_memory or display_sampling(dataset)):
         return 0
-    return 1 if decode_read_scope.get() is not None else sample_level(state, dataset, chrom, start, end)
+    if decode_read_scope.get() is not None:
+        return 1
+    if low_memory:
+        # Target 2x the working-set cap (e.g. 4,000 raw pre-filter reads for a 2,000-read cap)
+        # with floor(log2) so narrow high-depth loci land near max_working_reads (~1,500-2,000)
+        # instead of 10x below it; cap_working_reads_preserving_pins enforces the exact cap.
+        ws_cap = int(getattr(state, 'max_working_reads', 0) or 0)
+        return sample_level(
+            state, dataset, chrom, start, end,
+            target_override=(2 * ws_cap) if ws_cap > 0 else None,
+            floor_level=ws_cap > 0,
+        )
+    return sample_level(state, dataset, chrom, start, end)
 
 
 def _build_working_set(
@@ -4015,8 +4899,9 @@ def _build_working_set(
         use_bounded_prefetch = bool(level)
     broad_multiplier = max(1.0, float(broad_prefetch_multiplier or 1))
     if use_bounded_prefetch and getattr(dataset, "data_type", None) in ("bam", "bam_livelift"):
-        from services.read_sampling import bounded_prefetch
-        broad_multiplier = float(bounded_prefetch(state, dataset, chrom, start, end, int(broad_multiplier), level))
+        from services.read_sampling import MIN_PREFETCH, bounded_prefetch
+        if broad_multiplier > MIN_PREFETCH:
+            broad_multiplier = float(bounded_prefetch(state, dataset, chrom, start, end, int(broad_multiplier), level))
     if getattr(dataset, "data_type", None) == "bigbed" and not effective_min_footprints:
         broad_multiplier = min(broad_multiplier, 2.0)
     broad_width = max(region_width, int(round(region_width * broad_multiplier)))
@@ -4128,7 +5013,10 @@ def _build_working_set(
                 int(legacy_nuc_min_size or 90), effective_min_footprints,
                 topology, bool(hide_uncalled),
             )
-            _store_broad_cache_entry(state, broad_cache_key, all_reads, generation, epoch)
+            _store_broad_cache_entry(
+                state, broad_cache_key, all_reads, generation, epoch,
+                lifted=getattr(dataset, "data_type", None) == "bam_livelift",
+            )
         else:
             from services.sv_molecules import MoleculeBudgetError
             try:
@@ -4262,6 +5150,7 @@ def _build_working_set(
             cohort_out=cohort_description,
             overlay=scan_overlay,
             methylation_reparse_out=reparse_methyl,
+            broad_cache_key=broad_cache_key,
             exact_read_ids=exact_read_ids,
         )
         if reparse_methyl:
@@ -4491,6 +5380,7 @@ def _own_reads(working_set: WorkingSet) -> WorkingSet:
     out = copy.copy(working_set)
     out.reads = list(working_set.reads)
     out._read_by_id = None
+    out._sv_summary_memo = OrderedDict()
     out._interval_table_cache = shared_cache()
     return out
 
@@ -4513,14 +5403,25 @@ def _store_working_set(state, key: tuple, working_set: WorkingSet, dataset_id: s
     large sets are kept compressed (expanded again on every use); a scoped set (a repeated sort of named reads) is
     kept as objects, its bytes still counted against the cache's budget."""
     viewport_reads = working_set.reads
+    defer = False
     if pack and isinstance(state._working_set_cache, ByteCache) and len(viewport_reads) >= 4096:
-        import copy
-        retained = copy.copy(working_set)
-        # Packing yields to navigation. Never pause while holding the
-        # cache lock the new visible request needs to look up its reads.
-        # This exact-viewport cache serves analyses by sequential iteration.
-        # The broad cohort owns the spatial index used for navigation.
-        retained.reads = pack_reads(viewport_reads, display_index=False)
+        if (
+            _should_defer_pack(state, state._working_set_cache, viewport_reads)
+            and _prepare_deferred_store(
+                state, state._working_set_cache, key, (working_set, 0.0),
+                display_index=False, is_working_set=True,
+            )
+        ):
+            retained = working_set
+            defer = True
+        else:
+            import copy
+            retained = copy.copy(working_set)
+            # Packing yields to navigation. Never pause while holding the
+            # cache lock the new visible request needs to look up its reads.
+            # This exact-viewport cache serves analyses by sequential iteration.
+            # The broad cohort owns the spatial index used for navigation.
+            retained.reads = pack_reads(viewport_reads, display_index=False)
     else:
         retained = working_set
     cache_lock, _inflight = _broad_cache_sync(state)

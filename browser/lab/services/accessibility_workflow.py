@@ -36,7 +36,7 @@ PANEL_PARAMETERS = {
     'detect_method': str, 'min_fraction': float, 'detect_q': float, 'min_fold': float, 'min_open_reads': int,
 }
 # Panel parameters an older FiberHMM may not have, with the words the panel uses for them.
-NEWER_PARAMETERS = {'clip_gaps_to_region': 'Count each gap toward one region only', 'detect_method': 'NFR detection method', 'min_fraction': 'Rarest NFR', 'detect_q': 'Detection q',
+NEWER_PARAMETERS = {'clip_gaps_to_region': 'Count each gap toward one region only', 'detect_method': 'How NFRs are found', 'min_fraction': 'Find NFRs open in at least N%', 'detect_q': 'Detection q (FDR)',
                     'min_fold': 'Fold over background', 'min_open_reads': 'Minimum open reads'}
 NOT_AVAILABLE = ('The Accessibility preview needs FiberHMM with the experimental fiberhmm.inference.accessibility '
                  'engine (fiberhmm-nfr; the exp/fh-nfr preview build).')
@@ -285,17 +285,63 @@ def submit(state, request):
         raise ValueError(f"The given NFR region ({shown}) is outside the view {request['chrom']}:{request['start']:,}–{request['end']:,}: "
                          'clear it (NFRs, beside Find) to detect NFRs here, or go to it.')
     from services.consensus_workflow import _snapshot
+    from services.genome_loading import state_lock
+    from services.sessions_endpoint import workspace_state
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        check_request_generation,
+        is_workspace_publishing,
+        workspace_generation,
+    )
+    ws = workspace_state(state)
+    with state_lock(ws):
+        check_request_generation(ws, context='Submit Accessibility run')
+        assert_workspace_not_publishing(ws, context='Submit Accessibility run')
+        init_gen = workspace_generation(ws)
+        init_datasets = {d: state.get_dataset(d) for d in ids}
+        for dsid, ds in init_datasets.items():
+            if ds is None:
+                raise ValueError(f'Dataset {dsid!r} is no longer open')
+    # Stage filesystem work (source stat snapshot and artifact directory) strictly OUTSIDE locks (R20-H04).
     snapshot = _snapshot(state, ids)
-    jobs, lock = _session(state)
-    with lock:
-        if any(j['status'] in ('queued', 'running', 'cancelling') for j in jobs.values()):
-            raise ValueError('An Accessibility run is already running in this session; cancel it or wait')
-        job_id = uuid.uuid4().hex
-        out = Path(tempfile.mkdtemp(prefix='fiberbrowser-accessibility-'))
-        job = dict(job_id=job_id, status='queued', stage='queued', message='Waiting for the Accessibility worker', created_at=time.time(),
-                   request=request, artifact_dir=str(out), _cancel=threading.Event(), _snapshot=snapshot, experimental=True,
-                   parameters=opt.as_dict())
-        jobs[job_id] = job
+    out = Path(tempfile.mkdtemp(prefix='fiberbrowser-accessibility-'))
+    job_id = uuid.uuid4().hex
+    job = dict(job_id=job_id, status='queued', stage='queued', message='Waiting for the Accessibility worker', created_at=time.time(),
+               request=request, artifact_dir=str(out), _cancel=threading.Event(), _snapshot=snapshot, experimental=True,
+               parameters=opt.as_dict())
+    admitted = False
+    try:
+        with state_lock(ws):
+            check_request_generation(ws, context='Submit Accessibility run')
+            assert_workspace_not_publishing(ws, context='Submit Accessibility run')
+            cur_gen = workspace_generation(ws)
+            if cur_gen != init_gen:
+                raise WorkspaceReplacedError(init_gen, cur_gen, 'Submit Accessibility run: workspace was replaced while staging.')
+            for dsid, init_ds in init_datasets.items():
+                if state.get_dataset(dsid) is not init_ds:
+                    raise ValueError(f'Dataset {dsid!r} changed or was closed before Accessibility run started')
+            jobs, lock = _session(ws)
+            with lock:
+                if any(j['status'] in ('queued', 'running', 'cancelling') for j in jobs.values()):
+                    raise ValueError('An Accessibility run is already running in this session; cancel it or wait')
+                jobs[job_id] = job
+            submit_gen = cur_gen
+            submit_jobs = jobs
+            submit_lock = lock
+            bump_workspace_mutation_rev(ws)
+            admitted = True
+    finally:
+        if not admitted:
+            shutil.rmtree(out, ignore_errors=True)
+
+    def _wait_publication_settled() -> None:
+        # If a commit just started publishing on the same generation, wait briefly off-lock
+        # so we either see the replacement generation (and abort) or see rollback cleanly settle.
+        deadline = time.monotonic() + 5.0
+        while is_workspace_publishing(ws) and workspace_generation(ws) == submit_gen and time.monotonic() < deadline:
+            time.sleep(0.005)
 
     def worker():
         from services.background_work import configure_worker_threads
@@ -304,7 +350,7 @@ def submit(state, request):
             def progress(stage, message=None, **work):
                 if job['_cancel'].is_set():
                     raise AccessibilityCancelled('Cancelled')
-                with lock:
+                with submit_lock:
                     job.setdefault('started_at', time.time())
                     if job['status'] != 'cancelling':
                         job['status'] = 'running'
@@ -316,13 +362,13 @@ def submit(state, request):
                 from services.consensus_workflow import load_payload
                 payload = load_payload(state, request, options, progress)
                 payload.pop('browser_warnings', None)
-            with lock:
+            with submit_lock:
                 job['payload_source'] = f'reused from Find classes run {reused[:8]}' if reused else 'loaded'
             if not any(s['units'] for s in payload['strata']):
                 raise ValueError('No molecules in this region. Check the chromosome, coordinates and datatype.')
             classes, class_job = _class_elements(state, request, snapshot, loader_input.get('input'), acc, preferred=reused)
             if class_job:
-                with lock:
+                with submit_lock:
                     job['class_job_id'] = class_job
             progress('nfr', 'Finding NFR variants')
             inputs = dict(browser_sources=snapshot, loader_parameters=loader_input, payload_source=job.get('payload_source'),
@@ -333,29 +379,65 @@ def submit(state, request):
                 result, execution_scan = run_prepared('nfr', scan_inputs, payload, params, out, progress,
                     runner=acc.run_accessibility, loader_parameters=loader_input, classes=classes,
                     inputs=inputs, cancel=job['_cancel'])
-                with lock:
+                with submit_lock:
                     job.update(execution_engine='scan:nfr', execution_scan=execution_scan)
             else:
-                with lock:
+                with submit_lock:
                     job.update(execution_engine='legacy', execution_note=reason)
                 result = acc.run_accessibility(payload, params, out, progress, classes=classes, inputs=inputs)
-            with lock:
-                if job['_cancel'].is_set():
-                    raise AccessibilityCancelled('Cancelled before the result was installed')
-                from services.consensus_workflow import _same_sources
-                if not _same_sources(job['_snapshot'], _snapshot(state, ids)):
-                    raise ValueError('Input datasets changed during the run; the result was not installed')
-                job['result'] = result
-                job.update(status='complete', stage='complete', message='NFR variants ready', finished_at=time.time())
-                finish_progress(job)
+            # Stat source files strictly OFF-LOCK before taking state_lock(ws) -> submit_lock (R20-H04).
+            from services.consensus_workflow import _same_sources
+            cur_sources = _snapshot(state, ids)
+            if not _same_sources(job['_snapshot'], cur_sources):
+                raise ValueError('Input datasets changed during the run; the result was not installed')
+            _wait_publication_settled()
+            with state_lock(ws):
+                if (
+                    is_workspace_publishing(ws)
+                    or workspace_generation(ws) != submit_gen
+                    or ws.__dict__.get('accessibility_jobs') is not submit_jobs
+                ):
+                    return
+                for dsid, init_ds in init_datasets.items():
+                    if state.get_dataset(dsid) is not init_ds:
+                        raise ValueError('Input datasets changed during the run; the result was not installed')
+                with submit_lock:
+                    if submit_jobs.get(job_id) is not job:
+                        return
+                    if job['_cancel'].is_set():
+                        raise AccessibilityCancelled('Cancelled before the result was installed')
+                    job['result'] = result
+                    job.update(status='complete', stage='complete', message='NFR variants ready', finished_at=time.time())
+                    finish_progress(job)
+                bump_workspace_mutation_rev(ws)
         except AccessibilityCancelled as exc:
-            with lock:
-                job.update(status='cancelled', message=str(exc), finished_at=time.time())
+            _wait_publication_settled()
+            with state_lock(ws):
+                is_live = (
+                    not is_workspace_publishing(ws)
+                    and workspace_generation(ws) == submit_gen
+                    and ws.__dict__.get('accessibility_jobs') is submit_jobs
+                )
+                with submit_lock:
+                    if submit_jobs.get(job_id) is job and (is_live or ws.__dict__.get('accessibility_jobs') is not submit_jobs):
+                        job.update(status='cancelled', message=str(exc), finished_at=time.time())
+                if is_live and submit_jobs.get(job_id) is job:
+                    bump_workspace_mutation_rev(ws)
         except Exception as exc:
             import traceback
             traceback.print_exc()
-            with lock:
-                job.update(status='error', message=str(exc), error_type=type(exc).__name__, finished_at=time.time())
+            _wait_publication_settled()
+            with state_lock(ws):
+                is_live = (
+                    not is_workspace_publishing(ws)
+                    and workspace_generation(ws) == submit_gen
+                    and ws.__dict__.get('accessibility_jobs') is submit_jobs
+                )
+                with submit_lock:
+                    if submit_jobs.get(job_id) is job and (is_live or ws.__dict__.get('accessibility_jobs') is not submit_jobs):
+                        job.update(status='error', message=str(exc), error_type=type(exc).__name__, finished_at=time.time())
+                if is_live and submit_jobs.get(job_id) is job:
+                    bump_workspace_mutation_rev(ws)
     import contextvars
     job['_future'] = _EXECUTOR.submit(contextvars.copy_context().run, worker)
     return _summary(job)
@@ -399,13 +481,29 @@ def list_jobs(state):
 
 
 def cancel(state, job_id):
-    jobs, lock = _session(state)
-    with lock:
-        job = jobs[job_id]
-        if job['status'] in ('queued', 'running', 'cancelling'):
-            job['_cancel'].set()
-            job.update(status='cancelling', message='Cancelling at the next checkpoint', updated_at=time.time())
-        return _summary(job, with_result=False)
+    from services.genome_loading import state_lock
+    from services.sessions_endpoint import workspace_state
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        check_request_generation,
+    )
+    ws = workspace_state(state)
+    with state_lock(ws):
+        check_request_generation(ws, context='Cancel Accessibility run')
+        assert_workspace_not_publishing(ws, context='Cancel Accessibility run')
+        jobs, lock = _session(ws)
+        changed = False
+        with lock:
+            job = jobs[job_id]
+            if job['status'] in ('queued', 'running', 'cancelling'):
+                job['_cancel'].set()
+                job.update(status='cancelling', message='Cancelling at the next checkpoint', updated_at=time.time())
+                changed = True
+            summary = _summary(job, with_result=False)
+        if changed:
+            bump_workspace_mutation_rev(ws)
+    return summary
 
 
 def _complete(state, job_id):
@@ -521,29 +619,107 @@ def _rewrite_outputs(job):
 
 
 # ------------------------------------------------------------------ sessions
-def export_session_runs(state, frontend=None):
+def snapshot_session_runs_locked(state, frontend=None, *, strict: bool = False):
+    """Capture a pure in-memory snapshot of completed Accessibility runs under ``accessibility_lock``.
+
+    Performs ZERO filesystem I/O (no ``Path.is_file()`` or ``manifest.json`` reads) and ZERO gzip
+    compression while holding locks (R16-M02). Call ``finalize_session_runs_off_lock`` after releasing
+    workspace, reference, and workflow locks.
+    When ``strict=True`` (exact checkpoints, recovery, and v3 exact exports, R18-H07), refuses
+    explicitly if completed runs exceed ``MAX_SESSION_RUNS`` instead of silently dropping older runs.
+    """
+    import copy
+
     if 'accessibility_jobs' not in state.__dict__:
         return None
     jobs, lock = _session(state)
-    runs = []
+    entries = []
     with lock:
-        done = sorted((j for j in jobs.values() if j.get('status') == 'complete' and j.get('result')),
-                      key=lambda j: j.get('finished_at') or 0)[-MAX_SESSION_RUNS:]
+        all_done = sorted(
+            (j for j in jobs.values() if j.get('status') == 'complete' and j.get('result')),
+            key=lambda j: j.get('finished_at') or 0,
+        )
+        if strict and len(all_done) > MAX_SESSION_RUNS:
+            from services.checkpoint_schema import CheckpointRefusalError
+            raise CheckpointRefusalError(
+                "unsupported_accessibility_run_count",
+                f"Workspace has {len(all_done)} completed Accessibility runs, exceeding the exact preservation limit of {MAX_SESSION_RUNS}.",
+                remediation=f"Remove older Accessibility runs until at most {MAX_SESSION_RUNS} remain before capturing an exact checkpoint.",
+                status_code=409,
+                category="unsupported",
+                details={"count": len(all_done), "limit": MAX_SESSION_RUNS},
+            )
+        done = all_done[-MAX_SESSION_RUNS:]
         for job in done:
-            try:
-                manifest = job.get('_manifest')
-                if manifest is None and job.get('artifact_dir') and (Path(job['artifact_dir']) / 'manifest.json').is_file():
-                    manifest = (Path(job['artifact_dir']) / 'manifest.json').read_text()
-                blob = gzip.compress(json.dumps(dict(result=job['result'], request=job.get('request'), message=job.get('message'),
-                                                     payload_source=job.get('payload_source'), class_job_id=job.get('class_job_id'),
-                                                     finished_at=job.get('finished_at'), manifest=manifest),
-                                                separators=(',', ':')).encode(), compresslevel=6)
-            except Exception:
-                import traceback
-                traceback.print_exc()
-                continue
-            runs.append(dict(job_id=job['job_id'], sources=job.get('_snapshot'), payload_gz_b64=base64.b64encode(blob).decode('ascii')))
+            entries.append(dict(
+                job_id=job['job_id'],
+                result=copy.deepcopy(job['result']),
+                request=copy.deepcopy(job.get('request')),
+                message=job.get('message'),
+                payload_source=job.get('payload_source'),
+                class_job_id=job.get('class_job_id'),
+                finished_at=job.get('finished_at'),
+                manifest=job.get('_manifest'),
+                artifact_dir=job.get('artifact_dir'),
+                sources=copy.deepcopy(job.get('_snapshot')),
+            ))
+    return entries if entries else None
+
+
+def finalize_session_runs_off_lock(entries, *, strict: bool = False):
+    """Read any uncached ``manifest.json`` artifacts and compress Accessibility runs strictly OFF locks (R16-M02, R17-H10).
+
+    When ``strict=True`` (used by exact checkpoint capture and crash recovery), any manifest read or
+    serialization failure raises :class:`CheckpointRefusalError` instead of silently dropping completed runs.
+    """
+    if not entries:
+        return None
+    runs = []
+    for entry in entries:
+        try:
+            manifest = entry.get('manifest')
+            artifact_dir = entry.get('artifact_dir')
+            if manifest is None and artifact_dir:
+                manifest_path = Path(artifact_dir) / 'manifest.json'
+                if manifest_path.is_file():
+                    manifest = manifest_path.read_text()
+            blob = gzip.compress(json.dumps(dict(
+                result=entry['result'],
+                request=entry.get('request'),
+                message=entry.get('message'),
+                payload_source=entry.get('payload_source'),
+                class_job_id=entry.get('class_job_id'),
+                finished_at=entry.get('finished_at'),
+                manifest=manifest,
+            ), separators=(',', ':')).encode(), compresslevel=6)
+        except Exception as exc:
+            if strict:
+                from services.checkpoint_schema import CheckpointRefusalError
+                raise CheckpointRefusalError(
+                    "incomplete_accessibility_export",
+                    f"Failed to serialize completed Accessibility run {entry.get('job_id')!r}: {exc}",
+                    remediation="Ensure Accessibility run artifacts remain readable on disk and retry.",
+                    status_code=409,
+                    category="unsupported",
+                    details={"job_id": entry.get("job_id")},
+                ) from exc
+            import traceback
+            traceback.print_exc()
+            continue
+        runs.append(dict(job_id=entry['job_id'], sources=entry.get('sources'), payload_gz_b64=base64.b64encode(blob).decode('ascii')))
+    if strict and len(runs) != len(entries):
+        from services.checkpoint_schema import CheckpointRefusalError
+        raise CheckpointRefusalError(
+            "incomplete_accessibility_export",
+            f"Accessibility export lost {len(entries) - len(runs)} completed run(s) during serialization.",
+            status_code=409,
+            category="unsupported",
+        )
     return dict(schema=SESSION_RUNS_SCHEMA, runs=runs) if runs else None
+
+
+def export_session_runs(state, frontend=None):
+    return finalize_session_runs_off_lock(snapshot_session_runs_locked(state, frontend))
 
 
 def session_run_ids(session):
@@ -556,17 +732,29 @@ def session_run_ids(session):
 def dispose_session(state, keep_job_ids=()):
     if 'accessibility_jobs' not in state.__dict__:
         return
+    from contextlib import nullcontext
     from lab.services.accessibility_analysis import dispose_transfers
+    from services.genome_loading import state_lock
+    from services.sessions_endpoint import workspace_state
+    from services.workspace_generation import bump_workspace_mutation_rev
+    from state.browser_state import BrowserState
+    ws = workspace_state(state)
+    use_ws_lock = isinstance(ws, BrowserState)
     dispose_transfers(state)
-    jobs, lock = _session(state)
-    with lock:
-        keep = {j for j in keep_job_ids if jobs.get(j, {}).get('status') == 'complete'}
-        dropped = [j for k, j in jobs.items() if k not in keep]
-        for j in dropped:
-            if j.get('_cancel') is not None:
-                j['_cancel'].set()
-        for k in [k for k in jobs if k not in keep]:
-            jobs.pop(k)
+    with (state_lock(ws) if use_ws_lock else nullcontext()):
+        if 'accessibility_jobs' not in state.__dict__:
+            return
+        jobs, lock = _session(state)
+        with lock:
+            keep = {j for j in keep_job_ids if jobs.get(j, {}).get('status') == 'complete'}
+            dropped = [j for k, j in jobs.items() if k not in keep]
+            for j in dropped:
+                if j.get('_cancel') is not None:
+                    j['_cancel'].set()
+            for k in [k for k in jobs if k not in keep]:
+                jobs.pop(k)
+        if dropped and use_ws_lock:
+            bump_workspace_mutation_rev(ws)
     dirs = [j.get('artifact_dir') for j in dropped if j.get('artifact_dir')]
     futures = [j.get('_future') for j in dropped if j.get('_future') is not None]
 
@@ -602,40 +790,154 @@ def _decode_run(run):
     return value
 
 
-def restore_session_runs(state, session):
+def _validate_run_dataset_ids_and_sources(
+    run: dict,
+    saved: dict,
+    job_id: str,
+    *,
+    declared_dataset_ids: Optional[set[str]] = None,
+) -> tuple[Optional[list[str]], Optional[str]]:
+    """Strictly validate ``saved['request']['dataset_ids']`` and ``run['sources']`` coverage (R20-M03)."""
+    request = saved.get('request')
+    if not isinstance(request, dict):
+        return None, f"Accessibility run {job_id!r} payload is missing a valid request object."
+    raw_ids = request.get('dataset_ids')
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return None, f"Accessibility run {job_id!r} request.dataset_ids must be a non-empty list of dataset IDs."
+    seen_ds: set[str] = set()
+    clean_ids: list[str] = []
+    for idx, dsid in enumerate(raw_ids):
+        if not isinstance(dsid, str) or not dsid.strip():
+            return None, f"Accessibility run {job_id!r} request.dataset_ids[{idx}] must be a non-blank string."
+        if dsid in seen_ds:
+            return None, f"Accessibility run {job_id!r} contains duplicate dataset_id {dsid!r}."
+        if declared_dataset_ids is not None and dsid not in declared_dataset_ids:
+            return None, f"Accessibility run {job_id!r} references undeclared dataset_id {dsid!r}."
+        seen_ds.add(dsid)
+        clean_ids.append(dsid)
+    if not isinstance(saved.get('result'), dict) or not isinstance(saved['result'].get('molecules'), dict):
+        return None, f"Accessibility run {job_id!r} payload is incomplete (missing result.molecules)."
+    sources = run.get('sources')
+    if not isinstance(sources, dict) or not sources:
+        return None, f"Accessibility run {job_id!r} is missing valid source provenance."
+    if set(sources.keys()) != seen_ds:
+        return None, f"Accessibility run {job_id!r} source provenance keys do not match request.dataset_ids."
+    for dsid in clean_ids:
+        row = sources.get(dsid)
+        if not isinstance(row, dict):
+            return None, f"Accessibility run {job_id!r} source entry for {dsid!r} must be an object."
+        paths = row.get('paths')
+        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
+            return None, f"Accessibility run {job_id!r} source paths for {dsid!r} must be a non-empty list of strings."
+        files = row.get('files')
+        if not isinstance(files, list):
+            return None, f"Accessibility run {job_id!r} source files for {dsid!r} must be a list."
+        for fentry in files:
+            if (
+                not isinstance(fentry, list)
+                or len(fentry) < 2
+                or not isinstance(fentry[0], str)
+                or not fentry[0].strip()
+                or isinstance(fentry[1], bool)
+                or not isinstance(fentry[1], int)
+                or fentry[1] < 0
+            ):
+                return None, f"Accessibility run {job_id!r} has malformed source file metadata for {dsid!r}."
+    return clean_ids, None
+
+
+def validate_accessibility_runs_block(session) -> Optional[str]:
+    """Strictly validate ``session['accessibility_runs']`` before staging/activation (R19-H05, R20-M03).
+
+    Returns an error string if the block is malformed, uses an unknown schema, exceeds
+    ``MAX_SESSION_RUNS``, contains non-object entries, lacks/duplicates ``job_id``, has invalid
+    ``request.dataset_ids`` or ``sources`` coverage, or fails decoding.
+    """
+    if not isinstance(session, dict) or 'accessibility_runs' not in session or session['accessibility_runs'] is None:
+        return None
+    block = session.get('accessibility_runs')
+    if not isinstance(block, dict):
+        return "Session 'accessibility_runs' must be an object."
+    if block.get('schema') != SESSION_RUNS_SCHEMA:
+        return f"Unsupported accessibility_runs schema: {block.get('schema')!r} (expected {SESSION_RUNS_SCHEMA!r})."
+    runs = block.get('runs')
+    if not isinstance(runs, list):
+        return "Session 'accessibility_runs.runs' must be a list."
+    if len(runs) > MAX_SESSION_RUNS:
+        return f"Session contains {len(runs)} Accessibility runs, exceeding the maximum of {MAX_SESSION_RUNS}."
+    declared_ds: Optional[set[str]] = None
+    raw_datasets = session.get('datasets')
+    if isinstance(raw_datasets, list):
+        declared_ds = {
+            str(d.get('id'))
+            for d in raw_datasets
+            if isinstance(d, dict) and isinstance(d.get('id'), str) and d.get('id').strip()
+        }
+    seen_ids: set[str] = set()
+    for idx, run in enumerate(runs):
+        if not isinstance(run, dict):
+            return f"Accessibility run at index {idx} must be an object."
+        job_id = run.get('job_id')
+        if not isinstance(job_id, str) or not job_id.strip():
+            return f"Accessibility run at index {idx} is missing a valid job_id."
+        if job_id in seen_ids:
+            return f"Duplicate Accessibility run job_id {job_id!r}."
+        seen_ids.add(job_id)
+        try:
+            saved = _decode_run(run)
+        except Exception as exc:
+            return f"Accessibility run {job_id!r} failed payload decoding: {exc}"
+        _ids, err = _validate_run_dataset_ids_and_sources(run, saved, job_id, declared_dataset_ids=declared_ds)
+        if err:
+            return err
+    return None
+
+
+def restore_session_runs(state, session, *, strict: bool = False):
     """Bring back the session's Accessibility runs under their own ids once its datasets are open again."""
-    block = (session or {}).get('accessibility_runs')
-    if not isinstance(block, dict) or block.get('schema') != SESSION_RUNS_SCHEMA:
+    if not isinstance(session, dict) or 'accessibility_runs' not in session or session['accessibility_runs'] is None:
         return [], []
+    if strict:
+        err = validate_accessibility_runs_block(session)
+        if err:
+            return [], [err]
+    block = session.get('accessibility_runs')
+    if not isinstance(block, dict) or block.get('schema') != SESSION_RUNS_SCHEMA:
+        return [], ([f"Unsupported accessibility_runs schema: {block.get('schema') if isinstance(block, dict) else type(block).__name__!r}"] if strict else [])
     from services.consensus_workflow import _same_session_sources, _snapshot
     jobs, lock = _session(state)
     restored, problems = [], []
-    runs = [r for r in block.get('runs') or [] if isinstance(r, dict)]
+    raw_runs = block.get('runs') or []
+    runs = [r for r in raw_runs if isinstance(r, dict)]
     if len(runs) > MAX_SESSION_RUNS:
         problems.append(f'{len(runs) - MAX_SESSION_RUNS} Accessibility runs beyond the {MAX_SESSION_RUNS} a session keeps were skipped')
         runs = runs[-MAX_SESSION_RUNS:]
     for run in runs:
         job_id = str(run.get('job_id') or '')
         if not job_id:
+            if strict:
+                problems.append('Accessibility run is missing a valid job_id')
             continue
         with lock:
             present = jobs.get(job_id)
         if present is not None and present.get('status') == 'complete':
             # Kept through the import (the same session reopened): still only if its files are the open ones.
             try:
-                ids = list((present.get('request') or {}).get('dataset_ids') or [])
-                if _same_session_sources(run.get('sources'), _snapshot(state, ids)):
-                    restored.append(job_id); continue
+                pres_req = present.get('request') if isinstance(present.get('request'), dict) else {}
+                raw_pres_ids = pres_req.get('dataset_ids')
+                if isinstance(raw_pres_ids, list) and raw_pres_ids and all(isinstance(d, str) and d.strip() for d in raw_pres_ids):
+                    if _same_session_sources(run.get('sources'), _snapshot(state, raw_pres_ids)):
+                        restored.append(job_id); continue
             except Exception:
                 pass
             with lock:
                 jobs.pop(job_id, None)
         try:
             saved = _decode_run(run)
-            request = saved.get('request') or {}
-            ids = list(request.get('dataset_ids') or [])
-            if not ids or not isinstance(saved.get('result'), dict) or not isinstance(saved['result'].get('molecules'), dict):
-                raise ValueError('the saved run is incomplete')
+            ids, v_err = _validate_run_dataset_ids_and_sources(run, saved, job_id)
+            if v_err or not ids:
+                raise ValueError(v_err or 'the saved run is incomplete')
+            request = saved['request']
             current = _snapshot(state, ids)
             if not _same_session_sources(run.get('sources'), current):
                 raise ValueError('its source files changed or are not open')

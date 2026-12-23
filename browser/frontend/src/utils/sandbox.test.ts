@@ -4,6 +4,7 @@ import {
   resetSandboxForTests, sandboxId, withSandboxParam,
 } from './sandbox';
 import { tourRequestFromUrl, tourTabUrl } from './tourTab';
+import { setHubWorkspaceEnabled } from '../features/plots/hubWorkspaceFlag';
 
 const ID = 'sb-abcdefghijklmnopqrstuvwx';
 
@@ -152,5 +153,16 @@ describe('tour tab URLs', () => {
     expect(tourRequestFromUrl(url.slice(1))).toEqual({ tour: true, stepId: 'clustering' });
     expect(tourRequestFromUrl(`?sandbox=${ID}`)).toEqual({ tour: false });
     expect(tourRequestFromUrl(tourTabUrl(ID).slice(1))).toEqual({ tour: true });
+  });
+
+  it('no longer passes the Feature hub workspace to the tab (3.2: it is on by default, and the tab starts with it on)', () => {
+    setHubWorkspaceEnabled(true, false);
+    expect(tourTabUrl(ID, { stepId: 'hub-find' })).toBe(`/?sandbox=${ID}&tour=1&step=hub-find`);
+    setHubWorkspaceEnabled(false, false);
+    try {
+      expect(tourTabUrl(ID)).not.toContain('hub_workspace');
+    } finally {
+      setHubWorkspaceEnabled(true, false);
+    }
   });
 });

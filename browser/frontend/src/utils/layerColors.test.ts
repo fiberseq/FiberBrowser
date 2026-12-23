@@ -59,8 +59,8 @@ describe('layer color semantics', () => {
     }]);
 
     expect(groups.standard).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: 'ddda_mcg', label: 'DddA mCG' }),
-      expect.objectContaining({ key: 'ddda_mcg_hemi', label: 'DddA hemi-mCG' }),
+      expect.objectContaining({ key: 'ddda_mcg', label: 'Methylated CpGs (DddA)' }),
+      expect.objectContaining({ key: 'ddda_mcg_hemi', label: 'Hemimethylated CpGs (DddA)' }),
     ]));
     expect(getLayerColor('ddda_mcg')).toBe('#dc2626');
     expect(getLayerColor('ddda_mcg_hemi')).toBe('#f97316');
@@ -115,19 +115,19 @@ describe('layer color semantics', () => {
     ]);
 
     expect(groups.strandRescue).toEqual([
-      expect.objectContaining({ key: 'nuc_sr', label: 'Nuc refined', kind: 'strand-rescue' }),
+      expect.objectContaining({ key: 'nuc_sr', label: 'Nuc (strand-refined)', kind: 'strand-rescue' }),
     ]);
     expect(groups.tfInference).toEqual([
-      expect.objectContaining({ key: 'tf_sr', label: 'TF refined', kind: 'tf-inference' }),
-      expect.objectContaining({ key: 'tf_consensus', label: 'CR · within dataset', kind: 'tf-inference' }),
-      expect.objectContaining({ key: 'tf_cross_consensus', label: 'XCR · cross dataset', kind: 'tf-inference' }),
+      expect.objectContaining({ key: 'tf_sr', label: 'TF (strand-refined)', kind: 'tf-inference' }),
+      expect.objectContaining({ key: 'tf_consensus', label: 'Footprint classes (from the BAM)', kind: 'tf-inference' }),
+      expect.objectContaining({ key: 'tf_cross_consensus', label: 'Cross-dataset classes (from the BAM)', kind: 'tf-inference' }),
     ]);
     expect(groups.standard.some(entry => entry.key === 'deam_opportunity')).toBe(false);
     expect(groups.standard.some(entry => entry.key === 'tf_sr')).toBe(false);
     expect(groups.standard.some(entry => entry.key === 'tf_consensus')).toBe(false);
     expect(groups.standard.some(entry => entry.key === 'tf_cross_consensus')).toBe(false);
     expect(getLayerColor('tf_sr')).toBe('#7c3aed');
-    expect(getLayerLabel('nuc_sr')).toBe('Nuc refined');
+    expect(getLayerLabel('nuc_sr')).toBe('Nuc (strand-refined)');
     expect(getMetaprofileSourceEntries([{
       available_layers: {
         nuc: true,
@@ -156,6 +156,6 @@ describe('layer color semantics', () => {
     const entries = getCanonicalLayerEntries([registered, registered]);
     expect(new Set(entries.map(entry => entry.key)).size).toBe(entries.length);
     for (const key of nativeKeys) expect(entries.filter(entry => entry.key === key)).toHaveLength(1);
-    expect(entries.find(entry => entry.key === 'tf_cr')?.label).toBe('CR · classes');
+    expect(entries.find(entry => entry.key === 'tf_cr')?.label).toBe('Footprint classes');
   });
 });

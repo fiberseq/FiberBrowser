@@ -29,7 +29,7 @@ Offsets: a BAM contig at offset ``o`` is the map rotated by ``o``:
 """
 from __future__ import annotations
 
-from services.genome_loading import publishes_reference, state_lock
+from services.genome_loading import publishes_reference, reference_write_lock, state_lock
 import gzip
 import hashlib
 import os
@@ -39,7 +39,23 @@ from typing import Iterable, Optional
 
 from services.remote_sources import is_source_ref
 from services.remote_sources.opening import local_copy, open_alignment_file, open_fasta
-from utils.chrom import same_chrom
+from utils.chrom import build_chrom_map, same_chrom
+
+
+_RECONCILE_MODULES_WARMED = False
+
+
+def _warm_reconcile_modules() -> None:
+    """Pre-import all plasmid reconciliation publication dependencies strictly BEFORE taking
+    ``reference_write_lock`` so cold reconciliation performs ZERO module-file reads under lock (R19-M03)."""
+    global _RECONCILE_MODULES_WARMED
+    if _RECONCILE_MODULES_WARMED:
+        return
+    import routers.genome  # noqa: F401
+    import services.plasmid_maps  # noqa: F401
+    import services.supplemental_sequences  # noqa: F401
+    import services.workspace_generation  # noqa: F401
+    _RECONCILE_MODULES_WARMED = True
 
 REFERENCE_CO_PREFIX = "FIBERHMM-REFERENCE:v1:"
 FASTA_SUFFIXES = (".fa", ".fasta", ".fna", ".fas", ".fa.gz", ".fasta.gz", ".fna.gz")
@@ -590,7 +606,12 @@ def map_sequence(state, chrom: str) -> Optional[str]:
 
 
 def _dataset_paths(dataset) -> list[str]:
-    return [str(p) for p in (getattr(dataset, "paths", None) or [getattr(dataset, "path", "")]) if p]
+    raw = (
+        dataset.logical_paths()
+        if hasattr(dataset, "logical_paths")
+        else (getattr(dataset, "paths", None) or [getattr(dataset, "path", "")])
+    )
+    return [str(p) for p in raw if p]
 
 
 def _local_bam_paths(dataset) -> list[str]:
@@ -600,18 +621,24 @@ def _local_bam_paths(dataset) -> list[str]:
             and (is_source_ref(p) or ("://" not in p and os.path.isfile(p)))]
 
 
-def _file_key(path) -> str:
+def _file_key(path, *, cwd: Optional[str] = None) -> str:
     """How a dataset or map file is compared: a cluster reference (``ssh://``,
-    ``s3://``) as written, a local path made absolute."""
+    ``s3://``) as written, a local path made absolute without calling ``os.getcwd()`` under locks."""
     path = str(path)
-    return path if "://" in path else os.path.abspath(path)
+    if "://" in path:
+        return path
+    if os.path.isabs(path):
+        return os.path.normpath(path)
+    if cwd is not None:
+        return os.path.normpath(os.path.join(cwd, path))
+    return os.path.abspath(path)
 
 
-def _same_files(a: Iterable[str], b: Iterable[str]) -> bool:
-    return [_file_key(p) for p in a] == [_file_key(p) for p in b]
+def _same_files(a: Iterable[str], b: Iterable[str], *, cwd: Optional[str] = None) -> bool:
+    return [_file_key(p, cwd=cwd) for p in a] == [_file_key(p, cwd=cwd) for p in b]
 
 
-def _live_links(state, chrom: str) -> list[dict]:
+def _live_links(state, chrom: str, *, cwd: Optional[str] = None) -> list[dict]:
     """The links shown on ``chrom`` whose dataset is still loaded with the same files
     (an unloaded dataset, or an id reused for other files, drops its links)."""
     datasets = getattr(state, "datasets", {}) or {}
@@ -621,7 +648,7 @@ def _live_links(state, chrom: str) -> list[dict]:
         dataset = datasets.get(link.get("dataset_id"))
         if dataset is None:
             continue
-        if link.get("paths") and not _same_files(link["paths"], _dataset_paths(dataset)):
+        if link.get("paths") and not _same_files(link["paths"], _dataset_paths(dataset), cwd=cwd):
             continue
         live.append(link)
     return live
@@ -674,11 +701,11 @@ def _rotated_features(state, chrom: str, delta: int, length: int, new_name: str)
     return features
 
 
-@publishes_reference
-def _set_plasmid_frame(state, chrom: str, new_name: str, offset: int, *, parent: str | None = None) -> None:
-    """Show map ``chrom`` in frame ``offset`` as chromosome ``new_name`` (the same one, or a copy)."""
+def _set_plasmid_frame_locked(state, chrom: str, new_name: str, offset: int, *, parent: str | None = None) -> None:
+    """Inner locked body for ``_set_plasmid_frame`` (zero lazy module imports under lock, R19-M03)."""
     from routers.genome import _merge_gtf_data
     from services.plasmid_maps import PlasmidMap, plasmid_features_to_gtf_data
+    from services.workspace_generation import bump_workspace_mutation_rev, bump_workspace_reference_rev
 
     meta = dict((getattr(state, "plasmid_metadata", None) or {}).get(chrom) or {})
     current = (getattr(state, "plasmid_sequences", None) or {}).get(chrom) or ""
@@ -689,13 +716,18 @@ def _set_plasmid_frame(state, chrom: str, new_name: str, offset: int, *, parent:
     features = _rotated_features(state, chrom, delta, length, new_name)
     circular = bool(meta.get("circular", True))
     label = meta.get("label") or chrom
-    state.add_supplemental_plasmid_reference(
-        new_name,
-        rotate(original, offset),
+    add_kw = dict(
         source="plasmid_map",
         path=meta.get("path"),
         label=label if new_name == chrom else f"{label} ({new_name} origin)",
         circular=circular,
+    )
+    if getattr(type(state), "_supports_record_library_kwarg", False):
+        add_kw["record_library"] = False
+    state.add_supplemental_plasmid_reference(
+        new_name,
+        rotate(original, offset),
+        **add_kw,
     )
     plasmid = PlasmidMap(name=new_name, sequence=rotate(original, offset), circular=circular, features=features)
     state.gtf_data = _merge_gtf_data(state.gtf_data, plasmid_features_to_gtf_data(plasmid), contig=new_name)
@@ -710,6 +742,15 @@ def _set_plasmid_frame(state, chrom: str, new_name: str, offset: int, *, parent:
         entry["map_chrom"] = parent or chrom
     metadata[new_name] = entry
     state.plasmid_metadata = metadata
+    bump_workspace_mutation_rev(state)
+    bump_workspace_reference_rev(state)
+
+
+def _set_plasmid_frame(state, chrom: str, new_name: str, offset: int, *, parent: str | None = None) -> None:
+    """Show map ``chrom`` in frame ``offset`` as chromosome ``new_name`` (the same one, or a copy)."""
+    _warm_reconcile_modules()
+    with reference_write_lock(state):
+        _set_plasmid_frame_locked(state, chrom, new_name, offset, parent=parent)
 
 
 def _frame_copy_name(state, map_chrom: str, contig: str) -> str:
@@ -727,10 +768,7 @@ def _frame_copy_name(state, map_chrom: str, contig: str) -> str:
     return name
 
 
-@publishes_reference
-def _drop_bam_only_chrom(state, contig: str) -> None:
-    """Without a FASTA, a BAM's contig is listed as a chromosome; once it is shown
-    as a map, that duplicate goes (the map is where its reads are)."""
+def _drop_bam_only_chrom_locked(state, contig: str) -> None:
     if getattr(state, "fasta", None) is not None:
         return
     if contig in (getattr(state, "plasmid_sequences", None) or {}):
@@ -738,64 +776,113 @@ def _drop_bam_only_chrom(state, contig: str) -> None:
     chroms = [c for c in (getattr(state, "chroms", None) or []) if c.name != contig]
     if len(chroms) == len(getattr(state, "chroms", None) or []):
         return
-    from utils.chrom import build_chrom_map
+    from services.workspace_generation import bump_workspace_mutation_rev, bump_workspace_reference_rev
     state.chroms = chroms
     state.chrom_map = build_chrom_map(chroms)
+    bump_workspace_mutation_rev(state)
+    bump_workspace_reference_rev(state)
 
 
-@publishes_reference
+def _drop_bam_only_chrom(state, contig: str) -> None:
+    """Without a FASTA, a BAM's contig is listed as a chromosome; once it is shown
+    as a map, that duplicate goes (the map is where its reads are)."""
+    _warm_reconcile_modules()
+    with reference_write_lock(state):
+        _drop_bam_only_chrom_locked(state, contig)
+
+
 def apply_link(state, map_chrom: str, dataset_id: str, contig: str, offset: int, *,
                method: str, verified: bool, detail: str = "", expect_map_md5: str | None = None,
-               expect_dataset=None) -> Optional[dict]:
+               expect_dataset=None, expect_generation: int | None = None,
+               strict_conflict: bool = False) -> Optional[dict]:
     """Link a dataset's ``contig`` (the map rotated by ``offset``) to map ``map_chrom``.
 
-    Returns the link (with ``chrom``: the chromosome its reads are shown on), or None when the evidence is stale:
-    ``expect_map_md5`` (the map sequence it was matched against) or ``expect_dataset`` (the dataset object read)
-    no longer what the state has.
+    Pre-resolves imports & working directory strictly BEFORE acquiring ``reference_write_lock(state)``
+    (R19-M03), and enforces request generation, publication exclusion, and dataset/map identity
+    inside the critical section (R19-H03).
     """
-    if expect_map_md5 is not None and sequence_md5(map_sequence(state, map_chrom) or "") != expect_map_md5:
-        return None
-    if expect_dataset is not None and (getattr(state, "datasets", {}) or {}).get(dataset_id) is not expect_dataset:
-        return None
-    meta = (getattr(state, "plasmid_metadata", None) or {}).get(map_chrom) or {}
-    length = int(meta.get("size") or len((state.plasmid_sequences or {}).get(map_chrom) or ""))
-    offset = int(offset) % length if length else 0
-    target = map_chrom
-    frame = int(meta.get("frame_offset") or 0)
-    if offset != frame:
-        others = [link for link in _live_links(state, map_chrom) if link.get("dataset_id") != dataset_id]
-        if not others:
-            _set_plasmid_frame(state, map_chrom, map_chrom, offset)
-        else:
-            # Another dataset shows this map in its frame: this one gets a copy in its own.
-            existing = [name for name, m in _plasmid_maps(state).items()
-                        if m.get("map_chrom") == map_chrom and int(m.get("frame_offset") or 0) == offset]
-            target = existing[0] if existing else _frame_copy_name(state, map_chrom, contig)
-            if not existing:
-                _set_plasmid_frame(state, map_chrom, target, offset, parent=map_chrom)
-    dataset = (getattr(state, "datasets", {}) or {}).get(dataset_id)
-    link = {
-        "dataset_id": dataset_id,
-        "dataset_label": getattr(dataset, "label", dataset_id) if dataset is not None else dataset_id,
-        "paths": _dataset_paths(dataset) if dataset is not None else [],
-        "contig": contig,
-        "chrom": target,
-        "map_chrom": map_chrom,
-        "offset": offset,
-        "method": method,
-        "verified": bool(verified),
-        "detail": detail,
-    }
-    metadata = dict(state.plasmid_metadata or {})
-    entry = dict(metadata.get(target) or {})
-    links = [l for l in entry.get("links") or [] if not (l.get("dataset_id") == dataset_id and l.get("contig") == contig)]
-    links.append(link)
-    entry["links"] = links
-    metadata[target] = entry
-    state.plasmid_metadata = metadata
-    if contig != target:
-        _drop_bam_only_chrom(state, contig)
-    return link
+    _warm_reconcile_modules()
+    cwd = os.getcwd()
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+        workspace_generation,
+    )
+    with reference_write_lock(state):
+        check_request_generation(state, context="Apply plasmid link")
+        assert_workspace_not_publishing(state, context="Apply plasmid link")
+        if expect_generation is not None:
+            cur_gen = workspace_generation(state)
+            if cur_gen != int(expect_generation):
+                if strict_conflict:
+                    raise WorkspaceReplacedError(
+                        int(expect_generation),
+                        cur_gen,
+                        "Workspace was replaced while confirming plasmid link; refusing stale link.",
+                    )
+                return None
+        if expect_map_md5 is not None and sequence_md5(map_sequence(state, map_chrom) or "") != expect_map_md5:
+            if strict_conflict:
+                cur_gen = workspace_generation(state)
+                raise WorkspaceReplacedError(
+                    int(expect_generation) if expect_generation is not None else cur_gen,
+                    cur_gen,
+                    f"Plasmid map {map_chrom} changed while confirming link; refusing stale link.",
+                )
+            return None
+        if expect_dataset is not None and (getattr(state, "datasets", {}) or {}).get(dataset_id) is not expect_dataset:
+            if strict_conflict:
+                cur_gen = workspace_generation(state)
+                raise WorkspaceReplacedError(
+                    int(expect_generation) if expect_generation is not None else cur_gen,
+                    cur_gen,
+                    f"Dataset {dataset_id} was replaced while confirming plasmid link; refusing stale link.",
+                )
+            return None
+        meta = (getattr(state, "plasmid_metadata", None) or {}).get(map_chrom) or {}
+        length = int(meta.get("size") or len((state.plasmid_sequences or {}).get(map_chrom) or ""))
+        offset = int(offset) % length if length else 0
+        target = map_chrom
+        frame = int(meta.get("frame_offset") or 0)
+        if offset != frame:
+            others = [link for link in _live_links(state, map_chrom, cwd=cwd) if link.get("dataset_id") != dataset_id]
+            if not others:
+                _set_plasmid_frame_locked(state, map_chrom, map_chrom, offset)
+            else:
+                # Another dataset shows this map in its frame: this one gets a copy in its own.
+                existing = [name for name, m in _plasmid_maps(state).items()
+                            if m.get("map_chrom") == map_chrom and int(m.get("frame_offset") or 0) == offset]
+                target = existing[0] if existing else _frame_copy_name(state, map_chrom, contig)
+                if not existing:
+                    _set_plasmid_frame_locked(state, map_chrom, target, offset, parent=map_chrom)
+        dataset = (getattr(state, "datasets", {}) or {}).get(dataset_id)
+        link = {
+            "dataset_id": dataset_id,
+            "dataset_label": getattr(dataset, "label", dataset_id) if dataset is not None else dataset_id,
+            "paths": _dataset_paths(dataset) if dataset is not None else [],
+            "contig": contig,
+            "chrom": target,
+            "map_chrom": map_chrom,
+            "offset": offset,
+            "method": method,
+            "verified": bool(verified),
+            "detail": detail,
+        }
+        metadata = dict(state.plasmid_metadata or {})
+        entry = dict(metadata.get(target) or {})
+        links = [l for l in entry.get("links") or [] if not (l.get("dataset_id") == dataset_id and l.get("contig") == contig)]
+        links.append(link)
+        entry["links"] = links
+        metadata[target] = entry
+        state.plasmid_metadata = metadata
+        if contig != target:
+            _drop_bam_only_chrom_locked(state, contig)
+        bump_workspace_mutation_rev(state)
+        bump_workspace_reference_rev(state)
+        return link
 
 
 def _linked(state, dataset_id: str, contig: str) -> Optional[dict]:
@@ -972,17 +1059,26 @@ def autoload_declared_maps(state, dataset) -> list[dict]:
                 plasmid.circular = False
             # Read and parsed above, outside the lock; published under it, if still wanted: the dataset is
             # still the one loaded under its id, and no newer load put this map in meanwhile.
+            # R20-M01: Capture cwd & digest outside state_lock and defer library recording until AFTER
+            # state_lock exits so ZERO os.getcwd() or library filesystem I/O runs under state_lock!
+            cwd = os.getcwd()
+            map_md5 = sequence_md5(plasmid.sequence)
+            map_key = _file_key(path, cwd=cwd)
+            from services.library_hooks import note_plasmid_map_opened
+            result = None
             with state_lock(state):
                 if (getattr(state, "datasets", {}) or {}).get(dataset.id) is not dataset:
                     return loaded
                 maps_now = _plasmid_maps(state).values()
-                if sequence_md5(plasmid.sequence) in {m.get("map_md5") for m in maps_now if m.get("map_md5")} \
-                        or _file_key(path) in {_file_key(m["path"]) for m in maps_now if m.get("path")}:
+                if map_md5 in {m.get("map_md5") for m in maps_now if m.get("map_md5")} \
+                        or map_key in {_file_key(m["path"], cwd=cwd) for m in maps_now if m.get("path")}:
                     continue
-                result = _load_plasmid_into_state(state, plasmid, path)
+                result = _load_plasmid_into_state(state, plasmid, path, record_library=False)
+            if path:
+                note_plasmid_map_opened(path)
             loaded.append(result)
-            known_md5.add(sequence_md5(plasmid.sequence))
-            known_paths.add(_file_key(path))
+            known_md5.add(map_md5)
+            known_paths.add(map_key)
     return loaded
 
 
@@ -1020,12 +1116,12 @@ def links_payload(state, chrom: str | None = None) -> dict:
     return {"links": links, "problems": problems}
 
 
-def session_links(state) -> list[dict]:
+def session_links(state, *, cwd: Optional[str] = None) -> list[dict]:
     """The links a session keeps (dataset paths, contigs, offsets, how they were made)."""
     out = []
     for chrom, meta in _plasmid_maps(state).items():
-        for link in _live_links(state, chrom):
-            out.append({
+        for link in _live_links(state, chrom, cwd=cwd):
+            entry = {
                 "map_chrom": link.get("map_chrom") or meta.get("map_chrom") or chrom,
                 "map_path": meta.get("path"),
                 "paths": link.get("paths") or [],
@@ -1034,32 +1130,85 @@ def session_links(state) -> list[dict]:
                 "method": link.get("method"),
                 "verified": bool(link.get("verified")),
                 "detail": link.get("detail") or "",
-            })
+            }
+            if link.get("dataset_id"):
+                entry["dataset_id"] = link.get("dataset_id")
+            out.append(entry)
     return out
 
 
 def restore_session_links(state, saved: list[dict]) -> list[dict]:
-    """Re-apply a session's links (in order, so frames come back the same), then link the rest."""
+    """Re-apply a session's links (in order, so frames come back the same), then link the rest.
+
+    Resolves canonical map_path and dataset identity unambiguously (R11-M07): refuses conflicting
+    map_chrom vs map_path or ambiguous duplicate-path datasets instead of silently picking the wrong one.
+    """
     restored = []
     maps = _plasmid_maps(state)
-    by_path = {}
+    by_path: dict[str, list[str]] = {}
     for name, meta in maps.items():
         if meta.get("path") and not meta.get("map_chrom"):
-            by_path.setdefault(_file_key(meta["path"]), name)
+            by_path.setdefault(_file_key(meta["path"]), []).append(name)
     datasets = getattr(state, "datasets", {}) or {}
-    for item in saved or []:
-        map_chrom = item.get("map_chrom")
-        if map_chrom not in maps or maps[map_chrom].get("map_chrom"):
-            map_chrom = by_path.get(_file_key(item.get("map_path") or "")) if item.get("map_path") else None
+    for idx, item in enumerate(saved or []):
+        if not isinstance(item, dict):
+            raise ValueError(f"Plasmid link declaration at index {idx} must be an object.")
+        raw_map_path = item.get("map_path")
+        raw_map_chrom = item.get("map_chrom")
+        map_chrom = None
+        if raw_map_path:
+            path_key = _file_key(raw_map_path)
+            path_matches = by_path.get(path_key, [])
+            if len(path_matches) > 1:
+                if raw_map_chrom and raw_map_chrom in path_matches:
+                    map_chrom = raw_map_chrom
+                else:
+                    raise ValueError(f"Ambiguous plasmid map match for map_path {raw_map_path!r}: {path_matches!r}")
+            elif len(path_matches) == 1:
+                matched_name = path_matches[0]
+                if raw_map_chrom and raw_map_chrom in maps and not maps[raw_map_chrom].get("map_chrom"):
+                    named_path = maps[raw_map_chrom].get("path")
+                    if named_path and _file_key(named_path) != path_key:
+                        raise ValueError(
+                            f"Plasmid link map_chrom {raw_map_chrom!r} conflicts with saved map_path {raw_map_path!r}."
+                        )
+                map_chrom = matched_name
+            else:
+                # Explicit map_path was saved, so never silently fall back to a differently-backed map_chrom.
+                continue
+        elif raw_map_chrom in maps and not maps[raw_map_chrom].get("map_chrom"):
+            map_chrom = raw_map_chrom
         if not map_chrom:
             continue
+
         paths = [_file_key(p) for p in item.get("paths") or []]
-        dataset_id = next((ds_id for ds_id, ds in datasets.items()
-                           if [_file_key(p) for p in _dataset_paths(ds)] == paths), None)
-        if dataset_id is None or not item.get("contig"):
+        saved_ds_id = item.get("dataset_id")
+        matching_ds = [
+            ds_id for ds_id, ds in datasets.items()
+            if [_file_key(p) for p in _dataset_paths(ds)] == paths
+        ]
+        if saved_ds_id and saved_ds_id in matching_ds:
+            dataset_id = saved_ds_id
+        elif len(matching_ds) == 1:
+            dataset_id = matching_ds[0]
+        elif len(matching_ds) > 1:
+            raise ValueError(
+                f"Ambiguous dataset match for plasmid link contig {item.get('contig')!r}: {matching_ds!r}"
+            )
+        else:
             continue
-        restored.append(apply_link(state, map_chrom, dataset_id, item["contig"], int(item.get("offset") or 0),
-                                   method=item.get("method") or "session", verified=bool(item.get("verified")),
-                                   detail=item.get("detail") or ""))
+        if not item.get("contig"):
+            continue
+        applied = apply_link(state, map_chrom, dataset_id, item["contig"], int(item.get("offset") or 0),
+                             method=item.get("method") or "session", verified=bool(item.get("verified")),
+                             detail=item.get("detail") or "")
+        if isinstance(applied, dict):
+            applied = {
+                **applied,
+                "dataset_id": dataset_id,
+                "map_path": (maps.get(map_chrom) or {}).get("path"),
+                "paths": _dataset_paths(datasets[dataset_id]),
+            }
+        restored.append(applied)
     reconcile(state)
     return restored

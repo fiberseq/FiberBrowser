@@ -1,4 +1,5 @@
 import { fetchJson } from './sharedFetch';
+import { trackGenomeRequest, withDownloadToken } from '../stores/genomeDownloadStore';
 import { confirmLargeDownload, type LargeDownloadInfo } from '../utils/downloadSize';
 
 /** A pinned or recent genome (services/recent_genomes.py). */
@@ -69,9 +70,18 @@ export const pinRecentGenome = (key: string, pinned: boolean) => post<RecentGeno
 export const reorderPinnedGenomes = (keys: string[]) => post<RecentGenomesListing>('/reorder', { keys });
 
 /** Load it in one step (a registry genome's download over the warning size asks first, as a genome load does). */
-export async function openRecentGenome(key: string): Promise<RecentGenomeOpenResult> {
-  const res = await post<RecentGenomeOpenResult>('/open', { key });
+export async function openRecentGenome(key: string, options: { confirmLarge?: boolean } = {}): Promise<RecentGenomeOpenResult> {
+  // A registry genome's open may download it: the download card shows it (stores/genomeDownloadStore).
+  const genomeId = key.startsWith('registry:') ? key.slice('registry:'.length) : null;
+  const open = (body: Record<string, unknown>) => trackGenomeRequest(genomeId, 'genome', token => post<RecentGenomeOpenResult>(withDownloadToken('/open', token), body));
+  // ``confirmLarge``: the user asked for this download already (Load genes after a declined annotation).
+  if (options.confirmLarge) return open({ key, confirm_large: true });
+  const res = await open({ key });
   if (!res?.needs_confirmation || !res.download) return res;
-  if (confirmLargeDownload(res.name || key, res.download)) return post<RecentGenomeOpenResult>('/open', { key, confirm_large: true });
-  return { ...res, success: false, error: 'Not downloaded: over the download warning size' };
+  if (confirmLargeDownload(res.name || key, res.download)) return open({ key, confirm_large: true });
+  const declined = 'Not downloaded: over the download warning size';
+  // The sequence loaded and only the annotation waited (as loadGenome): the genome is open without its annotation,
+  // and the browser must take its assembly (audit 63 g1/e5: never keep the previous genome's view over it).
+  if (res.fasta_loaded) return { ...res, success: true, needs_confirmation: false, gtf_loaded: false, gtf_error: declined };
+  return { ...res, success: false, error: declined };
 }

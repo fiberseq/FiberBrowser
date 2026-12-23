@@ -1,4 +1,5 @@
 import { ReadDepthControls } from '../shared/ReadDepthControls';
+import { helpNodes } from '../../../utils/helpText';
 import { READ_DEPTH_NAMES, readDepthParameters, readDepthNotes, type ReadDepth } from '../../../utils/readDepth';
 import { AnalysisButton } from '../shared';
 import { holdAnalysisRegions, useAnalysisRegionStore } from '../../../stores/analysisRegionStore';
@@ -24,7 +25,7 @@ import {consensusFamilyColor} from '../../../utils/consensusVisual';
 import {StateList} from './StateList';
 import {savedRunTiers} from '../../../utils/savedClasses';
 import {refreshRunNames} from '../../../utils/runNames';
-import { getDatasets } from '../../../api/datasets';
+import { applyConsensusCompletion, watchConsensusJob } from './consensusCompletion';
 import { useFocusedReadIds } from '../../../hooks/useFocusedReadIds';
 import { useAnalysisLoci } from '../../../hooks/useAnalysisLoci';
 import { analysisLocusLabel, sameLocus, type AnalysisLocus } from '../../../utils/analysisLocus';
@@ -35,6 +36,8 @@ import { genomeKeyFor } from '../../../utils/regionNavigation';
 import { classRegionLine, regionSourceWords, resolveClassRegion, savedRegionAt, shortClassRegionBp,
   type ClassRange, type ClassRegionMode, type ClassRegionSource } from '../../../utils/classRegion';
 import { consensusChemistry } from '../../../utils/datasetChemistry';
+import { chemistryControlVisible, cpgMaskMixed, plainControlSpec } from './dddaCpgMask';
+import { CpgMaskMixedOffer } from './CpgMaskMixedOffer';
 import { HowItWorks } from '../../ui/HowItWorks';
 import { CLASS_REGION_RESET_EVENT } from '../../../utils/analysisCommands';
 import { ChevronRight, FootprintClasses, Sparkles } from '../../ui/Icons';
@@ -51,10 +54,13 @@ const STORAGE = 'fiberhmm-consensus-parameters-v2';
 const ROBUST_ORDERS = 2;
 /** Stringency the "Missing a class you can see?" hint under the slider offers (Finer than the 0.90 default). */
 const FINER_HINT_STRINGENCY = 0.8;
-const GROUP_NAMES: Record<string,string> = {input:'Native input',sr:'1 · Strand boundary normalization',
-  cr:'2 · Population CR classes',rescue:'Optional · New-footprint rescue',cross:'3 · Cross-dataset relationships',
-  comparability:'Optional · CT/GA comparability',split:'Optional · population-supported nucleosome splitting',compute:'Compute budgets',families:'Population-class formation and consolidation',
-  recaller:'Lattice recaller: discovery, class geometry and molecule scoring'};
+/** Plain group names when the schema carries none (FiberHMM 3.3.1 sends its own GROUP_LABELS; the server fills these in otherwise). */
+const GROUP_NAMES: Record<string,string> = {input:'Reads and footprint calls',sr:'Older engine: strand edge matching',
+  cr:'Engine',rescue:'Older engine: adding missed footprints',cross:'Older engine: matching classes across datasets',
+  comparability:'Older engine: CT/GA strand comparison',split:'Older engine: splitting nucleosome-sized footprints',compute:'Speed and memory',families:'Older engine: class building',
+  recaller:'Class search and read scoring'};
+/** Basic controls with a widget of their own in the panel (not repeated in the Basic list). */
+const OWN_WIDGET=new Set(['recaller.stringency']);
 const inputStyle='border rounded px-1.5 py-1 bg-white dark:bg-gray-900 dark:border-gray-600 min-w-0';
 const buttonStyle='border rounded px-2 py-1 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40';
 
@@ -99,17 +105,17 @@ export function harmonizationControlVisible(group:string,name:string){
     ||group==='cross'&&(['enabled','coarse_native_events'].includes(name)||name.startsWith('lattice_'))
     ||group==='compute'&&name==='maximum_region_bp';
 }
-function Control({spec,value,onChange}: {spec: ParameterControl; value: boolean | number | string;
-  onChange: (v: boolean | number | string) => void}) {
-  const id=`consensus-${spec.label.replace(/[^a-z0-9]/gi,'-')}`;
-  return <label htmlFor={id} className="grid grid-cols-[1fr_95px] gap-x-2 gap-y-0.5 items-center py-1.5 border-b border-gray-100 dark:border-gray-800">
+function Control({spec,value,onChange,group}: {spec: ParameterControl; value: boolean | number | string;
+  onChange: (v: boolean | number | string) => void; group?: string}) {
+  const id=`consensus-${group?`${group}-${spec.name}`:spec.label.replace(/[^a-z0-9]/gi,'-')}`;
+  return <label htmlFor={id} data-testid={group?`consensus-param-${group}-${spec.name}`:undefined} className="grid grid-cols-[1fr_95px] gap-x-2 gap-y-0.5 items-center py-1.5 border-b border-gray-100 dark:border-gray-800">
     <span>{spec.label}</span>
     {spec.type==='bool' ? <input id={id} type="checkbox" checked={Boolean(value)} onChange={e=>onChange(e.target.checked)} className="justify-self-end"/>
       : spec.choices ? <select id={id} value={String(value)} onChange={e=>onChange(e.target.value)} className={inputStyle}>
-        {spec.choices.map(c=><option key={c} value={c}>{c.replace(/_/g,' ')}</option>)}
+        {spec.choices.map(c=><option key={c} value={c}>{spec.choice_labels?.[c]??c.replace(/_/g,' ')}</option>)}
       </select> : spec.type==='str'?<input id={id} type="text" className={inputStyle} value={String(value)} onChange={e=>onChange(e.target.value)}/>:<input id={id} type="number" className={inputStyle} value={Number(value)} min={spec.minimum??undefined}
           max={spec.maximum??undefined} step={spec.step??'any'} onChange={e=>{if(e.target.value!=='')onChange(Number(e.target.value));}}/>}
-    <span className="col-span-2 text-[11px] text-gray-500 dark:text-gray-400 leading-snug">{spec.help}</span>
+    <span className="col-span-2 text-[11px] text-gray-500 dark:text-gray-400 leading-snug">{helpNodes(spec.help)}</span>
   </label>;
 }
 
@@ -351,20 +357,14 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
   },[running,job?.job_id]);
   useEffect(()=>{if(job?.status!=='complete'||applied.current===job.job_id)return;
     applied.current=job.job_id;setFilters(job.filters);setCatalog(null);
-    void useConsensusViewStore.getState().load(job.job_id);
     getConsensusJobs().then(v=>setHistory(v.jobs)).catch(e=>setError(errorMessage(e)));
-    getDatasets().then(response=>{
-      const store=useBrowserStore.getState();
-      store.setDatasets(store.datasets.map(d=>{const server=response.datasets.find(v=>v.id===d.id);
-        return server?{...d,available_layers:server.available_layers,derived_layers:server.derived_layers}:d;}));
-      // A completed run opens as one clear, consolidated result.  Intermediate,
-      // XCR, and manual layers remain available in Display filters.
-      // Recaller runs show the recaller's own calls (what it counted); other engines their labelled native calls.
-      const primary=(job.layers??[]).includes('tf_rc')?'tf_rc':'tf_cr';
-      for(const name of job.layers??[])store.toggleModType(name,name===primary);
-      store.triggerRefresh();
-    }).catch(e=>setError(errorMessage(e)));
+    // The datasets take the run's layers and the class view loads it (consensusCompletion: once per run, also when
+    // this body was closed before the run finished).
+    // A refresh that does not come back is retried there, then a plain notice shows above the reads: try again later.
+    applyConsensusCompletion(job).catch(()=>{if(applied.current===job.job_id)applied.current='';});
   },[job]);
+  // A running job is also watched outside this body: closing the hub (or the panel) mid-run must not lose its layers.
+  useEffect(()=>{if(running&&job)watchConsensusJob(job.job_id);},[running,job?.job_id]);
   useEffect(()=>{
     // Any change of run or filters supersedes a pending request, even when no new one is needed.
     const seq=++filterSequence.current;
@@ -388,7 +388,9 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
       .catch(e=>{if(current)setError(errorMessage(e));});
     return()=>{current=false;};
   },[catalogOpen,job?.job_id,job?.status,job?.filters.minimum_rescue_model_q,catalog]);
-  useEffect(()=>{setCatalog(null);if(job?.status==='complete')void useConsensusViewStore.getState().load(job.job_id,true);},
+  // A remount with the same inputs keeps the loaded catalog (and its revision): Find Δ / q is not recomputed.
+  useEffect(()=>{setCatalog(null);if(job?.status==='complete')void useConsensusViewStore.getState().reloadFor(job.job_id,
+    JSON.stringify([job.view_stage??null,job.filters.minimum_rescue_model_q??null,job.filters.classification_reference_percent??null,curationRevision??null]));},
     [job?.job_id,job?.view_stage,job?.filters.minimum_rescue_model_q,job?.filters.classification_reference_percent,curationRevision]);
   useEffect(()=>{
     // Only this run's catalog, and only classes saved from this run (or saved
@@ -420,7 +422,7 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
         input:{...p.input,minimum_nfr_length:0,...(value==='staged_native_families'?{correct_native:true}:{})},
         ...(value==='staged_native_families'?{compute:{...p.compute,fit_backend:'cpu',predictive_backend:'cpu'}}:{})}:{}),
     [group]:{...p[group],...(group==='cr'&&name==='engine'&&['call_harmonization','staged_native_families'].includes(String(value))?{enabled:true,residual_update_policy:'refit_catalog'}:{}),[name]:value}})));
-  async function run(lastStage?:string,frozenJobId?:string) {
+  async function run(lastStage?:string,frozenJobId?:string,inputOverride?:Record<string,boolean|number|string>) {
     setSubmitting(true);setError('');
     try{const overrides=Object.fromEntries(selected.map(id=>[id,consensusChemistry(datasets.find(d=>d.id===id))||'']));
       if(Object.values(overrides).some(v=>!v))throw new Error('Choose the datatype for each selected dataset.');
@@ -428,6 +430,7 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
       if(referenceProblem)throw new Error(referenceProblem);
       const requestedStage=configurationStaged?(lastStage??'resolved'):lastStage;
       const settings:Parameters=requestedStage?{...effective,families:{...effective.families,stop_after:requestedStage}}:{...effective};
+      if(inputOverride)settings.input={...settings.input,...inputOverride};
       if(settings.recaller){
         settings.recaller={...settings.recaller};
         for(const name of READ_DEPTH_NAMES)delete settings.recaller[name];
@@ -499,7 +502,7 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
   const runDisabled=!schema||running||submitting||!selected.length||missingChemistry||regionUnresolved||!!referenceProblem||!!crossPrecision&&!crossPrecision.resolved;
   useEffect(()=>{if(job?.status==='complete'&&collapsedFor.current!==job.job_id){collapsedFor.current=job.job_id;setConfigOpen(false);}},[job?.status,job?.job_id]);
   const configCollapsed=!!configurationFamilies&&job?.status==='complete'&&!configOpen;
-  const engineName=configurationStaged?'Staged Monte Carlo (deprecated)':configurationRecaller?'Lattice recaller':String(effective.cr?.engine??'lattice_recaller');
+  const engineName=configurationStaged?'Staged Monte Carlo (deprecated)':configurationRecaller?'Class finder':String(effective.cr?.engine??'lattice_recaller');
   const configSummary=[engineName,configurationRecaller?`stringency ${Number(effective.recaller?.stringency??0.9).toFixed(2)}`:null,
     configurationRecaller&&robustOrders>0?'robustness check':null,resolved?.what?`region: ${resolved.what}`:null].filter(Boolean).join(' · ');
   const datasetName=(id:string)=>datasets.find(d=>d.id===id)?.label||id;
@@ -523,7 +526,7 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
     {noData&&<OpenBamHint testId="consensus-no-data"/>}
     {referenceProblem&&<p role="status" data-testid="consensus-reference-problem" className="text-[11px] text-amber-700 dark:text-amber-400">{referenceProblem}{useMatched && matched.recovery && <AnalysisButton data-testid="consensus-shared-block" onClick={matched.recovery.run}>{matched.recovery.label}</AnalysisButton>}</p>}
     {missingChemistry&&!noData&&onOpenSetup&&<div className="rounded border border-amber-300 bg-amber-50 p-2 text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100">
-      Dataset assay metadata is required to choose the correct opportunity lattice. {onOpenSetup&&<button className="underline font-medium" onClick={onOpenSetup}>Open dataset setup</button>}
+      Each dataset needs its assay (enzyme and platform) to know which sites its reads can show. {onOpenSetup&&<button className="underline font-medium" onClick={onOpenSetup}>Open dataset setup</button>}
     </div>}
     {configCollapsed&&<div data-testid="class-config-summary" className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded border border-gray-200 bg-gray-50/60 px-2 py-1 text-[12px] dark:border-gray-700 dark:bg-white/[0.03]">
       <span className="min-w-0 flex-1 text-gray-700 dark:text-gray-200"><span className="text-ink-muted">Settings:</span> {configSummary}</span>
@@ -570,9 +573,17 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
           <span>Check robustness to read order <span className="text-ink-muted">(slower, ~{robustOrders>0?robustOrders+1:ROBUST_ORDERS+1}×)</span></span>
         </label>}</>}
       </div>
+      {/* Basic options (advanced: false in the schema) other than those with a widget above; everything else stays under Advanced. */}
+      {configurationRecaller&&schema&&(()=>{const basic=Object.entries(schema.groups).flatMap(([group,controls])=>controls
+          .filter(spec=>spec.advanced===false&&!OWN_WIDGET.has(`${group}.${spec.name}`)&&recallerControlVisible(group,spec.name)
+            &&chemistryControlVisible(group,spec.name,selectedChemistries)&&effective[group]?.[spec.name]!==undefined)
+          .map(spec=>({group,spec:plainControlSpec(group,spec)})));
+        return basic.length?<div data-testid="consensus-basic-options" className="text-[12px]">
+          {basic.map(({group,spec})=><Control key={`${group}.${spec.name}`} group={group} spec={spec} value={effective[group][spec.name]} onChange={v=>setParameter(group,spec.name,v)}/>)}
+        </div>:null;})()}
       {configurationRecaller&&<><HowItWorks>
-        <p>Stringency is the k-means prediction strength. Lower finds more, finer classes (dense data, composite footprints) at the cost of near-duplicates. Every molecule's lattice is then scored against the classes; fractions are EM prevalences.</p>
-        <p>Confident likelihood-ratio calls → k-means class geometries (split-half prediction strength) → exact identity merging → every molecule's lattice scored against the classes → EM prevalence per strand and dataset. No Monte Carlo.</p>
+        <p>Stringency sets how stable a class must be to be kept: lower finds more, finer classes (dense data, composite footprints) at the cost of near-duplicates. Every read is then scored against the classes at its readable sites, and the fractions are the share of reads in each class.</p>
+        <p>Confident footprint calls → class shapes (k-means, kept when stable across split halves of the reads) → near-identical classes merged → every read scored against the classes → fraction per strand and dataset (EM). No Monte Carlo.</p>
       </HowItWorks></>}
       {configurationStaged&&<><label className="mt-2 block">Assignment stringency
         <div className="flex items-center gap-2"><span>Strict</span>
@@ -608,17 +619,17 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
       <span className="text-gray-700 dark:text-gray-300">Engine</span>
       <select id="family-engine-select" aria-label="Footprint-class engine" data-testid="family-engine" className="input-tool min-h-0 py-1 text-[12px]" disabled={running||submitting}
         value={String(effective.cr?.engine??'lattice_recaller')} onChange={e=>{setParameter('cr','engine',e.target.value);setConfigOpen(true);}}>
-        <option value="lattice_recaller">Lattice recaller (default)</option>
+        <option value="lattice_recaller">Class finder (default)</option>
         <option value="staged_native_families">Staged Monte Carlo (deprecated)</option>
       </select>
-      <span className="text-[11px] text-ink-muted">The staged engine is kept for older analyses; the lattice recaller is the default.</span>
+      <span className="text-[11px] text-ink-muted">The staged engine is kept for older analyses; the class finder is the default.</span>
     </label>}
     {job?.status==='complete'&&viewCatalog&&<>
       <p className="text-[11px] text-gray-600 dark:text-gray-300">Each read footprint is colored by its best-fit class. Other evidence-compatible classes are listed in the inspector.{recaller?'':' Ctrl/⌘-click states to select several, then merge, split or ignore them.'}</p>
       {(nativeMode||harmonization||staged)&&<ConsensusCurationToolbar jobId={job.job_id}/>}
       <ConsensusBamExport key={job.job_id} jobId={job.job_id}/>
     </>}
-    {schema?.runtime&&<details className="text-[11px] text-gray-500"><summary className="cursor-pointer">Caller source / runtime</summary>
+    {schema?.runtime&&<details className="text-[11px] text-gray-500"><summary className="cursor-pointer">FiberHMM source</summary>
       <p className="break-all">{schema.runtime.workflow_path}</p><p>Frozen exports record the inference source hashes. Restart after changing caller code; stale shadow packages cannot run consensus.</p></details>}
     {configurationRecaller&&<ReadDepthControls prefix="consensus" values={(effective.recaller??{}) as ReadDepth} supported={depthSupported} onChange={(name,v)=>setParameter('recaller',name,v)}/>}
     <ConsensusFamilyInspector/>
@@ -640,14 +651,14 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
       <button className={buttonStyle} disabled={!peakRange} title={peaks.length&&!peakRange?'The selected peaks are on different chromosomes or references':undefined}
         onClick={()=>chooseMode('peaks')}>Use selected peaks</button>
       <span className="text-[11px]">{regionUnresolved?'Region not chosen yet':`${range.genome?`${referenceName(range.genome)} · `:''}${Math.max(0,range.end-range.start).toLocaleString()} bp · 0-based, end-exclusive`}</span></div>
-    <fieldset className="space-y-1"><legend className="font-medium">Datasets and native models</legend>
+    <fieldset className="space-y-1"><legend className="font-medium">Datasets and assays</legend>
       {datasets.map(d=><div key={d.id} className="flex gap-2 items-center"><label className="flex gap-1 flex-1 min-w-0"><input type="checkbox" checked={selected.includes(d.id)}
         onChange={e=>{setSelectedPinned(true);setSelected(v=>e.target.checked?[...v,d.id]:v.filter(id=>id!==d.id));}}/><span className="truncate" title={d.label}>{d.label}</span></label>
         <span className="text-[11px] text-gray-500">{consensusChemistry(d)||'Metadata required'}</span></div>)}
       {onOpenSetup&&<button className="underline" onClick={onOpenSetup}>Edit dataset information</button>}
     </fieldset>
     {schema && Object.entries(schema.groups).filter(([group])=>!configurationFamilies||!['sr','cross'].includes(group)).filter(([group,controls])=>configurationStaged?controls.some(s=>stagedControlVisible(group,s.name)):configurationRecaller?controls.some(s=>recallerControlVisible(group,s.name)):group!=='families'&&group!=='recaller'&&(!configurationHarmonization||controls.some(s=>harmonizationControlVisible(group,s.name)))).map(([group,controls])=><details key={group} className="border rounded p-1.5 dark:border-gray-700">
-      <summary className="cursor-pointer font-medium">{configurationStaged&&group==='sr'?'Cross-strand shared classes':configurationStaged&&group==='cross'?'Cross-dataset shared classes':configurationStaged&&group==='cr'?'Algorithm':GROUP_NAMES[group]}{effective[group]?.enabled!==undefined?` · ${effective[group].enabled?'on':'off'}`:''}</summary>
+      <summary className="cursor-pointer font-medium">{configurationStaged&&group==='sr'?'Cross-strand shared classes':configurationStaged&&group==='cross'?'Cross-dataset shared classes':configurationStaged&&group==='cr'?'Engine':schema.group_labels?.[group]??GROUP_NAMES[group]??group}{effective[group]?.enabled!==undefined?` · ${effective[group].enabled?'on':'off'}`:''}</summary>
       {group==='rescue'&&<p className="text-[11px] text-gray-500">Population-assisted uses source recurrence and recipient evidence. Legacy strict retains the previous hard gates. Only controls for the selected model are shown.</p>}
       {group==='cross'&&configurationNative&&effective.cross.native_predictive_replicates!==undefined&&<NativeCrossPrecision
         referencePercent={Number(effective.cross.native_reference_percent)} draws={Number(effective.cross.native_predictive_replicates)}/>}
@@ -659,7 +670,10 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
         || (effective.rescue?.model==='population_assisted'?spec.name.startsWith('population_'):!spec.name.startsWith('population_')))
         .filter(spec=>configurationStaged||configurationHarmonization||group!=='cross'||crossControlVisible(spec.name,configurationNative))
         .filter(spec=>!(configurationStaged&&group==='families'&&['physical_radius_bp','stop_after'].includes(spec.name)))
-        .map(spec=><Control key={spec.name} spec={configurationStaged&&spec.name==='enabled'&&group==='sr'
+        .filter(spec=>chemistryControlVisible(group,spec.name,selectedChemistries))
+        .filter(spec=>!configurationRecaller||spec.advanced!==false||OWN_WIDGET.has(`${group}.${spec.name}`))
+        .map(spec=>plainControlSpec(group,spec))
+        .map(spec=><Control key={spec.name} group={group} spec={configurationStaged&&spec.name==='enabled'&&group==='sr'
           ?{...spec,label:'Form shared classes across strands',help:'Joint parent fitting and consolidation across the distinct measurement lattices of this dataset; original footprint boundaries never change.'}
           :configurationStaged&&spec.name==='enabled'&&group==='cross'
           ?{...spec,label:'Form shared classes across datasets',help:'Joint shared hypotheses using each call’s own lattice and chemistry. Multi-compatible calls remain members of every supported hypothesis.'}
@@ -726,5 +740,8 @@ export function ConsensusTools({datasetIds,peaks,onOpenSetup,activeFilterKey=nul
     </fieldset>}
     </div></details>
     {error&&<p role="alert" className="text-red-700 dark:text-red-300 break-words">{error}</p>}
+    {(cpgMaskMixed(error)||(job?.status==='error'&&cpgMaskMixed(job.message)))&&<CpgMaskMixedOffer
+      inputNames={(schema?.groups.input??[]).map(c=>c.name)} busy={running||submitting}
+      onChoose={(name,value)=>{setParameter('input',name,value);void run(undefined,undefined,{[name]:value});}}/>}
   </section>;
 }

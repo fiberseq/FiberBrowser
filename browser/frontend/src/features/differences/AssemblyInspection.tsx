@@ -8,7 +8,9 @@ import { createPortal } from 'react-dom';
 import type { Dataset, PanelConfig } from '../../types';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 import { useBrowserStore } from '../../stores/browserStore';
-import { getDifferenceReads } from '../liveLift/api';
+import { readPolicyKeyOf } from '../../utils/readPolicyKey';
+import { datasetHiddenJson, useDatasetHiddenJson } from '../insertion/datasetHidden';
+import { differenceSpanView, getDifferenceReads } from '../liveLift/api';
 import { useDifferenceSelection, expandDifference } from '../liveLift/inspectionStore';
 import { alleleLabel, carrierHighlight, differenceDescription, haplotypeSummary, inspectionModel } from '../liveLift/differencesModel';
 import type { DifferenceReadsResponse } from '../liveLift/differenceTypes';
@@ -36,17 +38,24 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
   const [opening, setOpening] = useState(false);
   const [fetchingSequence, setFetchingSequence] = useState(false);
   const sequenceRequest = useRef<AbortController | null>(null);
+  // The reads asked for follow Hide read (any panel of the dataset) and every read filter: another population is
+  // another answer, never the old observations (merge audit 63 Codex 321 r2 #6).
+  const hiddenReads = useDatasetHiddenJson(dataset.id);
+  const policyKey = useBrowserStore(readPolicyKeyOf);
+  // (with Spanning reads only, the panel view the inspected reads must span: a pan asks again, Codex 32 r3 #12)
+  const spanKey = useBrowserStore(s => JSON.stringify(current ? differenceSpanView(dataset.id, current.chrom, s, panel.id) : null));
   useEffect(() => {
     sequenceRequest.current?.abort();
     setData(null); setError(''); setIdentify(false); setFetchingSequence(false);
     if (!current || !d || !readRequested) return;
     const controller = new AbortController();
     void getDifferenceReads({ datasetId: dataset.id, liftKey: dataset.live_lift?.key ?? '', chrom: current.chrom,
-      pos: d.t_start, end: d.t_end, liftHap: panel.liftHap ?? d.hap_label, itemId: d.source === 'assembly' ? d.id : undefined, includeSequence: current.action === 'identify' }, controller.signal)
+      pos: d.t_start, end: d.t_end, liftHap: panel.liftHap ?? d.hap_label, itemId: d.source === 'assembly' ? d.id : undefined, includeSequence: current.action === 'identify',
+      ...(hiddenReads ? { hiddenReads } : {}), panelId: panel.id }, controller.signal)
       .then(r => { if (!controller.signal.aborted) setData(r); })
       .catch(e => { if (!controller.signal.aborted) setError(String(e.message ?? e)); });
     return () => { controller.abort(); sequenceRequest.current?.abort(); };
-  }, [current, d, dataset.id, dataset.live_lift?.key, panel.liftHap, readRequested]);
+  }, [current, d, dataset.id, dataset.live_lift?.key, panel.liftHap, readRequested, hiddenReads, policyKey, spanKey]);
   // The server's answer when it gives one: null means no haplotype preference (the read-supported lane, "Reads").
   const preferredHap = data?.preferred_hap === undefined ? d?.hap_label : data.preferred_hap;
   const model = useMemo(() => inspectionModel(data?.rows ?? [], preferredHap, d), [data, preferredHap, d]);
@@ -86,11 +95,13 @@ export function AssemblyInspection({ panel, dataset, anchor }: { panel: PanelCon
     const controller = new AbortController();
     sequenceRequest.current?.abort(); sequenceRequest.current = controller;
     setFetchingSequence(true); setError('');
+    // (an answer asked before a Hide read change is not this inspection's: Codex 32 r3 #8)
+    const askedHidden = datasetHiddenJson(dataset.id);
     try {
       const result = await getDifferenceReads({ datasetId: dataset.id, liftKey: dataset.live_lift?.key ?? '',
         chrom: current.chrom, pos: d.t_start, end: d.t_end, liftHap: panel.liftHap ?? d.hap_label,
-        itemId: d.source === 'assembly' ? d.id : undefined, includeSequence: true }, controller.signal);
-      if (!controller.signal.aborted) { setData(result); setIdentify(true); }
+        itemId: d.source === 'assembly' ? d.id : undefined, includeSequence: true, hiddenReads: askedHidden, panelId: panel.id }, controller.signal);
+      if (!controller.signal.aborted && datasetHiddenJson(dataset.id) === askedHidden) { setData(result); setIdentify(true); }
     } catch (e) { if (!controller.signal.aborted) setError(String((e as Error).message ?? e)); }
     finally { if (!controller.signal.aborted) setFetchingSequence(false); }
   };

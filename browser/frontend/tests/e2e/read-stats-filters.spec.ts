@@ -33,6 +33,8 @@ test('Read Stats sends the read policy and shows what each filter removed', asyn
 
   // Defaults: duplicates and QC-fail reads hidden, no footprint-quality gate.
   const first = statsRequest(page, b => b.include_duplicates === false && b.include_qcfail === false && b.min_fp_quality === 0);
+  const readsStrip = page.getByTestId('panel-rail-group-reads-strip');
+  if (await readsStrip.count()) await readsStrip.click();
   await page.getByTestId('panel-rail-read-stats').click();
   await first;
   // The demo region's uncalled reads are named under the filter that hid them.

@@ -8,8 +8,9 @@
  *
  * The run requests are answered here (no inference): only what the UI sends is checked.
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
+import { closeHubTab, openHubTab } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -53,7 +54,7 @@ test('Find classes names and outlines the region it analyses; the choice sets th
     return { start: p.start as number, end: p.end as number };
   });
 
-  await panelButton(page, 'footprint-analysis').click();
+  await openHubTab(page, 'footprint-analysis');
   const card = page.getByTestId('consensus-tools');
   await expect(card.getByTestId('automatic-family-mode')).toHaveText('Find footprint classes');
   // The default (This view) is said plainly.
@@ -91,7 +92,7 @@ test('Find classes names and outlines the region it analyses; the choice sets th
 
   // The choice is an undo step; closing the card clears the outline.
   expect(await store(page, s => s.classRegionMode)).toBe('view');
-  await panelButton(page, 'footprint-analysis').click();
+  await closeHubTab(page, 'footprint-analysis');
   await expect(outline).toHaveCount(0);
   expect(errors).toEqual([]);
 });

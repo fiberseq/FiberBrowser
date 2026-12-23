@@ -68,6 +68,7 @@ def assemble_cluster_all_results(
     start: int = 0,
     feature_settings: Optional[dict] = None,
     fit_id: Optional[str] = None,
+    cluster_model: Optional[dict] = None,
     publish_keys: Optional[Iterable[str]] = None,
     window_peaks_by_key: Optional[dict] = None,
 ) -> dict:
@@ -79,6 +80,8 @@ def assemble_cluster_all_results(
     # One fit numbers every dataset of this call: its id lets a render share one cluster order across them only
     # (datasets clustered by separate calls have unrelated numbers).
     fit_id = fit_id or uuid.uuid4().hex
+    # Always-unique immutable revision per clustering fit (distinguishes distinct fits even when label_space matches).
+    fit_revision = uuid.uuid4().hex
     results = {}
 
     for result_key in dataset_read_ids.keys():
@@ -92,6 +95,8 @@ def assemble_cluster_all_results(
             dataset.cluster_assignments = ds_assignments
             dataset.cluster_fit_id = fit_id
             dataset.cluster_fit_revision = int(getattr(dataset, "cluster_fit_revision", 0) or 0) + 1
+            dataset.cluster_refill_added = None
+            dataset.cluster_refill_meta = None
 
             if element_info:
                 dataset.cluster_element_info = {
@@ -123,6 +128,8 @@ def assemble_cluster_all_results(
                 for i, peak in enumerate(key_peaks)
             ]
             dataset.cluster_feature_settings = dict(feature_settings) if feature_settings else None
+            if cluster_model is not None:
+                dataset.cluster_model = dict(cluster_model)
 
         results[result_key] = {
             "assignments": ds_assignments,

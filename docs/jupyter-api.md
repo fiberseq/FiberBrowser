@@ -231,11 +231,13 @@ figures, with either engine:
 - Plots and Gallery cards
 - the Quantify card
 - the Clusters panel's profiles and legends
+- the Feature hub's views (Overview, feature sets, Combinations, Associate, Overlay)
 - other analysis panels
 
 Export those from the browser with their own Save buttons. A render request
-that names one (`tracks=["plots"]`, `"quantify"`, `"gallery"`, `"panels"`) gets
-an error that says so. You can still script them in the open browser:
+that names one (`tracks=["plots"]`, `"quantify"`, `"gallery"`, `"panels"`, `"hub"`) gets
+an error that says so; `figure(tracks=[...])` passes the list to the headless engine, which refuses them the
+same way. You can still script them in the open browser:
 `open_plot` and `keep_plot` (Plots), `set_window_quant` (Quantify). The browser
 leaves the Quantify window band and its relative-axis strip out of the main
 track's exports, and headless figures match that.
@@ -405,9 +407,10 @@ alias. `known_panel_types()` lists the ids:
 | Clusters | `cluster-detail` | `clusters`, `cluster` |
 | Rules | `cluster-features` | `rules`, `analysis-rules` |
 | Co-accessibility (opens Plots on a co-accessibility plot since 3.1) | `co-accessibility` | `coacc` |
-| Footprints | `footprint-analysis` | `footprints` |
+| Footprints (3.2: the hub's Footprint classes tab) | `footprint-analysis` | `footprints`, `footprint-classes` |
+| NFRs (analysis features pack; 3.2: the hub's NFR families tab) | `accessibility` | `nfrs`, `nfr`, `nfr-families` |
 | Peak Detection | `peak-detection` | `peaks` |
-| Transcription | `transcription-state` | `transcription` |
+| Transcription (removed in 3.2: opens the hub's State rules tab) | `transcription-state` | `transcription` |
 | Labeling | `colormap` | `labeling`, `quality` |
 | Read Stats | `read-stats` | `stats`, `reads` |
 | Tracks | `track-browser` | `tracks` |
@@ -415,10 +418,10 @@ alias. `known_panel_types()` lists the ids:
 | Contacts | `contact-map` | `contact`, `dafc`, `microc` |
 | Primers | `primer-design` | `primers` |
 | Capture Regions | `capture` | |
-| Tutorial | `history` | |
+| Tutorial (no rail tile since 3.2: the Help menu, the ⋮ menu and ⌘K open it) | `history` | |
 | Regions | `circular-genome` | `plasmid`, `navigator`, `circular` |
 | Layout | `dataset-layout` | `layout` |
-| Nucleosomes | `nucleosomes` | `nuc`, `nucleosome` |
+| Nucleosomes (3.2: the hub's Nucleosomes tab) | `nucleosomes` | `nuc`, `nucleosome` |
 | Find sequence | `sequence-search` | `find-sequence`, `sequence` |
 | Variants | `variants` | `snps` |
 | Insertion lens | `insertion-lens` | `insertion` |
@@ -426,10 +429,28 @@ alias. `known_panel_types()` lists the ids:
 | Feature hub | `feature-hub` | `hub` |
 | Quantify window | `quantify-window` | `quantify`, `window-quant` (also `open_quantify()`) |
 
+`open_panel` opens a panel whatever the rail shows: a panel in a folded rail
+group opens, and its group unfolds while it is open.
+
+In 3.2, Footprints, NFRs and Nucleosomes are the hub's Find tabs:
+`open_panel('footprint-analysis' | 'accessibility' | 'nucleosomes')` (or an alias)
+opens the docked Feature hub at that tab, never the full window, and
+`get_hub_state()["active"]` names the tab. The Transcription panel was removed in
+3.2: `open_panel('transcription-state')` opens Find › State rules (the same as
+`set_hub_tab('state-rules')`). A browser that turned the hub workspace off
+(`?hub_workspace=0`, kept for 3.2.x only) opens them as panels, as in 3.1.
+
+**Not in the client (per-viewer preferences).** The rail's group folds
+(Find, Reads, Variants, Compare, Data, View, Tools; the header of each folds it
+to a colour strip), the "keep the open panel's group unfolded" switch and the
+rail-or-strip launcher choice belong to the person at that browser. They are
+kept in that browser's local storage, not in the session, so a notebook or a
+headless figure has nothing to set and `BrowserClient` has no method for them.
+
 Plots and the feature hub's workspace cover the reads instead of opening in the
 strip. They are workspaces, not panels: use `set_workspace("plots")`, `"hub"`
-or `"browser"`, or `open_plot(...)`. The hub workspace is experimental and
-off by default (Settings › Read Display › Experimental).
+or `"browser"`, or `open_plot(...)`. The hub workspace is on in 3.2; a browser
+that turned it off (`?hub_workspace=0`, kept for 3.2.x only) stays on the reads.
 
 ## Method reference
 
@@ -487,8 +508,8 @@ the full argument list and docstring.
 | `pick_annotation_file()` | Pick an annotation BigBed file. |
 | `pick_file_primer(file_type)` | Pick primer-design support files (`fasta` or `blast`). |
 | `upload_file(file_path)` | Upload a local file to the browser process. |
-| `save_session(filepath, chrom=None, start=None, end=None, include_frontend_state=True)` | Export the current browser session to a JSON file. |
-| `load_session(filepath, path_mapping=None, search_root=None)` | Import a browser session from a JSON file. |
+| `save_session(filepath, chrom=None, start=None, end=None, include_frontend_state=True, include_checkpoints=False)` | Export the current browser session to a JSON file (atomically replaced). Set `include_checkpoints=True` to write a v3.0 envelope bundling all retained checkpoints and deduplicated objects of the current project. |
+| `load_session(filepath, path_mapping=None, search_root=None, import_checkpoints=True, safety_checkpoint=True, expected_generation=None, expected_project_id=None)` | Import a browser session from a JSON file. For v3.0 files, `import_checkpoints=True` (default) stages and imports checkpoints into a fresh local project (leaving existing projects untouched); set `import_checkpoints=False` to restore only the active view. `path_mapping`/`search_root` relinks the active session on import; immutable historical checkpoints retain their original paths and are relinked on restore via `check_checkpoint_files` and `restore_checkpoint` with `path_mapping`. By default (`safety_checkpoint=True`), captures a deduplicated automatic safety backup of a populated workspace (including dataset-free gallery/catalog/track work) and carries both the initiating generation and project identity into the import (pass `safety_checkpoint=False` to opt out). |
 | `check_session_files(filepath, search_root=None, mapping=None)` | List a session's input files and whether each exists on this computer. |
 | `get_session_manifest()` | Return the latest browser-synced reproducibility/session manifest. |
 | `save_session_manifest(filepath, text=False)` | Save the latest session manifest as JSON or a simple text report. |
@@ -499,13 +520,15 @@ the full argument list and docstring.
 | Method | Description |
 |--------|-------------|
 | `get_genomes()` | Get list of available online genomes. |
-| `load_genome(genome_id, confirm_large=False)` | Load an online genome (remote FASTA + cached GTF). A download over the warning size answers `needs_confirmation` until `confirm_large=True`. |
+| `load_genome(genome_id, confirm_large=False, progress=None)` | Load an online genome (remote FASTA + cached GTF). A download over the warning size answers `needs_confirmation` until `confirm_large=True`. `progress(status)` hears of the download (see `genome_download_progress`); returning `False` cancels it. |
+| `genome_download_progress(genome_id)` | A registry genome's download while it loads: `state`, `run`, `stage` (`downloading`, `decompressing`, `indexing`), `item` (`sequence` or `genes`), `bytes`, `total` (None when the server does not say), `rate` (bytes/s), `url` (scheme, host and path only). |
+| `cancel_genome_download(genome_id, run=None)` | Stop the genome's running download. The partial file is removed, the pending load or reset answers `cancelled`, and the loaded reference and annotation stay. `run` (from `genome_download_progress`) stops only that download, never a later one. |
 | `get_annotation_status()` | Whether the reference has a gene annotation, and what can load one: `downloadable` (the catalog annotation; load it with `reset_annotation(target["genome_id"])`) or `can_upload_gtf` (a local FASTA: give one with `load_gtf`). The browser's "No genes loaded" prompt decides the same way. |
-| `reset_annotation(genome_id, confirm_large=False)` | Use the registry genome's own annotation in place of the loaded one ("Reset to dm6 genes"); the FASTA stays. |
-| `attach_panel_genome(dataset_ids, genome_id=None, fasta_path=None, gtf_path=None, contigs=False, span=10000, confirm_large=False)` | Give datasets a reference of their own beside the main genome. A registry download over the warning size answers `needs_confirmation` until `confirm_large=True` (its annotation: the sequence is attached without genes meanwhile). |
+| `reset_annotation(genome_id, confirm_large=False, progress=None)` | Use the registry genome's own annotation in place of the loaded one ("Reset to dm6 genes"); the FASTA stays. `progress(status)` hears of the download and indexing; returning `False` cancels it and the loaded annotation stays. |
+| `attach_panel_genome(dataset_ids, genome_id=None, fasta_path=None, gtf_path=None, contigs=False, span=10000, confirm_large=False, progress=None)` | Give datasets a reference of their own beside the main genome. A registry download over the warning size answers `needs_confirmation` until `confirm_large=True` (its annotation: the sequence is attached without genes meanwhile). `progress(status)` hears of a registry genome's download, as in `load_genome`. |
 | `detach_panel_genome(dataset_ids)` | These datasets use the main genome again. |
 | `get_recent_genomes(limit=None)` | Pinned genomes (in pin order) and recent ones, each with a `key`. Local work only. |
-| `open_recent_genome(key, confirm_large=False)` | Load a pinned or recent genome in one step (a registry genome with its annotation, or a local FASTA with its paired annotation). |
+| `open_recent_genome(key, confirm_large=False, progress=None)` | Load a pinned or recent genome in one step (a registry genome with its annotation, or a local FASTA with its paired annotation). `progress(status)` hears of a registry genome's download, as in `load_genome`. |
 | `pin_genome(key, pinned=True)` / `unpin_genome(key)` | Pin or unpin a recent genome. |
 | `reorder_pinned_genomes(keys)` | Put the pinned genomes in this order. |
 | `remove_recent_genome(key)` / `clear_recent_genomes()` | Forget one recent genome, or every unpinned one. |
@@ -520,6 +543,15 @@ the full argument list and docstring.
 | `load_plasmid(path)` | Load a native plasmid/genome map as a supplemental chromosome. |
 | `load_plasmids(paths)` | Load multiple native plasmid/genome maps as supplemental chromosomes. |
 | `set_circular_chrom(chrom, circular=True)` | Mark or unmark a loaded chromosome/reference as circular. |
+
+**Not in the client (the desktop app's own installs).** The app update and the FiberHMM updater (Settings › App:
+install, its download progress and Cancel, revert) change the installed app and are not client methods. From Python,
+install FiberHMM with `pip install -U fiberhmm` (pip shows its own download progress). Genome downloads are in the
+client: `load_genome`, `reset_annotation`, `open_recent_genome` and `attach_panel_genome` take `progress=`, and
+`genome_download_progress` / `cancel_genome_download` work from any thread. `load_fasta(url)`, a FASTA URL given at
+server start-up (`--fasta`, `BrowserClient.headless(fasta=...)`) and `prepare_genomes.py --genome` report nothing to
+the download card or to `progress=`: they run before, or outside, a registry genome's tracked load
+(`prepare_genomes.py` prints its own progress lines in the terminal).
 
 ### Reads
 
@@ -562,7 +594,7 @@ client.set_read_policy(reset=True)             # back to the browser's defaults
 
 | Method | Description |
 |--------|-------------|
-| `get_reads(dataset_id=None, spanning=True, min_footprints=0, as_dataframe=True, sample_seed=None, hide_uncalled=None)` | Get reads from the browser's WORKING SET. The reads are unfiltered unless you pass `min_footprints`: the browser's default is 5, which every analysis uses, so pass 5 for the reads the read track shows by default. `min_footprints=-1` is "All reads, including uncalled". |
+| `get_reads(dataset_id=None, spanning=True, min_footprints=0, as_dataframe=True, sample_seed=None, hide_uncalled=None)` | Get reads from the browser's WORKING SET (same reads used for analysis). `min_footprints=-1` is "All reads, including uncalled". Its `min_footprints` defaults to 0 (every called read), not the browser's 5: pass `min_footprints=5` (or `get_read_filters()["min_footprints"]`) to match the reads shown. |
 | `get_jupyter_reads(dataset_id, chrom=None, start=None, end=None, sample_seed=None)` | Frontend-name wrapper for `/api/jupyter/reads`. |
 | `get_compact_reads(chrom=None, start=None, end=None, dataset_id=None, spanning=True, …)` | Get compact read data with intervals and per-type modification marks. |
 | `get_all_reads(chrom=None, start=None, end=None, dataset_id=None, spanning=True, …)` | Get all compact reads for one dataset. |
@@ -570,7 +602,7 @@ client.set_read_policy(reset=True)             # back to the browser's defaults
 | `get_reads_with_clusters(dataset_id=None, spanning=True)` | Get reads with cluster assignments merged in. |
 | `get_working_set_info(chrom=None, start=None, end=None, dataset_id=None, spanning=False, sample_seed=None)` | Get info about the working set for a region. |
 | `get_read_info(chrom=None, start=None, end=None, spanning=False)` | Get read count for a region. |
-| `get_coverage(chrom=None, start=None, end=None, dataset_id=None, bins=500, include_duplicates=None, include_qcfail=None, hide_uncalled=None)` | Get per-bin read coverage for a region. |
+| `get_coverage(chrom=None, start=None, end=None, dataset_id=None, bins=500, include_duplicates=None, include_qcfail=None, hide_uncalled=None, strand=None)` | Get per-bin read coverage for a region (`strand`: a DAF panel's CT or GA reads only). |
 | `set_read_policy(include_duplicates=None, include_qcfail=None, hide_uncalled=None, min_fp_quality=None, reset=False, sync_browser=False)` | The read policy this client's read methods send by default (see below). |
 | `get_read_policy()` | The client's read policy (empty: the server's defaults). |
 | `get_reads_image(chrom=None, start=None, end=None, dataset_id=None, width=2000, height=None, spanning=True)` | Get reads rendered as a PNG image (server-side). |
@@ -802,8 +834,11 @@ defaults follow them too (see [Headless server](#headless-server)).
 
 | Method | Description |
 |--------|-------------|
-| `set_read_filters(min_footprints=None, min_fp_quality=None, show_duplicates=None, show_qc_fail=None, all_reads=None)` | The Reads toolbar's filters. `min_footprints=-1` (or `all_reads=True`) is "All reads, including uncalled"; `all_reads=False` goes back to a threshold (`min_footprints`, default 5). |
-| `get_read_filters()` | The browser's `min_footprints`, `min_fp_quality`, `show_duplicate_reads`, `show_qc_fail_reads`. |
+| `set_read_filters(min_footprints=None, min_fp_quality=None, show_duplicates=None, show_qc_fail=None, all_reads=None, auto_relax=None)` | The read filters. Min footprints is in the toolbar's Filter group; its default is **5**. `min_footprints=-1` (or `all_reads=True`) is "All reads, including uncalled"; `all_reads=False` goes back to a threshold (`min_footprints`, default 5). `auto_relax` turns Min footprints' auto-relax on or off. |
+| `get_read_filters()` | The browser's `min_footprints`, `min_fp_quality`, `show_duplicate_reads`, `show_qc_fail_reads`, plus `default_min_footprints` (5), `min_footprints_is_default`, `min_footprints_auto_relax`, `min_footprints_relaxed` (auto-relax lowered the default), `reads_hidden_by_min_footprints` (the toolbar's count over the panels in view, as of the tab's last settings sync; `get_hidden_reads()` counts now) and `summary` ("Min footprints 5 (default): reads with fewer than 5 footprint calls, and reads without footprint calls, are hidden."). |
+| `get_hidden_reads(chrom=None, start=None, end=None, dataset_ids=None, min_footprints=None, include_duplicates=None, include_qcfail=None, spanning=None)` | What Min footprints hides in a region, per dataset and in all: `reads`, `hidden_reads` (`uncalled_hidden` + `few_footprints_hidden`), `default_min_footprints` (5), `is_default`, `summary`. Each filter left out is the open browser's (as its toolbar count uses): `min_footprints`, else 5 (`min_footprints_source` says which); duplicates, QC-fail and Span, else off. Works with no browser tab. |
+| `set_show_diagnostic_layers(show=True)` | The layer list's **Show diagnostic layers** switch (off by default): also list intermediate layers kept for checking an analysis, such as `tf_bam_original` and `tf_native_replay`. Display only; figures draw a named layer either way. Also the `show_diagnostic_layers` key of `set_display_settings`. |
+| `set_minimized_bar_position(position='below-datasets')` | Where the **minimized-panels bar** sits: `'below-datasets'` (the default: directly below the dataset panels, above the analysis panels) or `'above-datasets'` (between the main controls and the datasets). Per viewer, as Settings › Reads & Display › Minimized panels; `get_browser_settings()['minimized_bar_position']` reads it back. Figures draw no bar. |
 | `set_reverse_view(reversed=True)` | Reverse the view. "Flip to gene direction" turns this on for a minus-strand gene, so reads and metaprofiles flip together. |
 | `set_layer_colors(colors=None, replace=False, **layer_colors)` | The session's layer colours (Labels → Layer colours), `#rrggbb`; `None` resets a layer; `replace=True` drops the others. Aliases share a colour (msp = fire, mod = m6a, footprint = nuc). |
 | `reset_layer_colors(layers=None, include_saved_defaults=False)` | Reset the named layers (default: all) to the saved default or, with `include_saved_defaults`, the built-in colour. |
@@ -838,7 +873,7 @@ Python you set what it measures and read its state back.
 |--------|-------------|
 | `set_window_quant(window=…, spec=None, axis=None, open_in=…)` | Set any of the window, the spec, the axis and where the card shows (fields left out are unchanged). |
 | `set_quant_window(chrom=None, start=None, end=None, relative=False)` | The window in genome bp, or with `relative=True` as distances from the axis anchor; no arguments clear it. |
-| `set_quant_spec(**spec)` | Measures × bounds × comparison and the statistics. Fields: `measures` (empty: the active layers), `bounds` (`window`, `region`, `sites`), `comparison` (`clusters`, `datasets`, `clusters-datasets`, `pools`), `value` (`raw`, `enrichment`), `baseline`, `stat` (`mean`, `area`), `compare` (`off`, `diff`, `log2ratio`), `ci`, `resamples`, `seed`, `min_reads`, `read_cap`, `layer_units` (`curve`, `exact`), `read_source` (`panel`, `fetch`), `size_from`/`size_to`. Snake case or the browser's camelCase. |
+| `set_quant_spec(**spec)` | Measures × bounds × comparison and the statistics. Fields: `measures` (empty: the active layers), `bounds` (`window`, `region`, `sites`, or `hits`: the selected hits, with `hit_union` and `hit_cap`), `comparison` (`clusters`, `datasets`, `clusters-datasets`, `pools`, or `selection` with `selection_group_by`: the hub Quantify tab's groups by the selected classes; empty: the first class, carriers vs non-carriers; `["*"]`: every combination; a browser before 3.2 falls back to `clusters`), `value` (`raw`, `enrichment`), `baseline`, `stat` (`mean`, `area`), `compare` (`off`, `diff`, `log2ratio`), `ci`, `resamples`, `seed`, `min_reads`, `read_cap`, `layer_units` (`curve`, `exact`), `read_source` (`panel`, `fetch`), `size_from`/`size_to`. Snake case or the browser's camelCase. |
 | `set_metaprofile_axis(mode='relative', anchor='tss', gene=None, position=None, ruler=None, ruler_height=None)` | The metaprofiles' x-axis: `genome`, or `relative` to a gene's `tss` or `gene-end`, the view `centre`, a `position`, or the meta-locus `site`. `gene=None`: the gene nearest the view centre. On a relative axis, `ruler` (default on) draws a normal x-axis under each metaprofile in its own band of `ruler_height` px (14–48, default 20): the row grows by the band and the plot keeps its height. Figures draw the band too. |
 | `open_quantify(where='track')` | Open the Quantify window panel (`track`) or show the card in the cluster profiles (`cluster`); `None` closes it. |
 | `get_window_quant()` | `window`, `spec`, `axis`, `openIn` as the browser holds them (saved with the session as `frontend.windowQuant`). |
@@ -864,11 +899,11 @@ with Save in Plots or on its Gallery card.
 
 | Method | Description |
 |--------|-------------|
-| `open_plot(spec=None, **fields)` | Open Plots with a new plot in the builder. `spec` is a PlotSpec as Plots saves it (`get_plot_spec()`, a Gallery card's plot, a session's `plotsWorkspace.current`); `fields` override it: `type`, `source` or `sources` (several layers in one plot), `where`, `group_by`, `compare`, `summary`, `sampling`, `axis`, ... Unknown values fall back to the defaults, as in the browser. |
+| `open_plot(spec=None, **fields)` | Open Plots with a new plot in the builder. `type="differential"` opens the Feature hub's Compare › Differential instead (Differential features left the Plots builder in 3.2), and the reply carries a `note` saying so. With the hub workspace off, the browser keeps the settings and says how to turn the hub on. `spec` is a PlotSpec as Plots saves it (`get_plot_spec()`, a Gallery card's plot, a session's `plotsWorkspace.current`); `fields` override it: `type`, `source` or `sources` (several layers in one plot), `where`, `group_by`, `compare`, `summary`, `sampling`, `axis`, ... Unknown values fall back to the defaults, as in the browser. |
 | `keep_plot(name=None)` | Keep the builder's plot in the Gallery (Keep). The plot must have been drawn. |
 | `get_plots_state()` | `workspace`, `builder` (the plot being edited, the BED sets loaded) and `gallery` (each card's id, name, status: working or kept). |
 | `get_plot_spec()` | The PlotSpec in the builder; `open_plot(spec)` reopens it. |
-| `set_workspace(view='browser')` / `close_plots()` | Which workspace covers the reads: `browser`, `plots` or `hub`. The hub workspace is experimental: with its setting off (Settings › Read Display › Experimental, the default), `hub` leaves the browser showing. |
+| `set_workspace(view='browser')` / `close_plots()` | Which workspace covers the reads: `browser`, `plots` or `hub`. `hub` opens the full-window Feature hub (on in 3.2); only a browser that turned the workspace off (`?hub_workspace=0`, the 3.2.x escape hatch) stays on the reads, with a message. |
 | `load_bed_regions(path)` | Read a BED as Plots does for Where = BED region sets (regions, skipped lines, name). |
 
 ```python
@@ -877,6 +912,36 @@ client.open_plot(type="metaprofile", sources=["nuc", "tf"], group_by="cluster")
 client.keep_plot("Figure 2b")
 spec = client.get_plot_spec()                   # reproducible: open_plot(spec) redraws it
 client.close_plots()
+```
+
+### Feature hub
+
+The Feature hub lists every feature set (scans, Find classes, NFR runs, SVs, peaks,
+Differences) with a column per dataset, and holds Combinations, Associate and
+Overlay. Its tabs come from one registry: `get_hub_state()["tabs"]` lists them,
+each with what it does on a meta-locus (`"ok"`, or the reason it is disabled
+there). Figures don't draw the hub; its numbers are here.
+
+| Method | Description |
+|--------|-------------|
+| `set_hub_tab(tab)` | Show a hub tab in the open browser: `"overview"`, `"sets"` (All feature sets; 3.1.1's `"hits"` is accepted), `"combos"`, `"assoc"`, `"differential"`, `"quantify"`, `"overlay"`, or a tab a later build or pack registers. Kept with the session. An id the browser doesn't know shows the Overview (hub workspace on) or the hit list (off). |
+| `get_hub_state()` | The open browser's hub: `tab` (as stored), `active` (shown), `workspace_flag`, `full_window`, `on_meta_locus`, `tabs` (id, section, label, `meta_locus`), `selected_hits`, `selected_classes`, `selection` (as `get_feature_selection()` returns it) and `sets` (the browser's sets it lists). |
+| `get_feature_sets()` | Every set the hub can list: the open scans' sets (`source: "scan"`, from the server) and the browser's own sets in view (`source: "browser"`, as the tab last reported them). Each has `set_id`, `type_id`, `label`, `source`, `scan_id` and `count`. |
+| `query_hits(scope="view", filters=None, sort=None, offset=0, limit=100, providers=None)` | One page of hits from `/api/hub/hits/query`, as the All feature sets tab asks for it. `scope`: `"view"`, `"genome"`, `"scan"`, `(chrom, start, end)` or a scope dict (`bed`, `genes`, `regions`, `anchors`). `filters`: `type_filter`, `min_prevalence`, `min_strength`, `max_q`, `score_filters`, `hidden_sets`, `shared_only`, `compare`. `sort`: `"locus"`, `"prevalence"`, `"strength"`, `"q"`, `"label"`, `"delta"` or `{"key", "dir"}`. Scan sets are indexed on the server; pass the browser's own sets as `providers` to include them. Returns `rows`, `total`, `offset`, `limit`, `hasMore`. |
+| `run_overlay(loci, observations=None, layer="regular", align="left", flank=1000, bin_bp=None, pile_max=400, seed=None, include_duplicates=False, include_qcfail=False)` | The hub's Overlay (`/api/hub/overlay`): the loci's patches aligned (`anchor`, `left`, `right`, `scaled`) and pooled per observation, with denominators and a pile sample. `loci` are dicts with `chrom`, `start`, `end`, `anchor` (a `query_hits` row's `hit` works); observations default to each open dataset at the current view. |
+
+| `scan_available()` | Whether live scans can run here (FiberHMM with `fiberhmm.scan`) and which modules it has. |
+| `plan_scan(datasets=None, modules=None, **request)` | What a live scan would compute, as the Scan dialog plans it: units, what open scans already cover, the read policy and the `fiberhmm-scan` command line. Nothing runs. Defaults: the open BAM datasets and the dialog's modules (`fp`, `nfr`) this FiberHMM has. The browser's read filters ride on the URL as with every analysis; `spanning` is refused (scans read whole regions). |
+| `run_scan(datasets=None, modules=None, wait=True, timeout=3600, poll_interval=2, **request)` | Start a live scan (the `fiberhmm-scan` engine) into the browser's scan cache, with the same defaults and read filters as `plan_scan`; with `wait`, poll until it ends (`TimeoutError` after `timeout`). A scan started here is not added to the browser's saved scan list until opened there. |
+| `get_scan_jobs()` / `get_scan_job(job_id)` | This session's live scan jobs, or one of them. |
+| `cancel_scan(job_id)` | Cancel a live scan; units already written stay in the cache. |
+| `list_scans()` / `open_scan(path)` / `close_scan(scan_id)` | The scans open in this session; open a `fiberhmm-scan` output directory (manifest, dataset bindings, hub feature sets); close one. |
+
+```python
+client.set_hub_tab("sets")
+page = client.query_hits(scope="view", filters={"min_prevalence": 0.2}, sort="prevalence")
+loci = [row["hit"] for row in page["rows"][:50]]
+overlay = client.run_overlay(loci, layer="nucleosome", align="anchor")
 ```
 
 ### Meta-locus (Preview)
@@ -903,7 +968,7 @@ local or lab server; the live calls drive the open tab.
 | `meta_locus_back()` / `meta_locus_return()` | Back to the real locus; back to the meta-locus. |
 | `get_meta_locus_state()` | The open meta-locus (BED, anchor, flank, seed, count, added reads, pool id), or None. |
 | `get_meta_locus_profile(pool=None, seed=None, count=None, channels=None, *, session=None, bins=None, out_tsv=None, out_json=None, load_session=False)` | Headless: the metaprofile per bin, channel and group (all, per dataset, per cluster) of a pool or a session on a meta-locus view; see "Pooled loci (meta-locus) from Python and the command line". |
-| `quantify_window(bounds=None, measures=None, comparison=None, seed=None, *, spec=None, out_tsv=None, load_session=False, min_footprints=None, **spec_fields)` | Headless: the Quantify card's table (Wilson and bootstrap intervals, the same seeds) for a window of a pool (`bounds={"meta_locus": ..., "window": [-200, 50]}`) or a session's view. Its reads are the ones the read track shows: `min_footprints` (default the session's, else 5; -1 is "All reads, including uncalled") and the session's other read filters. `read_basis` says it in one line, e.g. "4,560 reads (Min footprints 5)". |
+| `quantify_window(bounds=None, measures=None, comparison=None, seed=None, *, spec=None, out_tsv=None, load_session=False, windows=None, hits=None, min_footprints=None, **spec_fields)` | Headless: the Quantify card's table (Wilson and bootstrap intervals, the same seeds) for a window of a pool (`bounds={"meta_locus": ..., "window": [-200, 50]}`) or a session's view; `hits=[…]` quantifies over those hits instead (see `quantify`). Its reads are the ones the read track shows: `min_footprints` (default the session's, else 5; -1 is "All reads, including uncalled") and the session's other read filters. `read_basis` says it in one line, e.g. "4,560 reads (Min footprints 5)". |
 
 ```python
 pool = client.start_meta_locus_pool("tss.bed", flank_bp=2000, wait=True)
@@ -931,10 +996,11 @@ with the server's own limits.
 | Method | Description |
 |--------|-------------|
 | `scan_run_inputs(paths, input_kind='reads')` | The samples found in files, folders and zips. |
-| `validate_fiberhmm_run(samples, reference, enzyme='dddb', output_root='', regions=None, cores=0, options=None, min_mapq=None, …)` | Check a run (no job starts): errors, warnings and each job's command. |
-| `run_fiberhmm(samples, reference, …, min_mapq=None, …, nuc_recall_policy=None)` | Start one job per sample. Every new run passes `--min-mapq` explicitly (default 0). `nuc_recall_policy="topology"` (Hia5 and DddB) keeps fragment structure in nucleosome recall; the default is conservative. |
+| `get_pipeline_status()` | What the Run wizard offers here: whether `fiberhmm-pipeline` is installed, the chemistries, references and default options, and `cpg_mask_policies`, the DddA CpG mask values this FiberHMM takes: its `--cpg-mask-policy` choices, plus `off` when its pipeline has `--no-use-m5c` (`None` when they cannot be read). |
+| `validate_fiberhmm_run(samples, reference, enzyme='dddb', output_root='', regions=None, cores=0, options=None, min_mapq=None, …, ddda_cpg_mask=None)` | Check a run (no job starts): errors, warnings and each job's command. |
+| `run_fiberhmm(samples, reference, …, min_mapq=None, …, nuc_recall_policy=None, ddda_cpg_mask=None)` | Start one job per sample. Every new run passes `--min-mapq` explicitly (default 0). `nuc_recall_policy="topology"` (Hia5 and DddB) keeps fragment structure in nucleosome recall; the default is conservative. `ddda_cpg_mask` (DddA only): the CpG mask, `"unmethylated-only"` (FiberHMM's default), `"methylated-only"` (`--cpg-mask-policy`) or `"off"` (`--no-use-m5c`, for organisms without CpG methylation, such as Drosophila). `None` leaves FiberHMM's default. A pipeline without the option refuses the run, and its errors say why. |
 | `get_pipeline_jobs()` / `get_pipeline_job(job_id)` / `get_pipeline_job_log(job_id)` / `cancel_pipeline_job(job_id)` | Follow or stop runs. |
-| `recall_library_entry(entry_id, dry_run=True, plan_id=None, cores=None, outdir=None, input=None, keep_old=None)` | Re-call a library dataset with the current FiberHMM, keeping its run's settings, recorded MAPQ included. `dry_run` returns the plan and its `plan_id`; start exactly that plan with `dry_run=False, plan_id=...`. |
+| `recall_library_entry(entry_id, dry_run=True, plan_id=None, cores=None, outdir=None, input=None, keep_old=None, ddda_cpg_mask=None)` | Re-call a library dataset with the current FiberHMM, keeping its run's settings, recorded MAPQ included. `dry_run` returns the plan and its `plan_id`; start exactly that plan with `dry_run=False, plan_id=...`. `ddda_cpg_mask` (DddA datasets): another CpG mask for the re-call, values as `run_fiberhmm`; pass it again when you start the plan. The plan's `settings.cpg_mask` (`header.cpg_mask` for a header re-call) lists the recorded and chosen masks and this FiberHMM's choices. |
 
 ### Feature hub live scans
 
@@ -944,8 +1010,8 @@ lab-server only.
 
 | Method | Description |
 |--------|-------------|
-| `plan_scan(datasets, modules, chrom=None, start=None, end=None, scope='view', parameters=None, **extra)` | What a scan would compute: its units, the command line and, per module, what open scans already cover. `coverage[module]['reuse']` says why an opened scan made without Max gap is reused: no read it kept in these units has a terminal gap above Max gap. `notReused` says why a scan that differs only in Max gap or read policy is not reused. |
-| `start_scan(datasets, modules, chrom=None, start=None, end=None, scope='view', parameters=None, **extra)` | Start that scan. The job's `coverage` carries the same reasons. |
+| `plan_scan(datasets, modules, chrom=None, start=None, end=None, scope='view', parameters=None, **extra)` | 3.1.4's form, still accepted (positional or by name; `region=` as above). `coverage[module]['reuse']` says why an opened scan made without Max gap is reused: no read it kept in these units has a terminal gap above Max gap. `notReused` says why a scan that differs only in Max gap or read policy is not reused. `max_terminal_gap=` sets this call's Max gap. |
+| `start_scan(datasets, modules, chrom=None, start=None, end=None, scope='view', parameters=None, **extra)` | Start that scan without waiting (`run_scan(..., wait=False)`). The job's `coverage` carries the same reasons. |
 | `get_scan_job(job_id)` | One scan job: its status, progress, coverage and the scans it opened. |
 
 To make a CLI scan that a view at the browser's default read filters reuses,
@@ -1101,8 +1167,11 @@ default read policy (Min footprints 5, uncalled reads hidden, Max gap 500 bp).
 | Method | Description |
 |--------|-------------|
 | `get_copilot_capabilities()` | Return Copilot-safe API routes, backend status, and model metadata. |
-| `plan_natural_language_command(text, context=None, model=None, previous_turns=None)` | Plan a browser workflow from natural language without executing it. |
-| `stream_natural_language_command(text, context=None, model=None, previous_turns=None, timeout=120)` | Yield NDJSON Copilot planning events from `/api/nl/stream`. |
+| `plan_natural_language_command(text, context=None, model=None, mode=None, previous_turns=None)` | Plan a browser workflow (`mode="teach"` default, or `mode="act"` for executable actions) without running it. |
+| `stream_natural_language_command(text, context=None, model=None, mode=None, previous_turns=None, timeout=120)` | Yield NDJSON Copilot planning events from `/api/nl/stream` (`mode="teach"` or `"act"`). |
+| `get_performance_mode()` | Return the active performance preset (`auto`/`low`/`standard`/`high`/`custom`) and effective budgets. |
+| `set_performance_mode(mode='auto', browser_tier=None, custom=None, persist=True)` | Switch performance mode or update granular custom performance budgets. |
+| `release_caches()` | Release read and profile caches on the running server to free memory immediately. |
 | `get_copilot_agent_tools()` | Return the tool schema used by the experimental Copilot agent loop. |
 | `copilot_agent_step(messages=None, text=None, context=None, model=None, previous_turns=None)` | Run one backend Copilot agent iteration. |
 | `setup_copilot(model_id=None)` | Install/start the configured local Copilot model backend. |
@@ -1119,13 +1188,318 @@ default read policy (Min footprints 5, uncalled reads hidden, Max gap 500 bp).
 
 | Method | Description |
 |--------|-------------|
-| `figure(region=None, *, chrom=None, start=None, end=None, session=None, load_session=False, format='png', …, meta_locus=None)` | Render a figure of the browser's view (Export button equivalent); `meta_locus` draws a pool aligned on its anchor. |
+| `figure(region=None, *, chrom=None, start=None, end=None, session=None, load_session=False, format='png', …, meta_locus=None, tracks=None)` | Render a figure of the browser's view (Export button equivalent); `meta_locus` draws a pool aligned on its anchor; `tracks` keeps only those rows (headless engine) and refuses the browser's own charts (`"plots"`, `"hub"`, ...) with a message. |
 | `render_view(region=None, **kwargs)` | `figure()` as a PIL image (PNG), e.g. |
 | `save_view(filepath, region=None, **kwargs)` | Save `figure()` to a file; the format follows the extension (`.png`, `.svg`, `.pdf`). |
 | `render(chrom=None, start=None, end=None, dataset_id=None, dataset_ids=None, tracks=None, width=None, …, **kwargs)` | Render the browser's view of a region as a PIL Image, headlessly. |
 | `save_figure(filepath, **render_kwargs)` | Render the browser's view headlessly (see `render()`) and save it. |
 | `recluster_session(session, *, method='kmeans', k=5, seed=…, features=None, …, meta_locus=None, features_relative=None, anchor_window=None)` | Re-cluster a saved session's panels reproducibly (balanced joint fit) and return the updated session and assignments; `meta_locus` re-clusters a pool's working set (session may be None). |
 | `write_cluster_tsv(results, path)` | Write `recluster_session()` assignments and per-cluster counts as TSV. |
+
+### Feature hub: Find, Compare and Quantify (3.2)
+
+The feature hub pools datasets, finds features in them and compares the features
+dataset by dataset. Every hub feature has a method here, a Python twin of the
+browser's computation, or a refusal that says what to use instead.
+
+- **Find methods** run the hub's Find tabs on the same server endpoints the browser uses.
+  A run started from Python shows in the browser's tab, and the reverse.
+- **Compare methods** take the feature refs that `get_classes()` returns:
+  `{kind, source, id, dataset_id}`, one per dataset for a footprint class.
+- **Requests the server refuses** raise `HubRequestError` with the server's
+  message (`status`, `detail`, `path`).
+
+The Compare methods take classes explicitly; `get_feature_selection()["classes"]`
+gives the browser's selection in that form (see **Selection** below).
+
+**Find › Footprints (footprint classes)**
+
+| Method | Description |
+|--------|-------------|
+| `find_classes(scope='view', stringency=None, engine='lattice_recaller', *, datasets=None, chrom=…, region=None, parameters=None, wait=True, …, ddda_cpg_mask=None)` | Find footprint classes (`/api/footprint/consensus/jobs`). `scope`: `view`, `peaks` (the selected peaks' span) or `region` (give `chrom`/`start`/`end` or `region="chr:start-end"`). `stringency`: the lattice recaller's discovery stringency (0.5 to 0.95; default 0.90, lower finds finer classes). `engine`: `lattice_recaller` or the deprecated `staged_native_families`, with the panel's preset for it. `ddda_cpg_mask`: the DddA CpG mask: `"off"` sends `input.ddda_m5c_correction=False` (every FiberHMM), and a policy sends `input.ddda_cpg_mask_policy` with `input.use_m5c="on"` (FiberHMM 3.3 or newer; FiberHMM 3.2.2 refuses it with the reason). Matched windows run in the browser and are refused here. Returns the run; one run at a time per session. |
+| `get_classes(job_id=None)` | The run's classes (default: the run the browser shows, else the newest finished run), from the class table's Python twin (`services/class_table.py`). Each class has `name` ("Class 025"), `family`, `start`/`end`/`bp`, `datasets`, per-channel prevalence tiers, `pooled` prevalence per dataset with its Wilson lower bound, discrepancy `flags` and `refs`. |
+| `export_classes_tsv(path, job_id=None)` | Write the Footprints panel's Export TSV: one row per class and channel, the three prevalence tiers, support, resolution and flags, under `# analysed:` lines. A staged run writes class, id, dataset and span. |
+| `get_class_reads(class_id, dataset_id, job_id=None, strand=None, tier=None)` | One class's reads in one dataset, as its Filter keeps them. `tier`: `core`, `core+edge` or `core+edge+loose`. |
+| `list_class_runs()` / `cancel_class_run(job_id=None)` | The session's runs (`active_job`, `jobs`), or cancel one. |
+
+**Find › NFRs (NFR families)**
+
+These need the NFR analysis pack, which every release includes. A server without
+it raises `NfrPackUnavailable`, a `RuntimeError` that says so; the client detects
+the missing pack because `/api/accessibility/schema` answers 404. Other errors,
+such as a FiberHMM without the accessibility engine (422) or a public server
+(403), pass the server's own message.
+
+| Method | Description |
+|--------|-------------|
+| `find_nfrs(scope='view', *, datasets=None, chrom=…, nfr_regions=None, parameters=None, wait=True, …)` | Find NFRs, their variants and their co-accessibility with classes (`/api/accessibility/jobs`). `nfr_regions=[[start, end], …]` analyses given NFRs; `parameters`: the workflow's settings (`stringency`, `bootstrap`, `min_fraction`, …). |
+| `get_nfrs(job_id=None)` | The run's NFRs (default: the newest finished run), each with its detection and `variants`. |
+| `get_nfr_pairs(job_id=None)` | The co-accessibility pairs (`a`, `b`, their kinds, the per-dataset association), as the NFR pair arcs draw them. |
+| `list_nfr_runs()` | The session's NFR runs, without their results. |
+
+**Find › Nucleosomes**
+
+| Method | Description |
+|--------|-------------|
+| `analyse_nucleosomes(analysis=None, *, datasets=None, scope='view', chrom=…, parameters=None, workers=None, wait=True, …)` | Analyse (`/api/nuc/jobs`): calibrate once per dataset, then decode the view's molecules. `analysis` names it (default `"current"`). |
+| `list_nuc_analyses()` | `{active, analyses: [{id, label, config, job_id, status}]}`: the analyses this client started, by name, then the open browser's hub Nucleosomes tab analyses (its Analysis picker: `source: "browser"`, `set_id` `browser:nuc-geometry:<id>`, `settings`, and `legacy_panel_id` for one migrated from a 3.1 panel; `config` is the view it analyses, so `get_regularity(analysis=id)` reads it). Without either, the session's current analysis (its newest nucleosome job, whoever started it) is the one entry. |
+| `get_regularity(analysis=None, *, parameters=None, cohort='overlapping', per_molecule=False, adopt=False)` | The Regularity view per dataset (`/api/nuc/regularity`): score distribution against the random-packing reference, score along the region, local repeat length, score against m6A density, the m6A autocorrelation and a summary. |
+| `get_geometries(analysis=None, *, patch_params=None, regularity=None, reference=None, cohort='overlapping', site=None, site_state='nfr', show='patch', adopt=False)` | Shared patch geometries (`/api/nuc/geometries`): carrier shares per dataset, nested pairs, member stacks, carrier profiles, read assignments and, with `site`, the association with the site's NFR or TF state. |
+| `get_patches(analysis=None, *, score=None, fdr=0.05, …)` | The Patches view: per-molecule regularity patches (`nPatches`, `patchStats`, the patch `stack`, and each read's geometry group and carried geometries in `assignments`) from the same computation. `score=[{key, type, chrom, start, end}]` scores those patches instead (`/api/nuc/patches`: fraction, the shift-within-read recurrence test, BH q). |
+| `get_spacing(analysis=None)` | The Spacing view (`/api/nuc/summary`): per dataset, nucleosome sizes, spacing (the repeat-length distribution, `spacing.nrl`), segments and window metrics. |
+
+The read requests send `adopt: false` by default, so a script never changes the
+lane settings the open browser draws. An Analyse of the same datasets started
+meanwhile answers HTTP 409, "Replaced by a newer analysis": ask again when it
+ends.
+
+**Compare**
+
+| Method | Description |
+|--------|-------------|
+| `get_combinations(classes, *, datasets=None, states=None, density=None, max_k=6, not_covered='separate', density_match='regularity', density_bins=5, density_min_per_bin=5)` | The Combinations tab, computed by the Python twin of its engine (`services/class_combinations.py`, `comboStats` and `densityMatchedShare`). The output: per dataset, each present/absent combination's reads and share of the reads callable for every class, each class's prevalence, density-matched shares when a regularity geometry is among the classes, and Cluster's "Not covered" group (`notCoveredGroup`). When matching applies but no densities could be read, `densityNote` says so, as the tab does. It reads the per-read states from `/api/features/states` (16 refs per request) and the m6A densities from `/api/cluster_molecules`, as the tab does; pass `states` or `density` to use your own. More than `max_k` classes raises the tab's message. |
+| `get_feature_states(classes)` | Per-read states (`'1'`, `'0'`, `'.'`) of features per dataset and read: the input of Combinations, Cluster, Sort and Filter. |
+| `run_association(pairs, mode='M1', *, response=None, group=None, scope=None, datasets=None, options=None, label=None, wait=True, …)` | Associate (FiberHMM's assoc, `/api/hub/assoc/jobs`). A pair is `(a, b)` or `{"a", "b"}` of set refs: `{"kind": "scan", "setId"}` or an inline set `{"kind": "inline", "setId", "typeId", "label", "hits", "coverage"}`. `a` alone for M2. A list of pairs runs one after another, because the server runs one association at a time. |
+| `get_association_runs()` / `get_association_run(job_id)` / `cancel_association(job_id)` / `get_association_modes()` | The session's runs with their results, one run, cancel, and the modes M1 to M4 with their questions and units. |
+| `run_differential(a, b, features, *, test='fisher', density_match=False, density_bins=5, replicate_aware=False, min_reads=5)` | Differential (`/api/plots/differential`): per feature, a per-read test of A against B, with effect sizes, 95% intervals and BH q. `a`/`b`: a dataset id, a list of them, or `{"label", "datasets", "reads": {ds: [names]}}`. `features`: `get_classes()` rows or refs (a class's refs in several datasets are one feature). |
+
+**Selection**
+
+The browser has one class / hit selection: right-clicking a class in the tracks, a row in the hub, a hit
+outline and these calls all change the same list. The selection bar, the hub's selection tray, the toolbar's
+Cluster, Sort and Filter, Combinations and Differential (Features = Hub selection) all use it, and it is
+saved with the session. Selected peaks are a separate selection, shown in the tray as "+N peaks". A hit
+without per-read states stays selected but is "not combinable": Cluster, Sort, Filter and Combinations leave
+it out, as they leave out a class that isn't in this view. The read selection is a different thing:
+`get_selection()` returns read ids.
+
+| Method | Description |
+|--------|-------------|
+| `select_classes(refs, *, mode='replace')` | Select classes and hits in the open browser. `refs` can be feature refs (`{kind, source, id, dataset_id}`, for example `get_feature_selection()["refs"]`), `get_classes()` rows, or hub hits (`query_hits()` rows, or dicts with `set_id` and `hit_id`). The browser looks a hub hit up among the sets it lists; `get_feature_selection()["unresolved"]` counts the hits it couldn't find. `mode` is `"replace"`, `"add"` or `"remove"`. Each call is an undo step in the browser. |
+| `get_feature_selection()` | The selection: `refs` (a hub hit's ref carries `hub_hit`, so it can go back into `select_classes`), `classes` (the combinable classes in view: `short`, `label`, `kind`, `type_id` and their `refs`, so `get_combinations(sel["classes"])` counts what the Combinations tab does), `hits` (the hub's view of the selection: `set_id`, `hit_id`, `type_id`, `label`, `chrom`, `start`, `end`, `has_states`), and the counts `not_here`, `not_combinable`, `peaks` and `unresolved`. A snapshot from `get_browser_settings()` keeps the selection, and `apply_browser_settings` restores it. |
+| `clear_feature_selection()` | Clear the class / hit selection. Selected peaks stay selected. |
+
+```python
+classes = client.get_classes()
+client.select_classes(classes[:2])                          # FP3 and FP5 in every dataset
+rows = client.query_hits(scope="view", filters={"type_filter": "nuc.geometry"})["rows"]
+client.select_classes(rows[:1], mode="add")                 # plus a regularity geometry
+sel = client.get_feature_selection()
+print([c["short"] for c in sel["classes"]], sel["not_combinable"])
+combos = client.get_combinations(sel["classes"])            # the tab's Combinations, in Python
+client.clear_feature_selection()
+```
+
+**Find › State rules** (anchored state labelling; the rules are your own `*.staterules.json` files)
+
+A rule set names states. Each state is a condition on a read's calls relative to an anchor (a TSS, a TES or a site),
+strand-aware: which calls (`targetLayers`, `sizeMin`, `sizeMax`, the per-call fields of a Labeling colour rule), the
+window `[from, to)` in bp relative to the anchor (negative = upstream on the anchor's strand), the test (`overlap`,
+`span`, `centre` or `none`) with `minCalls` / `negate`, an optional `density` (calls per kb by centre in its own window),
+an optional `requireSpan` window and an optional `dependsOn` another state listed above it. A read is `1` (in the
+state), `0` (evaluable, not in it) or `.` (it does not cover what the state reads). Every field has a default; the
+built-in example (`GET /api/state_rules/default`) is illustrative only and not tuned to any data.
+TSS = a gene's first base on its strand, TES = its last base on its strand (0-based; the widest span of a gene name's
+transcripts). The engine is the Python twin of the browser's (`browser/services/state_rules.py`, pinned by a shared
+golden), so these give the tab's numbers.
+
+| Method | Description |
+|--------|-------------|
+| `label_states(rules=None, anchors='tss', *, datasets=None, region=None, layers=True, joint=None, max_reads=20000, out_tsv=None)` | Label the reads at the anchors: the table (anchor × state × dataset: `k` reads in the state of `n` evaluable, `share`, Wilson 95% `lo` / `hi`), its TSV, and with `layers` the states as read layers `st_<id>` (colours, metaprofiles, filters, Plots, Quantify and figures read them; a re-run replaces them). `rules`: a dict, a rule-set path, or None for the browser's current set. `anchors`: anchor dicts, `'tss'` / `'tes'` / `'tss+tes'` (genes in `region` or the view), gene names, or a BED / TSS-TES table path. `joint=[a, b]` adds the joint states of reads evaluated at both anchors. A BAM whose `@CO MA-TYPES` already declares the state layers (`<id>` or `st_<id>`) is read directly: `mode == "precomputed"`. |
+| `get_read_states(rules=None, anchors='tss', *, datasets=None, region=None, max_reads=20000)` | Per read × anchor: `{dataset, read, anchor, states: {id: '1'|'0'|'.'}, calls: {id: [[start, end], ...]}}` (the calls that made each state hold). No layers. |
+| `quantify_states(rules=None, anchors='tss', *, datasets=None, region=None, joint=None, out_tsv=None)` | The table (and joint states) without attaching layers. |
+| `get_state_rules()` | The open browser's State rules tab: `rules`, `anchor_mode`, `kinds`, `picked_genes`, `bed_path`, `table_path`, `path` and `last_run`. |
+| `set_state_rules(rules=None, *, anchors=None, kinds=None, genes=None, bed=None, table=None, path=None, run=False)` | Set the tab: the rule set (dict or path), the anchor mode (`'genes'`, `'picked'`, `'bed'`, `'table'`), TSS and/or TES, picked genes, a BED or table path; `run=True` runs it. |
+| `write_state_bam(output, rules=None, anchors='tss', *, dataset=None, region=None)` | A BAM of a dataset's records over the anchors' windows with the state layers appended to MA (`st_<id>.:start-len`, molecular coordinates, copies of the calls that made the state hold), `XS:Z` (states present or `none`) and `@CO MA-TYPES`; it opens as precomputed states. Only the reads the read track shows are written (the read filters: Min footprints, duplicates / QC-fail, signal filters; no secondary alignments); with Min footprint quality set it is refused. Writing over the dataset's own BAM, or adding layers a BAM already has, is refused. Whole BAMs: FiberHMM's `fiberhmm-label-states`. |
+| `figure_states(rules=None, anchors='tss', *, states=None, datasets=None, label_region=None, **figure_kwargs)` | Label with layers, switch the `st_<id>` layers on, and draw `figure(**figure_kwargs)` with them on the reads. The tab's table itself is a browser chart (`figure(tracks=['hub'])` is refused); its numbers are `quantify_states`. |
+| `clear_state_layers()` | Remove the state layers from every dataset. |
+
+On a meta-locus, state rules are refused with a message: they read each anchor's own genome coordinates. Use the
+sites' BED file as anchors on the real locus instead.
+
+```python
+rules = "promoter_states.staterules.json"                  # your own rule set
+res = client.label_states(rules, "tss+tes", joint=["tss:chr1:1000:+", "tss:chr1:9000:-"])
+for row in res["table"]:
+    print(row["anchor"], row["state"], row["dataset"], row["k"], row["n"], row["share"])
+reads = client.get_read_states(rules, "tss")
+client.figure_states(rules, "tss", format="png")
+```
+
+**Quantify**
+
+| Method | Description |
+|--------|-------------|
+| `quantify(spec=None, *, bounds=None, windows=None, hits=None, out_tsv=None, load_session=False, **fields)` | The Quantify table for a QuantSpec (`get_window_quant()["spec"]` or a session's), with `fields` over it. It runs the card's engine's Python twin through `quantify_window` (comparisons `clusters`, `datasets`, `clusters-datasets`, `pools`). With `hits=[…]` (or `bounds="hits"`) it quantifies over those hits; see below. The reply is a dict whose `figure()` raises `NotImplementedError` (the bars are drawn by the browser's card: plot `reply["tsv"]` or export the card). |
+
+**Quantify over selected hits** (`bounds="hits"`). `hits` takes dicts with `chrom`, `start`, `end`
+and optionally `id` and `label`, the `refs` of `get_feature_selection()`, or `query_hits()` rows.
+Without `hits`, `bounds="hits"` reads the view's own selection.
+
+- Each read-hit pair is one unit, as a meta-locus counts read-site pairs. `hit_union=True` counts
+  each read once over the union of the hits it covers.
+- `hit_cap` limits the hits, in selection order (default 200).
+- When every hit is inside the view, the panels' own reads are used (curve units, as the card).
+  When any hit is outside it, every hit reads a fresh seeded sample of its own locus (exact bp).
+- One hit gives exactly that window's table.
+- The area statistic uses the hits' mean length. The flank and dataset baselines read the region.
+- Hits are refused on a meta-locus (quantify its sites), and together with `windows`.
+
+```python
+client.set_quant_spec(bounds="hits")          # the open card: over the selection
+sel = client.get_feature_selection()["refs"]
+q = client.quantify({"measures": ["layer:nuc", "layer:tf"], "comparison": "datasets"}, hits=sel)
+print(q["tsv"])
+```
+
+**Quantify by selection** (`comparison="selection"`, the hub's Compare › Quantify) groups the reads by the
+selected classes. Only reads callable for every selected class are grouped, as Combinations counts them, so a
+class's share in a group equals the share you'd work out from the Combinations rows. The groups are per dataset:
+
+- by default, the first selected class: carriers (`G1+`) against non-carriers (`G1−`);
+- `selection_group_by=["*"]`: every combination of the selected classes;
+- `selection_group_by=["FP3", "G1"]`: those classes' combinations (short names or class keys).
+
+Reads not callable for some class form a "Not covered" group (`not_covered="separate"`, the default), or are left
+out (`"exclude"`). More than `max_k` classes (6) raises the tab's message. The measures are the selected classes'
+shares of reads (short names or `sel:<class key>`); by default, the classes you didn't group on. `classes` defaults
+to the browser's selection (`get_feature_selection()["classes"]`). The states come from `get_feature_states`, or
+pass `states=`. The tab's engine and its twin (`services/window_quant_selection.py`) share a golden file. In the
+browser, the tab also takes layer measures; here, a layer measure with `comparison="selection"` raises a message
+saying so. `quantify_window(comparison="selection")` is refused, because a view's clusters aren't the selection's
+groups.
+
+```python
+sel = client.get_feature_selection()                      # three classes selected in the browser
+q = client.quantify(comparison="selection")               # FP3 and N1 shares, G1 carriers vs non-carriers
+every = client.quantify(comparison="selection", selection_group_by=["*"], measures=["FP3"])
+print(q["tsv"])
+```
+
+`quantify` refuses `comparison="selection"` together with selected hits (`bounds="hits"` or `hits=`) with
+`NotImplementedError`: the selection's measures here are per-read class shares, which no bounds change. The
+browser's hub Quantify tab computes layers by selection over hits.
+
+```python
+run = client.find_classes(stringency=0.85)                  # this view, every dataset
+classes = client.get_classes()
+client.export_classes_tsv("classes.tsv")
+combos = client.get_combinations(classes[:3])
+for row in combos["rows"]:
+    print(row["label"], {ds: v["fraction"] for ds, v in row["perDataset"].items()})
+diff = client.run_differential("wt", "mutant", classes)
+client.analyse_nucleosomes()
+geo = client.get_geometries()
+```
+
+### Graph carriers and Quantify on graph bounds (3.2)
+
+The insertion menu of a graph panel (and the inspector) offers **Quantify this insertion…** and **Carriers**
+(select, keep only, split by carrier). The same server endpoints answer Python, so the numbers match:
+
+```python
+feats = client.graph_features("chr3:128,630,000-128,680,000", min_bp=300)
+het = next(f for f in feats if f["zygosity"] == "heterozygous")
+status = client.carrier_status(het, as_dataframe=True)          # carrier / non-carrier / not covering per read
+q = client.quantify_window(bounds={"graph": {"feature": het["id"], "part": "interior"}},
+                           measures=["graph:opening", "layer:fire", "layer:nuc"])   # carriers × dataset
+q["result"]["cells"], q["profile"]["series"]                    # the card's table and the profile along the insertion
+client.select_carriers(het)                                     # in the open browser
+client.set_graph_quant(axis="bp", feature=het["id"], open=True)
+```
+
+- Carriers are reads on a path that carries the insertion and cover its bound; non-carriers are reads on a path
+  with no inserted sequence there (measured at the junction ± `junction` bp, named in every label). Native reads
+  on the target are carriers by CIGAR or clip evidence (`min_allele_fraction` of the allele within
+  `native_window` bp) and non-carriers when aligned across the boundary with no such event.
+- Eligibility follows the toolbar's "spanning reads" checkbox (`spanning`): checked, a read spans the bound plus
+  `margin` bp each side; unchecked, any overlap.
+- A dataset with no non-carriers shows its carriers alone, with a note; no other reads stand in for them.
+- The statistic is the mean (carriers and non-carriers are measured on bounds of different lengths); `stat="sum"`
+  or `"max"` is refused. Requests carry the client's read policy (uncalled reads, duplicate / QC-fail toggles).
+- Graph panels are drawn by the browser: `graph_figure()` and graph figure tracks are refused with a message.
+
+| Method | What it does |
+|---|---|
+| `graph_features(region=None, min_bp=0, target=None, registration=None)` | insertions in a window (≤ 50 kb) with id, bp, zygosity and each path's carriage |
+| `carrier_status(feature, datasets=None, as_dataframe=False, min_footprints=None, **options)` | every read's status, path and evidence, over the reads the read filters keep (`min_footprints`: default 5; -1 all reads) |
+| `quantify_window(bounds={"graph": {"feature", "part", ...}}, measures=None, comparison=None)` | the card's table (`comparison`: carriers-datasets, carriers, haplotype-datasets, datasets), TSV, notes and `profile` |
+| `select_carriers(feature, which="carriers", mode="replace")` | select carriers / non-carriers / not covering in every panel of each dataset |
+| `filter_carriers(feature, which="carriers")` | keep only them (its own read filter) |
+| `clear_carrier_filter()` | clear that filter only |
+| `split_by_carrier(feature, groups=("carriers", "non-carriers"))` | peer split panels per dataset |
+| `set_graph_quant(axis=None, part=None, comparison=None, measures=None, feature=None, open=None, **options)` | the card's saved settings (`axis`: "scaled" or "bp"), open or close it |
+| `get_graph_quant()` | the card's settings and open insertion |
+| `graph_figure()` | refused: graph panels are drawn by the browser |
+
+Options and defaults: `part` interior · `flank` 500 · `junction` 150 · `margin` 50 · `spanning` the checkbox ·
+`opening_bp` 150 · `min_allele_fraction` 0.5 · `native_window` 50 · `native_non_carriers` True ·
+`native_partial_bp` 10 (a shorter insertion or clip near the boundary: not judged) · `axis` scaled ·
+`interior_bins` 20 · `flank_bins` 10 · `size_from`/`size_to` 0/90.
+
+## Cluster pop-outs as datasets
+
+Turn one or more clusters into first-class native BAM datasets backed by private indexed BAM subsets so every
+cross-dataset analysis (joint `cluster_all`, Quantify, Plots, metaprofiles, `find_classes`, Hub scans, exports,
+and figures) treats each popped-out cluster as its own dataset without leaking parent-only reads.
+
+| Method | Description |
+|--------|-------------|
+| `pop_out_clusters(cluster_ids=None, *, source_dataset=None, source_panel=None, sources=None, combine="union", mode="follow", membership="current", minimize_source=True, fit=None, chrom=None, start=None, end=None, read_ids=None, exclude_read_ids=None, labels=None, colors=None)` | Create pop-out dataset(s) from one or more clusters. Linked panels pop out of each linked dataset separately (never pooled). Returns pool descriptors including `dataset_id`, `count`, `fit_count`, `refill_count`, and SHA-256 `membership_digest` matching the browser UI. |
+| `get_dataset_panels()` | Return dataset panels (`panel_id`, `dataset_id`, `state_key`, `collapsed`, `link_group`, `pop_out_of`, `locus`, `read_pool`). |
+| `get_read_pool(dataset_id, *, include_members=False)` | Inspect a pop-out dataset's provenance, counts, `membership_digest`, mode (`follow` / `freeze`), and optional canonical member read IDs. |
+| `refresh_read_pool(dataset_id, *, chrom=None, start=None, end=None, read_ids=None, exclude_read_ids=None, reconnect=False)` | Explicitly refresh a `follow`-mode pop-out over a widened/panned view overlapping the fitted region (retaining starting reads and taking in refilled reads; outside the fitted region keeps frozen molecules). |
+| `freeze_read_pool(dataset_id)` | Freeze a `follow`-mode pop-out to its exact current molecules. |
+| `popout_tree(*, include_members=False)` | Return the pop-out lineage tree (`nodes`, `node_order`, `folders`, `window_names`, `total_cache_bytes`, `can_undo`, `can_redo`), including open, minimized, and closed pop-outs. |
+| `save_tree(path=None, *, branch_node_id=None, include_twins=True)` | Export the whole pop-out tree or a single branch as portable JSON (`fiberbrowser.popout_tree/1`) containing authoritative read-ID lists and clustering provenance (no BAMs). Writes to `path` if provided. |
+| `load_tree(source, *, path_mapping=None, merge=True, check_only=False, open_active=False, open_nodes=None, sync_ui=True)` | Load a saved pop-out tree file or dict, verify source BAMs against saved read-ID lists (reporting `missing_reads_by_node`, `total_missing_reads`, and `warnings` if any source BAM changed), and lazily build private BAM caches only when nodes are opened. |
+
+Both `pop_out_clusters` and `refresh_read_pool` also accept optional read-policy overrides (`min_footprints`, `max_terminal_gap`, `min_fp_quality`, `spanning`, `include_duplicates`, `include_qcfail`, `hide_uncalled`), defaulting to the server's request read policy when omitted.
+
+### Checkpoints
+
+Named, immutable whole-experiment snapshots capturing datasets, references, pop-out read pools, complete cluster fits (including `cluster_element_info`) and completed refill results, workspace read settings, and displayed read scopes, restored transactionally via preflight and isolated staging. Pass `workspace="ws-..."` to `BrowserClient(...)` to target an independent server workspace.
+
+| Method | Description |
+|--------|-------------|
+| `checkpoint(name=None, *, description=None, kind="manual", reason=None, chrom=None, start=None, end=None, frontend_state=None, panel_read_scopes=None, deduplicate=False, protect_checkpoint_id=None, expected_generation=None, expected_project_id=None, require_displayed_scope=False, wait_for_browser=True, timeout=30.0, window_id=None, idempotency_key=None)` | Capture an immutable checkpoint of the current workspace experiment (raises `CheckpointError` on running jobs or non-exact features). |
+| `checkpoints()` | List saved checkpoint metadata records for this workspace's project. |
+| `get_checkpoint(checkpoint_id, *, expected_project_id=None)` | Inspect a checkpoint's metadata, file dependencies, read settings, and panel read-scope summaries. |
+| `check_checkpoint_files(checkpoint_id, *, search_root=None, mapping=None, expected_project_id=None)` | Verify a checkpoint's local and remote file dependencies and strong fingerprints, with optional relinking search. |
+| `get_checkpoint_read_scope(checkpoint_id, panel_id=None, *, expected_project_id=None)` | Return the captured displayed-read scope(s) and ordered displayed read IDs for a checkpoint. |
+| `prepare_checkpoint_restore(checkpoint_id, *, path_mapping=None, expected_generation=None, expected_project_id=None, protection_token=None)` | Run Phase A preflight and Phase B isolated candidate staging without altering the active workspace. |
+| `restore_checkpoint(checkpoint_id, *, path_mapping=None, search_root=None, expected_generation=None, expected_project_id=None, prepare_id=None, idempotency_key=None, safety_checkpoint=True, wait=True, timeout=60.0)` | Transactionally restore a checkpoint (preflight, isolated staging, atomic commit) and wait for browser hydration/verification when connected. By default (`safety_checkpoint=True`), captures an automatic backup protecting `checkpoint_id` from eviction first and binds the restore to its generation and project (pass `safety_checkpoint=False` to opt out). |
+| `delete_checkpoint(checkpoint_id, *, expected_project_id=None)` | Delete a checkpoint record and reclaim only unreferenced deduplicated storage objects (project-scoped against concurrent project switches). |
+| `rename_checkpoint(checkpoint_id, name, *, description=None, expected_project_id=None)` | Rename a checkpoint (and optionally update its description) without modifying immutable stored objects. |
+| `pin_checkpoint(checkpoint_id, pinned=True, *, expected_project_id=None)` | Pin or unpin a checkpoint (pinned automatic checkpoints are protected from retention cleanup and eviction). |
+| `branch_checkpoint(checkpoint_id, name=None, *, description=None, path_mapping=None, expected_generation=None, expected_project_id=None, idempotency_key=None, safety_checkpoint=True, wait=True, timeout=60.0)` | Create a named child checkpoint initialized from `checkpoint_id`, sharing its immutable objects, and activate it transactionally. By default (`safety_checkpoint=True`), captures an automatic backup protecting `checkpoint_id` from eviction first and binds the branch to its generation and project (pass `safety_checkpoint=False` to opt out). |
+| `compare_checkpoints(left_id, right_id, *, expected_project_id=None)` | Compare two checkpoints and return a lightweight structured diff table across datasets, reference, view, clustering, refill, pop-outs, filters, and plots. |
+| `checkpoint_settings()` | Return the current project's configurable checkpoint retention and storage limits. |
+| `set_checkpoint_settings(*, max_manual_checkpoints=None, max_auto_checkpoints=None, auto_retention_days=None, max_project_bytes=None, expected_project_id=None)` | Update per-project checkpoint limits (manual cap, automatic cap, retention days, and project byte quota). |
+| `checkpoint_recovery()` | Inspect available durable crash-recovery snapshots and persisted projects on disk. |
+| `restore_recovery(*, project_id=None, expected_project_id=None, path_mapping=None, expected_generation=None, expected_digest=None, expected_updated_at=None, require_empty_workspace=False, auto_checkpoint=True, wait=True, timeout=60.0)` | Transactionally restore the durable working-state recovery snapshot for the current or specified project (optionally verified against `expected_project_id`/`expected_digest`/`expected_updated_at`). By default (`auto_checkpoint=True`) saves an automatic backup before replacing existing workspace work unless `require_empty_workspace=True`. |
+| `clear_recovery(*, project_id=None, expected_digest=None, expected_updated_at=None)` | Clear the durable recovery snapshot (optionally conditioned on exact digest/timestamp) while leaving all saved checkpoints intact. |
+| `checkpoint_projects()` | List persisted checkpoint projects stored on disk. |
+| `open_checkpoint_project(project_id)` | Attach the current workspace to a persisted checkpoint project on disk. |
+| `workspace_revision()` | Return the workspace's monotonic `workspace_generation`, `read_settings_revision`, `checkpoint_revision`, and `active_checkpoint_id`. |
+
+Example v3.0 session round-trip and relocating files across active sessions vs historical checkpoints:
+
+```python
+client.save_session("analysis_with_checkpoints.json", include_checkpoints=True)
+# Import both the active view and all checkpoints into a fresh local project:
+client.load_session("analysis_with_checkpoints.json", import_checkpoints=True)
+# Or restore only the active view without importing checkpoints:
+client.load_session("analysis_with_checkpoints.json", import_checkpoints=False)
+
+# Relocating a v3.0 session to another machine/folder:
+# `load_session(..., path_mapping=...)` relinks the active session immediately,
+# while immutable historical checkpoints keep their original saved paths and
+# digests. When restoring an imported historical checkpoint later, resolve its
+# files with `check_checkpoint_files()` and pass the mapping to `restore_checkpoint()`:
+checked = client.check_checkpoint_files(cp_id, search_root="/new/data/dir")
+client.restore_checkpoint(cp_id, path_mapping=checked["mapping"])
+```
 
 ### Aliases
 

@@ -10,7 +10,8 @@ fails for a route that is on neither list).
 Routes on the allowlist that take something dangerous in some forms check
 public mode themselves: /api/render (headless only, no session files),
 /api/load_genome (the catalog's genome only), /api/datasets/{id}/chemistry
-(not saved to the BAM) and consensus jobs (no client-chosen cache directory).
+(not saved to the BAM), consensus jobs (no client-chosen cache directory) and
+/api/hub/hits/query (no BED-file scope).
 
 A public server shows the host's curated catalog and nothing else: no route
 reachable by a visitor takes a URL or a path the server would open or fetch.
@@ -41,6 +42,7 @@ PUBLIC_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     (_GET, "/api/datasets"), (_GET, "/api/datasets/with_contig"),
     (_GET, "/api/catalog"), (_GET, "/api/plugins/registry"),
     (_GET, "/api/datasets/{dataset_id}/assembly"), (_GET, "/api/genome/check"),  # genome mismatch: report only
+    (_GET, "/api/genome/download_progress"),  # the catalog genome's load: its download's bytes (cancel is denied)
     (_GET, "/api/panel_genomes"),  # datasets' own references: listing only (loading one is local work)
     (_GET, "/api/genes"), (_GET, "/api/gene_search"), (_GET, "/api/sequence"),
     (_GET, "/api/fire"), (_GET, "/api/coverage"), (_GET, "/api/meta"), (_GET, "/api/meta_all"),
@@ -74,6 +76,12 @@ PUBLIC_ALLOWED: frozenset[tuple[str, str]] = frozenset({
     (_POST, "/api/features/states"),
     # read-name sets for this visitor's own read requests (a split panel's subset)
     (_POST, "/api/read_sets"),
+    # the Feature hub's sets of this visitor's own finds, in bounded pages (the hub is on by default in 3.2 and a tour
+    # tab opens it). The route refuses a BED-file scope in public mode and skips the host's graph columns for visitors.
+    (_POST, "/api/hub/hits/query"),
+    # the scans open in this visitor's own session (always none: opening a scan takes a host path, which is denied);
+    # the hub lists them when it opens
+    (_GET, "/api/scan/list"),
 
     # --- this visitor's own session (per-session state only)
     (_POST, "/api/catalog/load"), (_POST, "/api/catalog/unload"),

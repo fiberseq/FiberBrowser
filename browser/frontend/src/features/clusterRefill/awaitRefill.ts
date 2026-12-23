@@ -6,7 +6,7 @@
  */
 import { useBrowserStore, type BrowserState } from '../../stores/browserStore';
 import { useReadActionsStore } from '../../stores/readActionsStore';
-import { useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
+import { shownQualityKey, useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
 import { refillIsCurrent } from './clusterRefill';
 import { qualityGate, refillRequestKey } from './useClusterRefill';
 import type { HiddenReads } from '../../utils/panelDisplayScope';
@@ -21,9 +21,10 @@ export function refillPendingKeys(s: BrowserState, keys: readonly string[], hidd
   revision = useConfirmedQualityFilters.getState().revision): string[] {
   // Pending whatever the settings confirmation says: an unconfirmed write delays the pass, it does not cancel it.
   const gate = { ...qualityGate(s), revision, ready: true };
+  const currentQuality = shownQualityKey(s);
   return keys.filter(key => {
     const requestKey = refillRequestKey(s, key, hidden, gate);
-    return requestKey != null && !refillIsCurrent(s.clusterRefillInfo?.[key], requestKey, s.clusterAssignments[key]);
+    return requestKey != null && !refillIsCurrent(s.clusterRefillInfo?.[key], requestKey, s.clusterAssignments[key], currentQuality);
   });
 }
 

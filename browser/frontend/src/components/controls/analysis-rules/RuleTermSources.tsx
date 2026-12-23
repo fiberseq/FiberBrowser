@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { useBrowserStore } from '../../../stores/browserStore';
 import type { AnalysisRuleScope, ClusterFeatureRuleTerm } from '../../../types';
 import type { HubSelected } from '../../../features/hub/hubState';
+import { hubSelection } from '../../../features/hub/hubSelectionStore';
 import { normalizeAnalysisRuleScope } from '../../../utils/analysisRules';
 import {
   DEFAULT_MOLECULE_METRIC,
@@ -20,7 +21,6 @@ import { AnalysisButton } from '../shared';
 
 type HubHit = NonNullable<ClusterFeatureRuleTerm['hubHits']>[number];
 
-const NO_SELECTION: HubSelected[] = [];
 
 /** The server's metric list (the static one until it answers, or when it fails). */
 export function useMoleculeMetrics(): readonly MoleculeMetric[] {
@@ -35,7 +35,8 @@ export function useMoleculeMetrics(): readonly MoleculeMetric[] {
 
 /** The hub selection's hits with per-read states (the rest cannot be counted), and how many are selected. */
 export function useHubSelectionHits(): { hits: HubHit[]; selected: number } {
-  const selected = useBrowserStore(s => s.featureHub?.selected ?? NO_SELECTION);
+  // The one selection's hub view (HUB_32 P2).
+  const selected = useBrowserStore(s => hubSelection(s));
   return { hits: hubHitsSnapshot(selected), selected: selected.length };
 }
 

@@ -5,6 +5,7 @@ import { accumulateChannels, finishChannels, type ChannelRead } from '../../../f
 import { layerChannelRead } from '../../../utils/metaprofileReads';
 import { clearProfileReadPool, setProfileReadPool } from '../../../utils/profileReadPool';
 import { readPolicyKeyOf } from '../../../utils/readPolicyKey';
+import { panelFeedPolicy } from '../../../features/variants/hubProvider';
 import { resolveFetchPolicy, useConfirmedQualityFilters } from '../../../hooks/useQualityFilterSync';
 import { clearPanelReadState, footprintQualityActive, reportPanelReadState, type PanelReadState } from '../../../utils/minFootprintsAutoRelax';
 import { useNucPatchLabels } from '../../../utils/nucPatchLabels';
@@ -17,6 +18,7 @@ import { useLiftCorrespondence } from '../../../features/liveLift/useLiftCorresp
 import { isBamBacked } from '../../../utils/datasetKinds';
 import { markReadViewDrawn } from '../../../utils/viewIdle';
 import { SplitAwayBanner } from './SplitAwayBanner';
+import { PopoutAwayBanner } from '../../../features/clusterPopout/PopoutAwayBanner';
 import { usePanelActivity } from '../../../hooks/useActivities';
 import { activityDisplayText, useActivityStore } from '../../../stores/activityStore';
 
@@ -63,6 +65,7 @@ function ReadTrackLoadingCard({ stateKey, datasetId, fallbackLabel }: { stateKey
     </div>
   );
 }
+import { popoutOutsideFittedRegion } from '../../../features/clusterPopout/membership';
 import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useState, useContext } from 'react';
 import { PanelDisplayContext, usePanelActive } from '../../../hooks/usePanelDisplayStore';
 import { useLiftHoverRows } from '../../../features/liveLift/linking/hover';
@@ -91,6 +94,7 @@ import { drawReadTrack } from './ReadTrackCanvas';
 import { ReadTooltip, ClusterTooltip } from './ReadTrackTooltip';
 import { SvTooltip } from './SvTooltip';
 import { SV_BAND_HEIGHT, visibleSvSummary } from './svDrawing';
+import { nextSettledFeed, type SettledFeed } from './settledFeed';
 import { useTrackFeedStore } from '../../../stores/trackFeedStore';
 import { useSvSplitRefresh } from './useSvSplitRefresh';
 import { overlaySvSummary, useFiberhmmReadLayers, useMergedReads } from '../../../features/fiberhmmLayers/useFiberhmmReadLayers';
@@ -104,6 +108,7 @@ import { FindReadsControl } from './FindReadsControl';
 import { blockingProblemFor, findReadsPromptAllowed, useGenomeCheckStore } from '../../../stores/genomeCheckStore';
 import { GenomeMismatchNotice } from '../../controls/GenomeMismatchBanner';
 import { datasetsCarrySignal, signalCountText, readPolicyHiddenText } from '../../../utils/signalFilters';
+import { openMinFootprintsSetting } from '../../../utils/minFootprintsSummary';
 import { useReadStatusStore } from '../../../stores/readStatusStore';
 import { syncBrowserReadOrder } from '../../../api/jupyter';
 import { getMetaprofileSourceEntries } from '../../../utils/layerColors';
@@ -474,6 +479,7 @@ export function ReadTrack({
   const { axis: liveLiftAxis, viewKey: liveLiftView, panel } = useLiveLiftAxis(chrom, start, end, Math.max(1, width - sidebarWidth), isReversed);
 
   const currentDataset = datasets.find(d => d.id === datasetId);
+  const popoutIsAway = Boolean(currentDataset?.read_pool && popoutOutsideFittedRegion(currentDataset.read_pool, { chrom, start, end }));
   const isBAM = isBamBacked(currentDataset);
   const layerType = currentDataset?.layer_type;
   // The user's layer colours (Labels → Layer colours) win over a derived layer's own colour.
@@ -665,6 +671,7 @@ export function ReadTrack({
     ...Object.entries(svCarrierEvidence ?? splitSvEvidence ?? {}).filter(([, level]) =>
       level === 'putative' || level === 'conflicting' || level === 'ambiguous').map(([id]) => id),
   ]), [highlightUncertainIds, svCarrierEvidence, splitSvEvidence]);
+  const quantActive = useBrowserStore(s => (s.windowQuant?.windows?.length ?? 0) > 0 || !!s.windowQuant?.openIn);
   const effectiveExcludeIds = useMemo(() => {
     if (!excludedFromMenu || excludedFromMenu.size === 0) return excludeIds;
     if (!excludeIds || excludeIds.size === 0) return excludedFromMenu;
@@ -672,6 +679,9 @@ export function ReadTrack({
   }, [excludeIds, excludedFromMenu]);
 
   const canUseServerMetaprofile = serverMetaprofileLayers.length > 0
+    // While a window is quantified, the curve is computed here from the panel's reads, so a box's bars come from the
+    // same reads and bins as the curve inside it (features/windowQuant: the profile read pool).
+    && !quantActive
     && serverMetaprofileLayers.length === activeMetaprofileSourceIds.size
     && !hasCluster
     && !linkedSessionId
@@ -726,7 +736,7 @@ export function ReadTrack({
   });
   // FiberHMM var / sv bigBed layers (features/fiberhmmLayers): fetched only while turned on for this dataset, merged
   // onto the reads; the SV display then works as for a BAM.
-  const fiberhmmLayers = useFiberhmmReadLayers(currentDataset, chrom, start, end, svMinLen);
+  const fiberhmmLayers = useFiberhmmReadLayers(currentDataset, chrom, start, end, svMinLen, effectiveExcludeIds, spanningOnly);
   const displayReads = useMergedReads(payloadDisplayReads, fiberhmmLayers, start, end);
   const svSummary = overlaySvSummary(fiberhmmLayers, payloadSvSummary);
   const svCapable = isBAM || fiberhmmLayers.svActive;
@@ -1411,15 +1421,16 @@ export function ReadTrack({
 
   // The rows drawn from these reads (SV summary, coverage): what they show, kept
   // from the last settled view while the next one loads (no row jumps on a pan).
-  const settledFeed = useRef<{ reads: CompactRead[]; sv: SvSummary | null; chrom: string; start: number; end: number } | null>(null);
+  const settledFeed = useRef<SettledFeed | null>(null);
   // A failed fetch leaves nothing to show (not the last view's reads under a new axis).
   if (fetchFailed && !loading) settledFeed.current = null;
   if (!loading && !isDataViewportStale && !fetchFailed) {
-    const prev = settledFeed.current;
     const reads = zoomedOutPastReads ? NO_READS : displayReads;
-    if (!prev || prev.reads !== reads || prev.sv !== svVisibleSummary || prev.chrom !== chrom || prev.start !== start || prev.end !== end) {
-      settledFeed.current = { reads, sv: svVisibleSummary, chrom, start, end };
-    }
+    // (the population these data were loaded under, stamped only when new reads settle, never re-stamped onto old
+    // data when the filters change: a panel kept mounted while inactive keeps its old stamp, Codex 321 r4 #5; a
+    // deferred SV summary keeps its reads' stamp, settledFeed.ts)
+    settledFeed.current = nextSettledFeed(settledFeed.current, { reads, sv: svVisibleSummary, chrom, start, end },
+      () => panelFeedPolicy(useBrowserStore.getState(), spanningOnly));
   }
   const feedSnapshot = settledFeed.current;
   useEffect(() => {
@@ -1433,6 +1444,7 @@ export function ReadTrack({
       dataStart: feedSnapshot?.start ?? start,
       dataEnd: feedSnapshot?.end ?? end,
       sv: feedSnapshot?.sv ?? null,
+      ...(feedSnapshot ? { readPolicy: feedSnapshot.readPolicy } : {}),
       svPending: svPending && !feedSnapshot?.sv,
       zoomedOut: zoomedOutPastReads,
       panScope,
@@ -1543,12 +1555,17 @@ export function ReadTrack({
     !loading && !isDataViewportStale && !readStrand && !splitReads && !hasFilter && !hasClusterFocus && !hasJupyterFilter
     && hasReadFilterSetting && filterCounts.total > 0 && filteredFraction > 0.5
     && !showSpanNudge && !showFilterNudge && !showMinFootprintsNudge && !aggressiveFilterDismissed;
+  // Min footprints is set in the toolbar's Filter group (3.2); the legacy FP quality filter still in the sidebar.
   const openReadFilters = useCallback(() => {
     if (typeof window === 'undefined') return;
-    window.dispatchEvent(new CustomEvent('fiberbrowser:open-sidebar-section', {
-      detail: { sectionId: 'view', subsectionId: 'view.advanced', source: 'aggressive-filter-nudge' },
-    }));
-  }, []);
+    if (minFpQuality > 0 && !userReadFilterSet(minFootprints, minFootprintsAuto, 0)) {
+      window.dispatchEvent(new CustomEvent('fiberbrowser:open-sidebar-section', {
+        detail: { sectionId: 'view', subsectionId: 'view.advanced', source: 'aggressive-filter-nudge' },
+      }));
+      return;
+    }
+    openMinFootprintsSetting('read-panel');
+  }, [minFpQuality, minFootprints, minFootprintsAuto]);
 
   // Zoomed out past the read window no reads are fetched (the panel draws coverage): its own card says so.
   const showZoomedOutCard = zoomedOutBannerShown;
@@ -1556,7 +1573,7 @@ export function ReadTrack({
     && Boolean(chrom && end > start) && panelActive
     && (loading || fulfilledReadFetchCount === 0);
   const showEmptyCard = !loading && !fetchFailed && !initialLoadPending && !zoomedOutPastReads && displayReads.length === 0 && !showSpanNudge && !showFilterNudge && !showMinFootprintsNudge && !showAggressiveFilterNudge
-    && !showSplitAwayBanner;
+    && !showSplitAwayBanner && !popoutIsAway;
   // On the wrong reference the reads' locus means nothing: say so instead (services/genome_check.py).
   const genomeProblem = useGenomeCheckStore(s => blockingProblemFor(s.check, datasetId));
   // The interaction tips wait while the card has a problem to explain (a wrong reference),
@@ -1714,10 +1731,10 @@ export function ReadTrack({
               </button>
               <button
                 type="button"
-                onClick={openReadFilters}
+                onClick={() => openMinFootprintsSetting('read-panel')}
                 className="px-3 py-1 text-xs font-medium border border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-100 rounded hover:bg-amber-100 dark:hover:bg-amber-900/60"
               >
-                Read filters…
+                Min footprints…
               </button>
             </div>
           </div>
@@ -1745,10 +1762,10 @@ export function ReadTrack({
               </button>
               <button
                 type="button"
-                onClick={openReadFilters}
+                onClick={() => openMinFootprintsSetting('read-panel')}
                 className="px-3 py-1 text-xs font-medium border border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-100 rounded hover:bg-amber-100 dark:hover:bg-amber-900/60"
               >
-                Read filters…
+                Min footprints…
               </button>
             </div>
           </div>
@@ -1762,15 +1779,15 @@ export function ReadTrack({
                 <span className="font-medium">All reads (auto: no footprint calls in this file)</span>
                 {': '}none of the {minFootprintsNotice.hidden.toLocaleString()} reads of {minFootprintsNotice.label} in view has footprint calls, so Min footprints shows all reads, including uncalled.{' '}
               </>) : (<>
-                <span className="font-medium">Min footprints is off</span>
-                {': '}none of the {minFootprintsNotice.hidden.toLocaleString()} reads of {minFootprintsNotice.label} in view had {DEFAULT_MIN_FOOTPRINTS} footprints (short reads).{' '}
+                <span className="font-medium">Min footprints auto-relaxed from {DEFAULT_MIN_FOOTPRINTS} to 0</span>
+                {': '}none of the {minFootprintsNotice.hidden.toLocaleString()} reads of {minFootprintsNotice.label} in view had {DEFAULT_MIN_FOOTPRINTS} footprint calls (short reads).{' '}
               </>)}
               <button
                 type="button"
                 onClick={() => useBrowserStore.getState().setMinFootprints(DEFAULT_MIN_FOOTPRINTS)}
                 className="font-medium underline underline-offset-2 hover:no-underline"
               >
-                Turn it back on
+                Back to {DEFAULT_MIN_FOOTPRINTS}
               </button>
             </div>
             <button
@@ -1826,6 +1843,7 @@ export function ReadTrack({
         />
       )}
       {showSplitAwayBanner && splitPanel && <SplitAwayBanner panel={splitPanel} pinned={splitPinned} />}
+      {popoutIsAway && currentDataset && <PopoutAwayBanner dataset={currentDataset} panel={panel} readCount={displayReads.length} />}
       <MetaReadsPending chrom={chrom} />
       {initialLoadPending && !exportInProgress && !(typeof window !== 'undefined' && (window as unknown as { __FIBERBROWSER_RENDER_MODE?: unknown }).__FIBERBROWSER_RENDER_MODE) && (
         <ReadTrackLoadingCard

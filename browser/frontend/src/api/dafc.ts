@@ -7,6 +7,7 @@ import { readPolicyParams, readPolicyUrl } from '../utils/readPolicyParams';
 import type { LinkedRegion, ContactSelection, LinkedSession, DAFCStatus, SplitViewMode, SplitViewSemantics, ContactMode } from '../types/dafc';
 import { fetchApiResponse, fetchJson, fetchJsonSharedGet, withSortedParams } from './sharedFetch';
 import { withSandboxParam } from '../utils/sandbox';
+import { WORKSPACE_GENERATION_HEADER } from '../features/checkpoints/workspaceGeneration';
 
 const API_BASE = '/api';
 
@@ -14,8 +15,15 @@ const API_BASE = '/api';
 // DAF-C Endpoints
 // ============================================================================
 
-export async function loadDafc(coolFile: string, bigbedFile?: string): Promise<{
+export async function loadDafc(
+  coolFile: string,
+  bigbedFile?: string,
+  resolution?: number | null,
+  options?: { expectedGeneration?: number | null },
+): Promise<{
   success: boolean;
+  cool_file?: string;
+  bigbed_file?: string | null;
   chroms: { name: string; size: number }[];
   resolutions: number[];
   current_resolution: number;
@@ -24,8 +32,20 @@ export async function loadDafc(coolFile: string, bigbedFile?: string): Promise<{
 }> {
   const params = new URLSearchParams({ cool_file: coolFile });
   if (bigbedFile) params.append('bigbed_file', bigbedFile);
+  if (typeof resolution === 'number' && Number.isFinite(resolution) && resolution > 0) {
+    params.append('resolution', String(Math.trunc(resolution)));
+  }
+  const headers: Record<string, string> = {};
+  if (typeof options?.expectedGeneration === 'number' && Number.isFinite(options.expectedGeneration) && options.expectedGeneration >= 1) {
+    const gen = Math.floor(options.expectedGeneration);
+    params.append('expected_generation', String(gen));
+    headers[WORKSPACE_GENERATION_HEADER] = String(gen);
+  }
 
-  return fetchJson(`${API_BASE}/dafc/load?${params}`, { method: 'POST' });
+  return fetchJson(`${API_BASE}/dafc/load?${params}`, {
+    method: 'POST',
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+  });
 }
 
 export async function getDafcStatus(): Promise<DAFCStatus> {

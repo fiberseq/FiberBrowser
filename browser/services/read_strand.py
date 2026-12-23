@@ -117,6 +117,37 @@ def record_strand_fields(read) -> dict:
     return out
 
 
+def record_strand(read) -> Optional[str]:
+    """A BAM record's DAF strand, 'CT' / 'GA' / None, without decoding it (the record paths: coverage, scans,
+    exports): its ``st:Z`` (record_strand_fields, molecule frame), else the R/Y majority of its SEQ (FiberHMM's rule
+    without a tag; swapped for a record fiberhmm-lift reversed), else None. A record whose strand only its decoded
+    marks would decide is None here: a strand panel's record paths leave it out (3.1.4 merge Codex #5, #9)."""
+    fields = record_strand_fields(read)
+    value = fields.get("strand")
+    if value in STRANDS:
+        return value
+    if value == ST_UNKNOWN:
+        return None
+    strand = None if fields.get("lift_flipped") else seq_ry_strand(getattr(read, "query_sequence", None))
+    if strand is None:
+        # No st tag and no R/Y bases: the C->T / G->A mismatches against the reference (MD), as the read loader's
+        # marks then decide (bam_tags.parse_daf_mismatches); in the target frame, swapped for a lift-reversed record.
+        try:
+            from services.bam_tags import parse_daf_mismatches
+            start = int(read.reference_start)
+            end = int(read.reference_end or start + 1)
+            events = parse_daf_mismatches(read, start, end) or ()
+        except Exception:
+            return None
+        ct = sum(1 for e in events if len(e) > 1 and e[1] == 1)
+        ga = sum(1 for e in events if len(e) > 1 and e[1] == 0)
+        if ct == ga:
+            return None
+        strand = "CT" if ct > ga else "GA"
+        return _SWAP[strand] if fields.get("lift_flipped") else strand
+    return strand
+
+
 _MAX_CACHED_CALLS = 500_000
 
 

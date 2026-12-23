@@ -80,7 +80,7 @@ test.describe('Cluster: what it applies to, before and after the run', () => {
     await page.waitForFunction(() => !!(window as any).__FIBERBROWSER_STORE__);
     await firstReads;
     await expect.poll(() => page.locator('[data-read-track-loading="true"]').count(), { timeout: 30_000 }).toBe(0);
-    await expect(page.getByTestId('panel-rail-coach')).toBeVisible();
+    await expect(page.getByTestId('panel-rail-coach')).toHaveCount(0);
 
     // Split by the insertion: Carriers (insert expanded) and Reference.
     const svTrack = page.locator('canvas[data-testid^="sv-track-canvas-"]');

@@ -70,11 +70,11 @@ describe('Find classes: the settings fold after a run', () => {
     api.getConsensusJobs.mockResolvedValue({ jobs: [DONE], active_job: 'done1' });
     await mount();
     const summary = q('class-config-summary')!;
-    expect(summary.textContent).toContain('Lattice recaller');
+    expect(summary.textContent).toContain('Class finder');
     expect(summary.textContent).toContain('stringency 0.85');
     expect(q('family-workflow')!.hidden).toBe(true);
     // the deprecated engine is not in the main row
-    expect(q('family-engine-name')!.textContent).toContain('Lattice recaller');
+    expect(q('family-engine-name')!.textContent).toContain('Class finder');
     expect(q('family-engine')!.closest('details')!.getAttribute('data-testid')).toBe('states-advanced');
     await act(async () => { q('class-config-edit')!.click(); });
     expect(q('class-config-summary')).toBeNull();

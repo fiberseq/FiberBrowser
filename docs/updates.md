@@ -87,7 +87,7 @@ applies to every FiberBrowser on this computer; remove that key to go back to th
 
 The same update check also queries `https://pypi.org/pypi/fiberhmm/json` for the newest stable,
 non-yanked `fiberhmm` wheel in the range this build was tested with: at or above the build's minimum and
-below its tested upper bound (FiberHMM 3.2.2 up to, not including, 3.4 for FiberBrowser 3.1.2 and 3.1.3; the build info
+below its tested upper bound (FiberHMM 3.2.2 up to, not including, 3.4 for FiberBrowser 3.1.2 and 3.2; the build info
 records both as `fiberhmm_min_version` and `fiberhmm_tested_below`). It compares that release with the FiberHMM in
 use. In the apps it also reads the release's PyPI metadata (`/pypi/fiberhmm/<version>/json`) and offers it only
 when the bundled environment meets its `Requires-Dist` (with the consensus extra) and `Requires-Python`; otherwise

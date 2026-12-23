@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from services.read_columns import IntColumn
+
 
 def base_read_id(read_id: str) -> str:
     """Strip numeric segment suffixes used by split/linked read views."""
@@ -306,8 +308,16 @@ def read_body_spans(read):
     if ll:
         from services.lift.reads import _body_spans, _merge
         return _merge(_body_spans(ll))
-    intervals = read.get("intervals") or []
-    return [[intervals[0][0], intervals[-1][1]]] if intervals else []
+    intervals = read.get("intervals")
+    if not intervals:
+        return []
+    if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 2:
+        arr = intervals.array
+        return [[int(arr[0, 0]), int(arr[-1, 1])]]
+    first, last = intervals[0], intervals[-1]
+    if len(first) < 2 or len(last) < 2:
+        return []
+    return [[first[0], last[1]]]
 
 
 def body_overlap(read, start, end):

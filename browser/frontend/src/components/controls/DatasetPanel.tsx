@@ -4,47 +4,22 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { useDatasetActions } from '../../hooks/useDatasetActions';
 import { X } from '../ui/Icons';
 import { AnalysisButton } from './shared';
-import { getDatasetDisplayLabel, getDatasetHoverLabel } from '../../utils/datasetLabels';
 
 /**
- * The analysis strip's right end: minimized dataset panels (click to restore),
- * the linked-view mode and modification overlays. Arranging, linking and
+ * The analysis strip's right end: the linked-view mode and modification overlays.
+ * (Minimized dataset panels are in the minimized-panels bar, components/tracks/MinimizedBar.) Arranging, linking and
  * merging panels is the Layout panel's job.
  */
 export function DatasetPanel() {
-  const { datasets, viewMode, modificationOverlays, panels, setPanelCollapsed } = useBrowserStore(useShallow(s => ({
+  const { datasets, viewMode, modificationOverlays } = useBrowserStore(useShallow(s => ({
     datasets: s.datasets, viewMode: s.viewMode,
     modificationOverlays: s.modificationOverlays,
-    panels: s.panels, setPanelCollapsed: s.setPanelCollapsed,
   })));
   const { handleRemoveOverlay } = useDatasetActions();
   const [showOverlays, setShowOverlays] = useState(false);
 
-  // Collapsed panels (show as restore buttons)
-  const collapsedPanels = panels.filter(p => p.collapsed);
-
   return (
     <div className="text-[12px] flex items-center gap-1 flex-nowrap">
-        {/* Collapsed/minimized panels — restore buttons */}
-        {collapsedPanels.map(panel => {
-          const ds = datasets.find(d => d.id === panel.datasetId);
-          const label = ds ? getDatasetDisplayLabel(ds, 28) : panel.datasetId;
-          return (
-            <AnalysisButton
-              key={panel.id}
-              onClick={() => setPanelCollapsed(panel.id, false)}
-              data-tour="panel-restore"
-              data-panel-restore-id={panel.id}
-              variant="neutral"
-              className="text-[13px] hover:opacity-80"
-              style={{ backgroundColor: ds?.color || '#666', color: '#fff' }}
-              title={`Restore ${ds ? getDatasetHoverLabel(ds) : panel.datasetId}`}
-            >
-              {label} +
-            </AnalysisButton>
-          );
-        })}
-
         {/* View mode indicator for linked modes */}
         {datasets.length > 1 && (viewMode === 'linked' || viewMode === 'linkedSplit') && (
           <span className="text-[13px] text-gray-500 dark:text-gray-400">

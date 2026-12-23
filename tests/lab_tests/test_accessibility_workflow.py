@@ -221,6 +221,9 @@ def test_sessions_keep_runs_and_regenerate_their_files(state, tmp_path):
 
 
 def test_a_session_whose_files_changed_does_not_restore_the_run(state, tmp_path):
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import workspace_generation
+
     _wait(state, aw.submit(state, REQUEST)['job_id'])
     session = build_session_export_for_request(state, SessionExportRequest(chrom='chrT', start=1000, end=3400))['session']
     bam = Path(state.get_dataset('d').path)
@@ -228,9 +231,20 @@ def test_a_session_whose_files_changed_does_not_restore_the_run(state, tmp_path)
         pass
     pysam.index(str(bam))
     after = BrowserState(None)
-    restored = import_session_for_request(after, SessionImportRequest(session=session))
-    assert restored['results']['accessibility_runs_restored'] == 0
-    assert 'source files changed' in restored['results']['accessibility_runs_failed'][0]
+    gen_before = workspace_generation(after)
+    with pytest.raises(CheckpointRefusalError) as exc_info:
+        import_session_for_request(after, SessionImportRequest(session=session))
+    assert exc_info.value.code == 'session_import_failed'
+    failures = exc_info.value.details.get('failures', {})
+    assert any('source files changed' in msg for msg in failures.get('accessibility_runs_failed', [])), failures
+    assert after.datasets == {}
+    assert workspace_generation(after) == gen_before
+    # Direct low-level restore_session_runs also detects the changed source files without restoring the run.
+    direct_state = BrowserState(None)
+    direct_state.add_dataset('d', str(bam), 'd')
+    restored_ids, problems = aw.restore_session_runs(direct_state, session)
+    assert restored_ids == []
+    assert any('source files changed' in p for p in problems), problems
 
 
 def test_router_endpoints(state, monkeypatch):
@@ -334,23 +348,44 @@ def test_read_names_whose_molecules_disagree_are_left_out_of_groups(state, monke
 
 
 def test_session_restore_bounds_and_validates_runs(state, tmp_path):
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import workspace_generation
+
     job = _wait(state, aw.submit(state, REQUEST)['job_id'])
     session = build_session_export_for_request(state, SessionExportRequest(chrom='chrT', start=1000, end=3400))['session']
     import base64, copy, json as _json
     bad = copy.deepcopy(session)
     bad['accessibility_runs']['runs'][0]['payload_gz_b64'] = base64.b64encode(gzip.compress(_json.dumps([1]).encode())).decode()
     after = BrowserState(None)
-    res = import_session_for_request(after, SessionImportRequest(session=bad))
-    assert res['results']['accessibility_runs_restored'] == 0 and 'not an object' in res['results']['accessibility_runs_failed'][0]
-    # The same server, the run kept through import: still checked against the files now open.
+    after_gen = workspace_generation(after)
+    with pytest.raises(CheckpointRefusalError) as exc_bad:
+        import_session_for_request(after, SessionImportRequest(session=bad))
+    assert exc_bad.value.code == 'session_import_failed'
+    bad_failures = exc_bad.value.details.get('failures', {}).get('accessibility_runs_failed', [])
+    assert any('not an object' in msg for msg in bad_failures), bad_failures
+    assert after.datasets == {}
+    assert workspace_generation(after) == after_gen
+
+    # The same server, the run kept through import: excessive/mismatched runs refuse strictly without mutating workspace!
     store = aw._session(state)[0][job['job_id']]
     store['_snapshot'] = {'d': {'paths': ['elsewhere.bam'], 'files': []}}
     many = copy.deepcopy(session)
     many['accessibility_runs']['runs'][0]['sources'] = {'d': {'paths': ['elsewhere.bam'], 'files': []}}
     many['accessibility_runs']['runs'] = many['accessibility_runs']['runs'] * (aw.MAX_SESSION_RUNS + 2)
-    res = import_session_for_request(state, SessionImportRequest(session=many))
-    assert res['results']['accessibility_runs_restored'] == 0
-    assert any('beyond' in p for p in res['results']['accessibility_runs_failed'])
+    live_gen = workspace_generation(state)
+    live_ds_ids = list(state.dataset_order)
+    with pytest.raises(CheckpointRefusalError) as exc_many:
+        import_session_for_request(state, SessionImportRequest(session=many))
+    assert exc_many.value.code == 'session_import_failed'
+    many_failures = exc_many.value.details.get('failures', {}).get('accessibility_runs_failed', [])
+    assert any('exceeding the maximum' in msg or 'beyond' in msg for msg in many_failures), many_failures
+    assert list(state.dataset_order) == live_ds_ids
+    assert workspace_generation(state) == live_gen
+    assert job['job_id'] in aw._session(state)[0]
+    # Direct non-strict restore_session_runs also enforces MAX_SESSION_RUNS bounding & changed-source rejection.
+    restored_ids, problems = aw.restore_session_runs(state, many, strict=False)
+    assert restored_ids == []
+    assert any('beyond' in p for p in problems), problems
 
 
 def test_the_engine_knobs_the_panel_exposes_reach_the_run(state):
@@ -395,7 +430,7 @@ def test_an_older_fiberhmm_without_the_detection_settings_says_so_plainly():
             return cls(**params)
     old = SimpleNamespace(NFROptions=OldOptions)
     assert aw.engine_options(old, dict(stringency=0.85)).stringency == 0.85
-    with pytest.raises(ValueError, match='does not have the setting Rarest NFR: it finds NFRs with its older fixed rule'):
+    with pytest.raises(ValueError, match='does not have the setting Find NFRs open in at least N%: it finds NFRs with its older fixed rule'):
         aw.engine_options(old, dict(stringency=0.9, min_fraction=0.03))
 
 

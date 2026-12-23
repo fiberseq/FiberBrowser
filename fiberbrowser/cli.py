@@ -231,6 +231,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # Quantify a window (the browser's Quantify card) for a meta-locus or a session's view, to TSV.
         from .scripted import quantify_main
         return quantify_main(args[1:])
+    elif args and args[0] == "mcp":
+        # Model Context Protocol (MCP) stdio server for Claude Code / Claude Desktop / Codex / Gemini CLI / Cursor.
+        from .mcp_server import main as mcp_main
+        return mcp_main(args[1:])
     elif args and args[0] in ("users", "audit", "check-config"):
         from . import admin
         handler = {"users": admin.users_main, "audit": admin.audit_main,

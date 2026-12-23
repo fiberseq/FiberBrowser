@@ -1,3 +1,4 @@
+import { refillBase } from '../features/clusterRefill/clusterRefill';
 import { useReadActionsStore } from '../stores/readActionsStore';
 import { assignmentsInScope, panelDisplayScope } from './panelDisplayScope';
 /**
@@ -97,12 +98,17 @@ export function applyReadGroups(input: ReadGroupsInput, stateKeyMap: Record<stri
   const pairs = targets(input.byDataset, stateKeyMap).map(([key, assignments]) =>
     [key, assignmentsInScope(assignments, panelDisplayScope(before, hidden, key))] as [string, Record<string, number>]);
   const stash: GroupingStash = {
-    keys: Object.fromEntries(pairs.map(([key]) => [key, {
-      assignments: before.clusterAssignments[key], order: before.clusterOrder[key], focus: before.clusterFocus[key],
+    keys: Object.fromEntries(pairs.map(([key]) => {
+      // The fit's own labels and space, never a live refill pass's (3.1.4 merge Codex #11): Clear gives back the fit,
+      // and the refill runs again on it (with the focus put back) instead of its labels coming back as the fit's.
+      const info = before.clusterRefillInfo?.[key];
+      const refilled = !!info?.written && info.written === before.clusterAssignments[key];
+      return [key, {
+      assignments: refillBase(info, before.clusterAssignments[key]), order: before.clusterOrder[key], focus: before.clusterFocus[key],
       // (A panel from before 3.1.4 records none: it was in the default space, and goes back to it.)
-      labelSpace: before.clusterLabelSpace?.[key] ?? DEFAULT_LABEL_SPACE,
+      labelSpace: (refilled ? info?.labelSpace : undefined) ?? before.clusterLabelSpace?.[key] ?? DEFAULT_LABEL_SPACE,
       svSplit: before.svSplits?.[key], svEvidenceLevels: before.svCarrierEvidence?.[key], svLabels: before.clusterGroupLabels?.[key],
-    }])),
+    }]; })),
     patterns: before.clusterPatterns,
     centroids: before.clusterCentroids,
     peakWidths: before.clusterPeakWidths,

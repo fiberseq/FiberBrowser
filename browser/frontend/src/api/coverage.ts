@@ -76,7 +76,7 @@ export async function getCoverage(
   hideUncalled = true,
   /** The panel's own read filters, sent explicitly (an independent panel's Spanning reads only, Min footprints and
    *  footprint quality can differ from the toolbar's, which requests otherwise carry; Codex r9 M4). */
-  panelFilters?: { spanning?: boolean; minFootprints?: number; minFpQuality?: number },
+  panelFilters?: { spanning?: boolean; minFootprints?: number; minFpQuality?: number; strand?: string | null },
 ): Promise<CoverageResponse> {
   const params = new URLSearchParams({
     chrom,
@@ -98,6 +98,8 @@ export async function getCoverage(
   if (panelFilters?.spanning !== undefined) params.set('spanning', String(panelFilters.spanning));
   if (panelFilters?.minFootprints !== undefined) params.set('min_footprints', String(Math.max(-1, Math.round(panelFilters.minFootprints))));
   if (panelFilters?.minFpQuality !== undefined) params.set('min_fp_quality', String(Math.round(panelFilters.minFpQuality)));
+  // A DAF panel's strand: its coverage counts that strand's reads, as its read track (3.1.4 merge Codex #9).
+  if (panelFilters?.strand === 'CT' || panelFilters?.strand === 'GA') params.set('strand', panelFilters.strand);
   return fetchJsonSharedGet(coverageQueryKey(params), options);
 }
 

@@ -48,7 +48,8 @@ def _session(state):
         if 'scan_registry' not in state.__dict__:
             state.scan_registry = {}
             state.scan_registry_lock = threading.RLock()
-            state.scan_generation = 0
+            # R18-H08: Never reset an already-advanced scan_generation back to 0 on lazy re-init!
+            state.__dict__.setdefault('scan_generation', 0)
     return state.scan_registry, state.scan_registry_lock
 
 

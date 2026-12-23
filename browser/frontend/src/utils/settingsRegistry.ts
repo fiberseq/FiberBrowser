@@ -29,16 +29,18 @@ import { REPRODUCIBILITY_SETTINGS } from '../components/controls/sidebar/analysi
 import { LOAD_PATH_SETTINGS } from '../components/controls/sidebar/file/LoadLocalFileSettings';
 import { REMOTE_URL_SETTINGS } from '../components/controls/sidebar/file/RemoteUrlSettings';
 import { SESSION_SETTINGS } from '../components/controls/sidebar/file/SessionPersistenceControls';
+import { SESSION_RESTORE_SETTINGS } from '../components/controls/sidebar/file/SessionRestoreButton';
 import { REFERENCE_PAIR_SETTINGS } from '../components/controls/sidebar/genome/ReferencePairs';
 import { RECENT_GENOME_SETTINGS } from '../components/controls/sidebar/genome/RecentGenomes';
 import { CATALOG_DATASET_SETTINGS } from '../components/controls/sidebar/catalog/CatalogDatasetGroups';
 import { CATALOG_TRACK_SETTINGS } from '../components/controls/sidebar/catalog/CatalogReferenceTracks';
 import { TOOLBAR_SETTINGS, WINDOW_SETTINGS } from './chromeSettings';
+import { MIN_FOOTPRINTS_SETTINGS } from '../components/controls/MinFootprintsControl';
 
 /** In sidebar order (section by section), then the window chrome. */
 const GROUPS: ReadonlyArray<Record<string, SettingDef>> = [
   // Data & Sessions
-  LOAD_PATH_SETTINGS, REMOTE_URL_SETTINGS, CATALOG_DATASET_SETTINGS, CATALOG_TRACK_SETTINGS, SESSION_SETTINGS,
+  LOAD_PATH_SETTINGS, REMOTE_URL_SETTINGS, CATALOG_DATASET_SETTINGS, CATALOG_TRACK_SETTINGS, SESSION_SETTINGS, SESSION_RESTORE_SETTINGS,
   // Reference & Tracks
   REFERENCE_PAIR_SETTINGS,
   RECENT_GENOME_SETTINGS,
@@ -49,7 +51,7 @@ const GROUPS: ReadonlyArray<Record<string, SettingDef>> = [
   // Analysis & Reproducibility
   REPRODUCIBILITY_SETTINGS, PEAK_SETTINGS, APP_SETTINGS,
   // Toolbar, top bar, side rail
-  TOOLBAR_SETTINGS, WINDOW_SETTINGS,
+  MIN_FOOTPRINTS_SETTINGS, TOOLBAR_SETTINGS, WINDOW_SETTINGS,
 ];
 
 const extra: SettingDef[] = [];

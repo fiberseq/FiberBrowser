@@ -61,7 +61,7 @@ export function QuantResultView({ result, spec, width, dark = false, measuresTex
         <div className="max-h-80 overflow-auto rounded border border-gray-200 dark:border-gray-700">
           <table className="w-full text-[11px]" data-testid="quant-table">
             <thead className="sticky top-0 bg-gray-50 text-left dark:bg-gray-800">
-              <tr><th className="px-1.5 py-0.5">Measure</th><th className="px-1.5">Group</th><th className="px-1.5 text-right">n reads</th>
+              <tr>{result.measures.some(x => x.window) && <th className="px-1.5 py-0.5">Window</th>}<th className="px-1.5 py-0.5">Measure</th><th className="px-1.5">Group</th><th className="px-1.5 text-right">n reads</th>
                 <th className="px-1.5 text-right">Value [95%]</th>
                 {spec.value === 'enrichment' && <th className="px-1.5 text-right">Enrichment [95%]</th>}
                 {spec.compare !== 'off' && <th className="px-1.5 text-right">vs reference [95%]</th>}</tr>
@@ -78,7 +78,8 @@ export function QuantResultView({ result, spec, width, dark = false, measuresTex
                       className={`${c.low ? 'text-gray-400 dark:text-gray-500' : ''} ${sel ? 'bg-amber-50 dark:bg-amber-950/40' : ''} ${onPick ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800' : ''}`}
                       title={c.low ? `Few reads (n = ${c.n}): shown, not hidden` : onPick ? 'Show these reads in the panel' : undefined}
                       onClick={() => onPick?.(mid, gid)}>
-                      <td className="px-1.5 py-0.5">{m.label}<span className="text-ink-muted"> · {rawUnitOf(m, spec)}</span></td>
+                      {result.measures.some(x => x.window) && <td className="px-1.5 py-0.5 whitespace-nowrap" data-testid="quant-row-window">{m.window && <><span className="mr-1 inline-block h-2 w-2 rounded-sm" style={{ backgroundColor: m.window.color }} />{m.window.name}{m.window.stat !== 'mean' ? ` · ${m.window.stat}` : ''}</>}</td>}
+                      <td className="px-1.5 py-0.5">{m.label}<span className="text-ink-muted"> · {m.unavailable ?? rawUnitOf(m, spec)}</span></td>
                       <td className="px-1.5"><span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ backgroundColor: groups.get(gid)?.color ?? '#999' }} />{groups.get(gid)?.title ?? gid}</td>
                       <td className="px-1.5 text-right tabular-nums">{c.n ?? '–'}{c.k != null ? ` (${Math.round(c.k)} in)` : ''}{c.low ? ' · few' : ''}</td>
                       <td className="px-1.5 text-right tabular-nums">{fmt(c.value)}{ci(c.lo, c.hi)}</td>
@@ -93,7 +94,8 @@ export function QuantResultView({ result, spec, width, dark = false, measuresTex
         </div>
       )}
       <div className="sr-only" data-testid="quant-axis">{result.measures.map(m => axisLabelOf(m, spec)).join(' | ')}</div>
-      <span hidden data-testid="quant-shown" data-values={JSON.stringify(result.cells.map(c => shownOf(c, spec, result.measures.find(m => m.id === c.measure)!).v))} />
+      <span hidden data-testid="quant-shown" data-values={JSON.stringify(result.cells.map(c => shownOf(c, spec, result.measures.find(m => m.id === c.measure)!).v))}
+        data-cells={JSON.stringify(result.cells.map(c => ({ measure: c.measure, group: c.group, value: c.value, n: c.n, k: c.k })))} />
     </div>
   );
 }

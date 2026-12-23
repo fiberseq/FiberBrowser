@@ -3713,4 +3713,87 @@ describe('round-5 action fixes', () => {
       viewSpy.mockRestore();
     }
   });
+
+  it('Round 44 polish: H8 DAF strand in Variants, H9 menu-hidden reads in Footprints/Co-acc, M6 clearing root filter unlocks displayed_only_v1', async () => {
+    const { variantScanTarget, svScanTarget } = await import('../features/variants/scanTarget');
+    const { clientScanKey } = await import('../features/variants/useSnpScan');
+    const { DEFAULT_SNP_PARAMS } = await import('../features/variants/api');
+    const { footprintSource } = await import('../utils/footprintSource');
+    const { buildCoaccMatrixRequestKey } = await import('../utils/coaccRequestKey');
+    const { useReadActionsStore } = await import('../stores/readActionsStore');
+
+    const prevExcl = useReadActionsStore.getState().excludedReadIds;
+    try {
+      // H8: DAF strand propagates into variantScanTarget, svScanTarget, and clientScanKey
+      useBrowserStore.setState({
+        chrom: 'chr2L',
+        start: 1000,
+        end: 2000,
+        datasets: [{ id: 'daf1', label: 'daf1', data_type: 'bam', path: '/daf1.bam', color: '#000' } as never],
+        panels: [{ id: 'p_ct', contentType: 'dataset', datasetId: 'daf1', stateKey: 'daf1', strand: 'CT' } as never],
+        selectedDatasets: new Set(['daf1']),
+        activePanelId: 'p_ct',
+      });
+      const ctTarget = variantScanTarget(useBrowserStore.getState(), 'daf1');
+      expect(ctTarget.strand).toBe('CT');
+      expect(svScanTarget(useBrowserStore.getState(), 'daf1').strand).toBe('CT');
+      const ctKey = clientScanKey(ctTarget, DEFAULT_SNP_PARAMS, false, 'id');
+      const unstrandedKey = clientScanKey({ ...ctTarget, strand: undefined }, DEFAULT_SNP_PARAMS, false, 'id');
+      expect(ctKey).not.toBe(unstrandedKey);
+
+      // H9: Menu-hidden reads propagate into footprintSource.readScopesByDataset and Coacc request key
+      useReadActionsStore.setState({ excludedReadIds: { daf1: new Set(['hide_me']) } });
+      const fpSrc = footprintSource(
+        useBrowserStore.getState(),
+        { sourceIndex: -1, sourceDatasetId: 'daf1', referenceChrom: 'chr2L', referenceAbsStart: 1200, referenceAbsEnd: 1300 } as never,
+        ['daf1'],
+      );
+      expect(fpSrc.readScopesByDataset?.daf1?.exclude_read_ids).toEqual(['hide_me']);
+
+      const coaccBase = buildCoaccMatrixRequestKey({
+        chrom: 'chr2L', start: 1000, end: 2000, datasetIds: ['daf1'],
+        normalization: 'oe', scaling: 'linear', colormap: 'fall', minCoverage: 20, binSize: 50,
+        signalType: 'accessibility', sampleSeed: 's', maxSize: 400, genes: [], refreshKey: 0,
+      });
+      const coaccHidden = buildCoaccMatrixRequestKey({
+        chrom: 'chr2L', start: 1000, end: 2000, datasetIds: ['daf1'],
+        normalization: 'oe', scaling: 'linear', colormap: 'fall', minCoverage: 20, binSize: 50,
+        readScopesByDataset: { daf1: { exclude_read_ids: ['hide_me'] } },
+        signalType: 'accessibility', sampleSeed: 's', maxSize: 400, genes: [], refreshKey: 0,
+      });
+      expect(coaccHidden).not.toBe(coaccBase);
+
+      // M6: Clearing root read filter unlocks displayed_only_v1 when fit was filtered (or legacy unknown),
+      // while preserving displayed_only_v1 when fit was explicitly unfiltered (filtered_at_fit: false).
+      useBrowserStore.setState({
+        filteredReadIds: { daf1: new Set(['r1', 'r2']) },
+        clusterPreparationSamples: {
+          daf1: {
+            dataset_id: 'daf1', result_key: 'daf1', method: 'displayed_only_v1',
+            chrom: 'chr2L', start: 1000, end: 2000, sample_seed: 's',
+            target_names: 2, selected_names: 2, total_alignments: 2, prepared_reads: 2, used: 2,
+            fingerprint: 'display:1:daf1', fitted_read_ids: ['r1', 'r2'], filtered_at_fit: true,
+          },
+        },
+      });
+      useBrowserStore.getState().setFilteredReadIds('daf1', null);
+      expect(useBrowserStore.getState().clusterPreparationSamples.daf1).toBeUndefined();
+
+      useBrowserStore.setState({
+        filteredReadIds: { daf1: new Set(['r1']) },
+        clusterPreparationSamples: {
+          daf1: {
+            dataset_id: 'daf1', result_key: 'daf1', method: 'displayed_only_v1',
+            chrom: 'chr2L', start: 1000, end: 2000, sample_seed: 's',
+            target_names: 50, selected_names: 50, total_alignments: 50, prepared_reads: 50, used: 50,
+            fingerprint: 'display:2:daf1', fitted_read_ids: ['r1', 'r2'], filtered_at_fit: false,
+          },
+        },
+      });
+      useBrowserStore.getState().setFilteredReadIds('daf1', null);
+      expect(useBrowserStore.getState().clusterPreparationSamples.daf1?.method).toBe('displayed_only_v1');
+    } finally {
+      useReadActionsStore.setState({ excludedReadIds: prevExcl });
+    }
+  });
 });

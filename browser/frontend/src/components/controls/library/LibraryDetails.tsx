@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   editLibraryEntry, getLibraryEntry, getLibraryEntryQc, locateLibraryEntry, recallLibraryEntry,
   removeLibraryEntries, rescanLibraryEntry, revealLibraryEntry, type LibraryEntry, type LibraryGroup, type RecallPlan,
-  type RecallDefaultChange, type RecallNeedsInput, type RecallOptions, type RecallRewrite,
+  type RecallCpgMask, type RecallDefaultChange, type RecallNeedsInput, type RecallOptions, type RecallRewrite,
 } from '../../../api/library';
-import type { QcPayload } from '../../../api/pipeline';
+import type { CpgMaskPolicy, QcPayload } from '../../../api/pipeline';
+import { CpgMaskControl } from '../daf-run/CpgMaskControl';
 import { pickAnyFile } from '../../../api/files';
 import { KIND_LABELS, chemistryLabel, formatBytes, qcVerdict, referenceLabel, rerunConsequence } from '../../../utils/library';
 import { openDafRunDialog } from '../daf-run/dafRunStore';
@@ -28,6 +29,23 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 const CODE = 'block break-all whitespace-pre-wrap rounded bg-white/60 dark:bg-black/20 px-1 py-0.5';
+
+/** DddA: the CpG mask the re-call uses (the original's unless changed here); changing it plans again. */
+function RecallCpgMaskChoice({ mask, busy, onChange }: {
+  mask: RecallCpgMask | null | undefined; busy: boolean; onChange: (policy: CpgMaskPolicy) => void;
+}) {
+  if (!mask) return null;
+  const value = (mask.chosen ?? mask.recorded) as CpgMaskPolicy;
+  return (
+    <div className="flex flex-wrap items-start gap-2" data-testid="library-recall-cpg">
+      <span className="pt-0.5">CpG mask (DddA):</span>
+      <CpgMaskControl value={value} policies={mask.choices} onChange={onChange} disabled={busy}
+        className="text-[11.5px] px-1.5 py-0.5 border rounded bg-white dark:bg-gray-900 dark:border-gray-600"
+        testId="library-recall-cpg-mask" />
+      <span className="pt-0.5 text-gray-500">{mask.chosen ? `the original used ${mask.recorded}` : 'as the original run'}</span>
+    </div>
+  );
+}
 
 /** Every change made to the original's options (a dropped option has no new value). */
 function RecallRewrites({ rewrites }: { rewrites: RecallRewrite[] }) {
@@ -90,12 +108,13 @@ function RecallBasecaller({ plan }: { plan: RecallPlan }) {
 }
 
 /** A re-call from the command a BAM header records: the original command, the new one, and every change. */
-function RecallHeaderReview({ plan, header, busy, onLocate, onKeepOld }: {
+function RecallHeaderReview({ plan, header, busy, onLocate, onKeepOld, onCpgMask }: {
   plan: RecallPlan;
   header: NonNullable<RecallPlan['header']>;
   busy: boolean;
   onLocate: () => void;
   onKeepOld: (changeId: string, keep: boolean) => void;
+  onCpgMask: (policy: CpgMaskPolicy) => void;
 }) {
   const input = header.input;
   return (
@@ -122,6 +141,7 @@ function RecallHeaderReview({ plan, header, busy, onLocate, onKeepOld }: {
       <code className={CODE} data-testid="library-recall-command">{plan.display_command}</code>
       <RecallRewrites rewrites={header.rewrites} />
       <RecallDefaultChanges changes={header.changed_defaults} busy={busy} onKeepOld={onKeepOld} />
+      <RecallCpgMaskChoice mask={header.cpg_mask} busy={busy} onChange={onCpgMask} />
       {header.not_fixed.length > 0 && (
         <div data-testid="library-recall-not-fixed">
           Does not fix: {header.not_fixed.map(n => `${n.title} (${n.reason})`).join('; ')}.
@@ -214,17 +234,19 @@ export function LibraryDetails({ entry, groups, fiberhmmVersion, onOpen, onChang
   // Start sends them again so the server re-plans exactly what was reviewed.
   const keptOf = (reviewed: RecallPlan | null): string[] =>
     reviewed?.header?.keep_old ?? reviewed?.settings.keep_old ?? [];
-  const choicesOf = (reviewed: RecallPlan | null): Pick<RecallOptions, 'input' | 'keep_old'> => {
-    const out: Pick<RecallOptions, 'input' | 'keep_old'> = {};
+  const choicesOf = (reviewed: RecallPlan | null): Pick<RecallOptions, 'input' | 'keep_old' | 'cpg_mask_policy'> => {
+    const out: Pick<RecallOptions, 'input' | 'keep_old' | 'cpg_mask_policy'> = {};
     const header = reviewed?.header;
     if (header?.input.how === 'you chose it') out.input = header.input.path;
     const kept = keptOf(reviewed);
     if (kept.length) out.keep_old = kept;
+    const cpg = (reviewed?.header?.cpg_mask ?? reviewed?.settings.cpg_mask)?.chosen;
+    if (cpg) out.cpg_mask_policy = cpg;
     return out;
   };
 
   /** Ask for the plan (a dry run); nothing starts. Returns the message to show, if any. */
-  const askPlan = async (choices: Pick<RecallOptions, 'input' | 'keep_old'> = {}): Promise<string | void> => {
+  const askPlan = async (choices: Pick<RecallOptions, 'input' | 'keep_old' | 'cpg_mask_policy'> = {}): Promise<string | void> => {
     const id = entry.id;
     let res;
     try {
@@ -244,7 +266,7 @@ export function LibraryDetails({ entry, groups, fiberhmmVersion, onOpen, onChang
     setRecallNeeds(null);
     setRecallPlan(res.plan);
   };
-  const planRecall = (choices: Pick<RecallOptions, 'input' | 'keep_old'> = {}) => run('recall', () => askPlan(choices));
+  const planRecall = (choices: Pick<RecallOptions, 'input' | 'keep_old' | 'cpg_mask_policy'> = {}) => run('recall', () => askPlan(choices));
 
   const recall = () => {
     const reviewed = plan;
@@ -285,6 +307,13 @@ export function LibraryDetails({ entry, groups, fiberhmmVersion, onOpen, onChang
     return planRecall({ ...choicesOf(plan), keep_old: keepOld });
   };
 
+  /** DddA: re-call with another CpG mask (the original's when it is chosen again), then plan again. */
+  const chooseCpgMask = (policy: CpgMaskPolicy) => {
+    const { cpg_mask_policy: _previous, ...rest } = choicesOf(plan);
+    const recorded = (plan?.header?.cpg_mask ?? plan?.settings.cpg_mask)?.recorded;
+    return planRecall(policy === recorded ? rest : { ...rest, cpg_mask_policy: policy });
+  };
+
   const needs = recallNeeds && recallNeeds.entryId === entry.id ? recallNeeds : null;
   const header = plan?.header ?? null;
 
@@ -294,7 +323,61 @@ export function LibraryDetails({ entry, groups, fiberhmmVersion, onOpen, onChang
   const canRecall = entry.kind === 'bam' && (['dddb', 'ddda', 'hia5-pacbio', 'hia5-nanopore'].includes(entry.chemistry?.key ?? '')
     || ['dddb', 'ddda', 'hia5'].includes(entry.chemistry?.enzyme ?? ''));
   const inGroups = groups.filter(g => g.entry_ids.includes(entry.id));
+  const dddaRecall = canRecall && !(entry.rerun || advisories.length > 0)
+    && (entry.chemistry?.enzyme === 'ddda' || entry.chemistry?.key === 'ddda');
   const ref = full.reference;
+
+  // The re-call: in the advisories box, and for a DddA BAM without advisories in its own box (to re-call with
+  // another CpG mask, e.g. off for organisms without CpG methylation).
+  const recallBlock = (
+    <div className="pt-1 space-y-1">
+      <button type="button" className={PRIMARY} disabled={busy !== null} onClick={recall} data-testid="library-recall">
+        {plan ? 'Start the re-call' : `Re-call with FiberHMM ${fiberhmmVersion ?? 'current'}`}
+      </button>
+      {plan && (
+        <div className="text-[11px] text-gray-700 dark:text-gray-200 space-y-0.5" data-testid="library-recall-plan">
+          <div>
+            Runs <code>{plan.tool}</code> on {plan.reads.join(', ')} into <code>{plan.outdir}</code>.
+            <button type="button" className="ml-2 underline" onClick={() => setRecallPlan(null)}>Cancel</button>
+          </div>
+          {header ? (
+            <RecallHeaderReview plan={plan} header={header} busy={busy !== null}
+              onLocate={locateInput} onKeepOld={toggleKeepOld} onCpgMask={chooseCpgMask} />
+          ) : (
+            <>
+              <div data-testid="library-recall-settings">
+                Keeps the original run's settings ({plan.settings.source === 'outputs.json' ? "from the run's outputs.json" : 'from the run record'}):{' '}
+                {plan.settings.labels.length ? plan.settings.labels.join(', ') : 'all at their defaults'}.
+              </div>
+              <RecallBasecaller plan={plan} />
+              <div>
+                {plan.regions.length ? `Regions: ${plan.regions.join(', ')}.`
+                  : plan.settings.regions_recorded ? 'Regions: the whole run.'
+                    : "Regions: not recorded by the run; the re-call reads only the reads the run kept."}
+              </div>
+              <RecallRewrites rewrites={plan.settings.rewrites ?? []} />
+              <RecallDefaultChanges changes={plan.settings.changed_defaults ?? []} busy={busy !== null}
+                onKeepOld={toggleKeepOld} />
+              <RecallCpgMaskChoice mask={plan.settings.cpg_mask} busy={busy !== null} onChange={chooseCpgMask} />
+            </>
+          )}
+          {plan.advisories_fixed.length > 0 && <div>Fixes: {plan.advisories_fixed.join(', ')}.</div>}
+          {!header && <code className="block break-all rounded bg-white/60 dark:bg-black/20 px-1 py-0.5">{plan.display_command}</code>}
+        </div>
+      )}
+      {!plan && needs?.input && (
+        <div className="text-[11px] text-gray-700 dark:text-gray-200" data-testid="library-recall-needs-input">
+          The header names <code className="break-all">{needs.input.recorded}</code> as the input ({needs.input.flag}).{' '}
+          <button type="button" className={BUTTON} disabled={busy !== null} onClick={locateInput}
+            data-testid="library-recall-locate-input">Locate the input…</button>
+        </div>
+      )}
+      {!plan && needs?.startNew && (
+        <button type="button" className={BUTTON} onClick={() => openDafRunDialog('new')}
+          data-testid="library-recall-new-run">New DAF-seq run…</button>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-3" data-testid="library-details">
@@ -358,54 +441,15 @@ export function LibraryDetails({ entry, groups, fiberhmmVersion, onOpen, onChang
           ) : (
             <div className="text-[12px] font-semibold text-amber-900 dark:text-amber-100">FiberHMM advisories</div>
           )}
-          {canRecall && (
-            <div className="pt-1 space-y-1">
-              <button type="button" className={PRIMARY} disabled={busy !== null} onClick={recall} data-testid="library-recall">
-                {plan ? 'Start the re-call' : `Re-call with FiberHMM ${fiberhmmVersion ?? 'current'}`}
-              </button>
-              {plan && (
-                <div className="text-[11px] text-gray-700 dark:text-gray-200 space-y-0.5" data-testid="library-recall-plan">
-                  <div>
-                    Runs <code>{plan.tool}</code> on {plan.reads.join(', ')} into <code>{plan.outdir}</code>.
-                    <button type="button" className="ml-2 underline" onClick={() => setRecallPlan(null)}>Cancel</button>
-                  </div>
-                  {header ? (
-                    <RecallHeaderReview plan={plan} header={header} busy={busy !== null}
-                      onLocate={locateInput} onKeepOld={toggleKeepOld} />
-                  ) : (
-                    <>
-                      <div data-testid="library-recall-settings">
-                        Keeps the original run's settings ({plan.settings.source === 'outputs.json' ? "from the run's outputs.json" : 'from the run record'}):{' '}
-                        {plan.settings.labels.length ? plan.settings.labels.join(', ') : 'all at their defaults'}.
-                      </div>
-                      <RecallBasecaller plan={plan} />
-                      <div>
-                        {plan.regions.length ? `Regions: ${plan.regions.join(', ')}.`
-                          : plan.settings.regions_recorded ? 'Regions: the whole run.'
-                            : "Regions: not recorded by the run; the re-call reads only the reads the run kept."}
-                      </div>
-                      <RecallRewrites rewrites={plan.settings.rewrites ?? []} />
-                      <RecallDefaultChanges changes={plan.settings.changed_defaults ?? []} busy={busy !== null}
-                        onKeepOld={toggleKeepOld} />
-                    </>
-                  )}
-                  {plan.advisories_fixed.length > 0 && <div>Fixes: {plan.advisories_fixed.join(', ')}.</div>}
-                  {!header && <code className="block break-all rounded bg-white/60 dark:bg-black/20 px-1 py-0.5">{plan.display_command}</code>}
-                </div>
-              )}
-              {!plan && needs?.input && (
-                <div className="text-[11px] text-gray-700 dark:text-gray-200" data-testid="library-recall-needs-input">
-                  The header names <code className="break-all">{needs.input.recorded}</code> as the input ({needs.input.flag}).{' '}
-                  <button type="button" className={BUTTON} disabled={busy !== null} onClick={locateInput}
-                    data-testid="library-recall-locate-input">Locate the input…</button>
-                </div>
-              )}
-              {!plan && needs?.startNew && (
-                <button type="button" className={BUTTON} onClick={() => openDafRunDialog('new')}
-                  data-testid="library-recall-new-run">New DAF-seq run…</button>
-              )}
-            </div>
-          )}
+          {canRecall && recallBlock}
+        </div>
+      )}
+      {dddaRecall && (
+        <div className="rounded border border-gray-200 dark:border-white/10 p-2 space-y-1" data-testid="library-recall-ddda">
+          <div className="text-[11.5px] text-gray-600 dark:text-gray-300">
+            Re-call this DddA BAM with its original settings, for example with another CpG mask.
+          </div>
+          {recallBlock}
         </div>
       )}
 

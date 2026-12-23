@@ -1,5 +1,6 @@
 import type { CoaccMetadata } from '../../../api/coaccessibility';
 import type { Dataset, Gene } from '../../../types';
+import type { PanelScope } from '../../../utils/panelDisplayScope';
 import { getDatasetDisplayLabel, getDatasetHoverLabel } from '../../../utils/datasetLabels';
 import { MatrixCanvas, type MatrixRequestState } from './MatrixCanvas';
 
@@ -35,15 +36,17 @@ function formatBp(bp: number): string {
  * of the datasets combined, or one per dataset, each with its read scope. The server draws them (MatrixCanvas).
  */
 export function CoaccMatrixView({
-  chrom, start, end, genome, reversed, datasets, datasetIds, perDataset, settings, readIds, readIdsByDataset, readIdsForDataset,
+  chrom, start, end, genome, reversed, datasets, datasetIds, perDataset, settings, readIds, readIdsByDataset, readIdsForDataset, readScopesByDataset, readScopeForDataset,
   singleMaxSize, multiMaxSize, genes, refreshKey = 0, metadata, onMetadata, onRequestState,
 }: {
   genome?: string | null; reversed?: boolean;
   chrom: string; start: number; end: number; datasets: Dataset[]; datasetIds: string[]; perDataset: boolean;
   settings: CoaccMatrixSettings;
   readIds?: string[]; readIdsByDataset?: Record<string, string[]>;
+  readScopesByDataset?: Record<string, PanelScope>;
   /** One dataset's read scope (undefined: all its reads). */
   readIdsForDataset: (datasetId: string) => string[] | undefined;
+  readScopeForDataset?: (datasetId: string) => PanelScope | undefined;
   singleMaxSize: number; multiMaxSize: number; genes: Gene[]; refreshKey?: number;
   metadata?: CoaccMetadata | null;
   onMetadata?: (meta: CoaccMetadata) => void;
@@ -57,6 +60,7 @@ export function CoaccMatrixView({
     return (
       <div className="flex flex-col items-center gap-1">
         <MatrixCanvas {...common} datasetIds={datasetIds} readIds={readIds} readIdsByDataset={readIdsByDataset}
+          readScopesByDataset={readScopesByDataset}
           maxSize={singleMaxSize} onMetadata={onMetadata} onRequestState={onRequestState} />
         {metadata && (
           <div data-testid="coacc-metadata" className="text-[11px] text-gray-500 flex flex-wrap gap-x-3 gap-y-0.5 px-1">
@@ -75,6 +79,7 @@ export function CoaccMatrixView({
         const ds = datasets.find(d => d.id === dsId);
         if (!ds) return null;
         const dsReadIds = readIdsForDataset(dsId);
+        const dsScope = readScopeForDataset?.(dsId);
         return (
           <div key={dsId} className="flex flex-col gap-0.5">
             <div className="text-[11px] flex items-center gap-1 px-0.5">
@@ -85,6 +90,7 @@ export function CoaccMatrixView({
             </div>
             <MatrixCanvas {...common} datasetIds={[dsId]}
               readIdsByDataset={dsReadIds !== undefined ? { [dsId]: dsReadIds } : undefined}
+              readScopesByDataset={dsScope ? { [dsId]: dsScope } : undefined}
               maxSize={multiMaxSize}
               onMetadata={dsId === datasetIds[0] ? onMetadata : undefined}
               onRequestState={dsId === datasetIds[0] ? onRequestState : undefined} />

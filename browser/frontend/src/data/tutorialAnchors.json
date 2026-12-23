@@ -840,7 +840,15 @@
     "sidebar": "view",
     "subsection": "view.advanced"
    },
-   "description": "Minimum footprints, gap and quality filters on which reads are shown."
+   "description": "Gap filters and the legacy quality filter on which reads are shown; Min footprints is in the toolbar."
+  },
+  {
+   "id": "min-footprints",
+   "label": "Min footprints",
+   "selector": "[data-testid=\"min-footprints-chip\"]",
+   "where": "toolbar > Filter",
+   "reveal": {},
+   "description": "Hides reads with fewer footprint calls than the threshold (5 by default) and reads without calls; shows how many it hides in view."
   },
   {
    "id": "reproducibility",
@@ -1372,30 +1380,6 @@
    "description": "Pick the two haplotype chromosomes (or loci) and open them side by side."
   },
   {
-   "id": "transcription-filters",
-   "label": "Transcription > Filters tab",
-   "selector": "[data-panel-content-type=\"transcription-state\"] [data-analysis-tab=\"filters\"]",
-   "where": "Transcription panel",
-   "reveal": {
-    "panel": "transcription-state",
-    "tab": "filters"
-   },
-   "description": "Filter reads by Pol II state (PIC, paused, elongating) at the selected genes.",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-distribution",
-   "label": "Transcription > Distribution tab",
-   "selector": "[data-panel-content-type=\"transcription-state\"] [data-analysis-tab=\"distribution\"]",
-   "where": "Transcription panel",
-   "reveal": {
-    "panel": "transcription-state",
-    "tab": "distribution"
-   },
-   "description": "Share of reads in each Pol II state.",
-   "needs": "has_selected_gene"
-  },
-  {
    "id": "layout-panel",
    "label": "Layout panel",
    "selector": "[data-panel-content-type=\"dataset-layout\"]",
@@ -1635,101 +1619,7 @@
    "selector": "[data-tour=\"gene-track\"]",
    "where": "each dataset panel, under the reads",
    "reveal": {},
-   "description": "Genes in view. Click a gene to select it, Shift+click to add more, Cmd/Ctrl+click to select it and open Transcription."
-  },
-  {
-   "id": "transcription-states",
-   "label": "Pause / PIC / Elongating",
-   "selector": "[data-tour=\"transcription-states\"]",
-   "where": "Transcription > Filters",
-   "reveal": {
-    "panel": "transcription-state",
-    "tab": "filters"
-   },
-   "description": "Tick the Pol II states to keep; each shows how many reads at the selected genes are in it.",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-min-pol2",
-   "label": "Minimum Pol II count",
-   "selector": "[data-tour=\"transcription-min-pol2\"]",
-   "where": "Transcription > Filters > State thresholds",
-   "reveal": {
-    "panel": "transcription-state",
-    "tab": "filters",
-    "expand": "transcription-thresholds"
-   },
-   "description": "How many elongating Pol II footprints a read needs to count as elongating (plus an optional maximum).",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-thresholds",
-   "label": "State thresholds",
-   "selector": "[data-tour=\"transcription-thresholds\"]",
-   "where": "Transcription > Filters",
-   "reveal": {
-    "panel": "transcription-state",
-    "tab": "filters"
-   },
-   "description": "Opens the elongating Pol II count thresholds.",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-apply",
-   "label": "Apply (Transcription)",
-   "selector": "[data-tour=\"transcription-apply\"]",
-   "where": "Transcription panel header",
-   "reveal": {
-    "panel": "transcription-state"
-   },
-   "description": "Filters the reads to the ticked states.",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-clear",
-   "label": "Clear (Transcription)",
-   "selector": "[data-tour=\"transcription-clear\"]",
-   "where": "Transcription panel header",
-   "reveal": {
-    "panel": "transcription-state"
-   },
-   "description": "Removes the transcription filter.",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-export",
-   "label": "JSON (Transcription)",
-   "selector": "[data-tour=\"transcription-export\"]",
-   "where": "Transcription panel header",
-   "reveal": {
-    "panel": "transcription-state"
-   },
-   "description": "Exports the settings and state counts; TSV next to it exports one row per read.",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-cooccur",
-   "label": "Transcription > Co-occur tab",
-   "selector": "[data-panel-content-type=\"transcription-state\"] [data-analysis-tab=\"cooccurrence\"]",
-   "where": "Transcription panel",
-   "reveal": {
-    "panel": "transcription-state",
-    "tab": "cooccurrence"
-   },
-   "description": "How often two states occur together on the same molecule.",
-   "needs": "has_selected_gene"
-  },
-  {
-   "id": "transcription-pol2com",
-   "label": "Transcription > Pol II COM tab",
-   "selector": "[data-panel-content-type=\"transcription-state\"] [data-analysis-tab=\"pol2com\"]",
-   "where": "Transcription panel",
-   "reveal": {
-    "panel": "transcription-state",
-    "tab": "pol2com"
-   },
-   "description": "Where along the gene each read's Pol II sits (centre of mass), by cluster.",
-   "needs": "has_selected_gene"
+   "description": "Genes in view. Click a gene to select it, Shift+click to add more, Cmd/Ctrl+click to select it and open Find › State rules in the Feature hub."
   },
   {
    "id": "annotations-types",
@@ -2802,6 +2692,349 @@
     "panel": "co-accessibility"
    },
    "description": "Exports the matrix and its settings; TSV and Python sit next to it."
+  },
+  {
+   "id": "workspace-hub",
+   "label": "Hub",
+   "selector": "[data-testid=\"workspace-hub\"]",
+   "where": "right edge (icon strip, top)",
+   "reveal": {},
+   "description": "Open the full-window Feature hub (or press H): find, select and compare features on the pooled datasets. Esc goes back to the reads, keeping the locus and the selection."
+  },
+  {
+   "id": "hub-nav-overview",
+   "label": "Overview (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-overview\"]",
+   "where": "Feature hub workspace, left navigation",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Overview tab. The whole chain at once: the datasets pooled, the feature sets found in view on one map, the selected classes, and a card per Compare tab for the selection. It never starts a job by itself."
+  },
+  {
+   "id": "hub-nav-footprints",
+   "label": "Footprint classes (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-footprints\"]",
+   "where": "Feature hub workspace, left navigation (Find)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Footprint classes tab. What is bound at each footprint: Find footprint classes on the pooled reads, the class table per dataset, motif matches, saved classes and co-occupancy. Right-click a class to select it."
+  },
+  {
+   "id": "hub-nav-nfrs",
+   "label": "NFR families (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-nfrs\"]",
+   "where": "Feature hub workspace, left navigation (Find)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the NFR families tab. NFRs and their variants found on the pooled reads, with per-dataset open shares and the NFR pairs (arcs and matrix). Part of the analysis features pack."
+  },
+  {
+   "id": "hub-nav-nucleosomes",
+   "label": "Nucleosomes (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-nucleosomes\"]",
+   "where": "Feature hub workspace, left navigation (Find)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Nucleosomes tab. Single-fibre regularity, shared geometries, patches, spacing and phasing near a site; several analyses, each with its own scope, from the Analysis picker."
+  },
+  {
+   "id": "hub-nav-state-rules",
+   "label": "State rules (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-state-rules\"]",
+   "where": "Feature hub workspace, left navigation (Find)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the State rules tab. Per-read states at TSSs, TESs or sites from your rule set: the share of reads in each state per dataset, joint states at two anchors, and state layers on the reads. It replaces the Transcription panel."
+  },
+  {
+   "id": "hub-nav-sets",
+   "label": "All feature sets (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-sets\"]",
+   "where": "Feature hub workspace, left navigation (Sets)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the All feature sets tab. Every feature set in one list, with a column per dataset: scans, Find classes, NFRs, SVs, peaks and Differences. Click a row to select a hit; Use as turns hits into anchors, a region clustering or a read filter."
+  },
+  {
+   "id": "hub-nav-combos",
+   "label": "Combinations (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-combos\"]",
+   "where": "Feature hub workspace, left navigation (Compare)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Combinations tab. Each present/absent combination of the selected classes per dataset: reads, shares, prevalence per class and pairwise association."
+  },
+  {
+   "id": "hub-nav-assoc",
+   "label": "Associate (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-assoc\"]",
+   "where": "Feature hub workspace, left navigation (Compare)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Associate tab. Association runs between feature sets (co-occurrence, conditioning), kept with the session."
+  },
+  {
+   "id": "hub-nav-differential",
+   "label": "Differential (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-differential\"]",
+   "where": "Feature hub workspace, left navigation (Compare)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Differential tab: which features differ between two groups of reads (datasets, clusters or read groups), one test per feature, with a volcano, an MA plot and a table. Features default to the selection."
+  },
+  {
+   "id": "hub-nav-quantify",
+   "label": "Quantify (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-quantify\"]",
+   "where": "Feature hub workspace, left navigation (Compare)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Quantify tab: a measure per group straight from the reads, by the selected classes (carriers vs non-carriers, or every combination), datasets, clusters or pools, over a window, the region or the selected hits."
+  },
+  {
+   "id": "hub-nav-overlay",
+   "label": "Overlay (hub navigation)",
+   "selector": "[data-testid=\"hub-nav-overlay\"]",
+   "where": "Feature hub workspace, left navigation (Apply)",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "Shows the Overlay tab. The selected hits' or a set's patches overlaid: aligned density with denominators, facets and a pile."
+  },
+  {
+   "id": "hub-tab-overview",
+   "label": "Overview",
+   "selector": "[data-testid=\"hub-overview\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-overview"
+   },
+   "description": "The whole chain at once: the datasets pooled, the feature sets found in view on one map, the selected classes, and a card per Compare tab for the selection. It never starts a job by itself."
+  },
+  {
+   "id": "hub-tab-footprints",
+   "label": "Footprint classes",
+   "selector": "[data-testid=\"hub-tab-footprints\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-footprints"
+   },
+   "description": "What is bound at each footprint: Find footprint classes on the pooled reads, the class table per dataset, motif matches, saved classes and co-occupancy. Right-click a class to select it."
+  },
+  {
+   "id": "hub-tab-nfrs",
+   "label": "NFR families",
+   "selector": "[data-testid=\"hub-tab-nfrs\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-nfrs"
+   },
+   "description": "NFRs and their variants found on the pooled reads, with per-dataset open shares and the NFR pairs (arcs and matrix). Part of the analysis features pack."
+  },
+  {
+   "id": "hub-tab-nucleosomes",
+   "label": "Nucleosomes",
+   "selector": "[data-testid=\"hub-tab-nucleosomes\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-nucleosomes"
+   },
+   "description": "Single-fibre regularity, shared geometries, patches, spacing and phasing near a site; several analyses, each with its own scope, from the Analysis picker."
+  },
+  {
+   "id": "hub-tab-state-rules",
+   "label": "State rules",
+   "selector": "[data-testid=\"hub-tab-state-rules\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "Per-read states at TSSs, TESs or sites from your rule set: the share of reads in each state per dataset, joint states at two anchors, and state layers on the reads. It replaces the Transcription panel."
+  },
+  {
+   "id": "state-rules-anchors",
+   "label": "Anchors",
+   "selector": "[data-testid=\"sr-anchors\"]",
+   "where": "Feature hub › Find › State rules",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "Where the rules are evaluated: the TSS and/or TES of the genes in view, picked genes, BED sites or a TSS/TES table."
+  },
+  {
+   "id": "state-rules-rule-set",
+   "label": "Rule set",
+   "selector": "[data-testid=\"sr-rules\"]",
+   "where": "Feature hub › Find › State rules",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "One row per state: its source layers, size range, window relative to the anchor, test and options. Rule sets are JSON files you load and save; the built-in example is illustrative, not tuned to any data."
+  },
+  {
+   "id": "state-rules-load",
+   "label": "Load a rule set",
+   "selector": "[data-testid=\"sr-load\"]",
+   "where": "Feature hub › Find › State rules",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "Loads a rule set (JSON) from the path in the box next to it."
+  },
+  {
+   "id": "state-rules-run",
+   "label": "Run",
+   "selector": "[data-testid=\"sr-run\"]",
+   "where": "Feature hub › Find › State rules",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "Labels each read at each anchor with the states, and (by default) puts the states on the reads as layers st_<id>."
+  },
+  {
+   "id": "state-rules-results",
+   "label": "Share of reads in each state",
+   "selector": "[data-testid=\"sr-results\"]",
+   "where": "Feature hub › Find › State rules",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "Per anchor and dataset: the reads in each state among the reads that can be evaluated, with a Wilson interval. Select on a row adds that state to the selection."
+  },
+  {
+   "id": "state-rules-select",
+   "label": "Select a state",
+   "selector": "[data-testid=\"sr-select\"]",
+   "where": "Feature hub › Find › State rules",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "Adds the state at that anchor to the one selection, for Combinations, Associate and the tray's Filter."
+  },
+  {
+   "id": "state-rules-export",
+   "label": "Export TSV",
+   "selector": "[data-testid=\"sr-export-tsv\"]",
+   "where": "Feature hub › Find › State rules",
+   "reveal": {
+    "expand": "hub-nav-state-rules"
+   },
+   "description": "Saves the table: one row per anchor, state and dataset with the reads in the state, the reads evaluated, the share and its interval."
+  },
+  {
+   "id": "hub-tab-sets",
+   "label": "All feature sets",
+   "selector": "[data-testid=\"hub-tab-sets\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-sets"
+   },
+   "description": "Every feature set in one list, with a column per dataset: scans, Find classes, NFRs, SVs, peaks and Differences. Click a row to select a hit; Use as turns hits into anchors, a region clustering or a read filter."
+  },
+  {
+   "id": "hub-tab-combos",
+   "label": "Combinations",
+   "selector": "[data-testid=\"hub-tab-combos\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-combos"
+   },
+   "description": "Each present/absent combination of the selected classes per dataset: reads, shares, prevalence per class and pairwise association."
+  },
+  {
+   "id": "hub-tab-assoc",
+   "label": "Associate",
+   "selector": "[data-testid=\"hub-tab-assoc\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-assoc"
+   },
+   "description": "Association runs between feature sets (co-occurrence, conditioning), kept with the session."
+  },
+  {
+   "id": "hub-tab-differential",
+   "label": "Differential",
+   "selector": "[data-testid=\"hub-tab-differential\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-differential"
+   },
+   "description": "Features to test (the selection, peaks, footprint classes, geometries or all in view), A against B, the test settings; Keep puts the result in the Plots Gallery."
+  },
+  {
+   "id": "hub-tab-quantify",
+   "label": "Quantify",
+   "selector": "[data-testid=\"hub-tab-quantify\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-quantify"
+   },
+   "description": "Compare by and Bounds, then the Quantify card: bars or a table with 95% intervals; click a bar to show its reads. Quantify by selection counts the reads as Combinations does."
+  },
+  {
+   "id": "hub-tab-overlay",
+   "label": "Overlay",
+   "selector": "[data-testid=\"hub-tab-overlay\"]",
+   "where": "Feature hub workspace, body",
+   "reveal": {
+    "expand": "hub-nav-overlay"
+   },
+   "description": "The selected hits' or a set's patches overlaid: aligned density with denominators, facets and a pile."
+  },
+  {
+   "id": "hub-tray",
+   "label": "Selection tray",
+   "selector": "[data-testid=\"hub-tray\"]",
+   "where": "Feature hub workspace, right",
+   "reveal": {
+    "expand": "workspace-hub"
+   },
+   "description": "The selection at full size: a chip per class, +N not here, +N not combinable and +N peaks; Filter, Cluster, Sort, Split and Show reads act on the reads; Compare shortcuts and the saved sets. It is the same selection as the toolbar's selection bar."
+  },
+  {
+   "id": "toolbar-performance-mode",
+   "label": "Performance mode",
+   "selector": "[data-testid=\"toolbar-performance-button\"]",
+   "where": "top bar",
+   "reveal": {},
+   "description": "Switch between Auto, High, Standard, Low, and Custom performance profiles (sample target, working cap, workers, BAM threads, cache budgets, molecule buffer) or click Release caches to free memory."
+  },
+  {
+   "id": "checkpoints-button",
+   "label": "Checkpoints",
+   "selector": "[data-testid=\"checkpoints-toolbar-button\"]",
+   "where": "top bar, next to Undo/Redo",
+   "reveal": {},
+   "description": "Open the Checkpoints drawer to save named workspace checkpoints, compare two checkpoints, restore exact state and cluster refills, or branch into a new exploration."
+  },
+  {
+   "id": "cluster-popout",
+   "label": "Pop out cluster",
+   "selector": "[data-testid=\"cluster-popout-button\"]",
+   "where": "toolbar > Cluster",
+   "reveal": {},
+   "requires": "has_clusters",
+   "description": "Pop out the focused or selected cluster(s) into their own standalone dataset (refilling matching reads from the full working set), in Freeze or Follow mode."
+  },
+  {
+   "id": "popout-tree",
+   "label": "Pop-out tree",
+   "selector": "[data-testid=\"popout-tree-section\"]",
+   "where": "Settings sidebar > Data & Sessions",
+   "reveal": {
+    "sidebar": "file"
+   },
+   "description": "Browse every open and closed popped-out cluster dataset, linked twins, folders, and notes; lazily reopen closed nodes, trim with undo/redo, or save/open a portable tree JSON."
   }
  ]
 }

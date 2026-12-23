@@ -23,7 +23,7 @@ vi.mock('../../components/charts/SizeEnrichmentChart', () => ({
 
 import { useBrowserStore } from '../../stores/browserStore';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
-import { useReadGroups, type ReadGroupDef } from './readGroups';
+import { useReadGroups, type ReadGroupDef, readGroupsSignature } from './readGroups';
 import { fetchEngineReads } from './useProfileData';
 import { SizePlot } from './SizePlot';
 import { newPlot, type PlotGroupBy } from './plotModel';
@@ -51,7 +51,10 @@ describe('useReadGroups', () => {
     useSplitPanelStore.setState({ reads: { 'd1#A': { ids: new Set(['r1', 'r2']), state: 'ready' }, 'd1#B': { ids: new Set(['r3']), state: 'ready' } } });
     act(() => root.render(<Probe by="read-groups" />));
     expect(seen.groups.map(g => [g.title, [...g.members.d1]])).toEqual([['Carriers', ['r1', 'r2']], ['Reference', ['r3']]]);
-    expect(seen.signature).toBe('d1#A:d1=2;d1#B:d1=1');
+    // ids and member counts, and a hash of the member ids (an equal-sized replacement differs: Codex r2 #10)
+    expect(seen.signature).toMatch(/^d1#A:d1=2#\w+;d1#B:d1=1#\w+$/);
+    expect(readGroupsSignature([{ id: 'g', title: '', color: '', members: { d: new Set(['a']) } }]))
+      .not.toBe(readGroupsSignature([{ id: 'g', title: '', color: '', members: { d: new Set(['b']) } }]));
   });
 
   it('selected classes: members per class from the feature states (a read can be in two)', async () => {

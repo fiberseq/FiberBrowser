@@ -4,10 +4,10 @@ import { fetchJson } from '../../api/sharedFetch';
 import type { ReadsResponse } from '../../components/tracks/read-track/types';
 import { getDifferences } from '../liveLift/api';
 import { rememberDifferences } from '../liveLift/differenceCache';
-import { rememberHubSv } from '../variants/hubProvider';
+import { hubSvPolicy, rememberHubSv } from '../variants/hubProvider';
+import { datasetHiddenJson } from '../insertion/datasetHidden';
 import type { HubView } from './hubState';
 import { applyReadFilters, quantReadFilters } from '../windowQuant/readBasis';
-import { readPolicyKeyOf } from '../../utils/readPolicyKey';
 
 export async function loadProviderInputs(s: BrowserState, view: HubView, signal: AbortSignal, isCurrent = () => true): Promise<string[]> {
   const errors: string[] = [];
@@ -27,7 +27,10 @@ export async function loadProviderInputs(s: BrowserState, view: HubView, signal:
             include_methylation: 'false', include_sv_summary: 'true', min_sv_len: '50' });
           // The reads the read track shows: every read filter (audit 63 C-17), and the feed carries the policy it used.
           applyReadFilters(q, quantReadFilters(s), ds);
-          const policy = readPolicyKeyOf(s);
+          // Hide read (any panel of the dataset): the summary leaves those reads out (merge audit 63 Codex 321 r1 #17).
+          const hidden = datasetHiddenJson(ds.id, s);
+          if (hidden) q.set('sv_hidden_reads', hidden);
+          const policy = hubSvPolicy(s, ds.id);
           const response = await fetchJson<ReadsResponse>(`/api/reads/compact?${q}`, { signal });
           if (!signal.aborted && isCurrent()) rememberHubSv({ datasetId: ds.id, ...view, dataChrom: view.chrom, dataStart: view.start, dataEnd: view.end,
             sv: response.sv_summary ?? null, zoomedOut: false, reads: [], isReversed: false, sidebarWidth: 0, linkedOffset: view.start,

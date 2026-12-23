@@ -25,6 +25,9 @@ SUPPORTED = SUPPORTED | {"graph_peaks"}
 # Peak scanning in linear view (graph features audit A2): a lifted dataset's analysis cohort on target coordinates,
 # every haplotype pooled, as the graph-column scan pools them on the target walk.
 SUPPORTED = SUPPORTED | {"peaks"}
+# Carriers and Quantify on graph bounds (3.2 graph-panel interactions): lifted rows on their own paths, decoded as
+# graph clustering decodes them (services/graph_panel/carriers.py).
+SUPPORTED = SUPPORTED | {"graph_quant"}
 
 
 class LiveLiftUnsupported(Exception):

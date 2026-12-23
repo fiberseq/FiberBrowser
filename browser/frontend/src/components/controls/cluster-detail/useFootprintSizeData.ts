@@ -20,6 +20,8 @@ export interface FootprintSizePanel {
   /** The dataset's own name (all-reads plots are per dataset: a split panel's group name would mislabel them). */
   datasetLabel?: string;
   color?: string;
+  /** Pop-out membership generation (invalidates Plot Follow and profile caches when Follow refreshes). */
+  poolGen?: number;
 }
 
 export interface FootprintSizesTarget {

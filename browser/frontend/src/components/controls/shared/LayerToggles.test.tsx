@@ -14,8 +14,9 @@ describe('population-state layer toggles',()=>{
     useBrowserStore.setState({datasets:[{id:'d',label:'D',path:'/tmp/d.bam',data_type:'bam',
       available_layers:{tf_cr:true,tf_cr_manual:true},derived_layers:{
         tf_cr:{label:'Population footprint states'},tf_cr_manual:{label:'Manual footprint groups'}}}],
-      enabledModTypes:{tf_cr:true,tf_cr_manual:false}} as any);
-    useConsensusViewStore.setState({latticeEnabled:false});
+      enabledModTypes:{tf_cr:true,tf_cr_manual:false},showDiagnosticLayers:false} as any);
+    // The edited-class layer is listed once the classes have been edited.
+    useConsensusViewStore.setState({latticeEnabled:false,curation:{revision:1}} as any);
   });
   afterEach(()=>{act(()=>root.unmount());container.remove();});
 
@@ -43,6 +44,44 @@ describe('population-state layer toggles',()=>{
   });
 });
 
+describe('diagnostic layers',()=>{
+  let container:HTMLDivElement,root:Root;
+  const q=(id:string)=>container.querySelector<HTMLInputElement>(`[data-testid="${id}"]`);
+  beforeEach(()=>{
+    localStorage.clear();
+    container=document.createElement('div');document.body.appendChild(container);root=createRoot(container);
+    useBrowserStore.setState({datasets:[{id:'d',label:'D',path:'/tmp/d.bam',data_type:'bam',
+      available_layers:{tf:true,tf_rc:true,tf_cr_manual:true,tf_native_replay:true,tf_bam_original:true}}],
+      enabledModTypes:{tf:true,tf_rc:true,tf_native_replay:false,tf_bam_original:false},showDiagnosticLayers:false} as any);
+    useConsensusViewStore.setState({latticeEnabled:false,curation:{revision:0}} as any);
+  });
+  afterEach(()=>{act(()=>root.unmount());container.remove();});
+
+  it('hides diagnostic layers and the unedited class copy until Show diagnostic layers is on',()=>{
+    act(()=>root.render(<LayerToggles compact/>));
+    expect(q('layer-checkbox-tf_native_replay')).toBeNull();
+    expect(q('layer-checkbox-tf_bam_original')).toBeNull();
+    expect(q('layer-checkbox-tf_cr_manual')).toBeNull();
+    expect(q('layer-checkbox-tf_rc')).toBeTruthy();
+    const toggle=q('layer-show-diagnostic')!;
+    expect(toggle.checked).toBe(false);
+    expect(toggle.closest('label')?.textContent).toContain('(3 hidden)');
+    act(()=>toggle.click());
+    expect(useBrowserStore.getState().showDiagnosticLayers).toBe(true);
+    expect(localStorage.getItem('fiberbrowser_show_diagnostic_layers')).toBe('true');
+    expect(q('layer-checkbox-tf_native_replay')).toBeTruthy();
+    expect(q('layer-checkbox-tf_bam_original')).toBeTruthy();
+    expect(container.textContent).toContain('TF footprints (from the BAM)');
+  });
+
+  it('keeps a diagnostic layer that is switched on listed, so it can be switched off',()=>{
+    useBrowserStore.setState({enabledModTypes:{tf:true,tf_rc:true,tf_native_replay:true}} as any);
+    act(()=>root.render(<LayerToggles compact/>));
+    expect(q('layer-checkbox-tf_native_replay')).toBeTruthy();
+    expect(q('layer-checkbox-tf_bam_original')).toBeNull();
+  });
+});
+
 describe('nucleosome layer toggles',()=>{
   let container:HTMLDivElement,root:Root;
   beforeEach(()=>{
@@ -65,8 +104,8 @@ describe('nucleosome layer toggles',()=>{
     expect(group.textContent).toContain('Nucleosomes');
     const sizes=group.querySelector<HTMLInputElement>('[data-testid="layer-checkbox-nucsz"]')!;
     const segments=group.querySelector<HTMLInputElement>('[data-testid="layer-checkbox-nucseg"]')!;
-    expect(sizes.getAttribute('aria-label')).toBe('Size classes layer');
-    expect(segments.getAttribute('aria-label')).toBe('Array segments layer');
+    expect(sizes.getAttribute('aria-label')).toBe('Footprint size classes layer');
+    expect(segments.getAttribute('aria-label')).toBe('Nucleosome array segments layer');
     expect(sizes.checked).toBe(false);expect(segments.checked).toBe(true);
     // Each appears once: not again as a flat (advanced or derived) checkbox.
     expect(container.querySelectorAll('[data-testid="layer-checkbox-nucsz"]')).toHaveLength(1);

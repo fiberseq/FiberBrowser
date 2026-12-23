@@ -336,35 +336,35 @@
     },
     "nuc_sr": {
       "color": "#0f766e",
-      "label": "Nuc refined"
+      "label": "Nuc (strand-refined)"
     },
     "tf_sr": {
       "color": "#7c3aed",
-      "label": "TF refined"
+      "label": "TF (strand-refined)"
     },
     "tf_consensus": {
       "color": "#0891b2",
-      "label": "CR · within dataset"
+      "label": "Footprint classes (from the BAM)"
     },
     "tf_cross_consensus": {
       "color": "#db2777",
-      "label": "XCR · cross dataset"
+      "label": "Cross-dataset classes (from the BAM)"
     },
     "ddda_mcg": {
       "color": "#dc2626",
-      "label": "DddA mCG"
+      "label": "Methylated CpGs (DddA)"
     },
     "ddda_mcg_hemi": {
       "color": "#f97316",
-      "label": "DddA hemi-mCG"
+      "label": "Hemimethylated CpGs (DddA)"
     },
     "tf_cr": {
       "color": "#0891b2",
-      "label": "CR · classes"
+      "label": "Footprint classes"
     },
     "tf_xcr": {
       "color": "#06b6d4",
-      "label": "XCR · relationships"
+      "label": "Cross-dataset class links"
     },
     "pol2": {
       "color": "#ae7709",
@@ -380,7 +380,7 @@
     },
     "cr_split_gap": {
       "color": "#f59e0b",
-      "label": "CR · split separators"
+      "label": "Gaps inside split nucleosomes"
     },
     "deam_ct": {
       "color": "#2563eb",
@@ -392,55 +392,55 @@
     },
     "fpcls": {
       "color": "#7c3aed",
-      "label": "Scan · classes"
+      "label": "Footprint classes (scan)"
     },
     "nfrmol": {
       "color": "#64748b",
-      "label": "Scan · NFR scalars"
+      "label": "NFR read values (scan)"
     },
     "nfrvar": {
       "color": "#0f766e",
-      "label": "Scan · NFR variants"
+      "label": "NFR open/closed (scan)"
     },
     "nuc_cr_split": {
       "color": "#14b8a6",
-      "label": "CR · split alternatives"
+      "label": "Split nucleosome pieces"
     },
     "nucmol": {
       "color": "#64748b",
-      "label": "Scan · nuc scalars"
+      "label": "Nucleosome read values (scan)"
     },
     "nucpatch": {
       "color": "#c8323c",
-      "label": "Scan · regularity patches"
+      "label": "Regularity patches"
     },
     "nucreg": {
       "color": "#2c8ca0",
-      "label": "Scan · regularity"
+      "label": "Regularity"
     },
     "nucseg": {
       "color": "#15803d",
-      "label": "Scan · arrays"
+      "label": "Nucleosome array segments"
     },
     "nucsz": {
       "color": "#16a34a",
-      "label": "Scan · nuc sizes"
+      "label": "Footprint size classes"
     },
     "tf_cr_recalled": {
       "color": "#0d9488",
-      "label": "CR · including recall"
+      "label": "Footprint classes with added footprints"
     },
     "tf_native_replay": {
       "color": "#94a3b8",
-      "label": "Native · analysis baseline"
+      "label": "TF footprints (re-called)"
     },
     "tf_recall": {
       "color": "#db2777",
-      "label": "Recall · new calls"
+      "label": "Added footprints"
     },
     "tf_sr_lattice": {
       "color": "#8b5cf6",
-      "label": "SR · boundaries"
+      "label": "TF footprints (strand edges matched)"
     }
   },
   "extraLayerPalette": [

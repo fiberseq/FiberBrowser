@@ -3,7 +3,10 @@ import type { ChromInfo, Dataset, GenesResponse, GeneSearchResponse, PlasmidLink
 
 export type { PlasmidLink, PlasmidProblem } from '../types';
 import { fetchJson } from './sharedFetch';
+import { referenceHeaders, underReference } from '../utils/referenceContract';
+import type { RegionReference } from '../types/capture';
 import { useBrowserStore } from '../stores/browserStore';
+import { trackGenomeRequest, withDownloadToken } from '../stores/genomeDownloadStore';
 
 const API_BASE = '/api';
 
@@ -42,9 +45,13 @@ export async function searchGene(query: string, options?: RequestInit, chrom?: s
   return fetchJson(`${API_BASE}/gene_search?${params}`, options);
 }
 
-export async function getSequence(chrom: string, start: number, end: number, genome?: string | null): Promise<{ sequence: string; chrom: string; start: number; end: number }> {
+export async function getSequence(chrom: string, start: number, end: number, genome?: string | null,
+  claim?: RegionReference | null): Promise<{ sequence: string; chrom: string; start: number; end: number }> {
   const params = withPanelGenome(new URLSearchParams({ chrom, start: start.toString(), end: end.toString() }), genome);
-  return fetchJson(`${API_BASE}/sequence?${params}`);
+  // A panel names its own reference; the main one names the reference the page shows, and a refusal makes the page
+  // take the server's (utils/referenceContract, audit 63 e8): bases are never read for another assembly's coordinates.
+  if (genome) return fetchJson(`${API_BASE}/sequence?${params}`);
+  return underReference(() => fetchJson(`${API_BASE}/sequence?${params}`, { headers: referenceHeaders(claim) }));
 }
 
 /** The server returns at most this many bases per /api/sequence request. */
@@ -54,11 +61,12 @@ export const SEQUENCE_REQUEST_MAX_BP = 10_000;
  * A region's sequence of any length, in requests the server allows. Stops early
  * (a shorter result) only where the reference itself ends.
  */
-export async function getSequenceChunked(chrom: string, start: number, end: number, genome?: string | null): Promise<string> {
+export async function getSequenceChunked(chrom: string, start: number, end: number, genome?: string | null,
+  claim?: RegionReference | null): Promise<string> {
   const parts: string[] = [];
   for (let at = start; at < end; at += SEQUENCE_REQUEST_MAX_BP) {
     const to = Math.min(end, at + SEQUENCE_REQUEST_MAX_BP);
-    const res = await getSequence(chrom, at, to, genome);
+    const res = await getSequence(chrom, at, to, genome, claim);
     const seq = res.sequence ?? '';
     parts.push(seq);
     if (seq.length < to - at) break;  // past the end of the contig
@@ -66,8 +74,37 @@ export async function getSequenceChunked(chrom: string, start: number, end: numb
   return parts.join('');
 }
 
-export async function loadFasta(path: string): Promise<{ success: boolean; path?: string; sequences?: number; inferred_genome?: string | null; error?: string }> {
-  return fetchJson(`${API_BASE}/load_fasta?path=${encodeURIComponent(path)}`, { method: 'POST' });
+export interface ReferenceGuardHeaders {
+  protectionToken?: string | null;
+  expectedProjectId?: string | null;
+  expectedGeneration?: number | null;
+}
+
+function buildGuardHeaders(guard?: ReferenceGuardHeaders): Record<string, string> | undefined {
+  if (!guard) return undefined;
+  const h: Record<string, string> = {};
+  if (guard.protectionToken) h['X-FiberBrowser-Protection-Token'] = guard.protectionToken;
+  if (guard.expectedProjectId) h['X-FiberBrowser-Project-Id'] = guard.expectedProjectId;
+  if (typeof guard.expectedGeneration === 'number') h['X-FiberBrowser-Workspace-Generation'] = String(guard.expectedGeneration);
+  return Object.keys(h).length > 0 ? h : undefined;
+}
+
+export async function loadFasta(
+  path: string,
+  guard?: ReferenceGuardHeaders,
+): Promise<{
+  success: boolean;
+  path?: string;
+  sequences?: number;
+  inferred_genome?: string | null;
+  reference_sequence_digest?: string | null;
+  error?: string;
+}> {
+  const headers = buildGuardHeaders(guard);
+  return fetchJson(`${API_BASE}/load_fasta?path=${encodeURIComponent(path)}`, {
+    method: 'POST',
+    ...(headers ? { headers } : {}),
+  });
 }
 
 /** Genomes a custom FASTA can be declared to come from (the JASPAR species map, services/motifs.py). */
@@ -208,6 +245,7 @@ export interface LoadGenomeResult {
   /** The genome's sequence was there already (maybe the user's --fasta); only its annotation may have loaded. */
   already_loaded?: boolean;
   fasta_path?: string | null;
+  reference_sequence_digest?: string | null;
   fasta_error?: string;
   gtf_error?: string;
   /** A download over the warning size was not confirmed: the FASTA (nothing changed), or the annotation
@@ -216,6 +254,44 @@ export interface LoadGenomeResult {
   download?: LargeDownloadInfo;
   /** Large downloads that went ahead (confirmed, or of unknown size past the warning size). */
   download_warnings?: Array<LargeDownloadInfo & { kind: string }>;
+  /** The user cancelled the download (Cancel on the download card): nothing it had not finished changed. */
+  cancelled?: boolean;
+}
+
+/** A registry genome's download while a request loads it (services/download_progress.py). */
+export interface GenomeDownloadProgress {
+  genome_id: string;
+  /** idle: none since the server started; finished: the last one is over (its request says how). */
+  state: 'idle' | 'running' | 'cancelling' | 'finished';
+  stage?: 'starting' | 'downloading' | 'decompressing' | 'indexing';
+  item?: 'sequence' | 'genes' | null;
+  url?: string | null;
+  bytes?: number;
+  /** Content-Length; null when the server does not say. */
+  total?: number | null;
+  /** Bytes per second over the last few seconds. */
+  rate?: number | null;
+  started?: number;
+  run?: number;
+  cancelled?: boolean;
+}
+
+/** ``token``: the download of the request sent with that ``download_token`` (idle until it starts). */
+export async function getGenomeDownloadProgress(genomeId: string, token?: string | null): Promise<GenomeDownloadProgress> {
+  const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
+  // A status poll (every few hundred ms while a download runs): the download itself is the listed activity (3.1.5
+  // loading feedback lists no poll; Codex 32 merge-up #2).
+  return fetchJson(`${API_BASE}/genome/download_progress?genome_id=${encodeURIComponent(genomeId)}${tokenParam}`,
+    { activity: { quiet: true } });
+}
+
+/** Stop the genome's running download: its pending request answers ``cancelled`` and nothing loaded changes. */
+export async function cancelGenomeDownload(genomeId: string, run?: number | null, token?: string | null): Promise<GenomeDownloadProgress> {
+  // ``token``: the request's own run (even before it started); ``run``: the download the card showed. Either way a
+  // Cancel that arrives after it ended never stops a later one.
+  const runParam = run != null ? `&run=${encodeURIComponent(String(run))}` : '';
+  const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
+  return fetchJson(`${API_BASE}/genome/download_cancel?genome_id=${encodeURIComponent(genomeId)}${runParam}${tokenParam}`, { method: 'POST' });
 }
 
 /** The registry genome's default annotation in place of the loaded one ("Reset to dm6 genes"); the FASTA stays.
@@ -225,10 +301,11 @@ export async function resetAnnotation(
   options?: { confirm?: (name: string, info: LargeDownloadInfo) => boolean },
 ): Promise<LoadGenomeResult> {
   const url = `${API_BASE}/genome/reset_annotation?genome_id=${encodeURIComponent(genomeId)}`;
-  const res: LoadGenomeResult = await fetchJson(url, { method: 'POST' });
+  const post = (target: string) => trackGenomeRequest(genomeId, 'genes', token => fetchJson<LoadGenomeResult>(withDownloadToken(target, token), { method: 'POST' }));
+  const res: LoadGenomeResult = await post(url);
   if (!res?.needs_confirmation || !res.download) return res;
   const ask = options?.confirm ?? confirmLargeDownload;
-  if (ask(res.name || genomeId, res.download)) return fetchJson(`${url}&confirm_large=true`, { method: 'POST' });
+  if (ask(res.name || genomeId, res.download)) return post(`${url}&confirm_large=true`);
   return { ...res, success: false, gtf_error: `Not downloaded: ${formatDownloadSize(res.download.bytes)} is over the download warning size` };
 }
 
@@ -241,14 +318,24 @@ export async function getFastaAssembly(path: string): Promise<{ exists: boolean;
  *  with its size (``confirm``, default window.confirm); declined, nothing changes and fasta_error says why. */
 export async function loadGenome(
   genomeId: string,
-  options?: { confirm?: (name: string, info: LargeDownloadInfo) => boolean },
+  options?: {
+    confirm?: (name: string, info: LargeDownloadInfo) => boolean;
+    protectionToken?: string | null;
+    expectedProjectId?: string | null;
+    expectedGeneration?: number | null;
+  },
 ): Promise<LoadGenomeResult> {
   const url = `${API_BASE}/load_genome?genome_id=${encodeURIComponent(genomeId)}`;
-  const res: LoadGenomeResult = await fetchJson(url, { method: 'POST' });
+  const headers = buildGuardHeaders(options);
+  const post = (target: string) => trackGenomeRequest(genomeId, 'genome', token => fetchJson<LoadGenomeResult>(
+    withDownloadToken(target, token),
+    { method: 'POST', ...(headers ? { headers } : {}) },
+  ));
+  const res: LoadGenomeResult = await post(url);
   if (!res?.needs_confirmation || !res.download) return res;
   const ask = options?.confirm ?? confirmLargeDownload;
   if (ask(res.name || genomeId, res.download)) {
-    return fetchJson(`${url}&confirm_large=true`, { method: 'POST' });
+    return post(`${url}&confirm_large=true`);
   }
   const declined = `Not downloaded: ${formatDownloadSize(res.download.bytes)} is over the download warning size`;
   // The sequence loaded and only the annotation waited: the genome is loaded without its annotation.

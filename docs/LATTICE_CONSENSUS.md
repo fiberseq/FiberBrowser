@@ -65,9 +65,9 @@ Classes that no channel supports are left out of the catalog and call labels
    exported class tables (a `# analysed: …` first line) name the region the run
    analysed. To analyse fixed coordinates, open **Advanced → Algorithm, region,
    and display settings** and set the chromosome and 0-based, end-exclusive
-   bounds, and pick datasets under **Datasets and native models**. Every read in
+   bounds, and pick datasets under **Datasets and assays**. Every read in
    the region enters inference, regardless of how many are displayed.
-3. **Engine** chooses **Lattice recaller (default)** or **Staged Monte Carlo
+3. **Engine** chooses **Class finder (default)** (the `lattice_recaller` engine) or **Staged Monte Carlo
    (deprecated)** (see *Deprecated engine* below).
 4. **Class discovery stringency** (0.5–0.95, default 0.90) is the k-means
    prediction strength. Lower (**Finer**) finds more and finer classes (dense
@@ -227,9 +227,19 @@ fiberhmm-transfer --models frozen --bam other.bam --bed windows.bed --output tra
 `fiberhmm-consensus` writes `result.json.gz`, `classes.tsv` (one row per class ×
 channel), `molecules.tsv.gz` (one row per scored molecule) and a report.
 
-## Native opportunity lattice
+## Layers a run adds
 
-The native opportunity lattice (enabled from the main Layers bar; options in
+A run adds **Footprint classes** (`tf_rc`) to the layer list. Inside the analysed span the **TF** layer then shows the
+re-called footprints. Two intermediate layers are kept for checking a run, **TF footprints (from the BAM)**
+(`tf_bam_original`) and **TF footprints (re-called)** (`tf_native_replay`). They are diagnostic layers: the list shows
+them only after **Show diagnostic layers** is switched on (at the foot of Advanced layers; a per-viewer setting, off by
+default; `BrowserClient.set_show_diagnostic_layers()` in Python). **Footprint classes (edited)** (`tf_cr_manual`)
+appears once classes have been edited. Hiding a layer never removes it: figures and sessions that name one still
+draw it.
+
+## Readable sites (per read)
+
+The readable-sites layer (**Readable sites (per read)** under Advanced layers in the main Layers bar; options in
 **Advanced → Algorithm, region, and display settings**) marks each read's usable
 observation positions: CT teal, GA amber, Hia5 purple, as edge ticks or hollow
 dots, optionally with black model-threshold hits. An opportunity without a hit

@@ -5,9 +5,10 @@
  *
  * Pinned to the tracked NAPA demo BAM (chr19:47514000-47518000).
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Locator, Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -79,7 +80,7 @@ test('cluster metaprofiles: own y, shared y, % enrichment and log2, labelled', a
   expect(extremes.n).toBeGreaterThan(0);
   expect(extremes.max).toBeLessThanOrEqual(1 + 1e-6);
   expect(extremes.min).toBeGreaterThanOrEqual(0);
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.getByRole('button', { name: 'Overview', exact: true }).click();
   await panel.getByTestId('cluster-overview-mode').getByRole('button', { name: 'Profiles', exact: true }).click();

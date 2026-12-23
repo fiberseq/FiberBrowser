@@ -18,7 +18,7 @@ import { panelGenomeLabel, usePanelGenomeStore } from '../stores/panelGenomeStor
 import { CLUSTER_RULE_MODE_PREFIX, type PanelConfig, type PeakMode, type MatchedRegionInfo } from '../types';
 import { resolveClusterFeatureRuleName, resolveClusterRuleRegions } from './analysisRules';
 import { featureNames, featurePeakRegions } from './featureClustering';
-import { featureKindDef, featureKindWithActions, type FeatureRef } from '../stores/featureStore';
+import { featureHasStates, featureKindDef, featureKindWithActions, type FeatureRef } from '../stores/featureStore';
 import { sameChrom } from './chromAliases';
 import { getDatasetDisplayLabel } from './datasetLabels';
 import { panelTraits } from './panelExtensions';
@@ -373,7 +373,8 @@ export function clusterBasis(st: PlanState): ClusterBasis {
   const mode = st.clusterPeakMode;
   const activeRuleId = typeof mode === 'string' && mode.startsWith(CLUSTER_RULE_MODE_PREFIX) ? mode.slice(CLUSTER_RULE_MODE_PREFIX.length) : null;
   const activeRule = activeRuleId ? st.clusterFeatureRules.find(rule => rule.id === activeRuleId) : null;
-  const features = st.selectedFeatures.filter(f => !f.chrom || sameChrom(f.chrom, st.chrom));
+  // Hub hits selected without per-read states are left out, as a feature elsewhere is (HUB_32 P2).
+  const features = st.selectedFeatures.filter(f => featureHasStates(f) && (!f.chrom || sameChrom(f.chrom, st.chrom)));
   if (activeRule) {
     const regions = resolveClusterRuleRegions(activeRule, {
       allPeaks, selectedPeaks: st.selectedPeaks, peakModes: st.peakModes, mode: mode as PeakMode,

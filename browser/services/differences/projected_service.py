@@ -268,7 +268,7 @@ def projected_analysis(state, dataset, *, policy=None, **kwargs):
 
 def _projected_analysis(state, dataset, *, chrom, start, end, feature, target=None,
                        policy=None, include_duplicates=False, include_qcfail=False, contexts=None, use_cache=True,
-                       native_dataset_id=None, analysis_scope="lifted_only", evidence_policy=None, budget):
+                       native_dataset_id=None, analysis_scope="lifted_only", evidence_policy=None, budget, view=None):
     """A bounded, loaded cohort with independent summary and split gates."""
     from services.lift.capability import require
     from services.lift.registration import require_enabled
@@ -330,11 +330,41 @@ def _projected_analysis(state, dataset, *, chrom, start, end, feature, target=No
     grouped = {}
     for a in records:
         grouped.setdefault(a.molecule.key, []).append(a)
+    # Max gap on the lifted side: the molecules the lifted read track shows here, judged on each projected run as the
+    # track judges them (compose._run_filter), never on the source alignment (merge audit 63 Codex 321 r2 #4).
+    not_displayed = 0
+    if grouped:
+        try:
+            # (over the records' reach: a molecule whose body skips the region, a deletion carrier, is still judged
+            # on its projected runs; the rule is per run, not per window). Asked by name: never sampled down.
+            reach = max((sum(n for op, n in a.cigar if op in (0, 2, 3, 7, 8)) for a in records), default=0)
+            pad = min(int(reach), 100_000)
+            shown = display_molecules(dataset, chrom, max(0, start - pad), end + pad, include_duplicates=include_duplicates,
+                                      include_qcfail=include_qcfail, names={aa[0].molecule.raw_name for aa in grouped.values()},
+                                      span=view)
+        except Exception as exc:  # noqa: BLE001 - a display that can't load: the cohort is unjudged, and says so
+            from services.lift.live_lift import LiftRefused
+            if not isinstance(exc, (LiftRefused, OSError, ValueError)):
+                raise
+            shown = None
+            reasons.append("display_membership_unavailable")
+        if shown is not None:
+            # (a displayed molecule keeps its records but those the track drops: Codex 32 r3 #7)
+            rejected = getattr(shown, "rejected", frozenset())
+            kept = {}
+            for k, aa in grouped.items():
+                if (aa[0].molecule.library_id, aa[0].molecule.raw_name) in shown:
+                    own = [a for a in aa if a.record_sha256 not in rejected]
+                    if own:
+                        kept[k] = own
+            not_displayed = len(grouped) - len(kept)
+            grouped = kept
+            records = [a for aa in grouped.values() for a in aa]
     native, native_interrupted = {}, set()
     if native_dataset_id:
         native, native_reasons, native_interrupted = native_bundles(state, native_dataset_id, chrom, start, end,
             include_sequence=bool(target and target.get("target_type") == "exact"),
-            include_duplicates=include_duplicates, include_qcfail=include_qcfail, budget=budget)
+            include_duplicates=include_duplicates, include_qcfail=include_qcfail, budget=budget, span=view)
         reasons.extend(native_reasons)
     context_aliases = {}
     for key, aa in [*grouped.items(), *native.items()]:
@@ -394,6 +424,10 @@ def _projected_analysis(state, dataset, *, chrom, start, end, feature, target=No
         targets = [target]
     output = []
     membership = MembershipIndex()
+    # The analysed dataset is in the membership even with no molecule (Spanning on a view no read spans): its frozen
+    # snapshot names it, as its revision does, so the lens reads an empty cohort, never a stale snapshot (merge audit
+    # 63 Codex 321 r4 #4).
+    membership.rows.setdefault(dataset.id, {})
     display_pieces = None
     if records and dataset.live_lift.settings.alternatives:
         # Presentation row identities may include additional map choices. This
@@ -515,6 +549,8 @@ def _projected_analysis(state, dataset, *, chrom, start, end, feature, target=No
         unassessed_projections=unassessed,
         membership=membership.payload(), scope=dict(chrom=chrom, start=start, end=end, cohort="loaded",
             records=len(records)+sum(map(len, native.values())), molecules=len(set(grouped) | set(native)), source_bp=plan.source_bp,
+            # lifted molecules the read track leaves out here (Max gap on their projected runs): not in this cohort
+            not_displayed=not_displayed,
             search_complete=not reasons and not alternatives_capped and all(v.get("lifted", {}).get("search", {}).get("search_complete", False) for o in output for v in o["calls_by_molecule"].values()),
             primary_calls_complete=(calls_used == len(targets)*len(set(grouped) | set(native)) and
                 all(v["complete"] for o in output for v in o["calls_by_molecule"].values())),
@@ -561,8 +597,57 @@ def _unassessed_discovery(alignment, path, projected, start, end, budget):
     return sorted(set(missing))
 
 
-def native_bundles(state, dataset_id, chrom, start, end, *, include_sequence, include_duplicates, budget, include_qcfail=False):
-    """Independent native adapter. It never requests a map or lifted rows."""
+class DisplayMembership(set):
+    """{(molecule group, read name)} of the displayed molecules; ``rejected``: the digests of the source records that
+    project here but whose projected rows the read track drops (a record outside the window is never judged)."""
+    rejected: frozenset = frozenset()
+
+
+def display_molecules(dataset, chrom, start, end, *, include_duplicates=False, include_qcfail=False, names=None,
+                      span=None):
+    """The molecules the lifted read track shows over ``[start, end)`` (a DisplayMembership): its read rules (Max gap
+    on each projected run, Min footprints and its quality, duplicates, QC-fail, signal filters), and, with Spanning
+    reads only, ``span``, the displayed view the rows must cover (merge audit 63 Codex 32 r3 #6, #12). Judged per
+    record too (``rejected``): a molecule's surviving supplementary never brings back its dropped primary (#7);
+    supplementary records themselves follow the cohort policy (cohort_supplementaries). None when no rule judges
+    projected rows (no terminal-gap rule, no Spanning view, Min footprints 0): the source records' own filters decide.
+    Min footprints is judged on every row, a QC-fail one shown by choice too, as the track's viewport step (r3 #10)."""
+    from services.signal_evidence import (request_max_terminal_gap, request_spanning, max_terminal_gap_for_request,
+                                          min_footprints_for_request)
+    span = (int(span[0]), int(span[1])) if span is not None and request_spanning() else None
+    from services.signal_evidence import request_min_footprints
+    if request_max_terminal_gap() <= 0 and span is None and request_min_footprints() <= 0:
+        return None
+    from services.lift.reads import displayed_lifted_rows
+    from services.figure.tracks.reads import strip_segment_suffix
+    kw = dict(include_duplicates=include_duplicates, include_qcfail=include_qcfail, names=names, display_filter=False)
+    rows = displayed_lifted_rows(dataset, chrom, int(start), int(end), span=span, **kw)
+    with max_terminal_gap_for_request(0), min_footprints_for_request(-1):
+        every = displayed_lifted_rows(dataset, chrom, int(start), int(end), raw=True, **kw)
+    groups = dataset.live_lift.settings.molecule_group_map(dataset.paths, dataset.id)
+    out = DisplayMembership()
+
+    def sha(r):
+        return str((r.get("live_lift") or {}).get("record") or "").split(":", 1)[0]
+    kept = set()
+    for r in rows:
+        kept.add(sha(r))
+        group = groups.get(r.get("source_path"))
+        q = str(r.get("id") or "")
+        if group and q:
+            out.add((group, q))
+            out.add((group, strip_segment_suffix(q)))
+    out.rejected = frozenset(h for h in map(sha, every) if len(h) == 64 and h not in kept)
+    return out
+
+
+def native_bundles(state, dataset_id, chrom, start, end, *, include_sequence, include_duplicates, budget, include_qcfail=False,
+                   span=None):
+    """Independent native adapter. It never requests a map or lifted rows. ``span``: with Spanning reads only, the
+    displayed view a molecule's own eligible primary must span (as the read track; merge audit 63 Codex 321 r3 #2)."""
+    from services.signal_evidence import request_spanning
+    span = (int(span[0]), int(span[1])) if span is not None and request_spanning() else None
+    spanning = set()
     from services.sv_endpoint import _bam_records
     dataset = state.datasets.get(dataset_id)
     if dataset is None or dataset.data_type != "bam":
@@ -572,11 +657,18 @@ def native_bundles(state, dataset_id, chrom, start, end, *, include_sequence, in
     grouped, seen, reasons, blocked, interrupted = {}, set(), [], set(), set()
     current_molecule = None
     try:
-        for read, _, path, _ in _bam_records(state, dataset_id, chrom, start, end, with_handle=True, checkpoint_fn=budget.check):
+        from services.signal_bam_input import window_gap_rejected
+        from services.compact_read_loader import gap_record_key
+        gap_gone = {}   # (path, file chrom) -> the records Max gap hides there (the read track's decision)
+        for read, actual, path, _ in _bam_records(state, dataset_id, chrom, start, end, with_handle=True, checkpoint_fn=budget.check):
             molecule = MoleculeId("declared_source_library", groups[path], read.query_name)
             current_molecule = molecule.key
+            if (path, actual) not in gap_gone:
+                gap_gone[(path, actual)] = window_gap_rejected(path, actual, start, end)
+            gone = gap_gone[(path, actual)]
             if ((read.is_duplicate and not include_duplicates) or (read.is_qcfail and not include_qcfail)
-                    or not record_passes_call_rule(read)):  # Min footprints' uncalled-read rule (request)
+                    or not record_passes_call_rule(read)  # Min footprints' uncalled-read rule (request)
+                    or (gone and gap_record_key(read) in gone)):  # Max gap (Codex 321 r2 #4, native side)
                 if not read.is_supplementary:
                     blocked.add(molecule.key)
                 continue
@@ -596,6 +688,9 @@ def native_bundles(state, dataset_id, chrom, start, end, *, include_sequence, in
                             qualities=tuple(read.query_qualities) if read.query_qualities is not None else ())
             seen.add(a.record_id)
             grouped.setdefault(molecule.key, []).append(a)
+            if span is not None and not read.is_supplementary and read.reference_start <= span[0] \
+                    and (read.reference_end or 0) >= span[1]:
+                spanning.add(molecule.key)
     except ResourceResult as exc:
         reasons.append(exc.reason)
         if current_molecule:
@@ -603,7 +698,7 @@ def native_bundles(state, dataset_id, chrom, start, end, *, include_sequence, in
         # Coordinate iteration does not complete a molecule bundle. Later
         # records in this or another file may still disagree with every vote.
         interrupted.update(grouped)
-    return {k: v for k, v in grouped.items() if k not in blocked}, reasons, interrupted
+    return {k: v for k, v in grouped.items() if k not in blocked and (span is None or k in spanning)}, reasons, interrupted
 
 
 def chemistry_context(contexts, key, bundles):

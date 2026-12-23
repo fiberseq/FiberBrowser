@@ -22,6 +22,7 @@ import type { ReadFilterSource } from './clusterSlice';
 import { toArray, toSet } from './hydration';
 import { migrateSitePanels } from './siteLock';
 import { migratePanelTracks } from './utils';
+import { migrateFindIfOn } from '../features/hub/hubMigration';
 import { canonicalPanelType, migratePanelAliases } from '../plugins/registry';
 import { applyCoaccSettings, serializeCoaccSettings, type SerializedCoaccSettings } from './coaccStore';
 import { applyExcludedReads, applyPinnedReads, serializeExcludedReads } from './readActionsStore';
@@ -34,7 +35,9 @@ import { DEFAULT_CLASS_REGION_MODE, isClassRegionMode } from '../utils/classRegi
 import { normalizeMergeLog } from './clusterMergeLog';
 import { isMergeStrategy } from '../utils/mergeStrategies';
 import { sessionPackMarker, withoutMissingPackState, type SessionPacks } from '../api/sessionPacks';
-import { DEFAULT_MIN_FOOTPRINTS } from './uiSlice';
+import { DEFAULT_MIN_FOOTPRINTS, normalizeMinFootprintsRelaxed } from './uiSlice';
+import { sequenceDigestFor, stampReference } from '../utils/regionReference';
+import type { CaptureRegion } from '../types/capture';
 
 /** Merge similar clusters' settings from a step or session (absent in older ones: left as they are). */
 export function restoredMergeSettings(s: {
@@ -71,6 +74,8 @@ export interface Snapshot {
   coalesceKey?: string;
   /** This step closed these datasets: undoing it reopens them from their files, redoing closes them again. */
   closedDatasets?: SerializedDataset[];
+  /** This step created these datasets (e.g. cluster pop-outs): undoing it closes them, redoing restores them. */
+  createdDatasets?: SerializedDataset[];
   /** Unique per recorded step (a coalesced step gets a new one): lets a late effect fold into exactly its step. */
   id?: number;
   /** A "Before …" checkpoint (seedHistoryBaseline), never a step a late correction may rewrite. */
@@ -83,6 +88,7 @@ export const lastSnapshotId = () => snapshotSeq;
 
 type SnapshotOptions = {
   kind?: SnapshotKind; coalesceKey?: string; coalesceMs?: number; closedDatasets?: SerializedDataset[];
+  createdDatasets?: SerializedDataset[];
   /** A step the user took (a panel's pan), not an effect echoing a restore: recorded even just after Undo. */
   explicit?: boolean;
 };
@@ -259,6 +265,18 @@ export interface SerializedDataset {
   reference?: ClosedDatasetReference;
   /** A live-lift dataset's map, haplotypes and settings: reopened through the lift route, never as a plain BAM. */
   live_lift?: { manifest: string; haplotypes: string[]; settings: Record<string, unknown> };
+  /** Cluster pop-out provenance (reopened via /api/datasets/read_pool/restore, never as scratch BAM paths). */
+  read_pool?: import('../types/dataset').ReadPoolDescriptor;
+  /** Canonical membership payload captured for undo/redo of pop-out creation or closure. */
+  read_pool_payload?: {
+    members: string[];
+    starting_members?: string[];
+    fit_members?: string[];
+    windows?: import('../types/dataset').ReadPoolOrigin[];
+    admissions?: Array<{ members: string[]; windows: import('../types/dataset').ReadPoolOrigin[]; policy: Record<string, unknown> }>;
+    source_policy?: Record<string, unknown>;
+    source_fingerprints?: Array<Record<string, unknown>>;
+  };
 }
 
 /** A dataset's own reference as Undo gives it back (POST /api/panel_genomes/attach). */
@@ -276,6 +294,12 @@ export interface SerializedState {
   // Reference genome
   currentGenome?: string | null;
   fastaPath?: string | null;
+  /** Durable content+index SHA-256 digest of the loaded FASTA at snapshot time (R15-H07). */
+  referenceSequenceDigest?: string | null;
+  /** Completed cluster refill membership for exact crash recovery (R15-H08). */
+  savedClusterRefills?: Record<string, unknown>;
+  /** True when snapshot was taken while a cluster refill was still pending (ineligible for exact recovery, R15-H08). */
+  incompleteRefillPending?: boolean;
   /** The reference collection when several FASTA/annotation pairs were loaded together (first = fastaPath). */
   referencePairs?: Array<{ fasta: string; annotation: string | null }> | null;
   /** Genomes declared for custom FASTAs (motif species, TE library): kept by the autosave, put back on Reopen. */
@@ -426,6 +450,10 @@ export interface SerializedState {
   minFootprintsAutoRelaxed?: boolean;
   /** The threshold "All reads, including uncalled" returns to; older saves: the saved threshold (or the default). */
   minFootprintsBeforeAllReads?: number;
+  /** Auto-relax lowered the default; older saves: none. */
+  minFootprintsRelaxed?: import('./uiSlice').MinFootprintsRelaxed | null;
+  /** Auto-relax on; older saves: on. */
+  minFootprintsAutoRelax?: boolean;
   signalFilters?: import('../utils/signalFilters').SignalFilters;
   showDuplicateReads?: boolean;
   showQcFailReads?: boolean;
@@ -622,21 +650,46 @@ export function serializeDataset(d: any): SerializedDataset {
     signal_tags: d.signal_tags === true,
     ...(d.live_lift ? { live_lift: { manifest: d.live_lift.manifest, haplotypes: d.live_lift.haplotypes,
       settings: d.live_lift.settings } } : {}),
+    ...(d.read_pool ? { read_pool: d.read_pool } : {}),
   };
 }
 
 /**
  * The datasets to reopen and to close when the history pointer moves from
- * `from` to `to`: going back across a step that closed datasets reopens them;
- * going forward across it closes them again.
+ * `from` to `to`: going back across a step that closed datasets reopens them
+ * (and closes any datasets that step created); going forward reverses that.
  */
 export function datasetChangesBetween(stack: Snapshot[], from: number, to: number): { reopen: SerializedDataset[]; close: SerializedDataset[] } {
+  // Compute net per-dataset transition along the path so jumping across both creation and closure
+  // cancels out intermediate states rather than closing and then reopening an absent dataset (L2).
+  type Action = { op: 'reopen' | 'close'; ds: SerializedDataset };
+  const net = new Map<string, Action>();
+  const apply = (op: 'reopen' | 'close', list?: SerializedDataset[]) => {
+    for (const ds of list ?? []) {
+      const prev = net.get(ds.id);
+      if (prev && prev.op !== op) {
+        net.delete(ds.id);
+      } else {
+        net.set(ds.id, { op, ds });
+      }
+    }
+  };
+  if (to < from) {
+    for (let i = from; i > to; i--) {
+      apply('reopen', stack[i]?.closedDatasets);
+      apply('close', stack[i]?.createdDatasets);
+    }
+  } else {
+    for (let i = from + 1; i <= to; i++) {
+      apply('close', stack[i]?.closedDatasets);
+      apply('reopen', stack[i]?.createdDatasets);
+    }
+  }
   const reopen: SerializedDataset[] = [];
   const close: SerializedDataset[] = [];
-  if (to < from) {
-    for (let i = from; i > to; i--) reopen.push(...(stack[i]?.closedDatasets ?? []));
-  } else {
-    for (let i = from + 1; i <= to; i++) close.push(...(stack[i]?.closedDatasets ?? []));
+  for (const item of net.values()) {
+    if (item.op === 'reopen') reopen.push(item.ds);
+    else close.push(item.ds);
   }
   return { reopen, close };
 }
@@ -645,7 +698,7 @@ export function datasetChangesBetween(stack: Snapshot[], from: number, to: numbe
 const CONTIGS_KEY = 'contigs:';
 // Fields whose string values are dataset ids or per-dataset state keys.
 // (`dataset_id`: a graph run's observations, ClusterMatchedRun.graph, in the server's spelling.)
-const DATASET_ID_FIELDS = new Set(['datasetId', 'sourceDatasetId', 'datasetIds', 'stateKey', 'stateKeys', 'dataset_id']);
+const DATASET_ID_FIELDS = new Set(['datasetId', 'sourceDatasetId', 'datasetIds', 'stateKey', 'stateKeys', 'dataset_id', 'popOutOf']);
 // Top-level records keyed by a dataset's state key (its id, or `<id>:…`).
 const DATASET_KEYED_RECORDS = new Set([
   'selectedClusters', 'clusterAssignments', 'clusterOrder', 'clusterLabelSpace', 'readSortOrder', 'filteredReadIds',
@@ -870,6 +923,9 @@ export function serializeState(state: BrowserState): SerializedState {
     datasets: (state.datasets || []).map(serializeDataset),
     currentGenome: (state as any).currentGenome ?? null,
     fastaPath: (state as any).fastaPath ?? null,
+    ...(sequenceDigestFor((state as any).currentGenome ?? null, (state as any).fastaPath ?? null)
+      ? { referenceSequenceDigest: sequenceDigestFor((state as any).currentGenome ?? null, (state as any).fastaPath ?? null) }
+      : {}),
     referencePairs: (state as any).referencePairs ?? null,
     primerConfigBlastDb: state.primer?.configBlastDb ?? null,
     primerSavedPrimers: state.primer?.savedPrimers ?? [],
@@ -994,6 +1050,8 @@ export function serializeState(state: BrowserState): SerializedState {
     minFootprintsAutoRelaxMin: state.minFootprintsAutoRelaxMin,
     minFootprintsAutoRelaxed: state.minFootprintsAutoRelaxed,
     minFootprintsBeforeAllReads: state.minFootprintsBeforeAllReads,
+    minFootprintsRelaxed: state.minFootprintsRelaxed ? { ...state.minFootprintsRelaxed } : null,
+    minFootprintsAutoRelax: state.minFootprintsAutoRelax,
     signalFilters: { ...state.signalFilters },
     showDuplicateReads: state.showDuplicateReads,
     showQcFailReads: state.showQcFailReads,
@@ -1051,7 +1109,10 @@ export function serializeState(state: BrowserState): SerializedState {
     splitPanelReads: serializeSplitReads(state.panels),
 
     // Capture regions cart
-    captureRegions: state.captureRegions,
+    // Each region's reference is saved without the server's sequence token: a token names the file on this machine
+    // (path, size, time), so a session opened elsewhere or after a re-download would refuse every export (audit 63).
+    captureRegions: state.captureRegions.map(r => (r.reference?.sequence
+      ? { ...r, reference: { assembly: r.reference.assembly, fasta: r.reference.fasta } } : r)),
     capturePadding: state.capturePadding,
 
     // Strip visibility
@@ -1086,7 +1147,8 @@ function deserializeState(
   options: { restoreViewport?: boolean } = {},
 ): Partial<BrowserState> {
   // Saved by a build with plugin packs this one doesn't have: their panels (and what only they showed) left out.
-  s = withoutMissingPackState(restoreHubOnly(s as unknown as Record<string, unknown>) as unknown as SerializedState);
+  // 3.2 (hub workspace flag on): Find panels in a snapshot become the docked hub's tabs (features/hub/hubMigration.ts).
+  s = withoutMissingPackState(migrateFindIfOn(restoreHubOnly(s as unknown as Record<string, unknown>)) as unknown as SerializedState);
   const differences = restoreDifferencesSession(s as unknown as Record<string, unknown>);
   s = { ...s, ...restoreHistoricalMembership(s, differences) };
   const svSplits = normalizeSvSplits(legacySplitDefinitions(s as unknown as Record<string, unknown>));
@@ -1270,6 +1332,8 @@ function deserializeState(
     minFootprintsBeforeAllReads: s.minFootprintsBeforeAllReads ?? (s.minFootprints >= 0 ? s.minFootprints : DEFAULT_MIN_FOOTPRINTS),
     // "Min footprints is off" is about the live setting: gone once a restore turns it back on.
     ...(s.minFootprints !== 0 ? { minFootprintsNotice: null } : {}),
+    minFootprintsRelaxed: normalizeMinFootprintsRelaxed(s.minFootprintsRelaxed),
+    minFootprintsAutoRelax: s.minFootprintsAutoRelax !== false,
     // Who set 0: the save says; an older save without the field restores as the user's own value (Codex r3 M13: the
     // live view's automatic origin must not carry over into a restored explicit 0).
     minFootprintsAutoRelaxed: typeof s.minFootprintsAutoRelaxed === 'boolean' ? s.minFootprints === 0 && s.minFootprintsAutoRelaxed : false,
@@ -1325,7 +1389,9 @@ function deserializeState(
     ...(restoreExtensions(s as unknown as Record<string, unknown>) as Partial<BrowserState>),
 
     // Capture regions cart
-    captureRegions: (s.captureRegions ?? []) as any,
+    // Regions keep the reference they were made on (the saved one; audit 63 e8).
+    captureRegions: stampReference((s.captureRegions ?? []) as CaptureRegion[],
+      { assembly: s.currentGenome ?? null, fasta: s.fastaPath ?? null }) as any,
     capturePadding: s.capturePadding ?? 0,
 
     // Strip visibility
@@ -1520,6 +1586,7 @@ export function createHistorySlice(
           ...snap,
           state: remapDatasetIds(snap.state, idMap),
           ...(snap.closedDatasets ? { closedDatasets: remapDatasetIds(snap.closedDatasets, idMap) } : {}),
+          ...(snap.createdDatasets ? { createdDatasets: remapDatasetIds(snap.createdDatasets, idMap) } : {}),
         })),
         } as Partial<BrowserState>;
       });
@@ -1570,6 +1637,7 @@ export function createHistorySlice(
         id: ++snapshotSeq,
         ...(isBaselineKey(options?.coalesceKey) ? { baseline: true } : {}),
         ...(options?.closedDatasets?.length ? { closedDatasets: options.closedDatasets } : {}),
+        ...(options?.createdDatasets?.length ? { createdDatasets: options.createdDatasets } : {}),
       };
 
       set((s) => {

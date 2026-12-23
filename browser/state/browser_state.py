@@ -392,12 +392,45 @@ class BrowserState:
                 "companion_layers",
                 "derived_layers",
                 "cluster_assignments",
+                "cluster_element_info",
+                "cluster_feature_settings",
+                "cluster_preparation_sampling",
+                "cluster_refill_meta",
+                "read_pool",
+                "cluster_model",
             ):
                 value = getattr(source_dataset, attribute, None)
                 if isinstance(value, dict):
-                    setattr(dataset, attribute, dict(value))
+                    deep_attrs = (
+                        "read_pool",
+                        "cluster_model",
+                        "cluster_element_info",
+                        "cluster_feature_settings",
+                        "cluster_preparation_sampling",
+                        "cluster_refill_meta",
+                    )
+                    setattr(dataset, attribute, copy.deepcopy(value) if attribute in deep_attrs else dict(value))
+            # Rebind cluster_refill_added to the forked cluster_assignments dict so fit_assignments()
+            # keeps separating fitted reads from refilled reads in the forked session (M7).
+            refill_pair = getattr(source_dataset, "cluster_refill_added", None)
+            if isinstance(refill_pair, tuple) and len(refill_pair) == 2:
+                written, added = refill_pair
+                if written is source_dataset.cluster_assignments:
+                    dataset.cluster_refill_added = (dataset.cluster_assignments, dict(added or {}))
+                else:
+                    dataset.cluster_refill_added = (
+                        dict(written) if isinstance(written, dict) else written,
+                        dict(added or {}),
+                    )
+            if getattr(source_dataset, "_portable_molecule_groups", None):
+                dataset._portable_molecule_groups = [list(g) for g in source_dataset._portable_molecule_groups]
             self.datasets[dataset_id] = dataset
         self.dataset_order = list(template.dataset_order) if include_data else []
+        if include_data:
+            from services.read_pools import clone_pool_registry
+            clone_pool_registry(template, self, set(self.datasets))
+            from services.popout_tree import clone_popout_tree
+            clone_popout_tree(template, self)
         # Copy each track's settings: a visitor's track filter must not
         # change the template's (every other visitor's) track.
         self.orthogonal_tracks = ([dict(t) if isinstance(t, dict) else t for t in template.orthogonal_tracks]
@@ -449,6 +482,134 @@ class BrowserState:
         _ = copy
         return self
 
+    def stage_fasta_off_lock(self, path, fai_url=None, fasta_urls=None, fai_urls=None):
+        """Open a reference FASTA (and any cached matching GTF) strictly OUTSIDE ``state_lock`` (R13-H10).
+
+        Returns ``(staged_dict, None)`` on success or ``(None, error_message)`` on failure.
+        Caller MUST either pass ``staged_dict`` to ``install_staged_fasta_locked`` or call
+        ``dispose_staged_fasta(staged_dict)`` outside the lock.
+        """
+        from services.fasta_handles import ThreadLocalFasta
+        try:
+            if path.startswith('http://') or path.startswith('https://'):
+                local_path = self._download_fasta_to_cache(
+                    path, fai_url=fai_url, fasta_urls=fasta_urls, fai_urls=fai_urls)
+                if local_path is None:
+                    return None, f"Failed to download remote FASTA: {path}"
+                handle = ThreadLocalFasta(local_path)
+                print(f"  Loaded remote FASTA: {path} ({handle.nreferences} sequences)")
+            elif is_url(path) and is_source_ref(path):
+                from services.local_paths import source_ref_access_error
+                missing = source_ref_access_error(path) or (
+                    None if source_ref_access_error(path + '.fai') is None
+                    else f"Index not found: {path}.fai. Run samtools faidx on the cluster.")
+                if missing:
+                    return None, missing
+                handle = ThreadLocalFasta(path)
+                print(f"  Loaded cluster FASTA: {path} ({handle.nreferences} sequences)")
+            else:
+                if not os.path.exists(path):
+                    print(f"  WARNING: FASTA file not found: {path}")
+                    return None, f"File not found: {path}"
+                fai_path = path + '.fai'
+                if not os.path.exists(fai_path):
+                    print(f"  WARNING: FASTA index not found: {fai_path}")
+                    print(f"  Create with: samtools faidx {path}")
+                    return None, f"Index not found: {fai_path}. Create with: samtools faidx {path}"
+                handle = ThreadLocalFasta(path)
+                print(f"  Loaded FASTA: {path} ({handle.nreferences} sequences)")
+
+            from services import download_progress
+            if download_progress.cancelled():
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+                return None, "Cancelled: nothing was changed"
+
+            inferred_stem = None
+            cached_gtf_data = None
+            cached_gtf_path = None
+            stem = os.path.basename(path)
+            for ext in ('.fa.gz', '.fasta.gz', '.fa', '.fasta', '.fna'):
+                if stem.lower().endswith(ext):
+                    stem = stem[: -len(ext)]
+                    break
+            if stem in GENOME_REGISTRY:
+                inferred_stem = stem
+                cache_dir = os.path.join(os.path.expanduser("~"), ".fiberhmm", "genomes")
+                candidate_gtf = os.path.join(cache_dir, f"{stem}.gtf")
+                if os.path.exists(candidate_gtf):
+                    try:
+                        from services.gene_annotations import load_gtf
+                        cached_gtf_data = load_gtf(candidate_gtf)
+                        cached_gtf_path = candidate_gtf
+                    except Exception as e:
+                        print(f"  WARNING: Failed to load cached GTF {candidate_gtf}: {e}")
+
+            return {
+                "handle": handle,
+                "path": path,
+                "inferred_stem": inferred_stem,
+                "cached_gtf_data": cached_gtf_data,
+                "cached_gtf_path": cached_gtf_path,
+            }, None
+        except Exception as e:
+            print(f"  ERROR loading FASTA: {e}")
+            return None, f"Error loading FASTA: {e}"
+
+    @staticmethod
+    def dispose_staged_fasta(staged) -> None:
+        if isinstance(staged, dict) and staged.get("handle") is not None:
+            try:
+                staged["handle"].close()
+            except Exception:
+                pass
+
+    def install_staged_fasta_locked(self, staged: dict):
+        """Pure in-memory publication of a staged FASTA handle under ``reference_write_lock`` (R13-H10).
+
+        Returns the retired previous FASTA handle (if any) so caller may close it outside the lock.
+        """
+        handle = staged["handle"]
+        path = staged["path"]
+        old_fasta = getattr(self, "fasta", None)
+        previous_lengths = {
+            normalize_chrom_name(chrom.name): int(chrom.size)
+            for chrom in (self.chroms or [])
+            if chrom.name not in (self.plasmid_sequences or {})
+        }
+        self.fasta = handle
+        self.fasta_path = path
+        self.reference_pairs = None
+        self.plasmid_sequences = {}
+        self.plasmid_metadata = {}
+        self._forget_previous_assembly(previous_lengths, handle, path)
+        if self.fasta is not None:
+            self._reset_circular_chroms_for_reference(self.fasta)
+            fasta_chroms = [
+                self._chrom_info_with_circular_flags(
+                    ref,
+                    self.fasta.get_reference_length(ref),
+                )
+                for ref in self.fasta.references
+            ]
+            self.chroms = fasta_chroms
+            self.chrom_map = build_chrom_map(fasta_chroms)
+            print(f"  Updated chroms from FASTA: {len(fasta_chroms)} sequences")
+        inferred_stem = staged.get("inferred_stem")
+        if self.current_genome is None and inferred_stem:
+            self.current_genome = inferred_stem
+            print(f"  Inferred genome id from filename: {inferred_stem}")
+            if (self.gtf_data is None or not self.gtf_path) and staged.get("cached_gtf_data") is not None:
+                self.gtf_data = staged["cached_gtf_data"]
+                self.gtf_path = staged["cached_gtf_path"]
+        self.fasta_error = None
+        from services.workspace_generation import bump_workspace_mutation_rev, bump_workspace_reference_rev
+        bump_workspace_mutation_rev(self)
+        bump_workspace_reference_rev(self)
+        return old_fasta if old_fasta is not handle else None
+
     def _load_fasta(self, path, fai_url=None, fasta_urls=None, fai_urls=None):
         """Load a reference FASTA file for sequence display.
 
@@ -499,6 +660,14 @@ class BrowserState:
                 handle = ThreadLocalFasta(path)
                 print(f"  Loaded FASTA: {path} ({handle.nreferences} sequences)")
 
+            from services import download_progress
+            if download_progress.cancelled():
+                # A registry load cancelled while its sequence was indexed or opened: nothing is published.
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+                return "Cancelled: nothing was changed"
             previous_lengths = {
                 normalize_chrom_name(chrom.name): int(chrom.size)
                 for chrom in (self.chroms or [])
@@ -659,7 +828,14 @@ class BrowserState:
             **({"label": label} if label else {}),
         }
         self.circular_chroms = circular
+        lin = set(getattr(self, "linear_chrom_overrides", None) or ())
+        if chrom in lin or resolved_chrom in lin:
+            lin.discard(chrom)
+            lin.discard(resolved_chrom)
+            self.linear_chrom_overrides = lin
         self.refresh_circular_chrom_flags()
+
+    _supports_record_library_kwarg = True
 
     def add_supplemental_plasmid_reference(
         self,
@@ -670,6 +846,7 @@ class BrowserState:
         path: str | None = None,
         label: str | None = None,
         circular: bool = True,
+        record_library: bool = True,
     ) -> None:
         """Add a small plasmid/reference sequence without replacing the genome FASTA."""
         cleaned_name = str(name or "").strip()
@@ -703,7 +880,12 @@ class BrowserState:
         self.plasmid_sequences = sequences
         self.plasmid_metadata = metadata
         self.circular_chroms = circular_chroms
-        if source == "plasmid_map" and path:
+        if circular:
+            lin = set(getattr(self, "linear_chrom_overrides", None) or ())
+            if cleaned_name in lin:
+                lin.discard(cleaned_name)
+                self.linear_chrom_overrides = lin
+        if record_library and source == "plasmid_map" and path:
             from services.library_hooks import note_plasmid_map_opened
             note_plasmid_map_opened(path)
 
@@ -731,9 +913,10 @@ class BrowserState:
         if not declared and not by_annotation:
             return
         circular = dict(self.circular_chroms or {})
+        lin_overrides = set(getattr(self, "linear_chrom_overrides", None) or ())
         updated = False
         for chrom in self.chroms or []:
-            if chrom.name in circular:
+            if chrom.name in circular or chrom.name in lin_overrides:
                 continue
             length = declared.get(chrom.name)
             if length is None:
@@ -811,6 +994,12 @@ class BrowserState:
         Returns the local path to the cached .fa file, or None on failure.
         """
         from services.http_download import DownloadCancelled, LargeDownload
+        if stage is None:
+            # A registry genome's load (services/download_progress): the page's bar names the stage.
+            from services import download_progress
+
+            def stage(name):
+                download_progress.stage(name, "sequence")
         import urllib.request
         import hashlib
         import subprocess
@@ -1111,6 +1300,13 @@ class BrowserState:
             self._methylation_cache.clear()
         if hasattr(self, '_read_strand_calls'):
             self._read_strand_calls.clear()
+        if hasattr(self, '_refill_assign_cache'):
+            lock = getattr(self, '_refill_assign_cache_lock', None)
+            if lock is not None:
+                with lock:
+                    self._refill_assign_cache.clear()
+            else:
+                self._refill_assign_cache.clear()
 
     def translate_chrom(self, chrom: str) -> str:
         """Translate chromosome name to dataset's actual name."""
@@ -1160,41 +1356,92 @@ class BrowserState:
         return dataset
     
     def remove_dataset(self, dataset_id: str):
-        """Remove a dataset (under the state lock: services/genome_loading lock order)."""
+        """Remove a dataset (under the state lock; pool & native handle cleanup strictly outside state_lock, R11-M01, R13-M07)."""
+        from services.file_handles import close_detached_handles
         from services.genome_loading import state_lock
+        from services.read_pools import release_artifact_ref
         with state_lock(self):
-            self._remove_dataset_locked(dataset_id)
+            detached_pool, detached_handles = self._remove_dataset_locked(dataset_id)
+        close_detached_handles(detached_handles)
+        if detached_pool is not None:
+            release_artifact_ref(detached_pool.artifact_key, detached_pool.materialized_dir)
 
     def remove_dataset_if(self, dataset_id: str, dataset) -> bool:
         """Remove ``dataset_id`` only if it is still this very dataset object (not one loaded under its id since)."""
+        from services.file_handles import close_detached_handles
         from services.genome_loading import state_lock
+        from services.read_pools import release_artifact_ref
         with state_lock(self):
-            if self.datasets.get(dataset_id) is not dataset:
-                return False
-            self._remove_dataset_locked(dataset_id)
-            return True
+            removed, detached_pool, detached_handles = self.remove_dataset_if_locked(dataset_id, dataset)
+        close_detached_handles(detached_handles)
+        if detached_pool is not None:
+            release_artifact_ref(detached_pool.artifact_key, detached_pool.materialized_dir)
+        return removed
+
+    def remove_dataset_if_locked(self, dataset_id: str, dataset):
+        """Locked inner helper for callers already holding ``state_lock(self)`` (zero lock re-entry, R12-L01, R13-M07).
+
+        Returns ``(removed, detached_pool, detached_handles)``; caller MUST close ``detached_handles``
+        and release ``detached_pool`` strictly outside ``state_lock``.
+        """
+        if self.datasets.get(dataset_id) is not dataset:
+            return False, None, []
+        detached_pool, detached_handles = self._remove_dataset_locked(dataset_id)
+        return True, detached_pool, detached_handles
 
     def _remove_dataset_locked(self, dataset_id: str):
+        detached_pool = None
+        detached_handles: list = []
         if dataset_id in self.datasets:
+            from services.popout_tree import on_dataset_closed
+            on_dataset_closed(self, dataset_id)
             dataset = self.datasets.pop(dataset_id)
             self.dataset_order.remove(dataset_id)
+            from services.read_pools import detach_pool, get_pool_record
+            detached_pool = detach_pool(self, dataset_id)
+            # Pause any Follow-mode pop-out whose source dataset was just removed (L1).
+            for other_id, other in self.datasets.items():
+                pool = getattr(other, "read_pool", None)
+                if (
+                    isinstance(pool, dict)
+                    and pool.get("mode") == "follow"
+                    and pool.get("source_dataset_id") == dataset_id
+                    and pool.get("follow_status") != "paused"
+                ):
+                    pool["follow_status"] = "paused"
+                    pool["follow_pause_reason"] = "Source dataset is closed; keeping frozen molecules."
+                    other_rec = get_pool_record(self, other_id)
+                    if other_rec is not None:
+                        other_rec.metadata = dict(pool)
             invalidate_dataset_caches(self, dataset_id)
             from services.file_handles import handles
             from services.upload_store import dataset_file_paths
             retained = {path for other in self.datasets.values() for path in dataset_file_paths(other)}
             gone = [path for path in dataset_file_paths(dataset) if path not in retained]
             for path in gone:
-                handles.discard(path)
+                detached_handles.extend(handles.discard(path, defer_close=True))
             if gone:
-                # nucleosome regularity bookkeeping of files no dataset reads any more
-                try:
-                    from services.nuc.nucgeo import forget_paths
-                    forget_paths(gone)
-                except Exception:   # noqa: BLE001 - bookkeeping only
-                    pass
-            # Its own reference goes with it once no other dataset uses it.
+                # Defer nucleosome regularity path cleanup outside state_lock so forget_paths()
+                # never calls os.path.realpath() while holding state_lock (R14-M06).
+                class _DeferredForgetPaths:
+                    def __init__(self, paths):
+                        self._paths = list(paths)
+
+                    def close(self):
+                        try:
+                            from services.nuc.nucgeo import forget_paths
+                            forget_paths(self._paths)
+                        except Exception:   # noqa: BLE001 - bookkeeping only
+                            pass
+
+                detached_handles.append(_DeferredForgetPaths(gone))
+            # Detach unused panel references under lock and close native FASTA handles outside state_lock (R14-M06).
             from services.panel_genomes import prune
-            prune(self)
+            _dropped_pg, panel_handles = prune(self, defer_close=True)
+            detached_handles.extend(panel_handles)
+            from services.workspace_generation import bump_workspace_mutation_rev
+            bump_workspace_mutation_rev(self)
+        return detached_pool, detached_handles
 
     def first_dataset_id(self) -> Optional[str]:
         """Return the first loaded dataset id, if any."""
@@ -1291,6 +1538,9 @@ class BrowserState:
         ids = tuple(d for d in self.dataset_order if dataset_ids is None or d in set(dataset_ids))
         if not ids:
             return None
+        non_pool = tuple(d for d in ids if not getattr(self.datasets.get(d), 'read_pool', None))
+        if non_pool:
+            ids = non_pool
         key = self._initial_data_position_key(ids)
         with _INITIAL_POS_SYNC_LOCK:
             cached = self.__dict__.get('_initial_data_position_cache')
@@ -1388,7 +1638,18 @@ class BrowserState:
 
         datasets = getattr(self, 'datasets', {}) or {}
         files = tuple(
-            (d, dataset_generation(self, d), tuple(getattr(datasets.get(d), 'paths', None) or ()))
+            (
+                d,
+                dataset_generation(self, d),
+                tuple(
+                    datasets[d].logical_paths()
+                    if (d in datasets and hasattr(datasets[d], 'logical_paths'))
+                    else (getattr(datasets.get(d), 'paths', None) or ())
+                ),
+                ((datasets[d].read_pool or {}).get('membership_digest'), (datasets[d].read_pool or {}).get('generation'))
+                if (d in datasets and isinstance(getattr(datasets[d], 'read_pool', None), dict))
+                else (),
+            )
             for d in ids
         )
         chroms = tuple((getattr(c, 'name', None), getattr(c, 'size', None)) for c in (getattr(self, 'chroms', None) or []))
@@ -1724,6 +1985,9 @@ class BrowserState:
             fasta=self.fasta,
             motif_scanner=scan_both_strands,
         )
+
+
+BrowserState._orig_load_fasta_fn = BrowserState._load_fasta
 
 
 def _http_fetch(*args, **kwargs):

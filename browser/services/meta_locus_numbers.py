@@ -25,18 +25,21 @@ DEFAULT_PROFILE_CHANNELS = None  # None: the default metaprofile's active layers
 # tests/test_headless_meta_locus_drift.py) fail when the browser saves a field that is in neither table.
 WINDOW_QUANT_SESSION_HANDLED = {
     "window": "the saved window (relative to the anchor, or on the view's contig) when the call gives none",
+    "windows": "the saved named windows when the call gives none, with bounds 'window' only: per window (one result entry per window × measure) when several, or one with a statistic other than the mean or measures of its own (the browser's rule)",
     "spec": "the saved QuantSpec under the call's own fields",
 }
 WINDOW_QUANT_SESSION_NOT_COMPUTED = {
     "version": "the block's format number",
     "openIn": "where the card is open in the browser (cluster profiles or the track)",
     "axis": "the metaprofiles' x-axis display; a saved window keeps its own frame (relative or genomic)",
+    "activeWindowId": "which window the browser's fields and drags edit",
 }
 # QuantSpec fields (DEFAULT_QUANT_SPEC) that change the display only, not the table.
 QUANT_SPEC_NOT_COMPUTED = {
     "chart": "bars or lines: display only",
     "view": "chart or table: display only",
     "sort": "the display order of groups and measures; the card's TSV keeps panel order, as here",
+    "familyWindows": "footprint / NFR families' own windows: families are browser-side (headless quantifies layers and the size band)",
 }
 
 
@@ -131,9 +134,11 @@ def _contexts(state, spec, keys: Optional[list] = None, view: Optional[dict] = N
 
 def _panel_pool(ctx) -> Optional[dict]:
     """The panel's profile pool (utils/profileReadPool as ReadTrack sets it), or None when the browser draws the
-    server's metaprofile here (canUseServerMetaprofile: ReadTrack clears the pool and Quantify reads a fresh sample)."""
+    server's metaprofile here (canUseServerMetaprofile: ReadTrack clears the pool and Quantify reads a fresh sample).
+    The card is open while it quantifies, and an open card makes ReadTrack compute its curve from the panel's reads
+    (quantActive), so the pool is the one the browser has with the card open, whatever the session saved."""
     from services.figure.tracks.reads import _display
-    view = _display(ctx)
+    view = _display(ctx, quantifying=True)
     if view.get("use_server_meta") or view.get("zoomed_out"):
         return None
     plan = view.get("plan") or {}
@@ -343,7 +348,7 @@ def _clusters(spec, panels: list[dict]) -> tuple[list, list, dict]:
 def _bounds(qspec: dict, window: Optional[list], view: dict, meta, relative: bool) -> dict:
     """effectiveBounds (spec.ts) with the meta-locus anchor (the site at x = flank, '+')."""
     whole = {"from": wq._js_round(view["start"]), "to": wq._js_round(view["end"])}
-    if qspec["bounds"] in ("sites", "region"):
+    if qspec["bounds"] in ("sites", "region", "hits"):   # hits: the intervals are inp["hits"] (compute_hits)
         return {**whole, "kind": qspec["bounds"], "windowMissing": False}
     if window:
         a, b = int(window[0]), int(window[1])
@@ -482,6 +487,7 @@ def _fresh_reads(state, view: dict, dataset_ids: list, layers: list, marks: bool
             kwargs["layer_names"] = ",".join(layers)
         if marks:
             kwargs["include_methylation"] = True
+        # Every caller passes the view's read filters (3.2's hits included); none: the browser's defaults.
         f = filters if filters is not None else read_filters({})
         kwargs.update(min_footprints=f["min_footprints"], hide_uncalled=f["hide_uncalled"], spanning=f["spanning"],
                       include_duplicates=f["include_duplicates"], include_qcfail=f["include_qcfail"])
@@ -553,12 +559,24 @@ def quant_inputs(state, body: dict) -> dict:
     """Everything the engine needs, built as the browser builds it (also the golden fixture's input)."""
     saved = _saved_quant(body)
     raw = dict(saved.get("spec") or {}) if isinstance(saved.get("spec"), dict) else {}
-    raw.update({wq.SNAKE.get(k, k): v for k, v in (body.get("spec") or {}).items()})
+    asked = {wq.SNAKE.get(k, k): v for k, v in (body.get("spec") or {}).items()}
+    raw.update(asked)
+    if body.get("_windows") and body.get("hits") is None and asked.get("bounds") != "hits" and raw.get("bounds") == "hits":
+        # Explicit named windows win over a session's saved bounds "hits": the windows are measured, not the hits.
+        raw["bounds"] = "window"
+    for key in ("min_footprints", "minFootprints"):
+        # Min footprints is a read filter, not a QuantSpec field: a spec that carries it is honoured, never dropped.
+        if key in asked and asked[key] is not None:
+            if body.get("min_footprints") is not None and int(body["min_footprints"]) != int(asked[key]):
+                raise NumbersError(f"min_footprints {body['min_footprints']} and the spec's {asked[key]} differ: give one")
+            body = {**body, "min_footprints": int(asked[key])}
     qspec = wq.normalize_spec(raw)
     spec, meta = _view_spec(state, body)
     from services.figure.compose import view_filters
     try:
         with view_filters(spec, state):  # the view's saved quality and signal filters, as figures read it
+            # The session's named windows (version 2) ride along as inp["saved_windows"], from the block _quant_inputs
+            # reads (on a meta-locus, its contigs renamed to the pool's): quantified when the call names no window.
             return _quant_inputs(state, body, qspec, saved, spec, meta)
     finally:
         if meta is not None:
@@ -570,7 +588,10 @@ def _quant_inputs(state, body, qspec, saved, spec, meta) -> dict:
         saved = _saved_quant({"session": meta.session})  # its window's contig renamed to the pool's
     view, keys = _scope(spec, _target_keys(spec, state))
     _refuse_all_lifted(spec, state, keys, _allowed(body, meta))
-    if body.get("window") is None and body.get("window_genomic") is None and isinstance(saved.get("window"), dict):
+    # effectiveBounds: only bounds 'window' reads the saved window; region, sites and hits never resolve it.
+    window_bounds = qspec["bounds"] == "window" and body.get("hits") is None
+    if (window_bounds and body.get("window") is None and body.get("window_genomic") is None and not body.get("_windows")
+            and isinstance(saved.get("window"), dict)):
         w = saved["window"]
         if w.get("relative"):
             if meta is None:
@@ -584,10 +605,28 @@ def _quant_inputs(state, body, qspec, saved, spec, meta) -> dict:
     comparison = qspec["comparison"]
     if not cps and comparison in ("clusters", "clusters-datasets"):
         comparison = "datasets"  # useWindowQuant: clusterless views compare datasets ("per dataset")
+    if comparison == "selection":
+        # Quantify by selection groups reads by the selected classes' states: BrowserClient.quantify computes it with
+        # the twin (services/window_quant_selection.py) from /api/features/states, not this view's clusters.
+        raise NumbersError("comparison 'selection' is computed from the selected classes' states: use "
+                           "BrowserClient.quantify(comparison='selection', classes=...) (the hub's Quantify tab in the browser)")
     if comparison == "pools" and meta is None:
         raise NumbersError("comparison 'pools' needs a meta-locus (meta_locus or a session on a meta-locus view)")
     if qspec["bounds"] == "sites" and meta is None:
         raise NumbersError("bounds 'sites' needs a meta-locus (meta_locus or a session on a meta-locus view)")
+    hit_sel = None
+    if body.get("hits") is not None or qspec["bounds"] == "hits":
+        if meta is not None:
+            raise NumbersError(HITS_ON_META_MESSAGE)
+        raw_hits = body.get("hits")
+        if raw_hits is None:   # the view's own selection, as the browser restores it (restoreHubOnly) and the card reads it
+            fe = getattr(spec, "fe", None) if isinstance(getattr(spec, "fe", None), dict) else {}
+            raw_hits = wq.saved_selection({"selectedFeatures": fe.get("selectedFeatures"), "featureHub": fe.get("featureHub")})
+        qspec = {**qspec, "bounds": "hits"}
+        hit_sel = wq.selection_hits(raw_hits, qspec["hitCap"])
+        if not hit_sel["hits"]:
+            raise NumbersError("bounds 'hits': no hit with a span (give hits=[{chrom, start, end, id?, label?}, ...], or "
+                               "select features in the browser)")
     relative = body.get("window") is not None
     window = body.get("window") if relative else body.get("window_genomic")
     bounds = _bounds(qspec, window, view, meta, relative)
@@ -604,7 +643,7 @@ def _quant_inputs(state, body, qspec, saved, spec, meta) -> dict:
     if missing:
         raise NumbersError(f"No {', '.join(missing)} layer in these datasets (available: {', '.join(sorted(avail)) or 'none'})")
     y_base = (((spec.fe.get("clusterViewSettings") or {}).get("yScale") or {}).get("baseline")) or "region"
-    view_bins = qspec["value"] == "enrichment" and wq.baseline_for("fraction", True, qspec["baseline"], y_base) in ("flank", "dataset")
+    view_bins = hit_sel is None and qspec["value"] == "enrichment" and wq.baseline_for("fraction", True, qspec["baseline"], y_base) in ("flank", "dataset")
     pools = []
     for ctx in _contexts(state, spec, keys, view):
         pools.append({"key": ctx.panel.state_key, "datasetId": ctx.panel.dataset_id, "pool": _panel_pool(ctx)})
@@ -622,17 +661,34 @@ def _quant_inputs(state, body, qspec, saved, spec, meta) -> dict:
         marks = _fresh_reads(state, view, datasets, [], True, qspec["readCap"], qspec["seed"], filters, hidden) if len(ivl) < len(layer_keys) else []
     size_reads = (_fresh_reads(state, view, datasets, wq.source_layers(wq.ALL_FOOTPRINTS), False, qspec["readCap"], qspec["seed"], filters, hidden)
                   if wq.SIZE_BAND_MEASURE in ids else [])
+    hit_reads = None
+    if hit_sel is not None and not wq.hits_in_view(hit_sel["hits"], view):
+        # A hit outside the view: every hit reads a fresh seeded sample of its own locus (loadOverHits), exact bp.
+        hit_reads = []
+        ivl = [k for k in layer_keys if not wq.is_mark_layer(k)]
+        layers = list(dict.fromkeys(x for k in ivl for x in wq.source_layers(k)))
+        for h in wq.measured_hits(hit_sel["hits"], qspec["hitUnion"]):   # union: overlapping hits read once, merged
+            hv = {"chrom": h["chrom"], "start": h["from"], "end": h["to"], "genome": view.get("genome")}
+            hit_reads.append({
+                # The panels' membership as the view decides it (loadOverHits keeps the context's panels and splits).
+                "fresh": _fresh_reads(state, hv, datasets, layers, False, qspec["readCap"], qspec["seed"], filters, hidden) if ivl else [],
+                "marks": _fresh_reads(state, hv, datasets, [], True, qspec["readCap"], qspec["seed"], filters, hidden) if len(ivl) < len(layer_keys) else [],
+                "size_reads": (_fresh_reads(state, hv, datasets, wq.source_layers(wq.ALL_FOOTPRINTS), False, qspec["readCap"], qspec["seed"], filters, hidden)
+                               if wq.SIZE_BAND_MEASURE in ids else []),
+            })
     left_out = _left_out(state, spec, keys, _allowed(body, meta))
     lifted = _lifted_left_out(spec, state, _allowed(body, meta))
     view = {k: v for k, v in view.items() if k in ("chrom", "start", "end")}
-    return {"spec": qspec, "view": view, "bounds": bounds, "left_out": left_out, "lifted_left_out": lifted, "measures": ids, "has_tf": has_tf, "panels": panels,
+    extra = {"hits": hit_sel, "hit_reads": hit_reads} if hit_sel is not None else {}
+    extra["saved_windows"] = saved.get("windows") if isinstance(saved.get("windows"), list) else []
+    return {**extra, "spec": qspec, "view": view, "bounds": bounds, "left_out": left_out, "lifted_left_out": lifted, "measures": ids, "has_tf": has_tf, "panels": panels,
             "cluster_panels": cps, "visible": visible, "assignments": assignments, "comparison": comparison,
             "y_baseline": y_base, "view_bins": view_bins, "pools": pools, "fresh": fresh, "marks": marks,
             "size_reads": size_reads, "read_filters": filters, "meta": spec.meta, "_metaview": meta, "labels": labels}
 
 
-def compute_from_inputs(inp: dict) -> dict:
-    """The engine on quant_inputs (shared by the endpoint and the golden test)."""
+def measure_data(inp: dict) -> tuple:
+    """The measures' definitions and per-read data over inp's bounds (the loading half of compute_from_inputs)."""
     qspec, view, bounds = inp["spec"], inp["view"], inp["bounds"]
     defs = {}
     for mid in inp["measures"]:
@@ -651,12 +707,65 @@ def compute_from_inputs(inp: dict) -> dict:
         data.update(pooled)
     if wq.SIZE_BAND_MEASURE in inp["measures"]:
         data.update(wq.size_band_data(inp["size_reads"], view, bounds, qspec["flankFraction"], [qspec["sizeFrom"], qspec["sizeTo"]]))
+    return defs, data
+
+
+def _data_summary(data: dict) -> tuple:
+    sampled = {}
+    for d in data.values():
+        for ds, s in (d.get("sampled") or {}).items():
+            sampled[ds] = {"used": max(sampled.get(ds, {}).get("used", 0), s["used"])}
+    read_source = "panel" if any(d.get("readSource") == "panel" for d in data.values()) else (
+        "fetch" if any(d.get("readSource") == "fetch" for d in data.values()) else None)
+    bin_bp = next((d["binned"]["binBp"] for d in data.values() if d.get("binned")), None)
+    return sampled, read_source, bin_bp
+
+
+HITS_ON_META_MESSAGE = ("bounds 'hits': selected hits are genome loci; on a meta-locus each read-site pair is already one "
+                        "unit, so quantify the meta-locus sites (bounds 'sites') or a window relative to the site")
+
+
+def compute_hits(inp: dict) -> dict:
+    """Bounds 'hits' (hits.ts loadOverHits + useWindowQuant): every measure loaded once per hit (that hit as its bounds;
+    a hit outside the view reads its own locus's fresh sample), merged into read-hit units (merge_hit_data)."""
+    sel, qspec = inp["hits"], inp["spec"]
+    hits = sel["hits"]
+    in_view = inp.get("hit_reads") is None
+    # Union: overlapping hits are measured once, as their merged interval (a base counts once).
+    measured = wq.measured_hits(hits, qspec["hitUnion"])
+    parts, defs = [], {}
+    for i, h in enumerate(measured):
+        part_inp = {**inp, "bounds": {"from": h["from"], "to": h["to"], "kind": "window", "windowMissing": False}}
+        if not in_view:
+            part_inp.update(view={"chrom": h["chrom"], "start": h["from"], "end": h["to"]}, spec={**qspec, "readSource": "fetch"},
+                            **inp["hit_reads"][i])
+        defs, data = measure_data(part_inp)
+        parts.append(data)
+    kinds = {m: d["kind"] for m, d in defs.items()}
+    data = wq.merge_hit_data(parts, qspec["hitUnion"], in_view, kinds)
+    groups = wq.build_groups(inp["comparison"], inp["panels"], inp["cluster_panels"], inp["visible"])
+    if not groups:
+        raise NumbersError("No groups to compare (no dataset panel shows this view)")
+    result = wq.compute_quant({**qspec, "comparison": inp["comparison"]}, [(defs[m], data.get(m) or {}) for m in inp["measures"]], groups,
+                              inp["assignments"], wq.hits_bounds_bp(measured),
+                              qspec["bootSeed"] if qspec["bootSeed"] is not None else qspec["seed"], inp["y_baseline"],
+                              hits=[{k: h[k] for k in ("id", "label", "chrom", "from", "to")} for h in hits])
+    sampled, read_source, bin_bp = _data_summary(data)
+    return {"result": result, "sampled": sampled, "readSource": read_source, "binBp": bin_bp, "inView": in_view}
+
+
+def compute_from_inputs(inp: dict) -> dict:
+    """The engine on quant_inputs (shared by the endpoint and the golden test)."""
+    if inp.get("hits"):
+        return compute_hits(inp)
+    qspec = inp["spec"]
+    defs, data = measure_data(inp)
     spec_eff = {**qspec, "comparison": inp["comparison"]}
     groups = wq.build_groups(inp["comparison"], inp["panels"], inp["cluster_panels"], inp["visible"])
     if not groups:
         raise NumbersError("No groups to compare (no dataset panel shows this view)")
     result = wq.compute_quant(spec_eff, [(defs[m], data.get(m) or {}) for m in inp["measures"]], groups,
-                              inp["assignments"], bounds["to"] - bounds["from"],
+                              inp["assignments"], inp["bounds"]["to"] - inp["bounds"]["from"],
                               qspec["bootSeed"] if qspec["bootSeed"] is not None else qspec["seed"], inp["y_baseline"])
     sampled = {}
     for d in data.values():
@@ -670,7 +779,14 @@ def compute_from_inputs(inp: dict) -> dict:
 
 def _header(inp: dict, out: dict) -> list[str]:
     b, mv = inp["bounds"], inp.get("_metaview")
-    if mv is not None:
+    if inp.get("hits"):
+        sel = inp["hits"]
+        n = len(sel["hits"])
+        where = (f"{n} selected hit{'s' if n != 1 else ''} ({'mean ' if n != 1 else ''}{round(wq.hits_bounds_bp(sel['hits'])):,} bp"
+                 + (f"; the first {n} of {sel['total']}" if sel["total"] > n else "")
+                 + ("; each read once over the hits it covers" if inp["spec"]["hitUnion"] else "; each read-hit pair one unit")
+                 + ("" if out.get("inView", True) else "; hits outside the view: a fresh sample per hit, exact bp") + ")")
+    elif mv is not None:
         where = f"{mv.pool.label}, {b['from'] - mv.flank:+d} to {b['to'] - mv.flank:+d} bp from the {mv.anchor} anchor"
     else:
         where = f"{inp['view']['chrom']}:{b['from']:,}-{b['to']:,}"
@@ -684,7 +800,8 @@ def _header(inp: dict, out: dict) -> list[str]:
         parts.append(f"bootstrap 95% ({'/'.join(str(u) for u in used)} Poisson resamples of reads, seed {res['seed']})"
                      + (f"; fewer than the {res['resamples']} asked for a wide window in curve units"
                         if used and used[0] < res["resamples"] else ""))
-    lines = [f"Quantify a window (FiberBrowser headless): {where} ({b['to'] - b['from']} bp; bounds {b['kind']}"
+    lines = [f"Quantify a window (FiberBrowser headless): {where} (bounds hits); comparison {inp['comparison']}" if inp.get("hits") else
+             f"Quantify a window (FiberBrowser headless): {where} ({b['to'] - b['from']} bp; bounds {b['kind']}"
              + ("; no window set, the whole view" if b.get("windowMissing") else "") + f"); comparison {inp['comparison']}",
              "intervals: " + ("; ".join(parts) if parts else "none"),
              f"layers: {'curve units (the profile curve bins and its mean over the window)' if out['readSource'] == 'panel' and inp['spec']['layerUnits'] == 'curve' else 'exact bp'}"
@@ -703,19 +820,117 @@ def _header(inp: dict, out: dict) -> list[str]:
     return lines
 
 
+def window_specs(raw) -> list:
+    """Named windows of a request ("one for each feature"): [{name, window | window_genomic, measures?, stat?, color?}],
+    as the browser's NamedWindow (spec.ts normalizeNamedWindow): ids w1.., names Window N, colours from the palette."""
+    out = []
+    for i, w in enumerate(raw or []):
+        if not isinstance(w, dict):
+            raise NumbersError("Each window is a dict: {name, window | window_genomic, measures, stat}")
+        rel = w.get("window") is not None
+        span = w.get("window") if rel else w.get("window_genomic")
+        if not span or len(span) != 2 or int(span[1]) <= int(span[0]):
+            raise NumbersError(f"Window {i + 1}: give window=[from, to] (bp from the anchor) or window_genomic=[start, end], start < end")
+        stat = w.get("stat") or "mean"
+        if stat not in ("mean", "sum", "max"):
+            raise NumbersError(f"Window {i + 1}: stat is mean, sum or max")
+        color = w.get("color") or wq.next_window_color([x["color"] for x in out])
+        out.append({"id": str(w.get("id") or f"w{i + 1}"), "name": str(w.get("name") or f"Window {i + 1}")[:60],
+                    "span": [int(span[0]), int(span[1])], "relative": rel, "measures": list(w.get("measures") or []),
+                    "stat": stat, "color": color})
+    return out
+
+
+def compute_windows(inp: dict, windows: list, saved: bool = False) -> Optional[dict]:
+    """Several windows (the browser's useWindowQuant with named windows): each window's bounds (relative to the site on
+    a meta-locus), its measures (listed: those picked, in the window's order; none listed: every measure) and its
+    statistic; one result (merge_window_results). ``saved``: a session's windows, which the browser leaves out when
+    they do not resolve in the view (None when none does: the single bounds then)."""
+    parts, sampled, read_sources, bin_bp = [], {}, set(), None
+    if inp.get("hits"):
+        # A window measures its own span: never the hit dispatch (compute_from_inputs takes inp["hits"] as the bounds).
+        raise NumbersError("Give windows or hits, not both: selected hits are bounds of their own (each read-hit pair a unit)")
+    for w in windows:
+        bounds = _bounds({**inp["spec"], "bounds": "window"}, w["span"], inp["view"], inp.get("_metaview"), w["relative"])
+        if not w["relative"] and w.get("chrom") and w["chrom"] != inp["view"]["chrom"]:
+            # windowGenomic (spec.ts): a genomic window resolves on its own chromosome only.
+            bounds = {**bounds, "windowMissing": True}
+        if bounds.get("windowMissing"):
+            if saved:
+                continue
+            raise NumbersError(f"Window {w['name']!r} is outside the view")
+        ms = [m for m in w["measures"] if m in inp["measures"]] if w["measures"] else list(inp["measures"])
+        if not ms:
+            continue
+        stat = "area" if w["stat"] == "sum" else w["stat"]
+        out = compute_from_inputs({**inp, "bounds": bounds, "measures": ms, "spec": {**inp["spec"], "stat": stat}})
+        info = {"id": w["id"], "name": w["name"], "color": w["color"], "stat": w["stat"], "from": bounds["from"], "to": bounds["to"],
+                "span": wq.rel_text(*w["span"]) if w["relative"] else ""}
+        parts.append((info, out["result"]))
+        for ds, s_ in out["sampled"].items():
+            sampled[ds] = {"used": max(sampled.get(ds, {}).get("used", 0), s_["used"])}
+        if out["readSource"]:
+            read_sources.add(out["readSource"])
+        bin_bp = bin_bp or out["binBp"]
+    if not parts:
+        if saved:
+            return None
+        raise NumbersError("No window has a measure to quantify")
+    return {"result": wq.merge_window_results(parts, inp["spec"]["adjust"]), "sampled": sampled,
+            "readSource": "panel" if "panel" in read_sources else ("fetch" if read_sources else None), "binBp": bin_bp,
+            "windows": [p[0] for p in parts]}
+
+
 def quantify(state, body: dict) -> dict:
-    """/api/meta_locus/quantify: the Quantify card's table (and TSV) for a meta-locus or a session's view."""
+    """/api/meta_locus/quantify: the Quantify card's table (and TSV) for a meta-locus or a session's view; with
+    ``windows``, several named windows (each its own span, measures and statistic)."""
+    windows = window_specs(body.get("windows"))
+    if windows and (body.get("hits") is not None or ((body.get("spec") or {}).get("bounds") == "hits")):
+        raise NumbersError("Give windows or hits, not both: selected hits are bounds of their own (each read-hit pair a unit)")
+    if windows:
+        body = {**{k: v for k, v in body.items() if k not in ("window", "window_genomic", "windows")}, "_windows": True}
     inp = quant_inputs(state, body)
+    saved = False
+    if not windows and not inp.get("hits") and body.get("windows") is None and body.get("window") is None and body.get("window_genomic") is None:
+        # A session's named windows (frontend.windowQuant.windows), when the call names none, dispatched as the browser
+        # does (useWindowQuant: effectiveWindows + windowsMulti): only with bounds 'window'; per window when there are
+        # several, or one with a statistic other than the mean or measures of its own; one plain window is the bounds.
+        named = wq.normalize_named_windows(inp.get("saved_windows"))
+        eff = wq.effective_windows(named, inp["measures"], inp["spec"]["bounds"])
+        if wq.windows_multi(eff, named):
+            windows = [{"id": w["id"], "name": w["name"], "color": w["color"], "stat": w["stat"], "measures": w["measures"],
+                        "span": [w["span"]["from"], w["span"]["to"]], "relative": bool(w["span"].get("relative")),
+                        "chrom": w["span"].get("chrom")} for w in eff]
+            saved = True
+    out = compute_windows(inp, windows, saved) if windows else None
+    if out is not None:
+        result = out["result"]
+        header = _header(inp, out)
+        header[0] = header[0].split(":", 1)[0] + ": " + "; ".join(
+            f"{w['name']} {w['from']:,}-{w['to']:,}" + (f" ({w['span']})" if w["span"] else "") + (f" · {w['stat']}" if w["stat"] != "mean" else "")
+            for w in out["windows"]) + f"; comparison {inp['comparison']}"
+        return {"success": True, "result": _json(result), "tsv": wq.quant_tsv(result, header), "header": header,
+                "bounds": inp["bounds"], "windows": out["windows"], "comparison": inp["comparison"], "read_source": out["readSource"],
+                "bin_bp": out["binBp"], "sampled": out["sampled"], **_read_provenance(inp, out),
+                "measures": inp["measures"], "left_out": inp["left_out"],
+                "lifted_left_out": inp.get("lifted_left_out") or [], "spec": inp["spec"], "meta_locus": inp["meta"]}
     out = compute_from_inputs(inp)
     header = _header(inp, out)
     result = out["result"]
     return {"success": True, "result": _json(result), "tsv": wq.quant_tsv(result, header), "header": header,
+            **({"hits": inp["hits"], "hits_in_view": out.get("inView")} if inp.get("hits") else {}),
             "bounds": inp["bounds"], "comparison": inp["comparison"], "read_source": out["readSource"],
-            "bin_bp": out["binBp"], "sampled": out["sampled"],
-            "read_basis": read_basis_text(out["sampled"], inp["read_filters"]),
-            "read_filters": {k: v for k, v in inp["read_filters"].items() if not k.startswith("_")} | {"min_footprints": inp["read_filters"]["_min_footprints"]},
+            "bin_bp": out["binBp"], "sampled": out["sampled"], **_read_provenance(inp, out),
             "measures": inp["measures"], "left_out": inp["left_out"],
             "lifted_left_out": inp.get("lifted_left_out") or [], "spec": inp["spec"], "meta_locus": inp["meta"]}
+
+
+def _read_provenance(inp: dict, out: dict) -> dict:
+    """The reads a Quantify reply measured (every branch: one window, named windows, hits): the card's read-basis
+    line and the read filters in force."""
+    filters = inp["read_filters"]
+    return {"read_basis": read_basis_text(out["sampled"], filters),
+            "read_filters": {k: v for k, v in filters.items() if not k.startswith("_")} | {"min_footprints": filters.get("_min_footprints")}}
 
 
 def _json(v):

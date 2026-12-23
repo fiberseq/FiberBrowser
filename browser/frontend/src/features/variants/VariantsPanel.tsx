@@ -3,7 +3,7 @@ import { datasetPanelView } from '../../utils/panelScope';
  * The Variants panel: SNPs, SNP combinations (local read-supported allele patterns) and SVs for the
  * view, and the reads split by allele. The insertion lens is its own panel ('insertion-lens'); the SVs tab opens it.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { forgetPanelMemory, restorePanelFields } from '../panelMemory';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
@@ -75,7 +75,7 @@ export function VariantsPanel({ isFullView }: { isFullView?: boolean }) {
   const { panels, datasets } = useBrowserStore(useShallow(s => ({ panels: s.panels, datasets: s.datasets })));
   const choices = useMemo(() => variantDatasets(panels, datasets), [panels, datasets]);
   const datasetId = chooseDataset(state.datasetId, choices);
-  const { target, status, scanNow, cancel, reset, duplicates, scanKey } = useSnpScan({
+  const { target, status, scanNow, cancel, reset, duplicates, scanKey, population } = useSnpScan({
     datasetId, params: state.params, autoScan: state.autoScan, active: tab === 'snps' || tab === 'combos',
   });
   const store = useVariantsStore(useShallow(s => ({ scans: s.scans, latest: s.latest, panelMeta: s.panelMeta })));
@@ -85,6 +85,12 @@ export function VariantsPanel({ isFullView }: { isFullView?: boolean }) {
     const s = status.kind === 'done' ? status.scan : scanFor(datasetId, store, raw, hasScopedPanel ? target?.panelKey : undefined);
     return s && s.dataset_id === datasetId ? s : null;
   }, [status, datasetId, store, raw, target]);
+  // Combinations group only a scan read under the population shown now (a scan without a stamp, the server's or a
+  // restored one, as it is; with Spanning reads only, of this view): with Auto off, a stale scan and its groups are not
+  // actionable until scanned again (merge audit 63 Codex 321 r1 #14).
+  const spanningOnly = useBrowserStore(s => Boolean(s.spanningOnly));
+  const combosScan = scan && (!scan.population || scan.population === population)
+    && (!spanningOnly || !scan.population || scan.clientKey === scanKey) ? scan : null;
 
   // Is the scan of the view on screen? (Its region is the view's, as useSnpScan asks for it.)
   const view = useBrowserStore(useShallow(s => { const v = datasetPanelView(s, datasetId); return { chrom: v.chrom, start: v.start, end: v.end, genome: v.genome }; }));
@@ -105,17 +111,30 @@ export function VariantsPanel({ isFullView }: { isFullView?: boolean }) {
     return s ? snpLabel(s, scan?.region.chrom) : id;
   };
 
+  // (the population shown now, read after an await: a grouping asked under another is not applied; Codex 321 r1 #15)
+  const populationNow = useRef(population);
+  populationNow.current = population;
   /** Selected SNPs: one splits ref / alt, several by their combination. */
   const groupSelected = async (ids: string[], then: 'split' | 'group') => {
-    if (!scan || !ids.length) return;
+    // (only a scan read under the population shown now: a stale one is scanned again first; Codex 321 r2 #8)
+    if (!combosScan || !ids.length) {
+      if (scan && ids.length) say('Scan again first: the read settings or view changed since this scan.');
+      return;
+    }
+    const current = combosScan;
     setBusy(true);
+    const asked = populationNow.current;
     try {
-      const grouping = await fetchGrouping(scan, state.params, duplicates, {
+      const grouping = await fetchGrouping(current, state.params, duplicates, {
         source: 'selected', snps: ids, partial: state.combo.partial, minFraction: state.combo.minFraction,
         autoPhase: state.combo.autoPhase, asCombination: ids.length > 1,
       });
+      if (populationNow.current !== asked) {
+        say('Not grouped: the read settings changed while it ran. Run it again.');
+        return;
+      }
       const title = selectionTitle(ids, describe);
-      if (then === 'split') setSplit({ grouping, title, snps: scan.snps });
+      if (then === 'split') setSplit({ grouping, title, snps: current.snps });
       else say(groupDatasetPanel(grouping, title));
     } catch (err) {
       say(`Could not group the reads: ${String((err as Error)?.message ?? err).replace(/^API error \d+: /, '')}`);
@@ -187,7 +206,7 @@ export function VariantsPanel({ isFullView }: { isFullView?: boolean }) {
             onSplit={ids => void groupSelected(ids, 'split')} onGroup={ids => void groupSelected(ids, 'group')} />
         )}
         {tab === 'combos' && (
-          <CombosTab state={state} scan={scan} duplicates={duplicates} params={state.params} busy={busy} notice={notice}
+          <CombosTab state={state} scan={combosScan} duplicates={duplicates} params={state.params} busy={busy} notice={notice}
             onSplit={(grouping, title) => setSplit({ grouping, title, snps: scan?.snps })}
             onGroup={(grouping, title) => say(groupDatasetPanel(grouping, title))} />
         )}

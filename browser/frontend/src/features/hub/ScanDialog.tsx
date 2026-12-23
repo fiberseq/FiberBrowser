@@ -10,6 +10,30 @@ import { pickFile } from '../../api/files';
 import { planScan, scanAvailable, submitScan, type ScanPlanSummary, type ScanRequest } from './api';
 import { useHubJob } from './hubJob';
 import { useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
+import { useReadActionsStore } from '../../stores/readActionsStore';
+import { panelDisplayScope, unionScope, type DisplayScopeState } from '../../utils/panelDisplayScope';
+import type { BrowserState } from '../../stores/browserStore';
+
+/** The chosen datasets whose panels leave reads out that fiberhmm-scan cannot: a read hidden with Hide read in any of
+ * its panels (the hub's rule), or panels that between them show only some reads (Keep only, a focused cluster, a
+ * notebook filter; split panels that together show every read do not count). A scan reads every read of a dataset's
+ * BAM, so it is refused for them (3.1.4 merge Codex #6; never a scan of reads the panels do not show, nor a reuse of
+ * one). */
+export function scanConstrainedDatasets(s: BrowserState, hidden: Record<string, ReadonlySet<string> | undefined>,
+  datasetIds: string[]): string[] {
+  const keysByDataset: Record<string, string[]> = {};
+  for (const p of s.panels ?? []) {
+    if (p.contentType !== 'dataset' || !p.datasetId || !datasetIds.includes(p.datasetId)) continue;
+    (keysByDataset[p.datasetId] ??= []).push(p.stateKey ?? p.datasetId);
+  }
+  const out = new Set<string>();
+  for (const [ds, keys] of Object.entries(keysByDataset)) {
+    if (keys.some(k => hidden[k]?.size)) { out.add(ds); continue; }
+    const shown = unionScope(keys.map(k => panelDisplayScope(s as unknown as DisplayScopeState, {}, k, { datasetId: ds })));
+    if (shown.read_ids) out.add(ds);
+  }
+  return datasetIds.filter(d => out.has(d));
+}
 
 const input = 'w-full rounded border border-line px-2 py-1 text-[12px] dark:border-white/15 dark:bg-white/5';
 const MODULE_LABELS: Record<string, string> = { fp: 'Footprint classes (fp)', nfr: 'NFRs (nfr)', peaks: 'Accessibility peaks (peaks)', nuc: 'Nucleosome arrays (nuc)' };
@@ -56,8 +80,15 @@ export function ScanDialog({ onClose }: { onClose: () => void }) {
     return () => { live = false; };
   }, []);
 
+  const hiddenReads = useReadActionsStore(s => s.excludedReadIds);
+  const constrained = useBrowserStore(s => scanConstrainedDatasets(s, hiddenReads, chosen).join(','));
   const request = useMemo((): ScanRequest | string => {
     if (!chosen.length) return 'Choose at least one dataset.';
+    if (constrained) {
+      const labels = constrained.split(',').map(id => datasets.find(d => d.id === id)?.label ?? id);
+      return `Scans read every read of a dataset; ${labels.join(', ')} ${labels.length === 1 ? 'has' : 'have'} reads left out `
+        + '(Hide read, Keep only, a focused cluster or a notebook filter). Show them all, or leave the dataset out, to scan.';
+    }
     if (!modules.length) return 'Choose at least one module.';
     let parameters: Record<string, unknown> | undefined;
     if (paramsText.trim()) {
@@ -72,7 +103,7 @@ export function ScanDialog({ onClose }: { onClose: () => void }) {
     if (scope === 'bed') return bed.trim() ? { ...base, scope, bed: bed.trim() } : 'Give a BED file.';
     const names = genes.split(/[\s,;]+/).map(g => g.trim()).filter(Boolean);
     return names.length ? { ...base, scope: 'genes', genes: names } : 'Give gene names.';
-  }, [chosen, modules, paramsText, capDiscovery, capQuant, workers, scope, chrom, start, end, bed, genes, showDuplicates, showQcFail]);
+  }, [chosen, constrained, datasets, modules, paramsText, capDiscovery, capQuant, workers, scope, chrom, start, end, bed, genes, showDuplicates, showQcFail]);
 
   // The layer-quality filters live on the server: a plan waits until the server has confirmed the ones shown
   // (useQualityFilterSync), and each plan is for one request, policy and confirmed quality revision. A plan for

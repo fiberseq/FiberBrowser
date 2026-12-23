@@ -124,6 +124,50 @@ export interface Dataset {
     problems?: PlasmidProblem[];
     maps_loaded?: Array<{ success: boolean; name?: string; path?: string; length?: number; error?: string }>;
   };
+  /** Cluster pop-out provenance, membership digest, counts, and follow/freeze state (3.2). */
+  read_pool?: ReadPoolDescriptor | null;
+}
+
+export interface ReadPoolOrigin {
+  chrom: string;
+  start: number;
+  end: number;
+}
+
+export interface ReadPoolDescriptor {
+  version: number;
+  kind: 'cluster';
+  source_dataset_id: string;
+  source_panel_id?: string | null;
+  source_identity: string;
+  source_paths?: string[];
+  library_indices?: number[];
+  pool_ref?: string;
+  origin: ReadPoolOrigin;
+  fitted_region?: ReadPoolOrigin;
+  fit_id?: string | null;
+  fit_revision?: string | null;
+  label_space?: string | null;
+  strand?: 'CT' | 'GA' | null;
+  panel_genome_key?: string | null;
+  cluster_ids: number[];
+  mode: 'follow' | 'freeze';
+  membership: 'current' | 'fit';
+  membership_digest: string;
+  generation: number;
+  count: number;
+  fit_count: number;
+  refill_count: number;
+  windows?: ReadPoolOrigin[];
+  follow_status?: 'active' | 'paused' | 'frozen';
+  follow_pause_reason?: string | null;
+  fit_model?: Record<string, unknown> | null;
+  swatches?: string[];
+  twin_group_id?: string | null;
+  window_gene_label?: string | null;
+  meta_locus_name?: string | null;
+  step_label?: string | null;
+  cluster_labels?: Record<string, string> | null;
 }
 
 export interface ModificationOverlay {

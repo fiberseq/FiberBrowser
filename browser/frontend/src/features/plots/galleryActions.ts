@@ -3,6 +3,7 @@
  * entry (go back to where you were: the browser state restored as one undo step, the plot back in the builder, drawn
  * at once from its stored data), and Remake (the same settings on the current view).
  */
+import { carryRetiredPlotNotice } from './retiredPlotNotices';
 import { create } from 'zustand';
 import { useBrowserStore } from '../../stores/browserStore';
 import { seedHistoryBaseline, serializeState } from '../../stores/historySlice';
@@ -146,6 +147,7 @@ export function openEntry(id: string): boolean {
   const s = useBrowserStore.getState();
   const working = entry.status === 'working';
   const plot = { ...entry.plot, ...(working ? {} : { id: newPlotId() }), size: { ...entry.plot.size } };
+  carryRetiredPlotNotice(entry.plot.id, plot.id);
   const ws = { ...s.plotsWorkspace, current: plot, openedFrom: working ? entry.parentId : entry.id };
   setPlotsTab('plot');
   useGallerySeed.setState(seedsOf(entry, plot.id));

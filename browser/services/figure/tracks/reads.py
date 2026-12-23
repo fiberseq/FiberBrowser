@@ -28,6 +28,8 @@ import urllib.parse
 from itertools import chain
 from typing import Optional
 
+from services.signal_counts import DEFAULT_MIN_FOOTPRINTS
+
 import numpy as np
 
 from services.figure.tracks import TrackContext, register
@@ -1084,7 +1086,7 @@ def _hydrate(read: dict) -> dict:
 
 
 def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, server_meta: bool,
-           profile_cap: int, full_working_set_override: bool = False, use_compact_all_sampling: bool = False,
+           profile_cap: int, excluded=None, full_working_set_override: bool = False, use_compact_all_sampling: bool = False,
            exact_filter_ids: bool = False, filter_groups=None) -> dict:
     """The exact /api/reads/compact request useReadTrackData.ts sends for this panel.
 
@@ -1109,7 +1111,7 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
         fill_gap_size=int(_num(fe.get('fillGapSize'), 0)) if fe.get('fillSmallGaps') and _num(fe.get('fillGapSize'), 0) > 0 else None,
         min_fp_quality=int(_num(fe.get('minFpQuality'), 0)) if ds.get('data_type') == 'bam' else 0,
         # -1: "All reads, including uncalled" (uncalled reads are hidden at every threshold).
-        min_footprints=int(_num(fe.get('minFootprints', 5), 5)),
+        min_footprints=int(_num(fe.get("minFootprints", DEFAULT_MIN_FOOTPRINTS), DEFAULT_MIN_FOOTPRINTS)),
         filter_ids=(list(filter_param) if isinstance(filter_param, tuple) else filter_param) or None,
         filter_groups=(list(filter_groups) if filter_groups else None),
         exact_filter_ids=bool(exact_filter_ids),
@@ -1147,15 +1149,19 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
     )
     if ctx.panel.strand:
         params['include_methylation'] = True  # a read's strand comes from its deamination marks
+    # The panel's reads hidden with Hide read leave its SV summary, as the browser panel asks (sv_hidden_reads; merge
+    # audit 63 Codex 32 r3 #15); in the key.
+    sv_hidden = tuple(sorted(excluded)) if excluded and params['include_sv_summary'] else ()
     if use_compact_all_sampling:
         params['request_mode'] = 'compact_all'
-    key = ('reads-compact',) + tuple(sorted(
+    key = (('reads-compact',) + tuple(sorted(
         (k, tuple(tuple(sorted(g)) for g in v) if k == 'filter_groups' and isinstance(v, list)
          else (tuple(v) if isinstance(v, list) else v))
         for k, v in params.items()
-    ))
+    )) + (('sv_hidden', sv_hidden),))
     def load():
         # The figure's own terminal-gap rule (Hide terminal gaps + Max gap), whatever request runs it.
+        from services.read_endpoint import sv_summary_hidden
         from services.signal_evidence import max_terminal_gap_for_request
         call_params = {k: v for k, v in params.items() if k != 'request_mode'}
         if use_compact_all_sampling:
@@ -1182,7 +1188,8 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
                 legacy_nuc_min_size=norm['legacy_nuc_min_size'],
             )
             with max_terminal_gap_for_request(norm['terminal_gap_threshold'] if norm['hide_terminal_gaps'] else 0), \
-                    pinned_reads(parse_pin_ids(norm.get('pin_ids'))):
+                    pinned_reads(parse_pin_ids(norm.get('pin_ids'))), \
+                    sv_summary_hidden(sv_hidden):
                 res_pair = compact_all_dataset_result(
                     state=ctx.state,
                     dataset_id=norm['dataset_id'],
@@ -1222,28 +1229,42 @@ def _fetch(ctx: TrackContext, plan: dict, max_reads: int, filter_param: str, ser
                     return {'reads': []}
                 _ds_id, result = res_pair
                 return result or {'reads': []}
-        with max_terminal_gap_for_request(call_params['terminal_gap_threshold'] if call_params['hide_terminal_gaps'] else 0):
+        with max_terminal_gap_for_request(call_params['terminal_gap_threshold'] if call_params['hide_terminal_gaps'] else 0), \
+                sv_summary_hidden(sv_hidden):
             return compact_reads_payload_for_request(ctx.state, **call_params)
     return ctx.data.get(key, load)
 
 
-def _display(ctx: TrackContext) -> dict:
-    """Memoized per panel: the reads the browser draws, in order, plus counts."""
-    key = ('reads-view', ctx.panel.id, ctx.panel.strand) + ctx.region
-    return ctx.data.get(key, lambda: _compute_display(ctx))
+def quant_active(fe: dict) -> bool:
+    """ReadTrack's quantActive: named windows saved, or the Quantify card open. While it holds, the read track
+    computes its curve from the panel's reads (no server metaprofile), so a window's bars and the curve inside it
+    come from the same reads and bins (features/windowQuant)."""
+    wq = fe.get('windowQuant') if isinstance(fe, dict) else None
+    if not isinstance(wq, dict):
+        return False
+    return bool(wq.get('windows')) or bool(wq.get('openIn'))
 
 
-def _compute_display(ctx: TrackContext) -> dict:
+def _display(ctx: TrackContext, quantifying: bool = False) -> dict:
+    """Memoized per panel: the reads the browser draws, in order, plus counts. ``quantifying``: as the browser draws
+    them while its Quantify card is open (quant_active), whatever the session saved: what the card reads."""
+    saved = quant_active(ctx.fe)
+    # The session's own state keeps the plain key (the manifest reads it); a forced card-open view has its own.
+    key = ('reads-view' if saved or not quantifying else 'reads-view-quantifying', ctx.panel.id, ctx.panel.strand) + ctx.region
+    return ctx.data.get(key, lambda: _compute_display(ctx, saved or quantifying))
+
+
+def _compute_display(ctx: TrackContext, quantifying: bool = False) -> dict:
     fe, spec, panel = ctx.fe, ctx.spec, ctx.panel
     st = drawn_panel_state(ctx)
     plan = _request_plan(fe, panel.dataset)
     region = ctx.end - ctx.start
     max_region = _num(fe.get('maxRegionForReads'), 100_000)
     n_datasets = len(getattr(ctx.state, 'datasets', {}) or {}) or len(spec.panels)
-    # canUseServerMetaprofile (ReadTrack.tsx): disabled for notebook filters, opaque combos,
+    # canUseServerMetaprofile (ReadTrack.tsx): disabled for quantActive, notebook filters, opaque combos,
     # and multi-restriction scopes that cannot be represented as one server filter (Round 24 H3).
     use_server_meta = (
-        plan['server_meta_ok'] and not st['has_cluster'] and n_datasets <= 1
+        plan['server_meta_ok'] and not quantifying and not st['has_cluster'] and n_datasets <= 1
         and not st.get('has_notebook_filter')
         and not st.get('has_opaque_combo')
         and len(st.get('filter_sets') or ()) <= 1
@@ -1595,6 +1616,8 @@ def _compute_display(ctx: TrackContext) -> dict:
         and not any((fe.get('enabledCigarTypes') or {}).values())
     )
     fetch_extra = {}
+    if st['excluded']:
+        fetch_extra['excluded'] = st['excluded']
     if use_exact_filter_ids:
         fetch_extra['exact_filter_ids'] = True
     if filter_groups:
@@ -2676,10 +2699,12 @@ def _draw_zoomed_out(surface, ctx: TrackContext, height: float):
     try:
         include_duplicates = bool(ctx.fe.get('showDuplicateReads'))
         include_qcfail = bool(ctx.fe.get('showQcFailReads'))
-        cov = ctx.data.get(('coverage', ctx.panel.dataset_id, bins, include_duplicates, include_qcfail) + ctx.region,
+        # (a strand panel's coverage: that strand's reads, as its read track; 3.1.4 merge Codex #9)
+        cov = ctx.data.get(('coverage', ctx.panel.dataset_id, bins, include_duplicates, include_qcfail, ctx.panel.strand)
+                           + ctx.region,
                            lambda: get_coverage_payload(
             ctx.state, chrom=ctx.chrom, start=ctx.start, end=ctx.end, bins=bins, dataset_id=ctx.panel.dataset_id,
-            include_duplicates=include_duplicates, include_qcfail=include_qcfail))
+            include_duplicates=include_duplicates, include_qcfail=include_qcfail, strand=ctx.panel.strand))
     except Exception:
         cov = None
     values = (cov or {}).get('coverage') or []

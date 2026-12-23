@@ -594,6 +594,16 @@ def split_compact_read_at_deletions(read_data: dict, cuts: Sequence[tuple[int, i
                     new_q.append(quals[pos_rank[old_idx]])
             read_data["qualities"] = new_q
         read_data["intervals"] = intervals
+        if read_data.get("source_intervals"):
+            # The primary calls' whole spans (keep_source_spans), split as a layer's are.
+            primary = {"source_intervals": read_data["source_intervals"]}
+            _split_source_intervals(primary, intervals, index, cuts)
+            read_data["source_intervals"] = primary["source_intervals"]
+    elif read_data.get("source_intervals"):
+        primary = {"source_intervals": read_data["source_intervals"]}
+        old = read_data.get("intervals") or []
+        _split_source_intervals(primary, old, range(len(old)), cuts)
+        read_data["source_intervals"] = primary["source_intervals"]
     fire = read_data.get("fire")
     if fire:
         split = _split_intervals(fire, cuts)

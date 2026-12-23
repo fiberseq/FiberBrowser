@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       FIBERHMM_PAIR_REPO: https://github.com/fiberseq/FiberHMM
-      # FiberHMM 3.3.3 (tag v3.3.3), the release FiberBrowser 3.1.8 bundles.
+      # FiberHMM 3.3.3 (tag v3.3.3), the minimum 3.3 release FiberBrowser 3.2 bundles.
       FIBERHMM_PAIR_REF: 588087f1c18af78375a977f442aac2db486ca247
       FIBERHMM_PAIR_VERSION: "3.3.3"
       FIBERHMM_NO_UPDATE_CHECK: "1"

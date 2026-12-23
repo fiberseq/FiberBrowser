@@ -460,6 +460,66 @@ def _walk_open(real: str, root: str) -> int:
         os.close(cur)
 
 
+# Decided once at import. os.replace is never listed in os.supports_dir_fd (CPython lists os.rename, which shares
+# renameat with it): testing os.replace there is why a folder-relative write once looked unsupported on macOS/Linux.
+_DIR_FD_WRITES = (bool(_NOFOLLOW) and all(f in os.supports_dir_fd for f in (os.open, os.rename, os.unlink, os.stat)))
+
+
+def _dir_fd_writes_supported() -> bool:
+    return _DIR_FD_WRITES
+
+
+def open_write_dir(path) -> tuple[int, str]:
+    """(descriptor of the folder ``path`` is in, the file's name there) for a write made relative to it.
+
+    The folder is resolved once and opened by a walk of directory descriptors from "/" that follows no symlink, so a
+    folder swapped for a link after the pathname checks is refused rather than followed. On a lab server (members and
+    visitors) ``path`` must be inside a writable root, whose pinned identity is checked as the walk passes it.
+    PathDenied when it may not be written there, the folder changed meanwhile, or the platform can't write relative to
+    a folder descriptor (no path-based fallback). The caller closes the descriptor."""
+    if not _dir_fd_writes_supported():  # pragma: no cover - Windows
+        raise PathDenied("This platform can't write files safely here (no folder-relative file operations).")
+    value = os.fspath(path)
+    name = os.path.basename(value)
+    if not name or name in (".", ".."):
+        raise PathDenied("Choose a file name, not a folder.")
+    real = os.path.realpath(os.path.dirname(os.path.abspath(os.path.expanduser(value))))
+    root = None
+    if enforcing():
+        check(value, write=True)
+        root = _best_root(real, write_roots())
+        if root is None:
+            raise PathDenied(OUTSIDE_MESSAGE)
+    parts = [part for part in real.split(os.sep) if part]
+    if ".." in parts or "." in parts:
+        raise PathDenied(OUTSIDE_MESSAGE)
+    pin = _PINS.get(root) if root else None
+    cur = os.open(os.sep, _OPEN_DIR)
+    try:
+        here = os.sep
+        if pin is not None and here == root and (os.fstat(cur).st_dev, os.fstat(cur).st_ino) != pin:
+            raise PathDenied("That data folder has changed since the server started.")
+        for part in parts:
+            nxt = os.open(part, _OPEN_DIR, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+            here = os.path.join(here, part)
+            if pin is not None and here == root:
+                st = os.fstat(cur)
+                if (st.st_dev, st.st_ino) != pin:
+                    raise PathDenied("That data folder has changed since the server started.")
+    except OSError as error:
+        os.close(cur)
+        if isinstance(error, PathDenied):
+            raise
+        raise PathDenied("The folder changed while it was being opened (a folder replaced by a link is not followed)."
+                         ) from error
+    except BaseException:
+        os.close(cur)
+        raise
+    return cur, name
+
+
 _DEV_FD = os.path.isdir("/dev/fd")
 
 

@@ -72,8 +72,8 @@ registerStoreExtension({
   restoreSnapshot: saved => ({ liveLiftExpansions: restoreExpansionState(saved) }),
   importSession: frontend => ({ liveLiftExpansions: restoreExpansionState(frontend) }),
   onSessionImport: () => {
-    void import('./selectionStore').then(m => m.restoreDifferenceSelection());
+    void import('./selectionStore').then(m => m.restoreDifferenceSelection?.()).catch(() => {});
     // Which lifted dataset a native inspector compares with is picked again in the imported session.
-    void import('./AssemblyComparisonPanel').then(m => m.useMapChoice.setState({ byDataset: {} }));
+    void import('./AssemblyComparisonPanel').then(m => m.useMapChoice?.setState({ byDataset: {} })).catch(() => {});
   },
 });

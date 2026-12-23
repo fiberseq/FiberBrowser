@@ -19,6 +19,7 @@ import { metaReadLines } from './MetaReadLines';
 import { openSite, registerMetaLocus } from './register';
 import { buildReadMenu } from '../../components/tracks/read-track/readMenuModel';
 import type { MetaLocusStatus, MetaLocusView } from './api';
+import { setHubWorkspaceEnabled } from '../plots/hubWorkspaceFlag';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -98,8 +99,13 @@ describe('meta contig helpers', () => {
     expect(metaHiddenTrack('composite-motifs', false)).toBe(true);
     expect(metaHiddenTrack('composite-metaprofile', true)).toBe(false);
     for (const t of ['reads', 'coverage', 'axis', 'fire', 'meta']) expect(metaHiddenTrack(t)).toBe(false);
-    for (const p of ['primer-design', 'graph-view', 'variants', 'contact-map', 'track-browser', 'feature-hub', 'insertion-lens']) expect(META_HIDDEN_PANELS.has(p)).toBe(true);
+    for (const p of ['primer-design', 'graph-view', 'variants', 'contact-map', 'track-browser', 'insertion-lens']) expect(META_HIDDEN_PANELS.has(p)).toBe(true);
     expect(META_HIDDEN_PANELS.has('cluster-detail')).toBe(false);
+    // 3.2: the hub is offered on the meta contig (its real-coordinate tabs say why they are disabled); only the
+    // escape hatch (hub workspace off) hides it there, as 3.1.1 did.
+    expect(META_HIDDEN_PANELS.has('feature-hub')).toBe(false);
+    setHubWorkspaceEnabled(false, false);
+    try { expect(META_HIDDEN_PANELS.has('feature-hub')).toBe(true); } finally { setHubWorkspaceEnabled(true, false); }
   });
 
   it('raises the read-view limit to the pool window, except on low-power clients (whose dialog caps the flank)', () => {

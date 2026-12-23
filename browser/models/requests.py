@@ -9,8 +9,9 @@ from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
 
 class PerformanceModeRequest(BaseModel):
-    mode: Literal['auto', 'low', 'standard', 'high'] = 'auto'
+    mode: Literal['auto', 'low', 'standard', 'high', 'custom'] = 'auto'
     browser_tier: Optional[Literal['low', 'standard', 'high']] = None
+    custom: Optional[Dict[str, Any]] = None
     persist: bool = True
 
 
@@ -67,6 +68,69 @@ class DatasetChemistryRequest(BaseModel):
     persist: bool = False
     platform: Optional[Literal["pacbio", "nanopore", "illumina"]] = None
     chemistry: Literal['ddda', 'dddb', 'hia5-pacbio', 'hia5-nanopore']
+
+
+class PopOutOrigin(BaseModel):
+    chrom: str
+    start: int
+    end: int
+
+
+class PopOutSourceSpec(BaseModel):
+    source_dataset_id: str
+    source_panel_id: Optional[str] = None
+    source_label: Optional[str] = None
+    cluster_ids: List[int]
+    combine: Literal["union", "separate"] = "union"
+    mode: Literal["follow", "freeze", "snapshot"] = "follow"
+    membership: Literal["current", "fit"] = "current"
+    include_unassigned: bool = False
+    origin: Optional[PopOutOrigin] = None
+    assignments: Optional[Dict[str, int]] = None
+    fit_assignments: Optional[Dict[str, int]] = None
+    read_ids: Optional[List[str]] = None
+    exclude_read_ids: Optional[List[str]] = None
+    strand: Optional[Literal["CT", "GA"]] = None
+    fit_id: Optional[str] = None
+    label_space: Optional[str] = None
+    fit_model: Optional[Dict[str, Any]] = None
+    cluster_labels: Optional[Dict[str, str]] = None
+    meta_locus_name: Optional[str] = None
+    twin_pair_key: Optional[str] = None
+    labels: Optional[List[str]] = None
+    colors: Optional[List[str]] = None
+    # When True (and membership == "current"), resolve full working-set refill on the server
+    # (reusing cached refill assignments when available) instead of requiring a giant assignments dict over HTTP.
+    resolve_refill: bool = False
+    # Preview-only fits (displayed_reads_v1) are rejected unless explicitly opted into.
+    allow_preview: bool = False
+
+
+class PopOutClustersRequest(BaseModel):
+    sources: List[PopOutSourceSpec]
+    max_created: int = 8
+    max_members: int = 500_000
+
+
+class RefreshReadPoolRequest(BaseModel):
+    chrom: Optional[str] = None
+    start: Optional[int] = None
+    end: Optional[int] = None
+    added_members: Optional[List[str]] = None
+    read_ids: Optional[List[str]] = None
+    exclude_read_ids: Optional[List[str]] = None
+    strand: Optional[Literal["CT", "GA"]] = None
+    source_fit_id: Optional[str] = None
+    reconnect: bool = False
+
+
+class RestoreReadPoolRequest(BaseModel):
+    id: Optional[str] = None
+    label: Optional[str] = None
+    color: Optional[str] = None
+    read_pool: Dict[str, Any]
+    read_pool_payload: Dict[str, Any]
+    verify_fingerprints: bool = True
 
 
 # ── Peak Scanning & Clustering ──────────────────────────────────────────────
@@ -187,6 +251,8 @@ class ClusterAllRequest(BaseModel):
     # method="graph": communities of the t-SNE neighbourhood graph; higher
     # resolution gives more, smaller clusters.
     resolution: float = Field(1.0, gt=0, le=20)
+    # True for display-only preview passes while full refinement is pending.
+    is_preview: bool = False
     # False: compute and stage fit without mutating server dataset state until caller
     # validates the response and commits via commit_staged_fit(s).
     publish: bool = True
@@ -618,6 +684,9 @@ class LiveFigureState(BaseModel):
     viewport: Dict[str, Any]
     frontend_state: Dict[str, Any]
     layout: Optional[Dict[str, int]] = None
+    workspace_generation: Optional[int] = None
+    window_id: Optional[str] = None
+    panel_read_scopes: Optional[Dict[str, Any]] = None
 
 
 class FigureRequest(BaseModel):
@@ -787,12 +856,25 @@ class SessionExportRequest(BaseModel):
     start: Optional[int] = None
     end: Optional[int] = None
     frontend_state: Optional[dict] = None
+    include_checkpoints: bool = False
 
 class SessionImportRequest(BaseModel):
     """Import a session from JSON."""
     session: dict
     # Relinked file locations (saved path -> path on this computer).
     path_mapping: Optional[dict] = None
+    # For v3.0 sessions carrying a project's checkpoints, import them into a new local project.
+    import_checkpoints: bool = True
+    # Optional safety-backup protection token guarding an automatic safety backup across session replace (R10-H05).
+    protection_token: Optional[str] = None
+    # Server-enforced atomic check for automatic launch/IndexedDB reopen (R14-H09).
+    require_empty_workspace: bool = False
+    # Require explicit caller acceptance before activating a legacy session whose frozen consensus runs failed (R14-M03).
+    allow_incomplete_consensus: bool = False
+    # Enforce exact Phase 2/3 eligibility checks (refuse meta-locus, untrusted registry caches, etc.) on crash recovery (R15-H07, R15-H09).
+    strict_exact_eligibility: bool = False
+    # Explicitly require verified sequence_digest or trusted .source metadata on registry-only reference recovery (R15-H07).
+    strict_reference_identity: bool = False
 
 
 class SessionFileCheckRequest(BaseModel):
@@ -1044,6 +1126,28 @@ class JupyterPeakRulesRequest(BaseModel):
     rescan: bool = False
 
 
+def _feature_selection_update(value: Any) -> Any:
+    """A change to the browser's one selection (selectedFeatures) from Python, kept a plain dict (it is queued as
+    JSON): {"mode": "replace" | "add" | "remove", "refs": [...]}, refs being feature refs ({kind, source, id,
+    dataset_id?, chrom?, start?, end?, label?, hub_hit?}) or hub hits ({set_id, hit_id, ...}); at most 500."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("feature_selection is {mode, refs}")
+    mode = value.get("mode", "replace")
+    if mode not in ("replace", "add", "remove"):
+        raise ValueError("feature_selection mode is replace, add or remove")
+    refs = value.get("refs", [])
+    if not isinstance(refs, list) or not all(isinstance(r, dict) for r in refs):
+        raise ValueError("feature_selection refs is a list of feature refs or hub hits")
+    if len(refs) > 500:
+        raise ValueError("feature_selection takes at most 500 refs")
+    return {"mode": mode, "refs": refs}
+
+
+FeatureSelectionUpdate = Annotated[Optional[Dict[str, Any]], BeforeValidator(_feature_selection_update)]
+
+
 class JupyterBrowserSettingsRequest(BaseModel):
     """Push reproducibility/display settings from Python/Jupyter."""
     analysis_sample_seed: Optional[str] = None
@@ -1105,6 +1209,12 @@ class JupyterBrowserSettingsRequest(BaseModel):
     min_fp_quality: Optional[int] = Field(None, ge=0, le=255)
     show_duplicate_reads: Optional[bool] = None
     show_qc_fail_reads: Optional[bool] = None
+    # 3.2: Min footprints' auto-relax (an untouched default that hides every read of a dataset in view drops to 0).
+    min_footprints_auto_relax: Optional[bool] = None
+    # Per-viewer: list diagnostic layers in the layer list (display only; figures draw a named layer either way).
+    show_diagnostic_layers: Optional[bool] = None
+    # Per-viewer: where the minimized-panels bar sits (3.2): below the dataset panels (default) or above them.
+    minimized_bar_position: Optional[Literal["below-datasets", "above-datasets"]] = None
     # The default metaprofile follows the Tracks layer toggles (True) or keeps its sources (False).
     metaprofile_follow_active_layers: Optional[bool] = None
     # Layer colours, layer key -> #rrggbb (null forgets one): the session's, merged (or replacing), and the saved
@@ -1121,6 +1231,17 @@ class JupyterBrowserSettingsRequest(BaseModel):
     workspace: Optional[Literal["browser", "plots", "hub"]] = None
     # Reverse the view (Flip to gene direction: reads and metaprofiles flip together).
     reversed: Optional[bool] = None
+    # The Feature hub's tab (BrowserClient.set_hub_tab): any registered tab id; 3.1.1's 'hits' is 'sets'.
+    hub_tab: Optional[str] = Field(None, max_length=48, pattern=r"^[a-z][a-z0-9-]*$")
+    # The one selection (BrowserClient.select_classes / clear_feature_selection, HUB_32 P2): {"mode": "replace" |
+    # "add" | "remove", "refs": [feature refs or hub hits]}. An empty list with "replace" clears it.
+    feature_selection: Optional[FeatureSelectionUpdate] = None
+    # Graph carriers (3.2): {"op": "select" | "filter" | "clear" | "split" | "settings", ...} from select_carriers,
+    # filter_carriers, clear_carrier_filter, split_by_carrier and set_graph_quant (features/graphPanel/carriers).
+    graph_carriers: Optional[Dict[str, Any]] = None
+    # The State rules tab (BrowserClient.set_state_rules, HUB_32 P5b): rules, anchorMode, kinds, pickedGenes,
+    # bedPath, tablePath, path, run.
+    state_rules: Optional[Dict[str, Any]] = None
 
 
 class JupyterBrowserSettingsSnapshotRequest(JupyterBrowserSettingsRequest):
@@ -1136,6 +1257,15 @@ class JupyterBrowserSettingsSnapshotRequest(JupyterBrowserSettingsRequest):
     plots_workspace: Optional[Dict[str, Any]] = None
     plots_gallery: Optional[List[dict]] = None
     meta_locus: Optional[Dict[str, Any]] = None
+    # The Feature hub (BrowserClient.get_hub_state): tab, registered tabs, selection, the sets it lists.
+    hub: Optional[Dict[str, Any]] = None
+    # The graph Quantify card's settings and open insertion (BrowserClient.get_graph_quant).
+    graph_quant: Optional[Dict[str, Any]] = None
+    # 3.2 Min footprints in the toolbar (BrowserClient.get_read_filters): the default, the auto-relax record and
+    # what the filter hides over the read panels in view.
+    min_footprints_default: Optional[int] = None
+    min_footprints_relaxed: Optional[Dict[str, Any]] = None
+    reads_hidden_by_min_footprints: Optional[Dict[str, Any]] = None
 
 
 # ── Motif Search ────────────────────────────────────────────────────────────

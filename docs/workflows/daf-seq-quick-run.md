@@ -118,13 +118,15 @@ to FiberBrowser first. **Choose files…** and **Choose folder…** avoid the co
 |---|---|---|
 | PCR duplicates | automatic | Finds PCR copies by their deamination pattern and alignment ends (on for DAF-seq). |
 | Duplicate handling | mark | Mark: keep every read, flag the copies (0x400) and leave them out of QC. Collapse: keep one read per cluster. |
-| SNP screen | automatic | Finds recurrent C→T/G→A SNPs and masks them from the deamination calls, when coverage allows. |
-| SNP mask (BED) | none | Your own SNP sites to mask. |
-| Chimera filter | on | Skips strand-swap chimeras: C→T in one part of a read and G→A in another. |
+| Find and mask SNPs | automatic | Finds sites where most reads carry a C→T or G→A change (a SNP, not a deamination) and leaves them out of calling, when coverage allows. |
+| Your SNP sites (BED) | none | A BED file of known SNP sites to leave out of calling. |
+| Flag chimeric reads | on | Reads with C→T changes in one part and G→A in another (strand-swap chimeras) are kept, marked and not called. Off turns the check off. |
 | Alignments | primary and supplementary | Or the primary alignment only, or all alignments (secondary too). |
-| ML threshold | chemistry default | Minimum modification probability (0–255) for MM/ML input. Binary DAF input ignores it. |
-| CpG-aware recall (DddA) | on for DddA | Excludes CpG observations outside unmethylated islands from footprint recall. |
-| CpG masking policy (DddA) | unmethylated-only | Keeps CpGs only inside unmethylated islands, or masks only methylated spans. |
+| Modification probability cutoff | chemistry default | For reads with MM/ML tags: the lowest probability (0–255) counted as a mark. DAF reads read from the sequence ignore it. |
+| Minimum mapping quality | 0 | Alignments below this MAPQ are not called. |
+| Nucleosome calling (Hia5, DddB) | conservative | Topology keeps the fragment structure of the first pass; it works well on some Nanopore Hia5 datasets. |
+| CpG mask (DddA) | all CpGs except unmethylated regions | Which CpGs DddA calling leaves out: all except regions marked unmethylated (default), only CpGs in methylated regions, or off (organisms without CpG methylation, such as Drosophila). |
+| CpG mask switch (DddA) | automatic (on for DddA) | Turns the CpG mask on or off for every calling step (`--use-m5c` / `--no-use-m5c`). |
 
 The line under the options checks the run before it starts: that the files
 and reference can be read, the output folder can be written, and the pipeline

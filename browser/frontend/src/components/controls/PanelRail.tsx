@@ -13,11 +13,17 @@
  * narrow for both (it slides in from this edge); a panel behind another drawer
  * tab comes forward; an open panel closes.
  *
- * Minimized dataset panels sit at the bottom of the launchers as round tiles in
- * the dataset's colour (click to restore): what is off screen waits at the
- * window's right edge, beside the drawer, and the reads keep their full height
- * (the strip's minimized tray would take a row under them).
+ * Rail layout A (3.2): the tiles sit in groups (Find, Reads, Variants, Compare,
+ * Data, View, Tools, and Other for plugins with no group), each under a small
+ * header that folds it to a strip of its tiles' colours (plugins/railGroups).
+ * Folds are this viewer's preference (localStorage), with defaults by window
+ * height; the group of an open panel stays unfolded (railAutoFold). Clicking a
+ * folded group's strip unfolds it.
+ *
+ * Minimized dataset panels are not tiles here (3.2): at the bottom of the launchers they got lost under the
+ * analysis panels, so they are labels in the minimized-panels bar under the datasets (components/tracks/MinimizedBar).
  */
+import { useRetiredFindTiles } from '../../features/hub/findParams';
 import { META_HIDDEN_PANELS, isMetaChrom } from '../../features/metaLocus/metaChrom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -31,9 +37,11 @@ import { PreviewRailHint } from './PreviewRailHint';
 import { usePreviewsEnabled } from '../../utils/previewFeatures';
 import { useWorkspaceStore } from '../../features/plots/workspace';
 import { findOpenAnalysisPanel, getAnalysisPanelLabel, getGroupedAnalysisPanels } from '../../plugins/registry';
+import { DEFAULT_RAIL_FOLD_PARAMS, RAIL_GROUP_LABELS, RAIL_GROUP_SHORT, isRailGroupFolded, type RailGroup } from '../../plugins/railGroups';
+import { useRailFoldStore } from '../../stores/railFoldStore';
 import type { GroupedPlugins } from '../../plugins/registry';
 import { PanelIcon } from '../ui/panelIcons';
-import { ChevronDown, Eye, Library, Reads, X } from '../ui/Icons';
+import { ChevronDown, ChevronRight, Eye, Library, Reads, X } from '../ui/Icons';
 import { AnalysisStripMenu, HIDDEN_PANELS } from '../tracks/AnalysisStrip';
 import { useLibraryAvailable } from './library/LibraryHost';
 import { openLibrary, useLibraryStore } from './library/libraryStore';
@@ -47,10 +55,20 @@ const TOOLTIP_ID = 'panel-rail-tooltip';
 const HOVER_DELAY_MS = 300;
 const LONG_PRESS_MS = 450;
 
-type Launcher =
+type Tile =
   | { kind: 'panel'; key: string; contentType: string; name: string; description: string; color: string; open: boolean; minimized: boolean; separator: boolean; preview?: string }
   | { kind: 'library'; key: string; name: string; description: string; color: string; open: boolean; separator: boolean }
   | { kind: 'dataset'; key: string; panelId: string; name: string; description: string; color: string; separator: boolean };
+
+/** A group's header (folds and unfolds it) and, folded, its colour strip (one segment per tile; a click unfolds). */
+type GroupItem =
+  | { kind: 'header'; key: string; group: RailGroup; name: string; folded: boolean; locked: boolean; separator: boolean }
+  | { kind: 'strip'; key: string; group: RailGroup; name: string; description: string; colors: string[]; launchers: string[]; separator: boolean };
+
+type Launcher = Tile | GroupItem;
+
+/** Whether a group shows folded, given whether it holds an open panel (default: never folded). */
+export type RailFoldFn = (group: RailGroup, hasOpenPanel: boolean) => boolean;
 
 interface Tip { key: string; name: string; description: string; rect: DOMRect; pinned?: boolean; preview?: string }
 
@@ -63,6 +81,8 @@ export function useLauncherGroups(): { allGroups: GroupedPlugins[]; visibleGroup
   const previews = usePreviewsEnabled();
   // The meta-locus: panels that need a real genome position are not offered (features/metaLocus).
   const metaView = useBrowserStore(s => isMetaChrom(s.chrom));
+  // The hub workspace flag retires the Find panels' tiles (3.2), unless their shortcuts are kept.
+  const retired = useRetiredFindTiles();
   return useMemo(() => {
     const contactPanelOpen = panels.some(panel => panel.contentType === 'contact-map');
     // Contacts only once a contact map is loaded (as in the strip).
@@ -75,48 +95,77 @@ export function useLauncherGroups(): { allGroups: GroupedPlugins[]; visibleGroup
       .map(g => ({ ...g, plugins: g.plugins.filter(p => !hiddenStripPanels.has(p.contentType)) }))
       .filter(g => g.plugins.length > 0);
     return { allGroups, visibleGroups };
-  }, [panels, hiddenStripPanels, dafcLoaded, previews, metaView]);
+  }, [panels, hiddenStripPanels, dafcLoaded, previews, metaView, retired]);
 }
 
-/** The tiles in order: the groups (Analyze, View, Tools), the Library right after Tracks, then minimized datasets. */
+/**
+ * The rail in order: each group's header, then its tiles (or, folded, its colour strip); the Library right after
+ * Tracks in Data. `folded` says which groups fold (railFoldStore + window height).
+ */
 export function railLaunchers(
   groups: GroupedPlugins[],
   panels: ReturnType<typeof useBrowserStore.getState>['panels'],
-  opts: { library: boolean; libraryOpen: boolean; datasets: ReturnType<typeof useBrowserStore.getState>['datasets'] },
+  opts: { library: boolean; libraryOpen: boolean; datasets: ReturnType<typeof useBrowserStore.getState>['datasets']; folded?: RailFoldFn; autoFold?: boolean },
 ): Launcher[] {
   const out: Launcher[] = [];
-  let libraryPlaced = !opts.library;
-  const library = (separator: boolean): Launcher => ({
-    kind: 'library', key: 'library', name: 'Library', separator,
+  const library: Tile | null = opts.library ? {
+    kind: 'library', key: 'library', name: 'Library', separator: false,
     description: 'Your datasets: search, tag and reopen them.', color: LIBRARY_COLOR, open: opts.libraryOpen,
-  });
-  groups.forEach((group, gi) => {
-    group.plugins.forEach((plugin, pi) => {
+  } : null;
+  const byGroup: Array<{ group: RailGroup; label: string; tiles: Tile[] }> = groups.map(group => {
+    const tiles: Tile[] = [];
+    group.plugins.forEach(plugin => {
       const open = Boolean(findOpenAnalysisPanel(panels, plugin.contentType));
       const minimized = !open && panels.some(p => p.contentType === plugin.contentType && p.collapsed);
-      out.push({
+      tiles.push({
         kind: 'panel', key: plugin.contentType, contentType: plugin.contentType,
         name: getAnalysisPanelLabel(plugin.contentType), description: plugin.description ?? '',
-        color: plugin.headerColor, open, minimized, separator: gi > 0 && pi === 0,
+        color: plugin.headerColor, open, minimized, separator: false,
         ...(plugin.preview ? { preview: plugin.preview } : {}),
       });
-      if (!libraryPlaced && plugin.contentType === 'track-browser') { out.push(library(false)); libraryPlaced = true; }
+      if (library && plugin.contentType === 'track-browser') tiles.push(library);
     });
-    // Tracks hidden: the Library ends the View group.
-    if (!libraryPlaced && group.group === 'view') { out.push(library(false)); libraryPlaced = true; }
+    return { group: group.group, label: group.label, tiles };
   });
-  if (!libraryPlaced) out.push(library(out.length > 0));
-  const minimized = panels.filter(p => p.collapsed && p.contentType === 'dataset');
-  minimized.forEach((panel, i) => {
-    const ds = opts.datasets.find(d => d.id === panel.datasetId);
-    out.push({
-      kind: 'dataset', key: `restore-${panel.id}`, panelId: panel.id,
-      name: ds ? getDatasetDisplayLabel(ds, 40) : (panel.datasetId ?? 'Dataset'),
-      description: 'Minimized dataset panel: click to restore it.',
-      color: ds?.color || '#666666', separator: i === 0 && out.length > 0,
-    });
+  if (library && !byGroup.some(g => g.tiles.includes(library))) {
+    // Tracks hidden: the Library heads Data (a Data group of its own when every Data panel is hidden).
+    const data = byGroup.find(g => g.group === 'data');
+    if (data) data.tiles.unshift(library);
+    else {
+      const order: RailGroup[] = ['find', 'reads', 'variants', 'compare'];
+      const at = byGroup.filter(g => order.includes(g.group)).length;
+      byGroup.splice(at, 0, { group: 'data', label: RAIL_GROUP_LABELS.data, tiles: [library] });
+    }
+  }
+  byGroup.forEach(({ group, label, tiles }, gi) => {
+    // An open panel, or a minimized one (its tile, with its dot, is the way back), keeps its group unfolded.
+    const hasOpen = tiles.some(t => t.kind === 'panel' && (t.open || t.minimized));
+    const wouldFold = opts.folded ? opts.folded(group, false) : false;
+    const folded = opts.folded ? opts.folded(group, hasOpen) : false;
+    out.push({ kind: 'header', key: `group-${group}`, group, name: label, folded, locked: wouldFold && !folded, separator: gi > 0 });
+    if (folded) {
+      out.push({
+        kind: 'strip', key: `group-${group}-strip`, group, name: `${label} panels`,
+        description: `Folded: ${tiles.map(t => t.name).join(', ')}. Click to show them.`,
+        colors: tiles.map(t => t.color), launchers: tiles.map(t => (t.kind === 'panel' ? t.contentType : t.kind)), separator: false,
+      });
+    } else {
+      out.push(...tiles);
+    }
   });
+  // Minimized dataset panels are not here: they are labels in the minimized-panels bar (components/tracks/MinimizedBar).
   return out;
+}
+
+/** The window's height, kept up to date (the default folds follow it). */
+function useWindowHeight(): number {
+  const [h, setH] = useState(() => (typeof window !== 'undefined' ? window.innerHeight : 900));
+  useEffect(() => {
+    const onResize = () => setH(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return h;
 }
 
 /** The panel's full name and what it does, left of the rail (never off the window). */
@@ -192,10 +241,27 @@ export function PanelRail() {
   const splitView = (viewMode === 'linked' && dafcLoaded) || viewMode === 'linkedSplit';
   const coachSeen = usePanelLauncherStore(s => s.coachSeen);
   const dismissCoach = usePanelLauncherStore(s => s.dismissCoach);
-  const launchers = useMemo(
-    () => railLaunchers(visibleGroups, panels, { library: libraryAvailable, libraryOpen, datasets }),
-    [visibleGroups, panels, libraryAvailable, libraryOpen, datasets],
-  );
+  const foldOverrides = useRailFoldStore(s => s.folds);
+  const autoFold = useRailFoldStore(s => s.autoFold);
+  const setFolded = useRailFoldStore(s => s.setFolded);
+  const heightPx = useWindowHeight();
+  const launchers = useMemo(() => {
+    const folded: RailFoldFn = (group, hasOpenPanel) => isRailGroupFolded(group, {
+      overrides: foldOverrides, heightPx, openGroups: hasOpenPanel ? new Set([group]) : undefined,
+      params: { ...DEFAULT_RAIL_FOLD_PARAMS, railAutoFold: autoFold },
+    });
+    return railLaunchers(visibleGroups, panels, { library: libraryAvailable, libraryOpen, datasets, folded });
+  }, [visibleGroups, panels, libraryAvailable, libraryOpen, datasets, foldOverrides, heightPx, autoFold]);
+  /** A group just unfolded from its strip: focus its first tile once it shows. */
+  const focusGroupRef = useRef<RailGroup | null>(null);
+  useEffect(() => {
+    const g = focusGroupRef.current;
+    if (!g) return;
+    focusGroupRef.current = null;
+    // The tile right after the group's header.
+    const next = listRef.current?.querySelector(`[data-rail-group-header="${g}"]`)?.nextElementSibling;
+    next?.querySelector<HTMLButtonElement>('button[data-rail-tile]')?.focus();
+  }, [launchers]);
 
   const [tip, setTip] = useState<Tip | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -283,14 +349,18 @@ export function PanelRail() {
   useEffect(() => {
     if (!coachSeen && (anyPanelOpen || morePanels)) dismissCoach();
   }, [coachSeen, anyPanelOpen, morePanels, dismissCoach]);
-  // Not over a workspace (Plots, the hub): the hint is about the panels beside the reads.
-  const inWorkspace = useWorkspaceStore(st => st.view !== 'browser');
-  const showCoach = !coachSeen && !anyPanelOpen && !morePanels && !sidebarOpen && !inWorkspace && datasets.length > 0 && !isSandboxPage() && captionEl !== null;
-  if (showCoach && firstDatasetPanelCount.current === null) firstDatasetPanelCount.current = datasetPanelCount;
+  // Coach popup retired in 3.2: hover tooltips + the 3.2 What's new card cover discovery without cluttering the reads.
+  const showCoach = false;
 
-  const activate = (item: Launcher) => {
+  const activate = (item: Tile | Extract<GroupItem, { kind: 'strip' }>) => {
     if (!coachSeen) dismissCoach();
     hideTip();
+    if (item.kind === 'strip') {
+      // A folded group's strip: unfold it (remembered) and move to its first tile.
+      focusGroupRef.current = item.group;
+      setFolded(item.group, false);
+      return;
+    }
     if (item.kind === 'library') { openLibrary(); return; }
     if (item.kind === 'dataset') { setPanelCollapsed(item.panelId, false); return; }
     if (splitView) return;
@@ -301,7 +371,7 @@ export function PanelRail() {
     else openAnalysisPanel(item.contentType as Parameters<typeof openAnalysisPanel>[0]);
   };
 
-  const tipFor = (item: Launcher, el: HTMLElement, pinned = false): Tip => {
+  const tipFor = (item: Tile | Extract<GroupItem, { kind: 'strip' }>, el: HTMLElement, pinned = false): Tip => {
     let description = item.description;
     if (item.kind === 'panel' && item.open) description = `${description}${description ? ' ' : ''}Open: click to close.`;
     if (item.kind === 'panel' && item.minimized) description = `${description}${description ? ' ' : ''}Minimized: click to restore.`;
@@ -310,7 +380,7 @@ export function PanelRail() {
       ...(item.kind === 'panel' && item.preview ? { preview: item.preview } : {}) };
   };
 
-  const tileHandlers = (item: Launcher) => ({
+  const tileHandlers = (item: Tile | Extract<GroupItem, { kind: 'strip' }>) => ({
     onPointerEnter: (e: React.PointerEvent<HTMLButtonElement>) => {
       if (e.pointerType === 'touch') return;
       const el = e.currentTarget;
@@ -386,7 +456,49 @@ export function PanelRail() {
     }
   }, []);
 
-  const tile = (item: Launcher): ReactNode => {
+  const groupItem = (item: GroupItem): ReactNode => {
+    if (item.kind === 'header') {
+      const short = RAIL_GROUP_SHORT[item.group];
+      const title = item.locked
+        ? `${item.name}: stays unfolded while one of its panels is open`
+        : item.folded ? `${item.name} panels (folded): click to show them` : `${item.name} panels: click to fold them to a colour strip`;
+      return (
+        <button
+          key={item.key}
+          type="button"
+          data-testid={`panel-rail-group-${item.group}`}
+          data-rail-group-header={item.group}
+          aria-expanded={!item.folded}
+          aria-label={`${item.name} panels`}
+          title={title}
+          onClick={() => { hideTip(); setFolded(item.group, !item.folded); }}
+          className={`fb-rail-group-header ${item.separator ? 'mt-1' : ''}`}
+        >
+          <span>{short}</span>
+          {item.folded ? <ChevronRight size={8} aria-hidden="true" /> : <ChevronDown size={8} aria-hidden="true" />}
+        </button>
+      );
+    }
+    return (
+      <button
+        key={item.key}
+        type="button"
+        data-testid={`panel-rail-group-${item.group}-strip`}
+        data-rail-group-strip={item.group}
+        data-rail-group-panels={item.launchers.join(' ')}
+        aria-label={`Show the ${item.name}`}
+        aria-describedby={tip?.key === item.key ? TOOLTIP_ID : undefined}
+        className="fb-rail-group-strip"
+        {...tileHandlers(item)}
+      >
+        <span className="fb-rail-group-strip-bar" aria-hidden="true">
+          {item.colors.map((c, i) => <span key={i} style={{ background: railTileColor(c) }} />)}
+        </span>
+      </button>
+    );
+  };
+
+  const tile = (item: Tile): ReactNode => {
     const shade = railTileColor(item.color);
     const pressed = item.kind === 'dataset' ? undefined : item.open;
     const testId = item.kind === 'panel' ? `panel-rail-${item.contentType}` : item.kind === 'library' ? 'panel-rail-library' : `panel-rail-restore-${item.panelId}`;
@@ -438,7 +550,7 @@ export function PanelRail() {
           className="fb-rail-scroll flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-1"
           data-testid="panel-rail-launchers"
         >
-          {launchers.map(tile)}
+          {launchers.map(item => (item.kind === 'header' || item.kind === 'strip' ? groupItem(item) : tile(item)))}
           {/* Lab build, previews off: a Preview panel has a tile here saying so (N8). */}
           <PreviewRailHint />
         </div>

@@ -85,7 +85,7 @@ export const DEFAULT_OPTIONS: PipelineOptions = {
 
 /** Chemistries whose nucleosome recall takes a policy (DddA's ignores it, and FiberHMM 3.3 refuses it there). */
 export const NUC_RECALL_ENZYMES: Enzyme[] = ['hia5', 'dddb'];
-export const TOPOLOGY_HELP = 'Topology keeps fragment structure in nucleosome recall; works well on some ONT Hia5 datasets.';
+export const TOPOLOGY_HELP = 'How nucleosomes are re-called. Topology keeps the fragment structure of the first pass; it works well on some Nanopore Hia5 datasets. `--nuc-recall-policy`';
 
 /** The nucleosome recall a run uses: topology only when chosen and the chemistry takes it. */
 export function nucRecallFor(options: Partial<PipelineOptions>, enzyme: Enzyme | ''): 'conservative' | 'topology' {
@@ -283,7 +283,7 @@ export function stepIssues(state: WizardState, step: WizardStep, status?: Pick<P
       invalid(`Cores: 1 to ${maxCores}.`);
     }
     const t = state.options.prob_threshold;
-    if (t !== null && (!Number.isInteger(t) || t < 0 || t > 255)) invalid('ML threshold: 0 to 255.');
+    if (t !== null && (!Number.isInteger(t) || t < 0 || t > 255)) invalid('Probability cutoff: 0 to 255.');
     const mapq = runMinMapq(state.options);
     if (!Number.isInteger(mapq) || mapq < 0 || mapq > 255) invalid('Minimum MAPQ: a whole number from 0 to 255.');
     if (state.options.snp_mask && !/\.bed(\.gz)?$/i.test(state.options.snp_mask)) invalid('The SNP mask is a BED file.');
@@ -328,7 +328,7 @@ export function changedOptionLabels(options: PipelineOptions, enzyme: Enzyme | '
   if (enzyme === 'hia5') {  // DAF-seq's options do not apply
     if (options.alignments === 'primary') labels.push('primary alignments only');
     else if (options.alignments === 'all') labels.push('all alignments');
-    if (options.prob_threshold !== null) labels.push(`ML threshold ${options.prob_threshold}`);
+    if (options.prob_threshold !== null) labels.push(`Probability cutoff ${options.prob_threshold}`);
     if (nucRecallFor(options, enzyme) === 'topology') labels.push('topology nucleosome recall');
     return labels;
   }
@@ -339,8 +339,9 @@ export function changedOptionLabels(options: PipelineOptions, enzyme: Enzyme | '
   if (!options.chimera_filter) labels.push('keep chimeras');
   if (options.alignments === 'primary') labels.push('primary alignments only');
   else if (options.alignments === 'all') labels.push('all alignments');
-  if (options.prob_threshold !== null) labels.push(`ML threshold ${options.prob_threshold}`);
-  if (enzyme === 'ddda' && options.use_m5c !== 'auto') labels.push(`CpG-aware recall ${options.use_m5c}`);
+  if (options.prob_threshold !== null) labels.push(`Probability cutoff ${options.prob_threshold}`);
+  // CpG mask off implies the CpG mask switch off (the server passes only the mask).
+  if (enzyme === 'ddda' && options.use_m5c !== 'auto' && options.cpg_mask_policy !== 'off') labels.push(`CpG mask switch ${options.use_m5c}`);
   if (enzyme === 'ddda' && options.cpg_mask_policy !== 'unmethylated-only') labels.push(`CpG mask ${options.cpg_mask_policy}`);
   if (nucRecallFor(options, enzyme) === 'topology') labels.push('topology nucleosome recall');
   return labels;

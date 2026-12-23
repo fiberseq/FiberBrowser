@@ -107,6 +107,18 @@ describe('analysis requests carry the read filters', () => {
       .toEqual(Object.fromEntries(Object.entries(ALLOWED).map(([f, [n]]) => [f, n])));
   });
 
+  it('signalFilterUrl gets an /api/ URL (it leaves any other URL alone, so a key built from one carries no filters)', () => {
+    // 3.2: a cache key built as signalFilterUrl(readPolicyUrl('/')) carried no read filters at all.
+    const LITERAL = /signalFilterUrl\((?:readPolicyUrl\()?\s*['"`]([^'"`]*)/g;
+    const offenders: string[] = [];
+    for (const file of sources(SRC)) {
+      const rel = path.relative(SRC, file).split(path.sep).join('/');
+      const text = fs.readFileSync(file, 'utf8');
+      for (const m of text.matchAll(LITERAL)) if (!m[1].startsWith("/api/") && !m[1].startsWith("${API_BASE}/")) offenders.push(`${rel}: ${m[0]}`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('the guard sees every way of writing a raw fetch', () => {
     for (const line of ['fetch(url)', 'await fetch (url)', 'window.fetch(url)', 'globalThis.fetch(u)', 'x = fetch(`/api/a`)',
       "window['fetch'](url)", 'globalThis["fetch"] (url)', 'fetch /* comment */ (url)'])

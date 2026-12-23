@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
+from services.signal_counts import DEFAULT_MIN_FOOTPRINTS
+
 
 def _int_or(value, default: int) -> int:
     try:
@@ -66,9 +68,8 @@ class DataCache:
                 layer_names=",".join(layers) or None, include_layer_qualities=True,
                 fill_gap_size=int(fe.get("fillGapSize") or 0) if fe.get("fillSmallGaps") else None,
                 min_fp_quality=int(fe.get("minFpQuality") or 0),
-                # -1: "All reads, including uncalled" (uncalled reads are hidden at every threshold). Unset: the
-                # browser's default (5), as the read panels draw it (tracks/reads.py).
-                min_footprints=int(fe["minFootprints"]) if fe.get("minFootprints") is not None else 5,
+                # -1: "All reads, including uncalled" (uncalled reads are hidden at every threshold).
+                min_footprints=_int_or(fe.get("minFootprints"), DEFAULT_MIN_FOOTPRINTS),
                 filter_ids=",".join(filter_ids) if filter_ids else None,
                 hide_terminal_gaps=bool(fe.get("hideTerminalGaps", True)),
                 terminal_gap_threshold=500 if fe.get("terminalGapThreshold") is None

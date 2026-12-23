@@ -216,9 +216,11 @@ PDF or TSV.
 run computes them (class prevalence, NFR widths, nucleosome regularity, Read
 Stats, cluster composition). Click one to open its panel.
 
-## Experimental: Feature hub workspace and differential features
+## Differential features moved to the Feature hub
 
-A full-window Feature hub workspace and the **Differential features**
-plot type are behind **Settings › Read Display › Experimental: Feature hub
-workspace**, off by default, while they are reworked. The docked
-[Feature hub](feature-hub.md) panel works as before.
+**Differential features** is no longer a Plots type. It is in the Feature hub's
+**Compare › Differential** tab since 3.2 (see
+[Feature hub workspace](hub-workspace.md#differential)). Differential cards you
+kept in the Gallery still open: **Open** shows the stored result read-only in
+Plots, and **Open in Hub** opens the same settings in the hub. From Python,
+`open_plot(type="differential")` opens the hub tab and its reply says so.

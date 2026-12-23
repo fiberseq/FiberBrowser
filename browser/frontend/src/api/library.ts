@@ -283,6 +283,8 @@ export interface RecallPlan {
     rewrites?: RecallRewrite[];
     /** The basecaller the original run's reads record (outputs.json, else the BAM header). */
     basecaller?: BasecallerInfo | null;
+    /** DddA: the recorded CpG mask, the one chosen for the re-call, and this FiberHMM's choices. */
+    cpg_mask?: RecallCpgMask | null;
   };
   advisories_fixed: string[];
   version?: string;
@@ -293,6 +295,9 @@ export interface RecallPlan {
 
 /** A change to the original command; ``to`` null: the option is left out (e.g. retired in FiberHMM 3.0). */
 export interface RecallRewrite { flag: string; from: string | null; to: string | null; why: string }
+
+/** DddA CpG mask of a re-call: recorded, chosen (null: the recorded one is kept) and what this FiberHMM takes. */
+export interface RecallCpgMask { recorded: string; chosen: string | null; choices: string[] | null }
 
 export interface RecallDefaultChange {
   id: string;
@@ -312,6 +317,7 @@ export interface RecallHeader {
   warnings: string[];
   not_fixed: { id: string; title: string; reason: string; fix?: string | null }[];
   keep_old: string[];
+  cpg_mask?: RecallCpgMask | null;
 }
 
 /** The input a BAM header names, when the Library could not find it (the user can point at it). */
@@ -323,6 +329,8 @@ export interface RecallOptions {
   input?: string;
   /** 3.0 default changes for which the original behaviour is kept. */
   keep_old?: string[];
+  /** DddA: the CpG mask for the re-call in place of the original's. */
+  cpg_mask_policy?: string;
 }
 
 export function recallLibraryEntry(

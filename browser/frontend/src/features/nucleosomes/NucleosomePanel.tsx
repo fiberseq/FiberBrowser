@@ -2,7 +2,7 @@
  * Settings, help, Analyse this view), one status line, then three tabs: the shared geometries (with each series'
  * score and patch shares), the charts and detail tables, and the association with a site. Older sessions' Sites,
  * Spacing and At a site keys (`mode`, `window`, `anchor`…) are ignored: they open on the geometries. */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
 import { useReadActionsStore } from '../../stores/readActionsStore';
@@ -34,6 +34,32 @@ const NUC_TABS: Array<{ key: NucRegTab; label: string }> = [
   { key: 'charts', label: 'Charts' },
   { key: 'site', label: 'Near a site' },
 ];
+
+/** The hub's Nucleosomes tab (3.2): Charts split into Regularity, Patches and Spacing; phasing is Near a site. */
+const HUB_NUC_TABS: Array<{ key: NucRegTab; label: string }> = [
+  { key: 'regularity', label: 'Regularity' },
+  { key: 'geometries', label: 'Geometries' },
+  { key: 'patches', label: 'Patches' },
+  { key: 'spacing', label: 'Spacing' },
+  { key: 'site', label: 'Near a site · phasing' },
+];
+
+/** The tab shown for a stored one: the panel shows the hub's split as Charts; the hub shows Charts as Regularity. */
+export function nucTabFor(stored: NucRegTab | undefined, hub: boolean): NucRegTab {
+  const t = stored ?? 'geometries';
+  if (hub) return t === 'charts' ? 'regularity' : t;
+  return t === 'regularity' || t === 'patches' || t === 'spacing' ? 'charts' : t;
+}
+
+/** Where the body is drawn: its own panel (3.1.1), or the hub's Nucleosomes tab with its settings on an analysis. */
+export interface NucHostProps {
+  host?: 'panel' | 'hub';
+  /** In the hub: the analysis's settings and their setter (the analysis id is the `panelId`). */
+  hubSettings?: NucPanelState;
+  setHubSettings?: (patch: Partial<NucPanelState>) => void;
+  /** In the hub: the Analysis picker, shown before the locus. */
+  picker?: ReactNode;
+}
 
 function calibrationText(c: NucCalibrationSummary | null | undefined): string {
   if (!c) return 'not calibrated yet';
@@ -82,12 +108,13 @@ function useDatasetStatus(ids: string[], revision: number | string, parameters?:
   return status;
 }
 
-export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
+export function NucleosomePanel({ isFullView, panelId, host = 'panel', hubSettings, setHubSettings, picker }: AnalysisPanelProps & NucHostProps) {
   const dark = useBrowserStore(s => s.darkMode);
-  const panel = useBrowserStore(s => s.panels.find(p => p.id === panelId));
+  const inHub = host === 'hub';
+  const panel = useBrowserStore(s => (inHub ? undefined : s.panels.find(p => p.id === panelId)));
   // Hidden by full view: the panel's inputs stay as they were when it was hidden, so nothing is asked or started
   // meanwhile; shown again, it catches up once with whatever changed (usePanelDisplayStore.PanelActiveContext).
-  const settings: NucPanelState = useFrozenWhileInactive(panel?.nucleosomes ?? NO_SETTINGS);
+  const settings: NucPanelState = useFrozenWhileInactive((inHub ? hubSettings : panel?.nucleosomes) ?? NO_SETTINGS);
   // The observations: planned again whenever panels, the view, datasets, filters or cluster selections change.
   const deps = useBrowserStore(useShallow(s => [s.panels, s.datasets, s.chrom, s.start, s.end, s.filteredReadIds, s.clusterFocus,
     s.selectedClusters, s.clusterAssignments, s.selectedDatasets]));
@@ -105,7 +132,8 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
   useEffect(() => { if (panelId) void useNucJob.getState().followLatest(panelId); }, [panelId]);
   // The panel's geometries (hub set, track above the reads) go with it: when it is closed, not when it is only laid
   // out of an export of another panel (geoRuns.releaseGeoRun).
-  useEffect(() => () => { if (panelId) releaseGeoRun(panelId, keepsGeometriesOutOfView, useBrowserStore.getState().panels); }, [panelId]);
+  // In the hub an analysis's geometries stay while it is listed (shown or not; geoRuns.pruneGeoRuns drops removed ones).
+  useEffect(() => () => { if (panelId && !inHub) releaseGeoRun(panelId, keepsGeometriesOutOfView, useBrowserStore.getState().panels); }, [panelId, inHub]);
   // Opened or closed scans change what is loaded (their rows, their calibration): status follows.
   const scansKey = useHubData(s => s.scans.map(x => `${x.scanId}:${x.manifestDigest}`).join(','));
   // The observed datasets' content (a live-lift settings change, a reload) and the duplicate policy change which
@@ -125,6 +153,7 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
   const [todo, setTodo] = useState<string[]>([]);
 
   const setSettings = (patch: Partial<NucPanelState>) => {
+    if (inHub) { setHubSettings?.(patch); return; }
     if (!panelId) return;
     useBrowserStore.setState(s => ({ panels: s.panels.map(p => p.id === panelId ? { ...p, nucleosomes: { ...(p.nucleosomes ?? {}), ...patch } } : p) }));
   };
@@ -151,7 +180,9 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
 
   const byDataset = new Map(status.datasets.map(d => [d.datasetId, d]));
   const reg = settings.regularity ?? {};
-  const tab: NucRegTab = reg.view ?? 'geometries';
+  const tab: NucRegTab = nucTabFor(reg.view, inHub);
+  // The body lays out the tab shown (a stored tab of the other host's set maps: nucTabFor).
+  const viewSettings = tab === (reg.view ?? 'geometries') ? settings : { ...settings, regularity: { ...reg, view: tab } };
   const changed = changedSettings(settings);
   const ownJob = job && jobPanel === panelId ? job : null;
   const elapsed = ownJob ? Math.max(0, Math.round((ownJob.finished_at ?? Date.now() / 1000) - ownJob.created_at)) : 0;
@@ -168,7 +199,7 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
       <span className="h-2 w-2 rounded-sm" style={{ background: o.color }} />{o.label}</label>)}
   </Row> : null;
   const header = <div data-testid="nuc-header">
-      <AnalysisPanelHeader theme="emerald" title={locus}
+      <AnalysisPanelHeader theme="emerald" title={picker ? <span className="inline-flex flex-wrap items-center gap-x-2">{picker}<span>{locus}</span></span> : locus}
         meta={done ? <span role="status" data-testid="nuc-job" data-state="complete" title={ownJob!.timings ? `Calibration ${ownJob!.timings.calibration.toFixed(1)} s · molecules ${ownJob!.timings.molecules.toFixed(1)} s` : undefined}>
           analysed in {elapsed} s{ownJob!.timings && <span className="sr-only" data-testid="nuc-timings"> (calibration {ownJob!.timings.calibration.toFixed(1)} s · molecules {ownJob!.timings.molecules.toFixed(1)} s)</span>}</span> : undefined}
         actions={<>
@@ -199,12 +230,12 @@ export function NucleosomePanel({ isFullView, panelId }: AnalysisPanelProps) {
       {ownJob && !done && <NucJobLine job={ownJob} />}
       {jobError && <p role="status" className="text-red-700 dark:text-red-300" data-testid="nuc-error">{jobError}</p>}
   </>;
-  return <AnalysisPanelShell tabs={shown.length ? NUC_TABS : []} activeTab={tab} onTabChange={k => setSettings({ regularity: { ...reg, view: k === 'geometries' ? undefined : k } })}
+  return <AnalysisPanelShell tabs={shown.length ? (inHub ? HUB_NUC_TABS : NUC_TABS) : []} activeTab={tab} onTabChange={k => setSettings({ regularity: { ...reg, view: k === 'geometries' ? undefined : k } })}
     theme="emerald" layout="standard" bodyMode="fill" header={header} summary={summary}
     isFullView={isFullView} className="flex h-full min-h-0 w-full flex-col" bodyClassName="min-h-0 min-w-0 break-words">
     <div data-testid="nuc-panel" className="flex min-h-full flex-col gap-2.5">
       {!shown.length && <p className="text-ink-secondary">Open a dataset panel: each panel, haplotype pop-out, strand split and graph path becomes a column here.</p>}
-      {shown.length > 0 && <RegularityView observations={shown} settings={settings} setSettings={setSettings}
+      {shown.length > 0 && <RegularityView observations={shown} settings={viewSettings} setSettings={setSettings}
         revision={revision} includeDuplicates={includeDuplicates} panelId={panelId} analysing={live && jobPanel === panelId}
         onAnalyse={(datasets, user) => analyse(datasets, user)} settingsOpen={settingsOpen} onTodo={setTodo} extraSettings={columnsRow} />}
       {hidden.size > 0 && <button type="button" className="self-start text-[11px] text-ink-muted underline" onClick={() => setSettings({ hidden: [] })} data-testid="nuc-show-hidden">

@@ -139,6 +139,24 @@ export function signalFilterUrl(url: string): string {
   return `${url}${query ? '&' : '?'}${parts.join('&')}`;
 }
 
+/** Every read filter as an explicit query (``?signal_filters=…&hide_uncalled=…&min_footprints=…&…``), defaults
+ *  included: a snapshot that signalFilterUrl never completes with later values (it adds only what a URL lacks), so
+ *  the requests of one run read one population whatever changes meanwhile (audit 63, State rules). */
+// max_terminal_gap: the browser's terminal-gap rule (Hide terminal gaps on, Max gap 500; readPolicyKey
+// DEFAULT_MAX_TERMINAL_GAP), so a Max gap changed mid-run can't be added to the run's later requests (merge audit 63).
+export const READ_FILTER_DEFAULTS: Record<string, string> = { include_duplicates: 'false', include_qcfail: 'false', min_fp_quality: '0', spanning: 'false', max_terminal_gap: '500' };
+export function explicitReadFilterQuery(): string {
+  const q = new URLSearchParams();
+  q.set('signal_filters', JSON.stringify(source()));
+  q.set('hide_uncalled', hideUncalledSource() ? 'true' : 'false');
+  const v = minFootprintsSource();
+  q.set('min_footprints', String(typeof v === 'number' && Number.isFinite(v) ? Math.max(-1, Math.round(v)) : SERVER_DEFAULT_MIN_FOOTPRINTS));
+  const other = readFilterSource();
+  for (const [k, d] of Object.entries(READ_FILTER_DEFAULTS)) q.set(k, other[k] ?? d);
+  for (const [k, val] of Object.entries(other)) if (!q.has(k)) q.set(k, val);
+  return `?${q.toString()}`;
+}
+
 /** Exact signal counts in this locus, before call filters and display sampling. */
 export function readPolicyHiddenText(counts: SignalCounts): string {
   const n = (value: number) => value.toLocaleString();

@@ -64,7 +64,8 @@ describe('AnalysisStrip settings shortcuts', () => {
     expect(container.textContent).toContain('Rules');
     expect(container.textContent).toContain('Footprints');
     expect(container.textContent).toContain('Primers');
-    expect(container.textContent).toContain('Tutorial');
+    // Tutorial is help, not an analysis (3.2): the Help menu and ⌘K open it, no chip.
+    expect(container.textContent).not.toContain('Tutorial');
     expect(container.textContent).not.toContain('Annotations');
     expect(container.querySelector('[data-testid="analysis-strip-button-peak-detection"]')).toBeNull();
     expect(container.querySelector('[data-testid="analysis-strip-button-transcription-state"]')).not.toBeNull();
@@ -75,8 +76,11 @@ describe('AnalysisStrip settings shortcuts', () => {
         .dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     const menu = container.querySelector('[data-testid="analysis-strip-menu"]');
-    expect(menu?.textContent).toContain('Tutorial');
+    expect(menu?.textContent).not.toContain('Tutorial');
     expect(menu?.textContent).not.toContain('Annotations');
+    // The same groups as the rail.
+    expect(menu?.textContent).toContain('Find');
+    expect(menu?.textContent).toContain('Data');
   });
 
   // Audit L20: every row carried a "Settings: …" line, and "Show all panels" sat there greyed out.
@@ -89,7 +93,7 @@ describe('AnalysisStrip settings shortcuts', () => {
     const menu = () => container.querySelector('[data-testid="analysis-strip-menu"]');
     expect(menu()!.textContent).not.toContain('Settings:');
     expect(container.querySelector('[data-testid="analysis-strip-show-all"]')).toBeNull();
-    await act(async () => { useBrowserStore.setState({ hiddenStripPanels: new Set(['history']) } as any); });
+    await act(async () => { useBrowserStore.setState({ hiddenStripPanels: new Set(['primer-design']) } as any); });
     expect(container.querySelector('[data-testid="analysis-strip-show-all"]')).not.toBeNull();
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     expect(menu()).toBeNull();
@@ -155,7 +159,7 @@ describe('AnalysisStrip settings shortcuts', () => {
     expect(folded[folded.indexOf('analysis-strip-collapsed-library') + 1]).toBe('analysis-strip-collapsed-track-browser');
   });
 
-  it('strip order: Library heads the View group (with its divider); without View it follows Analyze', () => {
+  it('strip order: the rail groups; Library heads the Data group (with its divider); without Data it starts its own group where Data would be', () => {
     const groups = getGroupedAnalysisPanels();
     const keys = (items: ReturnType<typeof buildStripItems>) => items.map(item => item.key);
     const items = buildStripItems(groups, true);
@@ -166,17 +170,18 @@ describe('AnalysisStrip settings shortcuts', () => {
     expect(items.filter(item => item.separator)).toHaveLength(groups.length - 1);
     // Unavailable (public server, tour tab): no entry at all, so the overflow indices stay right.
     expect(keys(buildStripItems(groups, false))).not.toContain('library');
-    // Tracks hidden from the strip: still the head of View.
+    expect(groups.map(g => g.group)).toEqual(['find', 'reads', 'compare', 'data', 'view', 'tools']);
+    // Tracks hidden from the strip: still the head of Data.
     const noTracks = groups.map(g => ({ ...g, plugins: g.plugins.filter(p => p.contentType !== 'track-browser') }));
     const withoutTracks = buildStripItems(noTracks, true);
-    expect(withoutTracks[keys(withoutTracks).indexOf('library') + 1].group).toBe('view');
-    // View hidden: after the last Analyze panel, a group of its own before Tools.
-    const noView = groups.filter(g => g.group !== 'view');
-    const withoutView = buildStripItems(noView, true);
-    const analyzeCount = noView.find(g => g.group === 'analysis')!.plugins.length;
-    expect(keys(withoutView).indexOf('library')).toBe(analyzeCount);
-    expect(withoutView[analyzeCount].separator).toBe(true);
-    expect(withoutView[analyzeCount + 1].separator).toBe(true);
+    expect(withoutTracks[keys(withoutTracks).indexOf('library') + 1].group).toBe('data');
+    // Data hidden: after the groups before it (Find, Reads, Variants), a group of its own before View.
+    const noData = groups.filter(g => g.group !== 'data');
+    const withoutData = buildStripItems(noData, true);
+    const beforeCount = noData.filter(g => ['find', 'reads', 'variants', 'compare'].includes(g.group)).reduce((n, g) => n + g.plugins.length, 0);
+    expect(keys(withoutData).indexOf('library')).toBe(beforeCount);
+    expect(withoutData[beforeCount].separator).toBe(true);
+    expect(withoutData[beforeCount + 1].separator).toBe(true);
   });
 
   it('short of room, the Library goes to More like the panels and opens the Library from there', async () => {

@@ -1,11 +1,12 @@
 import type { Dataset } from '../types';
 import { fetchJson } from './sharedFetch';
+import { WORKSPACE_GENERATION_HEADER, workspaceGenerationHeaders } from '../features/checkpoints/workspaceGeneration';
 
 const API_BASE = '/api';
 
 export type { Dataset } from '../types';
 
-export async function getDatasets(options?: { signal?: AbortSignal }): Promise<{ datasets: Dataset[] }> {
+export async function getDatasets(options?: { signal?: AbortSignal }): Promise<{ datasets: Dataset[]; workspace_generation?: number }> {
   return fetchJson(`${API_BASE}/datasets`, options?.signal ? { signal: options.signal } : undefined);
 }
 
@@ -34,9 +35,31 @@ export async function addDatasetsGrouped(paths: string[], label?: string): Promi
   });
 }
 
-export async function removeDataset(datasetId: string): Promise<{ success: boolean; error?: string }> {
+export interface DatasetMutationOptions {
+  expectedGeneration?: number | null;
+  expectedProjectId?: string | null;
+  protectionToken?: string | null;
+}
+
+function datasetMutationHeaders(options?: DatasetMutationOptions): Record<string, string> {
+  const headers: Record<string, string> = pinnedGenerationHeaders(options?.expectedGeneration);
+  if (options?.expectedProjectId) {
+    headers['X-FiberBrowser-Project-Id'] = options.expectedProjectId;
+  }
+  if (options?.protectionToken) {
+    headers['X-FiberBrowser-Protection-Token'] = options.protectionToken;
+  }
+  return headers;
+}
+
+export async function removeDataset(
+  datasetId: string,
+  options?: DatasetMutationOptions,
+): Promise<{ success: boolean; error?: string; code?: string }> {
+  const headers = options ? datasetMutationHeaders(options) : undefined;
   return fetchJson(`${API_BASE}/datasets/${datasetId}`, {
     method: 'DELETE',
+    ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
   });
 }
 
@@ -59,18 +82,32 @@ export async function setDatasetChemistry(
   });
 }
 
-export async function mergeDatasets(datasetIds: string[], label?: string): Promise<{ success: boolean; dataset?: Dataset; removed_ids?: string[]; error?: string }> {
+function pinnedGenerationHeaders(expectedGeneration?: number | null): Record<string, string> {
+  if (typeof expectedGeneration === 'number' && Number.isFinite(expectedGeneration) && expectedGeneration >= 1) {
+    return { [WORKSPACE_GENERATION_HEADER]: String(Math.floor(expectedGeneration)) };
+  }
+  return workspaceGenerationHeaders();
+}
+
+export async function mergeDatasets(
+  datasetIds: string[],
+  label?: string,
+  options?: DatasetMutationOptions,
+): Promise<{ success: boolean; dataset?: Dataset; removed_ids?: string[]; error?: string }> {
   return fetchJson(`${API_BASE}/datasets/merge`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...datasetMutationHeaders(options) },
     body: JSON.stringify({ dataset_ids: datasetIds, label: label ?? null }),
   });
 }
 
-export async function unmergeDataset(datasetId: string): Promise<{ success: boolean; datasets?: Dataset[]; removed_id?: string; error?: string }> {
+export async function unmergeDataset(
+  datasetId: string,
+  options?: DatasetMutationOptions,
+): Promise<{ success: boolean; datasets?: Dataset[]; removed_id?: string; error?: string }> {
   return fetchJson(`${API_BASE}/datasets/unmerge`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...datasetMutationHeaders(options) },
     body: JSON.stringify({ dataset_id: datasetId }),
   });
 }

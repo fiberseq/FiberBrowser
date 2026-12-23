@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
 export type BrowserPerformanceTier = 'low' | 'standard' | 'high';
-export type PerformanceMode = 'auto' | BrowserPerformanceTier;
+export type PerformanceMode = 'auto' | BrowserPerformanceTier | 'custom';
 export const PERFORMANCE_MODE_LABELS: Record<PerformanceMode, string> = {
-  auto: 'Auto', low: 'Low memory', standard: 'Standard', high: 'High performance',
+  auto: 'Auto', low: 'Low memory', standard: 'Standard', high: 'High performance', custom: 'Custom',
 };
 
 /** Explain the population used by a capped analysis, with its denominator. */
@@ -129,9 +129,9 @@ export function inferBrowserPerformanceProfile(
     return {
       tier,
       interactiveCanvasScale: 2,
-      defaultAllReadsDisplayCap: 2_000,
-      defaultBackgroundReadCap: 1_000,
-      defaultMaxRegionForReads: 100_000,
+      defaultAllReadsDisplayCap: 5_000,
+      defaultBackgroundReadCap: 2_000,
+      defaultMaxRegionForReads: 250_000,
       useGpuPanTransforms: true,
       useContentVisibility: true,
       maxPromotedCanvases: 96,
@@ -174,7 +174,9 @@ export function applyBrowserPerformanceMode(mode: PerformanceMode, tier: Browser
 
 export function performanceModeTitle(): string {
   const label = PERFORMANCE_MODE_LABELS[getBrowserPerformanceProfile().tier];
-  return `Performance mode: ${runtimeMode === 'auto' ? `Auto (${label})` : label}.`;
+  if (runtimeMode === 'auto') return `Performance mode: Auto (${label}).`;
+  if (runtimeMode === 'custom') return `Performance mode: Custom (${label}).`;
+  return `Performance mode: ${label}.`;
 }
 
 export function getBrowserPerformanceProfile(): BrowserPerformanceProfile {

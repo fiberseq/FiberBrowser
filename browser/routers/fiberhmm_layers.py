@@ -56,7 +56,9 @@ async def fiberhmm_layers_reads(
     include_qcfail: bool = Query(False, description="Show QC-fail reads (as the read track)"),
     include_duplicates: bool = Query(False, description="Show duplicate reads (as the read track)"),
     hide_uncalled: Optional[bool] = Query(None, description="false: Min footprints' All reads, including uncalled"),
-    min_footprints: Optional[int] = Query(None), state=Depends(get_state),
+    min_footprints: Optional[int] = Query(None),
+    hidden_reads: Optional[str] = Query(None, description="JSON list of read ids hidden in this panel (Hide read)"),
+    state=Depends(get_state),
 ):
     """Per-read SV events and alleles in a view, for the read rows (absolute coordinates)."""
     from services import fiberhmm_variant_layers as fvl
@@ -64,13 +66,24 @@ async def fiberhmm_layers_reads(
     if error:
         return error
     wanted = [x.strip() for x in layers.split(",") if x.strip() in fvl.VARIANT_LAYER_TYPES]
+    hidden = []
+    if hidden_reads:
+        import json
+        try:
+            hidden = json.loads(hidden_reads)
+        except ValueError:
+            hidden = None
+        if not isinstance(hidden, list):
+            return JSONResponse({"detail": "hidden_reads is a JSON list of read ids"}, status_code=422)
     try:
         payload = await asyncio.to_thread(
             fvl.read_overlay_payload, state, dataset, chrom=chrom, start=max(0, int(start)), end=int(end),
             layers=wanted, min_sv_len=max(1, int(min_sv_len)), min_mapq=max(0, int(min_mapq)),
             hide_supplementary=bool(hide_supplementary), link_split=bool(link_split),
             include_qcfail=bool(include_qcfail), include_duplicates=bool(include_duplicates),
-            hide_uncalled=(False if (min_footprints is not None and min_footprints < 0) else hide_uncalled))
+            hide_uncalled=(False if (min_footprints is not None and min_footprints < 0) else hide_uncalled),
+            hidden_reads=tuple(str(x) for x in hidden if x),
+            min_footprints=None if min_footprints is None else max(0, int(min_footprints)))
     except fvl.VariantLayerError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
     return ORJSONResponse(payload)

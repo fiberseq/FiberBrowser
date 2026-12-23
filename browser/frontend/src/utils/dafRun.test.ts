@@ -82,7 +82,7 @@ describe('New DAF-seq run wizard state', () => {
     const ready = { ...state, enzyme: 'dddb' as const, outputRoot: '/out' };
     expect(stepErrors(ready, 2, status)).toEqual([]);
     expect(stepErrors({ ...ready, cores: 9 }, 2, status)[0]).toMatch(/Cores: 1 to 8/);
-    expect(stepErrors({ ...ready, options: { ...ready.options, prob_threshold: 300 } }, 2, status)[0]).toMatch(/ML/);
+    expect(stepErrors({ ...ready, options: { ...ready.options, prob_threshold: 300 } }, 2, status)[0]).toMatch(/Probability cutoff/);
   });
 
   it('tells missing inputs (help until the user tries Next) from wrong ones (L15)', () => {
@@ -117,7 +117,7 @@ describe('New DAF-seq run wizard state', () => {
     expect(changedOptionLabels(DEFAULT_OPTIONS, 'dddb')).toEqual(['MAPQ 0']);
     const options = { ...DEFAULT_OPTIONS, dedup: 'off' as const, dedup_mode: 'collapse' as const, use_m5c: 'off' as const };
     expect(changedOptionLabels(options, 'dddb')).toEqual(['MAPQ 0', 'duplicates off']);
-    expect(changedOptionLabels(options, 'ddda')).toEqual(['MAPQ 0', 'duplicates off', 'CpG-aware recall off']);
+    expect(changedOptionLabels(options, 'ddda')).toEqual(['MAPQ 0', 'duplicates off', 'CpG mask switch off']);
     expect(changedOptionLabels({ ...DEFAULT_OPTIONS, min_mapq: 20 }, 'hia5')).toEqual(['MAPQ 20']);
   });
 
@@ -154,7 +154,7 @@ describe('raw Nanopore (POD5) runs', () => {
     expect(request.options.prob_threshold).toBe(200);  // applies to m6A too
     expect(buildRunRequest({ ...state, enzyme: 'dddb' }).options.dedup).toBe('off');
     expect(buildRunRequest({ ...initialWizardState(null), enzyme: 'dddb' })).not.toHaveProperty('basecall');
-    expect(changedOptionLabels(state.options, 'hia5')).toEqual(['MAPQ 0', 'ML threshold 200']);
+    expect(changedOptionLabels(state.options, 'hia5')).toEqual(['MAPQ 0', 'Probability cutoff 200']);
   });
 
   it('offers Hia5 for reads and POD5 alike and checks the Advanced choices', () => {

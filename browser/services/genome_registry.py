@@ -71,6 +71,39 @@ GENOME_REGISTRY = {
 }
 
 
+# Local mirrors: FIBERBROWSER_GENOME_URLS names a JSON file of {genome_id: {"gtf_url": ..., "fasta_urls": [...]}}
+# whose URLs replace the catalog's for those genomes (an institute mirror, an offline copy, a test server). Only
+# the URL fields of genomes in the catalog are read; anything else in the file is ignored.
+GENOME_URLS_ENV = "FIBERBROWSER_GENOME_URLS"
+_URL_FIELDS = ("gtf_url", "fasta_url", "fasta_urls", "fai_urls")
+
+
+def apply_url_overrides(registry: dict, path: str | None = None) -> list[str]:
+    """Replace catalog URLs from ``path`` (default ``$FIBERBROWSER_GENOME_URLS``); the genome ids changed."""
+    import json
+    path = path if path is not None else os.environ.get(GENOME_URLS_ENV, "").strip()
+    if not path:
+        return []
+    try:
+        with open(os.path.expanduser(path)) as fh:
+            overrides = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"  WARNING: {GENOME_URLS_ENV}: could not read {path}: {exc}")
+        return []
+    changed = []
+    for genome_id, fields in (overrides or {}).items() if isinstance(overrides, dict) else ():
+        if genome_id not in registry or not isinstance(fields, dict):
+            continue
+        for field in _URL_FIELDS:
+            if field in fields:
+                registry[genome_id][field] = fields[field]
+        changed.append(genome_id)
+    return changed
+
+
+apply_url_overrides(GENOME_REGISTRY)
+
+
 def list_genomes(registry: dict | None = None) -> list[dict]:
     """Return public genome metadata for selector endpoints."""
     registry = GENOME_REGISTRY if registry is None else registry

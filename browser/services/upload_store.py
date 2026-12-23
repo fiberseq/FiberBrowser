@@ -205,7 +205,9 @@ def _dir_size(directory: str) -> int:
 def dataset_file_paths(dataset) -> list[str]:
     """Every file a dataset reads: its paths, companion layer files (found next
     to it) and derived-layer bundles with their manifests."""
-    paths: list[str] = list(getattr(dataset, "paths", None) or [])
+    paths: list[str] = list(
+        dataset.peek_paths() if hasattr(dataset, "peek_paths") else (getattr(dataset, "paths", None) or [])
+    )
     for value in (getattr(dataset, "companion_layers", None) or {}).values():
         paths.extend([value] if isinstance(value, str) else list(value or []))
     for meta in (getattr(dataset, "derived_layers", None) or {}).values():

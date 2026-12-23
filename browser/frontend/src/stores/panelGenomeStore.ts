@@ -131,7 +131,19 @@ export const usePanelGenomeStore = create<PanelGenomeState>((set, get) => ({
       // Open at the dataset's best-covered window, as wide as the view now.
       const span = Math.max(1_000, Math.min(200_000, st.end - st.start || 10_000));
       const res = await attachPanelGenome({ span, ...request });
-      if (!res.success) return res;
+      if (!res.success) {
+        // A failed retry (its annotation cancelled or failed) may leave the sequence attached on the server: the
+        // panels show the server's assignments whatever it answered (audit 63 e6).
+        try {
+          attachGeneration += 1;
+          const listed = await getPanelGenomes();
+          const genomes = Object.fromEntries((listed.genomes ?? []).map(g => [g.key, g]));
+          serverLoci = listed.loci ?? {};
+          set({ genomes, assignments: listed.datasets ?? {} });
+          applyToPanels(genomes, listed.datasets ?? {});
+        } catch { /* the answer's error stands */ }
+        return res;
+      }
       const refKey = res.genome?.key ?? request.genome_id ?? '';
       if (res.annotation_error) {
         // The sequence is attached without genes (a declined or failed annotation download): said, not dropped.

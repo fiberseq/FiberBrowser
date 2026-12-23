@@ -29,6 +29,9 @@ export interface ReadPanelFeed {
   dataEnd: number;
   /** SV clusters at the min size in the last settled view (null: none passes, no row). */
   sv: SvSummary | null;
+  /** The read population the settled data were loaded under (panelFeedPolicy): the hub merges a panel's SV summary
+   *  only when it is the current one (merge audit 63 Codex 321 r4 #5). Absent: not judged. */
+  readPolicy?: string;
   /** A first paint: the SV summary waits for the rest of the view's reads (the row keeps its place, empty). */
   svPending?: boolean;
   /** Past the read limit: the reads row shows coverage, these rows have nothing. */

@@ -6,6 +6,7 @@
  */
 import { test, expect, panelButton, panelLaunchers } from './fixtures/server';
 import type { ServerFixture } from './fixtures/server';
+import { closeHubPanel, closeHubTab, FIND_HUB_TABS, hubFlagOn, openHubStateRules, openHubTab, showRailTile, toggleTutorial } from './fixtures/panelActions';
 
 async function gotoFresh(page: any, url: string) {
   await page.addInitScript(() => {
@@ -98,13 +99,32 @@ test('analysis strip opens and closes core release panels', async ({ server, pag
     { id: 'transcription-state', marker: /Select a gene/i },
     { id: 'cluster-detail', marker: /No clusters computed/i },
     { id: 'primer-design', marker: /Select peaks to define the target/i },
-    // The 'history' panel is the Tutorial panel now (guided tour + Copilot); the
-    // undo history itself opens from the Undo/Redo toolbar (release-v1-workflows).
-    { id: 'history', marker: /Take the guided tour/i },
   ];
 
+  // 3.2 with the hub workspace flag on: Footprints is the hub's Footprint classes tab (no tile; FIND_HUB_TABS).
+  const flagOn = await hubFlagOn(page);
   for (const panel of panels) {
-    const button = panelButton(page, panel.id);
+    if (flagOn && FIND_HUB_TABS[panel.id]) {
+      await expect(page.locator(`[data-testid="panel-rail-${panel.id}"], [data-testid="analysis-strip-button-${panel.id}"]`)).toHaveCount(0);
+      const body = await openHubTab(page, panel.id);
+      const marker = panel.role ? body.getByRole(panel.role, { name: panel.marker }) : body.getByText(panel.marker);
+      await expect(marker.first(), `${panel.id} rendered marker (hub tab)`).toBeVisible({ timeout: 10_000 });
+      await closeHubTab(page, panel.id);
+      // Closed as the flag-off panel is: the next panel opens alone beside the reads (with the hub still docked, a
+      // second panel shares the row, and its tile brings it into view rather than closing it).
+      await closeHubPanel(page);
+      continue;
+    }
+    // 3.2 P8 retires Transcription with the flag on (its genes and filters move to the hub's State rules tab): no
+    // launcher then, and State rules opens in the hub instead.
+    if (flagOn && panel.id === 'transcription-state' && !(await page.locator('[data-testid="panel-rail-transcription-state"], [data-testid="analysis-strip-button-transcription-state"], [data-rail-group-panels~="transcription-state"]').count())) {
+      await showRailTile(page, 'feature-hub').then(b => b.click());
+      await expect(await openHubStateRules(page), 'State rules in the hub').toBeVisible({ timeout: 10_000 });
+      await closeHubPanel(page);
+      continue;
+    }
+    // (A tile in a folded rail group shows once its group unfolds.)
+    const button = await showRailTile(page, panel.id);
     await expect(button, `${panel.id} launcher`).toBeVisible();
     await button.click();
     await expect(button, `${panel.id} active state`).toHaveAttribute('aria-pressed', 'true');
@@ -113,6 +133,11 @@ test('analysis strip opens and closes core release panels', async ({ server, pag
     await button.click();
     await expect(button, `${panel.id} inactive state`).toHaveAttribute('aria-pressed', 'false');
   }
+  // The 'history' panel is the Tutorial panel (guided tour + Copilot), opened from the ⋮ menu (no tile since 3.2); the
+  // undo history itself opens from the Undo/Redo toolbar (release-v1-workflows).
+  await expect(panelButton(page, 'history')).toHaveCount(0);
+  await toggleTutorial(page, { viaMenu: true });
+  await expect(page.getByText(/Take the guided tour/i).first()).toBeVisible({ timeout: 10_000 });
 });
 
 test('peak scan, lock, and rules controls stay wired through the toolbar', async ({ server, page, request }) => {

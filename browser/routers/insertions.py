@@ -27,6 +27,20 @@ from utils.responses import ORJSONResponse
 router = APIRouter(tags=["insertions"])
 
 
+def _hidden_list(value) -> tuple:
+    """``hidden_reads`` (a JSON list of read names) as a sorted tuple; empty when absent."""
+    if not value:
+        return ()
+    import json
+    try:
+        names = json.loads(value)
+    except ValueError:
+        raise HTTPException(422, "hidden_reads is a JSON list of read names") from None
+    if not isinstance(names, list):
+        raise HTTPException(422, "hidden_reads is a JSON list of read names")
+    return tuple(sorted({str(x) for x in names if x}))
+
+
 @router.get("/api/insertions/clusters")
 async def get_insertion_clusters(
     chrom: str = Query(...),
@@ -36,6 +50,11 @@ async def get_insertion_clusters(
     min_len: int = Query(DEFAULT_MIN_LEN, ge=1),
     tolerance: int = Query(DEFAULT_TOLERANCE, ge=0, le=1000),
     conflict_options: Optional[str] = Query(None),
+    include_duplicates: bool = Query(False, description="Include duplicate reads (the read track's Show duplicates)"),
+    include_qcfail: bool = Query(False, description="Include SAM QC-fail reads (0x200)"),
+    view_start: Optional[int] = Query(None, ge=0, description="The panel's view, for Spanning reads only"),
+    view_end: Optional[int] = Query(None, ge=0),
+    hidden_reads: Optional[str] = Query(None, description="JSON list of read names hidden in this dataset (Hide read)"),
     request: Request = None,
     state=Depends(get_state),
 ):
@@ -43,13 +62,17 @@ async def get_insertion_clusters(
     Off the read path (services/background_work.py): identical requests share one answer, a
     client that goes away stops it, and the reads' SV events are cached in tiles."""
     from services.background_work import Cancelled, cancelled_response, dataset_identity, run_background
+    hidden = _hidden_list(hidden_reads)
+    view = (view_start, view_end) if view_start is not None and view_end is not None and view_end > view_start else None
     key = ("insertion_clusters", id(state), chrom, start, end, dataset_id, min_len, tolerance, conflict_options,
+           include_duplicates, include_qcfail, view, hidden,
            dataset_identity(state, [dataset_id] if dataset_id else list(getattr(state, "dataset_order", []) or [])),
            repr(getattr(state, "chrom_map", None)))
     try:
         payload = await run_background(
             request, key, insertion_clusters_payload, state, chrom=chrom, start=start, end=end,
             dataset_id=dataset_id, min_len=min_len, tolerance=tolerance, conflict_options=conflict_options,
+            include_duplicates=include_duplicates, include_qcfail=include_qcfail, view=view, hidden_reads=hidden,
         )
     except Cancelled:
         return cancelled_response()
@@ -78,6 +101,9 @@ async def get_insertion_lens(
     layer_names: Optional[str] = Query(None),
     include_methylation: bool = Query(True),
     hide_terminal_gaps: bool = Query(True),
+    hidden_reads: Optional[str] = Query(None, description="JSON list of read names hidden in this dataset (Hide read)"),
+    view_start: Optional[int] = Query(None, ge=0, description="The panel's view, for Spanning reads only"),
+    view_end: Optional[int] = Query(None, ge=0),
     request: Request = None,
     state=Depends(get_state),
 ):
@@ -86,10 +112,11 @@ async def get_insertion_lens(
     this SV" takes it); without them the cluster is found at ``pos``."""
     from services.background_work import Cancelled, cancelled_response, dataset_identity, run_background
     from services.sv_alleles import reference_identity
-    key = ('insertion_lens', id(state), chrom, pos, dataset_id, tolerance, len_min, len_max,
+    hidden = _hidden_list(hidden_reads)
+    key = ('insertion_lens', hidden, id(state), chrom, pos, dataset_id, tolerance, len_min, len_max,
            ref, length, include_duplicates, include_qcfail, flank, max_carriers, max_reference, consensus,
            include_sequences, ml_threshold, layer_names, include_methylation, hide_terminal_gaps,
-           conflict_options, reference_identity(state), repr(getattr(state, 'chrom_map', None)),
+           conflict_options, view_start, view_end, reference_identity(state), repr(getattr(state, 'chrom_map', None)),
            dataset_identity(state, [dataset_id] if dataset_id else list(getattr(state, 'dataset_order', []) or [])))
     try:
         payload = await run_background(
@@ -99,7 +126,8 @@ async def get_insertion_lens(
             max_carriers=max_carriers, max_reference=max_reference, consensus=consensus,
             include_sequences=include_sequences, ml_threshold=ml_threshold,
             layer_names=parse_optional_csv_list(layer_names), include_methylation=include_methylation,
-            hide_terminal_gaps=hide_terminal_gaps, conflict_options=conflict_options,
+            hide_terminal_gaps=hide_terminal_gaps, conflict_options=conflict_options, hidden_reads=hidden,
+            view=(view_start, view_end) if view_start is not None and view_end is not None and view_end > view_start else None,
         )
     except Cancelled:
         return cancelled_response()

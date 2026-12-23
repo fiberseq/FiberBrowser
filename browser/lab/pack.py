@@ -8,12 +8,23 @@ from __future__ import annotations
 from plugins.packs import PackAPI
 
 
-def _export_runs(state, frontend_state, session):
-    # Accessibility (preview) runs: frozen into the session like the footprint-class runs.
-    from lab.services.accessibility_workflow import export_session_runs
-    runs = export_session_runs(state, frontend_state or {})
+def _prepare_runs(state, frontend_state, *, strict: bool = False):
+    # Pure in-memory snapshot under accessibility_lock BEFORE any panel reference lock (R16-M02, R18-H07).
+    from lab.services.accessibility_workflow import snapshot_session_runs_locked
+    return snapshot_session_runs_locked(state, frontend_state or {}, strict=strict)
+
+
+def _finalize_runs(snap, session, *, strict: bool = False):
+    # Off-lock manifest.json read & compression strictly outside workspace/reference/workflow locks (R16-M02, R17-H10).
+    from lab.services.accessibility_workflow import finalize_session_runs_off_lock
+    runs = finalize_session_runs_off_lock(snap, strict=strict)
     if runs:
         session["accessibility_runs"] = runs
+
+
+def _export_runs(state, frontend_state, session):
+    # Legacy single-phase compatibility wrapper.
+    _finalize_runs(_prepare_runs(state, frontend_state), session)
 
 
 def _import_begin(state, session):
@@ -23,7 +34,8 @@ def _import_begin(state, session):
 
 def _import_end(state, session, results):
     from lab.services.accessibility_workflow import restore_session_runs
-    restored, problems = restore_session_runs(state, session)
+    is_strict = bool(getattr(state, "_is_staged_candidate", False))
+    restored, problems = restore_session_runs(state, session, strict=is_strict)
     results["accessibility_runs_restored"] = len(restored)
     results["accessibility_runs_failed"] = problems
 
@@ -60,7 +72,7 @@ def register(api: PackAPI) -> None:
     api.on_session_dispose(dispose_sync)
     api.on_session_import_begin(lambda state, session: dispose_sync(state))
 
-    api.on_session_export(_export_runs)
+    api.on_session_export_staged(_prepare_runs, _finalize_runs)
     api.on_session_import_begin(_import_begin)
     api.on_session_import_end(_import_end)
     api.on_session_dispose(_dispose)

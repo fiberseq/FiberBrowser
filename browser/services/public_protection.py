@@ -762,8 +762,10 @@ class PublicProtection:
             state_fp = pc.fingerprint(visitor)
             if state_fp is None:
                 return None
+            from services.reference_contract import HEADER as _REFERENCE_HEADER
+            reference = next((v for k, v in scope.get("headers") or () if k.lower() == _REFERENCE_HEADER.encode()), b"")
             cache_key = pc.request_key(method, scope.get("path") or "", scope.get("query_string", b""), body,
-                                       "gzip" in accept, state_fp)
+                                       "gzip" in accept, state_fp, reference)
             hit = cache.get(cache_key)
             if hit is None and cache_key in self.inflight and not waited:
                 # The same answer is being computed for someone else: wait for

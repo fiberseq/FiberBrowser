@@ -29,6 +29,24 @@ import weakref
 _owner_locks_guard = threading.Lock()
 _owner_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _owner_locks_by_id: dict = {}
+# Rank-0 per-owner operation locks serializing concurrent registry genome/annotation loads
+# strictly OUTSIDE state_lock / reference_lock so slow downloads & FASTA/GTF opens never
+# hold state_lock (R14-M07).
+_genome_op_locks_guard = threading.Lock()
+_genome_op_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_genome_op_locks_by_id: dict = {}
+
+
+def _genome_load_op_lock(state) -> threading.RLock:
+    owner = reference_owner(state)
+    with _genome_op_locks_guard:
+        try:
+            lock = _genome_op_locks.get(owner)
+            if lock is None:
+                lock = _genome_op_locks[owner] = threading.RLock()
+            return lock
+        except TypeError:
+            return _genome_op_locks_by_id.setdefault(id(owner), threading.RLock())
 
 
 def reference_owner(state):
@@ -173,41 +191,334 @@ def already_loaded_result(state, genome_id: str, info: dict) -> dict:
     }
 
 
-def load_genome_blocking(state, genome_id: str, info: dict) -> dict:
+def _check_genome_load_preconditions_locked(
+    state,
+    *,
+    expected_generation: int | None,
+    expected_project_epoch: int | None,
+    expected_mutation_sig: tuple | None,
+    expected_reference_rev: int | None = None,
+) -> None:
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+        workspace_reference_rev,
+    )
+    check_request_generation(state, context="Load genome")
+    assert_workspace_not_publishing(state, context="Load genome")
+    if expected_generation is not None and workspace_generation(state) != expected_generation:
+        raise WorkspaceReplacedError(
+            expected_generation,
+            workspace_generation(state),
+            "Workspace was replaced before genome load could install.",
+        )
+    if expected_project_epoch is not None and workspace_project_epoch(state) != expected_project_epoch:
+        raise CheckpointRefusalError(
+            "project_switched",
+            "Workspace project changed before genome load could install.",
+            status_code=409,
+            category="conflict",
+        )
+    if expected_reference_rev is not None and workspace_reference_rev(state) != int(expected_reference_rev):
+        raise CheckpointRefusalError(
+            "reference_changed",
+            "Reference or annotation changed before genome load could install.",
+            status_code=409,
+            category="conflict",
+        )
+    if expected_mutation_sig is not None:
+        from services.checkpoints import _live_mutation_signature_locked
+        if _live_mutation_signature_locked(state) != expected_mutation_sig:
+            raise CheckpointRefusalError(
+                "workspace_mutated",
+                "Workspace changed after safety checkpoint was created; refusing stale genome load.",
+                status_code=409,
+                category="conflict",
+            )
+
+
+def _close_handle_off_lock(state, handle) -> None:
+    """Close a retired FASTA handle strictly outside reference_lock/state_lock, unless borrowed from a template."""
+    if handle is None:
+        return
+    template = getattr(state, "__dict__", {}).get("_template")
+    if handle is getattr(template, "fasta", None):
+        return
+    try:
+        handle.close()
+    except Exception:
+        pass
+
+
+def load_genome_blocking(
+    state,
+    genome_id: str,
+    info: dict,
+    progress=None,
+    *,
+    expected_generation: int | None = None,
+    expected_project_epoch: int | None = None,
+    expected_mutation_sig: tuple | None = None,
+    expected_reference_rev: int | None = None,
+) -> dict:
     """Load a registered genome into the provided browser state.
 
-    Nothing to do when the state already has it, coherently, with a FASTA (session restores ask for the saved
-    genome): the loaded FASTA, maybe the user's own, is never replaced by a download. Its annotation is loaded when
-    it is missing or another genome's (``annotation_needed``): ``--fasta dm6.fa`` on a fresh ~/.fiberhmm has no
-    genes, and asking for dm6 then answered "already loaded" with none, so dm6's genes came only after loading
-    another genome first (owner report, 3.1.0 RC). One reference change per state at a time (``reference_lock``):
-    a second request waits for the first and then finds it loaded.
+    Stages cache verification, downloads, FASTA opening, and GTF parsing completely OFF
+    ``reference_lock(state)`` / ``state_lock(state)`` under a Rank-0 per-owner operation lock,
+    holding ``reference_lock(state)`` only for brief identity-checked in-memory installation (R14-M07, R16-H09).
     """
+    from services import download_progress
+    from services.checkpoints import _live_mutation_signature_locked
     from services.server_activity import track_activity
+    from services.workspace_generation import (
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        workspace_generation,
+        workspace_project_epoch,
+        workspace_reference_rev,
+    )
+    from state.browser_state import BrowserState
+
     genome_name = info.get("name") or genome_id
-    # One reference change per state at a time, the no-op check under the same lock: a load never sees, or
-    # leaves, another load's half-installed reference.
     with track_activity("genome_load", f"Loading reference {genome_name}…", state=state, phase="preparing reference"), \
-            reference_lock(state):
-        if genome_sequence_loaded(state, genome_id):
-            # Its sequence (maybe the user's own --fasta) stays: only a missing or foreign annotation is loaded.
-            if annotation_needed(state, genome_id, info):
+            download_progress.tracking(genome_id, label=info.get("name"), callback=progress), \
+            _genome_load_op_lock(state):
+        # 1) Brief locked check: validate workspace identity & check if sequence/annotation already loaded.
+        with reference_lock(state):
+            _check_genome_load_preconditions_locked(
+                state,
+                expected_generation=expected_generation,
+                expected_project_epoch=expected_project_epoch,
+                expected_mutation_sig=expected_mutation_sig,
+                expected_reference_rev=expected_reference_rev,
+            )
+            if download_progress.cancelled():
+                return {"success": False, "genome_id": genome_id, "name": info.get("name", genome_id),
+                        "cancelled": True, "fasta_loaded": False, "fasta_error": "Cancelled: nothing was changed"}
+            eff_gen = expected_generation if expected_generation is not None else workspace_generation(state)
+            eff_epoch = expected_project_epoch if expected_project_epoch is not None else workspace_project_epoch(state)
+            eff_ref_rev = expected_reference_rev if expected_reference_rev is not None else workspace_reference_rev(state)
+            init_ref_id = (
+                getattr(state, "current_genome", None),
+                getattr(state, "fasta_path", None),
+                id(getattr(state, "fasta", None)),
+            )
+            seq_loaded = genome_sequence_loaded(state, genome_id)
+            need_ann = annotation_needed(state, genome_id, info) if seq_loaded else False
+            if seq_loaded and not need_ann:
+                return already_loaded_result(state, genome_id, info)
+            had_foreign_gtf = getattr(state, "gtf_data", None) is not None
+            previous_genome = getattr(state, "current_genome", None)
+
+        # 2) Sequence already loaded; stage only missing/foreign annotation OFF-LOCK.
+        if seq_loaded and need_ann:
+            gtf_data, gtf_cache_path, ann_res = _stage_registry_annotation_off_lock(genome_id, info)
+            with reference_lock(state):
+                _check_genome_load_preconditions_locked(
+                    state,
+                    expected_generation=eff_gen,
+                    expected_project_epoch=eff_epoch,
+                    expected_mutation_sig=expected_mutation_sig,
+                    expected_reference_rev=eff_ref_rev,
+                )
+                cur_ref_id = (
+                    getattr(state, "current_genome", None),
+                    getattr(state, "fasta_path", None),
+                    id(getattr(state, "fasta", None)),
+                )
+                if cur_ref_id != init_ref_id:
+                    from services.checkpoint_schema import CheckpointRefusalError
+                    raise CheckpointRefusalError(
+                        "reference_changed",
+                        "Active reference changed while loading gene annotations.",
+                        status_code=409,
+                        category="conflict",
+                    )
                 result = already_loaded_result(state, genome_id, info)
-                foreign = getattr(state, "gtf_data", None) is not None
-                _load_registry_annotation(state, genome_id, info, result)
+                result.update(ann_res)
                 result["gtf_loaded"] = bool(result.get("gtf_loaded"))
                 if result["gtf_loaded"]:
+                    state.gtf_data = gtf_data
+                    state.gtf_path = gtf_cache_path
+                    set_pending_annotation(state, None)
                     result["message"] = "Genome already loaded; its annotation loaded"
-                elif foreign and not result.get("needs_confirmation"):
-                    # Another genome's genes never stay under this one (they would be drawn on its contigs).
+                    bump_workspace_mutation_rev(state)
+                    bump_workspace_reference_rev(state)
+                elif result.get("needs_confirmation"):
+                    # R15-H11: Never leave another genome's annotation attached when awaiting confirmation.
+                    if had_foreign_gtf and (
+                        previous_genome != genome_id
+                        or registry_annotation_of(state) not in (None, genome_id)
+                        or annotation_fits(state) is False
+                    ):
+                        state.gtf_data = None
+                        state.gtf_path = None
+                        bump_workspace_reference_rev(state)
+                    set_pending_annotation(state, genome_id)
+                elif had_foreign_gtf and not result.get("cancelled"):
                     state.gtf_data = None
                     state.gtf_path = None
+                    bump_workspace_mutation_rev(state)
+                    bump_workspace_reference_rev(state)
+                result["_post_install_mutation_sig"] = _live_mutation_signature_locked(state)
+                result["_post_install_generation"] = workspace_generation(state)
                 return result
-            return already_loaded_result(state, genome_id, info)
-        result = _load_genome_unlocked(state, genome_id, info)
-        if result.get("fasta_loaded") and getattr(state, "fasta", None) is not None:
-            state.registry_fasta = (genome_id, getattr(state, "fasta_path", None))
-        return result
+
+        # 3) Full genome load: stage FASTA & annotation completely OFF reference_lock / state_lock (R14-M07)!
+        orig_load_fasta = getattr(BrowserState, "_orig_load_fasta_fn", BrowserState._load_fasta)
+        use_staged_fasta = (
+            isinstance(state, BrowserState)
+            and hasattr(state, "stage_fasta_off_lock")
+            and "_load_fasta" not in getattr(state, "__dict__", {})
+            and type(state)._load_fasta is orig_load_fasta
+        )
+        if not use_staged_fasta:
+            # Custom test mock state overriding _load_fasta: run off-lock against a staging call only if safe,
+            # or fall back to legacy path for non-BrowserState test doubles while keeping real BrowserState 100% off-lock.
+            with reference_lock(state):
+                _check_genome_load_preconditions_locked(
+                    state,
+                    expected_generation=eff_gen,
+                    expected_project_epoch=eff_epoch,
+                    expected_mutation_sig=expected_mutation_sig,
+                    expected_reference_rev=eff_ref_rev,
+                )
+                result = _load_genome_unlocked(state, genome_id, info)
+                if result.get("fasta_loaded") and getattr(state, "fasta", None) is not None:
+                    state.registry_fasta = (genome_id, getattr(state, "fasta_path", None))
+                    result["fasta_path"] = getattr(state, "fasta_path", None)
+                if result.get("success") or result.get("fasta_loaded"):
+                    bump_workspace_mutation_rev(state)
+                    bump_workspace_reference_rev(state)
+                result["_post_install_mutation_sig"] = _live_mutation_signature_locked(state)
+                result["_post_install_generation"] = workspace_generation(state)
+                return result
+
+        staged_fasta = None
+        retired_fasta = None
+        try:
+            result = {"success": False, "genome_id": genome_id, "name": info["name"]}
+            fasta_error = "No FASTA for this genome"
+            try:
+                print(f"\n=== Loading genome: {info['name']} ===")
+                local_genome_dir = os.path.join(os.path.expanduser("~"), ".fiberhmm", "genomes")
+                fasta_urls = list(info.get("fasta_urls") or [])
+                fasta_url = info.get("fasta_url")
+                if fasta_url and fasta_url not in fasta_urls:
+                    fasta_urls.insert(0, fasta_url)
+                fai_urls = list(info.get("fai_urls") or [])
+                fai_url = info.get("fai_url")
+                primary_url = fasta_urls[0] if fasta_urls else fasta_url
+                if primary_url:
+                    from state.browser_state import cached_fasta_path, verified_cached_fasta
+                    local_fasta = cached_fasta_path(local_genome_dir, fasta_urls or [primary_url])
+                    verified = None
+                    if os.path.exists(local_fasta):
+                        print(f"  FASTA (cached): {local_fasta}")
+                        verified = verified_cached_fasta(fasta_urls or [primary_url])
+                    if verified:
+                        staged_fasta, fasta_error = state.stage_fasta_off_lock(verified)
+                    else:
+                        download_progress.stage("downloading", "sequence")
+                        print(f"  FASTA: {primary_url} (+{len(fasta_urls) - 1} fallbacks)")
+                        staged_fasta, fasta_error = state.stage_fasta_off_lock(
+                            primary_url,
+                            fai_url=fai_url,
+                            fasta_urls=fasta_urls,
+                            fai_urls=fai_urls,
+                        )
+                if fasta_error is None and staged_fasta is not None:
+                    result["fasta_loaded"] = True
+                    result["fasta_path"] = staged_fasta.get("path")
+                else:
+                    result["fasta_loaded"] = False
+                    result["fasta_error"] = "Failed to download or load FASTA (non-fatal)"
+                    print("  FASTA not available; genome will load without sequence view")
+            except Exception as exc:
+                print(f"  ERROR loading remote FASTA: {exc}")
+                result["fasta_error"] = str(exc)
+                result["fasta_loaded"] = False
+
+            if download_progress.cancelled() and not result.get("fasta_loaded"):
+                result.update(cancelled=True, fasta_error="Cancelled: nothing was changed")
+                return result
+
+            from services.http_download import confirmation_needed
+            pending = confirmation_needed()
+            if pending is not None and not result.get("fasta_loaded"):
+                result.update(needs_confirmation=True, download=dict(pending))
+                result.pop("fasta_error", None)
+                return result
+
+            gtf_data, gtf_cache_path, ann_res = _stage_registry_annotation_off_lock(genome_id, info)
+            result.update(ann_res)
+
+            if result.get("cancelled"):
+                # Cancelled while annotation downloaded: nothing in live state was touched!
+                result.update(
+                    success=False,
+                    fasta_loaded=False,
+                    gtf_loaded=False,
+                    fasta_error="Cancelled: nothing was changed",
+                    gtf_error="Cancelled: nothing was changed",
+                )
+                result.pop("fasta_path", None)
+                return result
+
+            result["success"] = bool(result.get("gtf_loaded", False) or result.get("fasta_loaded", False))
+
+            # 4) Short pure-in-memory installation under reference_lock(state) with full revalidation!
+            with reference_lock(state):
+                _check_genome_load_preconditions_locked(
+                    state,
+                    expected_generation=eff_gen,
+                    expected_project_epoch=eff_epoch,
+                    expected_mutation_sig=expected_mutation_sig,
+                    expected_reference_rev=eff_ref_rev,
+                )
+                switching = getattr(state, "current_genome", None) != genome_id
+                if staged_fasta is not None and result.get("fasta_loaded"):
+                    retired_fasta = state.install_staged_fasta_locked(staged_fasta)
+                    staged_fasta = None  # ownership transferred to state
+                    state.registry_fasta = (genome_id, getattr(state, "fasta_path", None))
+                    result["fasta_path"] = getattr(state, "fasta_path", None)
+                elif result["success"] and switching and not result.get("fasta_loaded"):
+                    retired_fasta = getattr(state, "fasta", None)
+                    state.fasta = None
+                    state.fasta_path = None
+
+                if result.get("gtf_loaded"):
+                    state.gtf_data = gtf_data
+                    state.gtf_path = gtf_cache_path
+                    set_pending_annotation(state, None)
+                elif result.get("needs_confirmation"):
+                    # R15-H11: Never preserve a previous genome's GTF under a switched genome ID while
+                    # awaiting annotation confirmation (even when contig lengths match!).
+                    if result["success"] and (switching or registry_annotation_of(state) not in (None, genome_id)):
+                        state.gtf_data = None
+                        state.gtf_path = None
+                    set_pending_annotation(state, genome_id)
+                elif result["success"] and switching:
+                    state.gtf_data = None
+                    state.gtf_path = None
+
+                if result["success"]:
+                    state.current_genome = genome_id
+                if result["success"] or result.get("fasta_loaded"):
+                    bump_workspace_mutation_rev(state)
+                    bump_workspace_reference_rev(state)
+                result["_post_install_mutation_sig"] = _live_mutation_signature_locked(state)
+                result["_post_install_generation"] = workspace_generation(state)
+            return result
+        finally:
+            if staged_fasta is not None:
+                BrowserState.dispose_staged_fasta(staged_fasta)
+            if retired_fasta is not None:
+                _close_handle_off_lock(state, retired_fasta)
 
 
 def registry_annotation_path(genome_id: str) -> str:
@@ -371,78 +682,240 @@ def annotation_needed(state, genome_id: str, info: dict) -> bool:
     return annotation_fits(state) is False
 
 
-@publishes_reference
-def load_genome_annotation_blocking(state, genome_id: str, info: dict) -> dict:
+def load_genome_annotation_blocking(
+    state,
+    genome_id: str,
+    info: dict,
+    progress=None,
+    *,
+    expected_generation: int | None = None,
+    expected_project_epoch: int | None = None,
+    expected_reference_rev: int | None = None,
+) -> dict:
     """The registry genome's default annotation in place of the loaded one ("Reset to dm6 genes"): from the cache,
-    else downloaded (with the download policy of a genome load). The FASTA is left alone. A reference of another
-    assembly is refused: its genes would not be on its contigs."""
+    else downloaded (with the download policy of a genome load). Stages download & parsing OFF-LOCK (R14-M07) and
+    revalidates workspace generation, project epoch, reference rev, and active reference before publication (R15-H10, R16-H09)."""
+    from services.download_progress import tracking
     from services.server_activity import track_activity
     genome_name = info.get("name") or genome_id
-    with track_activity("gtf_load", f"Loading {genome_name} gene annotations…", state=state, phase="loading GTF"):
-        result = {"success": False, "genome_id": genome_id, "name": info.get("name", genome_id)}
+    with track_activity("gtf_load", f"Loading {genome_name} gene annotations…", state=state, phase="loading GTF"), \
+            tracking(genome_id, label=info.get("name"), callback=progress), \
+            _genome_load_op_lock(state):
+        return _load_genome_annotation(
+            state,
+            genome_id,
+            info,
+            expected_generation=expected_generation,
+            expected_project_epoch=expected_project_epoch,
+            expected_reference_rev=expected_reference_rev,
+        )
+
+
+def _load_genome_annotation(
+    state,
+    genome_id: str,
+    info: dict,
+    *,
+    expected_generation: int | None = None,
+    expected_project_epoch: int | None = None,
+    expected_reference_rev: int | None = None,
+) -> dict:
+    result = {"success": False, "genome_id": genome_id, "name": info.get("name", genome_id)}
+    from services import download_progress
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+        workspace_reference_rev,
+    )
+    with reference_write_lock(state):
+        check_request_generation(state, context="Load genome annotation")
+        assert_workspace_not_publishing(state, context="Load genome annotation")
+        init_gen = workspace_generation(state)
+        init_epoch = workspace_project_epoch(state)
+        init_ref_rev = workspace_reference_rev(state)
+        if expected_generation is not None and init_gen != int(expected_generation):
+            raise WorkspaceReplacedError(
+                expected_generation,
+                init_gen,
+                "Workspace was replaced before genome annotation load started.",
+            )
+        if expected_project_epoch is not None and init_epoch != int(expected_project_epoch):
+            raise CheckpointRefusalError(
+                "project_switched",
+                "Workspace project changed before genome annotation load started.",
+                status_code=409,
+                category="conflict",
+            )
+        if expected_reference_rev is not None and init_ref_rev != int(expected_reference_rev):
+            raise CheckpointRefusalError(
+                "reference_changed",
+                "Reference or annotation changed before genome annotation load started.",
+                status_code=409,
+                category="conflict",
+            )
+        if download_progress.cancelled():
+            result.update(cancelled=True, gtf_loaded=False, gtf_error="Cancelled: the annotation was not changed")
+            return result
         if not info.get("gtf_url"):
             result["gtf_error"] = f"{genome_id} has no annotation to load"
             return result
-        from services.genome_check import loaded_reference
-        reference = loaded_reference(state)
-        if reference["kind"] == "fasta" and reference["assembly"] and reference["assembly"] != genome_id:
-            result["gtf_error"] = f"The loaded reference is {reference['assembly']}, not {genome_id}: switch the genome instead"
-            return result
-        _load_registry_annotation(state, genome_id, info, result)
-        if result.get("gtf_loaded") and getattr(state, "fasta", None) is None and getattr(state, "current_genome", None) is None:
-            # Annotation only (no reference yet): the genome it is.
-            state.current_genome = genome_id
-        result["success"] = bool(result.get("gtf_loaded"))
+        init_ref_id = (
+            getattr(state, "current_genome", None),
+            getattr(state, "fasta_path", None),
+            id(getattr(state, "fasta", None)),
+        )
+    # Check reference assembly compatibility strictly OFF reference_write_lock (avoids md5/stat I/O under lock, R15-M05).
+    from services.genome_check import loaded_reference
+    reference = loaded_reference(state)
+    if reference["kind"] == "fasta" and reference["assembly"] and reference["assembly"] != genome_id:
+        result["gtf_error"] = f"The loaded reference is {reference['assembly']}, not {genome_id}: switch the genome instead"
         return result
+    gtf_data, gtf_cache_path, ann_res = _stage_registry_annotation_off_lock(genome_id, info)
+    result.update(ann_res)
+    with reference_write_lock(state):
+        check_request_generation(state, context="Load genome annotation")
+        assert_workspace_not_publishing(state, context="Load genome annotation")
+        cur_gen = workspace_generation(state)
+        if cur_gen != init_gen:
+            raise WorkspaceReplacedError(
+                init_gen,
+                cur_gen,
+                "Workspace was replaced while loading gene annotations.",
+            )
+        cur_epoch = workspace_project_epoch(state)
+        if cur_epoch != init_epoch:
+            raise CheckpointRefusalError(
+                "project_switched",
+                "Workspace project changed while loading gene annotations.",
+                status_code=409,
+                category="conflict",
+            )
+        cur_ref_id = (
+            getattr(state, "current_genome", None),
+            getattr(state, "fasta_path", None),
+            id(getattr(state, "fasta", None)),
+        )
+        if cur_ref_id != init_ref_id or workspace_reference_rev(state) != init_ref_rev:
+            raise CheckpointRefusalError(
+                "reference_changed",
+                "Active reference or annotation changed while loading gene annotations.",
+                status_code=409,
+                category="conflict",
+            )
+        if result.get("gtf_loaded"):
+            state.gtf_data = gtf_data
+            state.gtf_path = gtf_cache_path
+            set_pending_annotation(state, None)
+            if getattr(state, "fasta", None) is None and getattr(state, "current_genome", None) is None:
+                state.current_genome = genome_id
+            bump_workspace_mutation_rev(state)
+            bump_workspace_reference_rev(state)
+        elif result.get("needs_confirmation"):
+            set_pending_annotation(state, genome_id)
+    result["success"] = bool(result.get("gtf_loaded"))
+    return result
 
 
-def _load_registry_annotation(state, genome_id: str, info: dict, result: dict) -> None:
-    """The registry annotation (cached, else downloaded) into ``state``; outcome in ``result`` (gtf_loaded,
-    gene_count, gtf_error, needs_confirmation). Callers hold the reference lock."""
+def _stage_registry_annotation_off_lock(genome_id: str, info: dict) -> tuple[object, str | None, dict]:
+    """Download/verify & parse a registry GTF completely OFF ``reference_lock`` / ``state_lock`` (R14-M07)."""
     gtf_url = info.get("gtf_url")
     if not gtf_url:
-        return
+        return None, None, {}
+    out: dict = {}
+    from services import download_progress
     try:
         cache_dir = os.path.join(os.path.expanduser("~"), ".fiberhmm", "genomes")
         os.makedirs(cache_dir, exist_ok=True)
         gtf_cache_path = os.path.join(cache_dir, f"{genome_id}.gtf")
 
         from services.download_locks import holding
-
         with holding(os.path.abspath(gtf_cache_path)):
             _download_gtf(gtf_url, gtf_cache_path)
 
         from services.gene_annotations import load_gtf
-
-        state.gtf_data = load_gtf(gtf_cache_path)
-        state.gtf_path = gtf_cache_path
-        gene_count = len(state.gtf_data.get("transcripts", [])) if state.gtf_data else 0
+        download_progress.stage("indexing", "genes")
+        gtf_data = load_gtf(gtf_cache_path)
+        download_progress.check()
+        gene_count = len(gtf_data.get("transcripts", [])) if gtf_data else 0
         print(f"  GTF loaded: {gene_count} transcripts")
-        result["gtf_loaded"] = True
-        result["gene_count"] = gene_count
+        out["gtf_loaded"] = True
+        out["gene_count"] = gene_count
+        return gtf_data, gtf_cache_path, out
+    except Exception as exc:
+        from services.http_download import DownloadCancelled, LargeDownload, confirmation_needed
+        if isinstance(exc, DownloadCancelled):
+            print("  GTF download cancelled")
+            out.update(cancelled=True, gtf_loaded=False, gtf_error="Cancelled: the annotation was not changed")
+            return None, None, out
+        if isinstance(exc, LargeDownload):
+            print(f"  GTF needs confirmation: {exc}")
+            out.update(needs_confirmation=True, download=dict(confirmation_needed() or {
+                "kind": "confirm", "url": exc.url, "bytes": exc.total, "threshold": exc.threshold}))
+            out["gtf_loaded"] = False
+            return None, None, out
+        if download_progress.cancelled():
+            print(f"  GTF download cancelled ({exc})")
+            out.update(cancelled=True, gtf_loaded=False, gtf_error="Cancelled: the annotation was not changed")
+            return None, None, out
+        print(f"  ERROR loading GTF: {exc}")
+        out["gtf_error"] = str(exc)
+        out["gtf_loaded"] = False
+        return None, None, out
+
+
+def _load_registry_annotation(state, genome_id: str, info: dict, result: dict) -> None:
+    """Legacy locked helper delegating to ``_stage_registry_annotation_off_lock``."""
+    gtf_data, gtf_cache_path, ann_res = _stage_registry_annotation_off_lock(genome_id, info)
+    result.update(ann_res)
+    if result.get("gtf_loaded"):
+        state.gtf_data = gtf_data
+        state.gtf_path = gtf_cache_path
         result.pop("gtf_error", None)
         set_pending_annotation(state, None)
-    except Exception as exc:
-        from services.http_download import LargeDownload, confirmation_needed
-        if isinstance(exc, LargeDownload):
-            # The annotation is over the download warning size and was not confirmed: the sequence is loaded,
-            # the annotation waits. The caller asks the user; the confirmed retry is not "already loaded"
-            # (genome_already_loaded checks pending_annotation) and downloads it.
-            print(f"  GTF needs confirmation: {exc}")
-            result.update(needs_confirmation=True, download=dict(confirmation_needed() or {
-                "kind": "confirm", "url": exc.url, "bytes": exc.total, "threshold": exc.threshold}))
-            result["gtf_loaded"] = False
-            set_pending_annotation(state, genome_id)
-        else:
-            print(f"  ERROR loading GTF: {exc}")
-            result["gtf_error"] = str(exc)
-            result["gtf_loaded"] = False
+    elif result.get("needs_confirmation"):
+        set_pending_annotation(state, genome_id)
+
+
+# The shared reference fields (BrowserState._SHARED_MUTABLE): a switch cancelled half-way puts them back.
+REFERENCE_FIELDS = ('gtf_data', 'gtf_path', 'fasta', 'fasta_path', 'fasta_error', 'reference_pairs', 'chroms',
+                    'chrom_map', 'current_genome', 'circular_chroms', 'plasmid_sequences', 'plasmid_metadata',
+                    '_gtf_reference_lengths', 'registry_fasta')
+_MISSING = object()
+
+
+def _reference_snapshot(state) -> dict:
+    import copy
+    out = {}
+    for name in REFERENCE_FIELDS:
+        value = getattr(state, name, _MISSING)
+        out[name] = copy.copy(value) if isinstance(value, (dict, list, set)) else value
+    return out
+
+
+def _restore_reference(state, snapshot: dict) -> None:
+    """The reference as ``snapshot`` had it. A FASTA handle opened since is dropped, not closed: a workspace forked
+    meanwhile may borrow it (sandbox.py, when it could not reopen the file), and closing it under that workspace would
+    fail its next fetch (audit 63 g1); the handle closes when the last holder lets it go."""
+    for name, value in snapshot.items():
+        if value is _MISSING:
+            continue
+        try:
+            setattr(state, name, value)
+        except AttributeError:
+            pass
 
 
 def _load_genome_unlocked(state, genome_id: str, info: dict) -> dict:
     result = {"success": False, "genome_id": genome_id, "name": info["name"]}
     fasta_error = "No FASTA for this genome"
     previous_genome = getattr(state, "current_genome", None)
+    before = _reference_snapshot(state)
 
     try:
         print(f"\n=== Loading genome: {info['name']} ===")
@@ -472,6 +945,8 @@ def _load_genome_unlocked(state, genome_id: str, info: dict) -> dict:
             if verified:
                 fasta_error = state._load_fasta(verified)
             else:
+                from services import download_progress
+                download_progress.stage("downloading", "sequence")
                 print(f"  FASTA: {primary_url} (+{len(fasta_urls) - 1} fallbacks)")
                 fasta_error = state._load_fasta(
                     primary_url,
@@ -493,6 +968,12 @@ def _load_genome_unlocked(state, genome_id: str, info: dict) -> dict:
         result["fasta_error"] = str(exc)
         result["fasta_loaded"] = False
 
+    from services import download_progress
+    if download_progress.cancelled() and not result.get("fasta_loaded"):
+        # Cancelled while the sequence downloaded: nothing changed (the partial file is gone).
+        result.update(cancelled=True, fasta_error="Cancelled: nothing was changed")
+        return result
+
     # The FASTA is over the download warning size and was not confirmed (services/http_download.py): nothing was
     # downloaded and nothing changes (no annotation without its sequence); the caller asks the user first.
     from services.http_download import confirmation_needed
@@ -503,6 +984,15 @@ def _load_genome_unlocked(state, genome_id: str, info: dict) -> dict:
         return result
 
     _load_registry_annotation(state, genome_id, info, result)
+
+    if result.get("cancelled"):
+        # Cancelled while the annotation downloaded, after the sequence loaded: the switch is undone, so the genome
+        # and its annotation are the ones before (the sequence stays in the cache for the next load). Also a reload
+        # of the current genome's id (its sequence replaced): what it had before stays (audit 63 g1).
+        _restore_reference(state, before)
+        result.update(success=False, fasta_loaded=False, gtf_loaded=False, fasta_error="Cancelled: nothing was changed",
+                      gtf_error="Cancelled: nothing was changed")
+        return result
 
     result["success"] = result.get("gtf_loaded", False) or result.get("fasta_loaded", False)
     if result["success"]:
@@ -541,15 +1031,22 @@ def _download_gtf(gtf_url: str, gtf_cache_path: str) -> None:
         tmp_path = gtf_cache_path + ".tmp"
         gz_path = tmp_path + ".gz"
         try:
-            if gtf_url.endswith(".gz"):
-                _http_fetch(gtf_url, gz_path)   # complete or it raises (http_download), nothing published
+            from services import download_progress
+            download_progress.stage("downloading", "genes")
+            _http_fetch(gtf_url, gz_path)   # complete or it raises (http_download), nothing published
+            with open(gz_path, "rb") as fh:
+                # Compressed or not by its bytes, not its URL: a mirror's ``genes.gtf.gz?token=...`` is still gzip,
+                # and a plain GTF behind a ``.gz`` name is not.
+                compressed = fh.read(2) == b"\x1f\x8b"
+            if compressed:
+                download_progress.stage("decompressing", "genes")   # a cancel before this stops here
                 print("  Decompressing GTF...")
                 with gzip.open(gz_path, "rb") as f_in:
                     with open(tmp_path, "wb") as f_out:
                         shutil.copyfileobj(f_in, f_out)
                 os.remove(gz_path)
             else:
-                _http_fetch(gtf_url, tmp_path)
+                os.replace(gz_path, tmp_path)
             os.rename(tmp_path, gtf_cache_path)
         except BaseException:
             # A failed or truncated download leaves no temporary behind: the next load tries again.

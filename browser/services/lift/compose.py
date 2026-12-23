@@ -87,7 +87,7 @@ _SOURCE_SPAN_KEYS = ("source_intervals", "family_intervals")
 _REPLACED = {"intervals", "qualities", "fire", "layers", "deam", "cigar", "sv", "reference_start", "reference_end",
              "sv_evidence", "aligned_blocks", "sv_segments", "sv_alignments", "sequence_span",
              "alignment_orientation", "alignment_spans", "_fiberbrowser_terminal_gaps", "methyl", "strand",
-             "strand_conflict", *_POINT_FIELDS}
+             "strand_conflict", "source_intervals", *_POINT_FIELDS}  # primary whole spans: not lifted (audit 63 e9)
 # Below this many intervals a group is mapped with plain Python (numpy setup costs more).
 _SMALL_GROUP = 24
 

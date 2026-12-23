@@ -449,6 +449,35 @@ def test_python_cluster_tsv_keeps_the_fit_not_a_refill_pass():
         je.resolve_dataset_id = orig
 
 
+def test_a_navigation_projection_never_makes_refill_labels_the_fit(standalone_app):
+    """3.1.4 merge Codex #3: after a refill with a tight cutoff (reads it leaves Unassigned), a dynamic reassignment
+    publish (no cutoff) does not relabel the refill's reads and does not make them the fit's; the next refill pass
+    still replaces them."""
+    from services.clustering_endpoint import fit_assignments
+    with state_client(standalone_app, {"demo": str(DEMO_BAM)}) as (client, state):
+        peaks = client.post(f"/api/scan_peaks?{Q}&dataset_id=demo&min_footprints=0", json={}).json()["peaks"]
+        regions = [{"start": p["start"], "end": p["end"], "mode": "accessibility"} for p in peaks if p["layer"] <= 1][:3]
+        fit = client.post(f"/api/cluster_all?{Q}&min_footprints=0", json={
+            "dataset_ids": ["demo"], "peak_regions": regions, "k": 3, "method": "kmeans", "max_reads": 150, "sample_seed": "t"}).json()
+        fit_labels = dict(fit["results"]["demo"]["assignments"])
+        body = {"dataset_ids": ["demo"], "peak_regions": fit["peak_regions"], "cluster_patterns": {},
+                "cluster_centroids": fit["cluster_centroids"], "cluster_peak_widths": fit["cluster_peak_widths"],
+                "sample_seed": "t"}
+        ds = state.datasets["demo"]
+        ds.cluster_assignments, ds.cluster_refill_added = dict(fit_labels), None
+        client.post(f"/api/assign_to_clusters?{Q}&spanning=false&min_footprints=0", json={**body, "max_distance": 0.05})
+        refilled = dict(ds.cluster_assignments)
+        added = {r: c for r, c in refilled.items() if r not in fit_labels}
+        assert any(c == UNASSIGNED_CLUSTER_ID for c in added.values())
+        # A pan's dynamic reassignment over the same reads, no cutoff.
+        client.post(f"/api/assign_to_clusters?{Q}&spanning=false&min_footprints=0", json=body)
+        assert {r: ds.cluster_assignments[r] for r in added} == added
+        assert fit_assignments(ds) == fit_labels
+        # The refill's next pass (another cutoff) still moves its own reads.
+        client.post(f"/api/assign_to_clusters?{Q}&spanning=false&min_footprints=0", json={**body, "max_distance": 1})
+        assert fit_assignments(ds) == fit_labels
+
+
 def test_python_dissolve_and_auto_cull_never_make_refill_labels_the_fit(monkeypatch):
     """3.1.5 integration audit #2: a client sending the live labels (Python get_clusters() while a refill pass's
     labels are stored) to dissolve_cluster or auto_cull_clusters acts on the fit; the refill-only read never becomes

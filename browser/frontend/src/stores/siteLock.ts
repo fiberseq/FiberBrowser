@@ -31,6 +31,19 @@ export function isPanOrZoom(prev: Span, next: Span): boolean {
   return next.start <= prev.end + span && next.end >= prev.start - span;
 }
 
+/** Whether `next` remains within the loaded/prefetched window around `origin` (always at least isPanOrZoom). */
+export function isWithinLoadedWindow(origin: Span, next: Span, prefetchMultiplier?: number): boolean {
+  if (origin.chrom !== next.chrom) return false;
+  if (isPanOrZoom(origin, next)) return true;
+  const span = Math.max(1, origin.end - origin.start);
+  const mult = Math.max(1, Number(prefetchMultiplier ?? 1) || 1);
+  if (mult <= 1) return false;
+  const pad = Math.floor((span * (mult - 1)) / 2);
+  const broadStart = Math.max(0, origin.start - pad);
+  const broadEnd = origin.end + pad;
+  return next.start >= broadStart && next.end <= broadEnd;
+}
+
 /** Move target the way prev became next. */
 export function moveLikewise(target: Span, prev: Span, next: Span): Span {
   const factor = (next.end - next.start) / Math.max(1, prev.end - prev.start);

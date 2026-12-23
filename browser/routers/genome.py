@@ -5,10 +5,11 @@ Extracted from server.py.
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 import re
 import os
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from state.dependencies import get_dafc_state, get_state
 from services.genome_loading import load_genome_blocking
@@ -23,6 +24,7 @@ from services.genome_registry import (
 )
 from services.local_paths import normalize_local_path, path_access_error
 from services.primer_config import primer_config_payload
+from services.reference_contract import active_reference as _active_reference
 from services.runtime import copilot_included, get_public_mode
 from utils.chrom import normalize_chrom_name
 
@@ -122,34 +124,82 @@ def _path_key(path: str) -> str:
     return path if is_browsable_ref(path) else os.path.abspath(path)
 
 
-def _load_plasmid_into_state(state, plasmid: PlasmidMap, path: str) -> dict:
+def _load_plasmid_into_state(state, plasmid: PlasmidMap, path: str, *, record_library: bool = True) -> dict:
     """Publish a parsed plasmid map (sequence, metadata, features, genome id) under the state lock; the map is
-    read and parsed by the caller, outside it."""
-    # Datasets and the reference it lands in: the workspace's state lock, then (a panel view) its context's.
+    read and parsed by the caller, outside it. Performs ZERO filesystem I/O under lock (R18-M02, R20-M01)."""
+    # Pre-resolve imports & sequence digest strictly BEFORE entering reference_write_lock (R18-M02).
     from services.genome_loading import reference_write_lock
+    from services.library_hooks import note_plasmid_map_opened
+    from services.plasmid_reconcile import sequence_md5
+    import services.supplemental_sequences  # noqa: F401 - pre-import off-lock (R18-M02)
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+    )
+    map_md5 = sequence_md5(plasmid.sequence)
+    gtf_features = plasmid_features_to_gtf_data(plasmid)
+    # Datasets and the reference it lands in: the workspace's state lock, then (a panel view) its context's.
     with reference_write_lock(state):
-        return _publish_plasmid(state, plasmid, path)
+        check_request_generation(state, context="Load plasmid")
+        assert_workspace_not_publishing(state, context="Load plasmid")
+        res = _publish_plasmid(
+            state,
+            plasmid,
+            path,
+            map_md5=map_md5,
+            gtf_features=gtf_features,
+            record_library=False,
+        )
+    if record_library and path:
+        note_plasmid_map_opened(path)
+    return res
 
 
-def _publish_plasmid(state, plasmid: PlasmidMap, path: str) -> dict:
+def _publish_plasmid(
+    state,
+    plasmid: PlasmidMap,
+    path: str,
+    *,
+    map_md5: str | None = None,
+    gtf_features: dict | None = None,
+    record_library: bool = False,
+) -> dict:
+    from services.workspace_generation import bump_workspace_mutation_rev, bump_workspace_reference_rev
     label = os.path.basename(path) or plasmid.name
-    state.add_supplemental_plasmid_reference(
-        plasmid.name,
-        plasmid.sequence,
+    add_kw = dict(
         source="plasmid_map",
         path=path,
         label=label,
         circular=plasmid.circular,
     )
-    from services.plasmid_reconcile import sequence_md5
+    if getattr(type(state), "_supports_record_library_kwarg", False):
+        add_kw["record_library"] = record_library
+    state.add_supplemental_plasmid_reference(
+        plasmid.name,
+        plasmid.sequence,
+        **add_kw,
+    )
+    if map_md5 is None:
+        from services.plasmid_reconcile import sequence_md5
+        map_md5 = sequence_md5(plasmid.sequence)
     metadata = dict(state.plasmid_metadata or {})
     # The map's own sequence (its origin): a BAM contig is matched against it.
-    metadata[plasmid.name] = {**(metadata.get(plasmid.name) or {}), "map_md5": sequence_md5(plasmid.sequence), "frame_offset": 0}
+    metadata[plasmid.name] = {**(metadata.get(plasmid.name) or {}), "map_md5": map_md5, "frame_offset": 0}
     state.plasmid_metadata = metadata
-    state.gtf_data = _merge_gtf_data(state.gtf_data, plasmid_features_to_gtf_data(plasmid), contig=plasmid.name)
+    state.gtf_data = _merge_gtf_data(
+        state.gtf_data,
+        gtf_features if gtf_features is not None else plasmid_features_to_gtf_data(plasmid),
+        contig=plasmid.name,
+    )
     state.gtf_path = _append_gtf_path(getattr(state, "gtf_path", None), path)
     if not getattr(state, "current_genome", None):
         state.current_genome = "plasmids"
+    # R17-H08: Advance reference & mutation revisions on supplemental reference publication so in-flight
+    # FASTA/genome loads detect the intervening acknowledged mutation and cannot overwrite it!
+    bump_workspace_mutation_rev(state)
+    bump_workspace_reference_rev(state)
     return {
         "success": True,
         "name": plasmid.name,
@@ -198,194 +248,555 @@ def _sequence_response_from_string(
 
 
 @router.get("/api/status")
-async def get_status(state=Depends(get_state), dafc_state=Depends(get_dafc_state), initial_position: bool = True):
-    """Get current data loading status"""
-    gene_count = 0
-    if state.gtf_data is not None and 'transcripts' in state.gtf_data:
-        gene_count = int(len(state.gtf_data['transcripts']))
-    
-    # Calculate cache stats
-    methylation_cache_entries = len(getattr(state, '_methylation_cache', {}))
-    broad_cache_entries = len(getattr(state, '_broad_cache', {}))
-    broad_cache_max = getattr(state, '_broad_cache_max', 50)
-    
-    # The main view opens on the reads of the datasets it shows on the loaded
-    # genome. A dataset aligned to another assembly (the mismatch banner offers
-    # it its own panel genome) or one that has its own panel genome doesn't
-    # choose it: its best-covered locus is on another reference. Only when no
-    # dataset fits the loaded genome does the view stay put (the banner says
-    # what to load; services/genome_check.py).
+async def get_status(request: Request = None, state=Depends(get_state), dafc_state=Depends(get_dafc_state), initial_position: bool = True):
+    """Get current data loading status.
+
+    Offloads primer auto-selection and coherent workspace snapshotting to a worker thread so
+    ``state_lock(state)`` is NEVER acquired on the asyncio event loop (R14-L01) and status fields
+    always match the published workspace generation (R14-M08).
+    """
+    from services.checkpoint_schema import CheckpointRefusalError, check_lab_session_identity
+    try:
+        check_lab_session_identity(request)
+    except CheckpointRefusalError as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
+
+    from services.checkpoint_schema import CheckpointRefusalError
     from services.genome_check import blocking_mismatch, main_genome_dataset_ids
+    from services.genome_loading import state_lock
+    from services.reference_contract import active_reference_from_snapshot, snapshot_reference_fields_locked
     from services.server_activity import dataset_label_for, maybe_test_delay, track_activity
+    from services.session_files import fasta_collection_sequence_digest, fasta_sequence_digest
+    from services.workspace_generation import published_workspace_metadata, workspace_mutation_rev
 
-    def _resolve_status_startup():
-        ds_ids = list(getattr(state, "dataset_order", None) or getattr(state, "datasets", {}).keys())
-        first_label = dataset_label_for(state, ds_ids[0]) if ds_ids else None
-        op_label = f"Opening {first_label}…" if first_label else "Checking datasets…"
-        with track_activity("initial_position", op_label, state=state, datasets=ds_ids, phase="reading index") as handle:
-            maybe_test_delay(
-                "initial_position",
-                handle,
-                steps=4,
-                phases=("reading index", "checking genome", "sampling covered regions", "selecting initial view"),
-            )
-            mismatch = blocking_mismatch(state) if state.datasets else None
-            main_ds = main_genome_dataset_ids(state) if state.datasets else None
-            if not initial_position or (mismatch and not main_ds):
-                pos = None
+    def _assemble_pre_pub_status(pub_meta: dict) -> dict:
+        sf = pub_meta.get("status_fields") or {}
+        return {
+            "datasets": int(sf.get("datasets", 0)),
+            "has_gtf": bool(sf.get("has_gtf", False)),
+            "gene_count": int(sf.get("gene_count", 0)),
+            "track_count": int(sf.get("track_count", 0)),
+            "chroms": int(sf.get("chroms", 0)),
+            "overlays": int(sf.get("overlays", 0)),
+            "has_fasta": bool(sf.get("has_fasta", False)),
+            "fasta_path": sf.get("fasta_path"),
+            "fasta_error": sf.get("fasta_error"),
+            "primers_enabled": True,
+            "primer_config": pub_meta.get("primer_config") or {},
+            "initial_position": None,
+            "genome_mismatch": None,
+            "config": sf.get("config") or {"prefetch_multiplier": 10},
+            "cache": sf.get("cache") or {"broad": "0/50", "methylation": 0},
+            "current_genome": sf.get("current_genome"),
+            "reference": pub_meta.get("active_reference") or {"assembly": None, "fasta": None, "sequence": None},
+            "reference_sequence_digest": pub_meta.get("reference_sequence_digest"),
+            "startup_reference": bool(sf.get("startup_reference", False)),
+            "circular_chroms": sf.get("circular_chroms") or {},
+            "plasmids": sf.get("plasmids") or {},
+            "has_fire": bool(sf.get("has_fire", False)),
+            "public_mode": get_public_mode(),
+            "workspace_generation": pub_meta["workspace_generation"],
+            "features": {"copilot": copilot_included()},
+        }
+
+    def _build_status():
+        # Retry briefly if workspace mutates between off-lock mismatch/primer calculation and coherent snapshot (R15-M06).
+        for _attempt in range(3):
+            with state_lock(state):
+                pub_start = published_workspace_metadata(state)
+                if pub_start.get("publishing") and "status_fields" in pub_start:
+                    return _assemble_pre_pub_status(pub_start)
+                start_gen = pub_start["workspace_generation"]
+                start_mut = workspace_mutation_rev(state)
+                has_datasets = bool(state.datasets)
+                ds_ids = list(getattr(state, "dataset_order", None) or getattr(state, "datasets", {}).keys())
+
+            if has_datasets or initial_position:
+                first_label = dataset_label_for(state, ds_ids[0]) if ds_ids else None
+                op_label = f"Opening {first_label}…" if first_label else "Checking datasets…"
+                with track_activity("initial_position", op_label, state=state, datasets=ds_ids, phase="reading index") as handle:
+                    maybe_test_delay(
+                        "initial_position",
+                        handle,
+                        steps=4,
+                        phases=("reading index", "checking genome", "sampling covered regions", "selecting initial view"),
+                    )
+                    genome_mismatch = blocking_mismatch(state) if has_datasets else None
+                    main_ds = main_genome_dataset_ids(state) if has_datasets else None
+                    if not initial_position or (genome_mismatch and not main_ds):
+                        resolved_pos = None
+                    else:
+                        handle.update(phase="sampling covered regions")
+                        resolved_pos = state.get_initial_position(10000, main_ds) or get_default_initial_position(
+                            state.chroms if state.chroms else None,
+                            getattr(dafc_state, "chroms", None),
+                        )
             else:
-                handle.update(phase="sampling covered regions")
-                pos = state.get_initial_position(10000, main_ds) or get_default_initial_position(
-                    state.chroms if state.chroms else None,
-                    getattr(dafc_state, "chroms", None),
-                )
-            return mismatch, pos
+                genome_mismatch = None
+                resolved_pos = None
 
-    if state.datasets or initial_position:
-        genome_mismatch, initial_position = await asyncio.to_thread(_resolve_status_startup)
-    else:
-        genome_mismatch = None
-        initial_position = None
+            # Resolve primer config (which may auto-select a BLAST DB under state_lock) on this worker thread (R14-L01).
+            primer_cfg = primer_config_payload(state)
 
-    return {
-        "datasets": len(state.datasets),
-        "has_gtf": state.gtf_data is not None and len(state.gtf_data) > 0,
-        "gene_count": gene_count,
-        "track_count": len(state.orthogonal_tracks),
-        "chroms": len(state.chroms),
-        "overlays": len(getattr(state, 'modification_overlays', {})),
-        "has_fasta": state.fasta is not None or bool(getattr(state, "plasmid_sequences", {})),
-        "fasta_path": state.fasta_path,
-        "fasta_error": getattr(state, 'fasta_error', None),
-        "primers_enabled": True,
-        "primer_config": primer_config_payload(state),
-        "initial_position": initial_position,
-        "genome_mismatch": genome_mismatch,
-        "config": getattr(state, 'config', {'prefetch_multiplier': 10}),
-        "cache": {
-            "broad": f"{broad_cache_entries}/{broad_cache_max}",
-            "methylation": methylation_cache_entries,
-        },
-        "current_genome": getattr(state, 'current_genome', None),
-        # The reference loaded now is the one given on the command line (--fasta): a page restoring its saved
-        # reference keeps this one instead (CrashRecoveryBanner, App start-up).
-        "startup_reference": bool(getattr(state, "startup_fasta", None)) and state.fasta_path == getattr(state, "startup_fasta", None),
-        "circular_chroms": getattr(state, "circular_chroms", {}),
-        "plasmids": getattr(state, "plasmid_metadata", {}),
-        "has_fire": state.fire_df is not None,
-        "public_mode": get_public_mode(),
-        # What this install includes (FiberBrowser.app leaves the Copilot out).
-        "features": {"copilot": copilot_included()},
-    }
+            # Pure in-memory coherent snapshot under state_lock (ZERO os.stat / os.path.realpath under lock, R15-M05).
+            with state_lock(state):
+                pub_end = published_workspace_metadata(state)
+                if pub_end.get("publishing") and "status_fields" in pub_end:
+                    return _assemble_pre_pub_status(pub_end)
+                if pub_end["workspace_generation"] != start_gen or workspace_mutation_rev(state) != start_mut:
+                    continue
+                ref_snap = snapshot_reference_fields_locked(state)
+                ref_pairs = list(getattr(state, "reference_pairs", None) or ())
+                gene_count = 0
+                if state.gtf_data is not None and 'transcripts' in state.gtf_data:
+                    gene_count = int(len(state.gtf_data['transcripts']))
+                methylation_cache_entries = len(getattr(state, '_methylation_cache', {}))
+                broad_cache_entries = len(getattr(state, '_broad_cache', {}))
+                broad_cache_max = getattr(state, '_broad_cache_max', 50)
+                payload = {
+                    "datasets": len(state.datasets),
+                    "has_gtf": state.gtf_data is not None and len(state.gtf_data) > 0,
+                    "gene_count": gene_count,
+                    "track_count": len(state.orthogonal_tracks),
+                    "chroms": len(state.chroms),
+                    "overlays": len(getattr(state, 'modification_overlays', {})),
+                    "has_fasta": state.fasta is not None or bool(getattr(state, "plasmid_sequences", {})),
+                    "fasta_path": state.fasta_path,
+                    "fasta_error": getattr(state, 'fasta_error', None),
+                    "primers_enabled": True,
+                    "primer_config": primer_cfg,
+                    "initial_position": resolved_pos,
+                    "genome_mismatch": genome_mismatch,
+                    "config": dict(getattr(state, 'config', {'prefetch_multiplier': 10}) or {'prefetch_multiplier': 10}),
+                    "cache": {
+                        "broad": f"{broad_cache_entries}/{broad_cache_max}",
+                        "methylation": methylation_cache_entries,
+                    },
+                    "current_genome": getattr(state, 'current_genome', None),
+                    "startup_reference": bool(getattr(state, "startup_fasta", None)) and state.fasta_path == getattr(state, "startup_fasta", None),
+                    "circular_chroms": dict(getattr(state, "circular_chroms", {})),
+                    "plasmids": dict(getattr(state, "plasmid_metadata", {})),
+                    "has_fire": state.fire_df is not None,
+                    "public_mode": get_public_mode(),
+                    "workspace_generation": pub_end["workspace_generation"],
+                    "features": {"copilot": copilot_included()},
+                }
+            # Compute reference identity and sequence digest strictly OFF state_lock (R15-M05, R15-H07, R16-H07).
+            payload["reference"] = active_reference_from_snapshot(*ref_snap)
+            if ref_pairs:
+                payload["reference_sequence_digest"] = fasta_collection_sequence_digest(ref_pairs)
+            else:
+                payload["reference_sequence_digest"] = fasta_sequence_digest(ref_snap[1]) if ref_snap[1] else None
+            # Final O(1) coherence revalidation after off-lock digest calculation so status NEVER pairs
+            # a superseded reference/digest with a changed workspace generation or mutation rev (R16-M03).
+            with state_lock(state):
+                pub_final = published_workspace_metadata(state)
+                if pub_final.get("publishing") and "status_fields" in pub_final:
+                    return _assemble_pre_pub_status(pub_final)
+                if pub_final["workspace_generation"] != start_gen or workspace_mutation_rev(state) != start_mut:
+                    continue
+            return payload
+
+        raise CheckpointRefusalError(
+            "publication_in_progress",
+            "Workspace changed continuously while computing status; retry shortly.",
+            status_code=409,
+            category="conflict",
+        )
+
+    try:
+        return await asyncio.to_thread(_build_status)
+    except CheckpointRefusalError as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
 @router.get("/api/sequence")
-async def get_sequence(chrom: str, start: int, end: int,
+async def get_sequence(chrom: str, start: int, end: int, request: Request = None,
     state=Depends(get_state)):
-    """Get reference sequence for a genomic region."""
+    """Get reference sequence for a genomic region. A page naming its reference (X-FiberBrowser-Reference) is
+    refused when it is not the active one (409): bases are never read for another assembly's coordinates.
+
+    Offloads reference validation and native FASTA fetching to a worker thread so slow filesystems or cold
+    handles never block the asyncio event loop (R15-M10), and guards against mid-fetch workspace replacement.
+    """
+    from fastapi.responses import JSONResponse
+    from services.genome_loading import state_lock
+    from services.reference_contract import (
+        HEADER as _REF_HEADER,
+        active_reference_from_snapshot,
+        require_active_reference_from_snapshot,
+        snapshot_reference_fields_locked,
+    )
+    from services.workspace_generation import WorkspaceReplacedError, workspace_generation
+
     requested_start = int(start)
     requested_end = int(end)
     # Safety cap: max 10kb per request
     if requested_end - requested_start > 10000:
         requested_end = requested_start + 10000
+    is_panel = request is not None and "panel_genome" in request.query_params
+    has_ref_header = bool(request is not None and request.headers.get(_REF_HEADER))
 
-    supplemental = _supplemental_sequence_for_chrom(state, chrom)
-    if supplemental is not None:
-        ref_name, sequence = supplemental
-        return _sequence_response_from_string(
-            sequence,
-            chrom=ref_name,
-            start=requested_start,
-            end=requested_end,
-            circular=bool(circular_chrom_size(state, ref_name)),
-        )
+    def _fetch_sequence():
+        with state_lock(state):
+            init_gen = workspace_generation(state)
+            ref_snap = snapshot_reference_fields_locked(state)
+            chrom_map = dict(getattr(state, "chrom_map", None) or {}) or None
+            supplemental = _supplemental_sequence_for_chrom(state, chrom)
+            if supplemental is not None:
+                supp_circ = bool(circular_chrom_size(state, supplemental[0]))
+            else:
+                supp_circ = False
+            circ_size = circular_chrom_size(state, chrom)
 
-    if state.fasta is None:
-        raise HTTPException(status_code=404, detail="No FASTA loaded")
+        if not is_panel:
+            require_active_reference_from_snapshot(request, *ref_snap)
 
-    # The FASTA's own name for chrom (chr prefix, chrM/MT, roman numerals).
-    from utils.chrom import resolve_reference_name
+        fasta_obj = ref_snap[2]
 
-    ref_name = resolve_reference_name(chrom, state.fasta.references, getattr(state, "chrom_map", None))
+        def _check_not_replaced(*, expected_supplemental=None) -> None:
+            with state_lock(state):
+                cur_gen = workspace_generation(state)
+                cur_snap = snapshot_reference_fields_locked(state)
+                if expected_supplemental is not None:
+                    cur_supp = _supplemental_sequence_for_chrom(state, chrom)
+                    changed = (cur_gen != init_gen) or (cur_supp != expected_supplemental)
+                else:
+                    cur_fasta = getattr(state, "fasta", None)
+                    changed = (cur_gen != init_gen) or (cur_fasta is not fasta_obj)
+            if changed:
+                if has_ref_header and not is_panel:
+                    active = active_reference_from_snapshot(*cur_snap)
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "reference_mismatch",
+                            "message": "Refused: workspace reference changed while fetching sequence.",
+                            "reference": active,
+                        },
+                    )
+                raise WorkspaceReplacedError(
+                    init_gen,
+                    cur_gen,
+                    "Workspace reference changed while fetching sequence.",
+                )
 
-    if ref_name is None:
-        raise HTTPException(status_code=404, detail=f"Chromosome {chrom} not found in FASTA")
+        if supplemental is not None:
+            ref_name, sequence = supplemental
+            out = _sequence_response_from_string(
+                sequence,
+                chrom=ref_name,
+                start=requested_start,
+                end=requested_end,
+                circular=supp_circ,
+            )
+            _check_not_replaced(expected_supplemental=supplemental)
+            return out
 
-    chrom_len = state.fasta.get_reference_length(ref_name)
-    circular_size = circular_chrom_size(state, chrom)
-    if circular_size and circular_region_wraps(requested_start, requested_end, chrom_len):
-        pieces = [
-            state.fasta.fetch(ref_name, segment.ref_start, segment.ref_end).upper()
-            for segment in circular_view_segments(requested_start, requested_end, chrom_len)
-        ]
-        return {
-            "sequence": "".join(pieces),
-            "chrom": chrom,
-            "start": requested_start,
-            "end": requested_end,
-            "circular": True,
-        }
+        if fasta_obj is None:
+            raise HTTPException(status_code=404, detail="No FASTA loaded")
 
-    # Clamp to valid range for ordinary linear requests.
-    start = max(0, requested_start)
-    end = min(requested_end, chrom_len)
+        # The FASTA's own name for chrom (chr prefix, chrM/MT, roman numerals).
+        from utils.chrom import resolve_reference_name
 
-    if start >= end:
-        return {"sequence": "", "chrom": chrom, "start": start, "end": end}
+        try:
+            ref_name = resolve_reference_name(chrom, fasta_obj.references, chrom_map)
+            if ref_name is None:
+                _check_not_replaced()
+                raise HTTPException(status_code=404, detail=f"Chromosome {chrom} not found in FASTA")
 
-    sequence = state.fasta.fetch(ref_name, start, end).upper()
-    return {"sequence": sequence, "chrom": chrom, "start": start, "end": end, "circular": False}
+            chrom_len = fasta_obj.get_reference_length(ref_name)
+            if circ_size and circular_region_wraps(requested_start, requested_end, chrom_len):
+                pieces = [
+                    fasta_obj.fetch(ref_name, segment.ref_start, segment.ref_end).upper()
+                    for segment in circular_view_segments(requested_start, requested_end, chrom_len)
+                ]
+                out = {
+                    "sequence": "".join(pieces),
+                    "chrom": chrom,
+                    "start": requested_start,
+                    "end": requested_end,
+                    "circular": True,
+                }
+            else:
+                # Clamp to valid range for ordinary linear requests.
+                s = max(0, requested_start)
+                e = min(requested_end, chrom_len)
+                if s >= e:
+                    out = {"sequence": "", "chrom": chrom, "start": s, "end": e}
+                else:
+                    seq = fasta_obj.fetch(ref_name, s, e).upper()
+                    out = {"sequence": seq, "chrom": chrom, "start": s, "end": e, "circular": False}
+        except HTTPException:
+            raise
+        except WorkspaceReplacedError:
+            raise
+        except Exception:
+            _check_not_replaced()
+            raise
+
+        _check_not_replaced()
+        return out
+
+    try:
+        return await asyncio.to_thread(_fetch_sequence)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
 
 
 @router.post("/api/load_fasta")
-async def load_fasta_endpoint(path: str,
-    state=Depends(get_state)):
+async def load_fasta_endpoint(
+    path: str,
+    request: Request = None,
+    state=Depends(get_state),
+):
     """Load a FASTA file at runtime.
 
-    Runs pysam I/O in a thread pool to avoid blocking the event loop.
+    Stages FASTA opening strictly outside ``state_lock``, claims any initiating safety
+    protection token for the full load lifetime, and revalidates workspace generation,
+    project epoch, and mutation signature before installing (R13-H10, R13-M09).
     """
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
+
     original_path = path
     path = normalize_local_path(path)
-    from services.genome_loading import reference_lock
-
-    def set_error(message):
-        with reference_lock(state):
-            state.fasta_error = message
-        return {"success": False, "error": message}
+    raw_pid = request.headers.get("X-FiberBrowser-Project-Id") if request is not None else None
+    raw_prot = request.headers.get("X-FiberBrowser-Protection-Token") if request is not None else None
 
     def load():
-        # The whole publication (sequence, collection reset, error, the answer's fields) under the lock.
+        import secrets as _secrets
+        from services.checkpoint_store import CheckpointStore, valid_project_id
+        from services.checkpoints import (
+            _claim_protection_tokens_for_op,
+            _live_mutation_signature_locked,
+            _release_protection_tokens,
+            release_protection_token_for_request,
+        )
+        from services.genome_loading import _close_handle_off_lock, reference_lock, reference_write_lock, state_lock
         from services.server_activity import track_activity
+        from services.workspace_generation import (
+            assert_workspace_not_publishing,
+            bump_workspace_mutation_rev,
+            bump_workspace_reference_rev,
+            check_request_generation,
+            workspace_generation,
+            workspace_project_epoch,
+            workspace_project_id,
+            workspace_reference_rev,
+        )
+        from state.browser_state import BrowserState
+
+        op_id = f"load-fasta:{_secrets.token_urlsafe(8)}"
+        claimed_tokens: list = []
+        staged = None
+        retired_fasta = None
+        init_gen: Optional[int] = None
+        init_epoch: Optional[int] = None
+        init_ref_rev: Optional[int] = None
+
+        def set_error(message):
+            # R14-H07 / R16-H09: NEVER write a delayed validation/load error into a replacement/superseded workspace!
+            with reference_write_lock(state):
+                check_request_generation(state, context="Load FASTA")
+                assert_workspace_not_publishing(state, context="Load FASTA")
+                if init_gen is not None and workspace_generation(state) != init_gen:
+                    raise WorkspaceReplacedError(init_gen, workspace_generation(state), "Workspace was replaced while loading FASTA.")
+                if init_epoch is not None and workspace_project_epoch(state) != init_epoch:
+                    raise CheckpointRefusalError(
+                        "project_switched",
+                        "Workspace project changed while loading FASTA.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                if init_ref_rev is not None and workspace_reference_rev(state) != init_ref_rev:
+                    raise CheckpointRefusalError(
+                        "reference_changed",
+                        "Active reference changed while loading FASTA.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                state.fasta_error = message
+            return {"success": False, "error": message}
+
         fasta_name = os.path.basename(path) if "://" not in str(path) else "FASTA"
-        with track_activity("genome_load", f"Loading reference {fasta_name}…", state=state, phase="opening FASTA"):
-            try:
+        try:
+            with track_activity("genome_load", f"Loading reference {fasta_name}…", state=state, phase="opening FASTA"):
+                with state_lock(state):
+                    check_request_generation(state, context="Load FASTA")
+                    assert_workspace_not_publishing(state, context="Load FASTA")
+                    live_pid = workspace_project_id(state, create=False)
+                    if raw_pid and live_pid is not None and str(live_pid) != str(raw_pid).strip():
+                        raise CheckpointRefusalError(
+                            "project_switched",
+                            "Workspace project changed before loading reference FASTA.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                    init_gen = workspace_generation(state)
+                    init_epoch = workspace_project_epoch(state)
+                    init_ref_rev = workspace_reference_rev(state)
+                    init_sig = _live_mutation_signature_locked(state)
+
+                if raw_prot:
+                    prot_pid = str(raw_pid).strip() if raw_pid else (str(live_pid) if live_pid else None)
+                    if prot_pid and valid_project_id(prot_pid):
+                        pstore = CheckpointStore(prot_pid)
+                        claimed_tokens = _claim_protection_tokens_for_op(
+                            state,
+                            op_id,
+                            pstore,
+                            None,
+                            owner_epoch=init_epoch,
+                            owner_generation=init_gen,
+                            expected_mutation_sig=init_sig,
+                            explicit_token=raw_prot,
+                            ttl_seconds=None,
+                        )
+
                 if not path.startswith(("http://", "https://")):
                     access_error = path_access_error(path, original_path=original_path, expected="file")
                     if access_error:
                         return set_error(access_error)
-                with reference_lock(state):
+
+                use_staged = (
+                    isinstance(state, BrowserState)
+                    and hasattr(state, "stage_fasta_off_lock")
+                    and "_load_fasta" not in getattr(state, "__dict__", {})
+                    and type(state)._load_fasta is BrowserState._load_fasta
+                )
+                if use_staged:
+                    staged, err = state.stage_fasta_off_lock(path)
+                    with reference_write_lock(state):
+                        check_request_generation(state, context="Load FASTA")
+                        assert_workspace_not_publishing(state, context="Load FASTA")
+                        if workspace_generation(state) != init_gen:
+                            raise WorkspaceReplacedError(init_gen, workspace_generation(state), "Workspace was replaced while loading FASTA.")
+                        if workspace_project_epoch(state) != init_epoch:
+                            raise CheckpointRefusalError(
+                                "project_switched",
+                                "Workspace project changed while loading FASTA.",
+                                status_code=409,
+                                category="conflict",
+                            )
+                        if workspace_reference_rev(state) != init_ref_rev:
+                            raise CheckpointRefusalError(
+                                "reference_changed",
+                                "Active reference changed while loading FASTA.",
+                                status_code=409,
+                                category="conflict",
+                            )
+                        if raw_prot and _live_mutation_signature_locked(state) != init_sig:
+                            raise CheckpointRefusalError(
+                                "workspace_mutated",
+                                "Workspace changed after safety checkpoint was created; refusing stale FASTA load.",
+                                status_code=409,
+                                category="conflict",
+                            )
+                        if err is None and staged is not None:
+                            retired_fasta = state.install_staged_fasta_locked(staged)
+                            staged = None
+                            resp = {
+                                "success": True,
+                                "path": state.fasta_path,
+                                "sequences": state.fasta.nreferences,
+                                "inferred_genome": state.current_genome,
+                            }
+                        else:
+                            state.fasta_error = err or "Failed to load FASTA"
+                            return {"success": False, "error": state.fasta_error}
+                    _close_handle_off_lock(state, retired_fasta)
+                    retired_fasta = None
+                    from services.session_files import fasta_sequence_digest
+                    if resp.get("path"):
+                        resp["reference_sequence_digest"] = fasta_sequence_digest(resp["path"])
+                    from services.recent_genomes import record
+                    record(state)
+                    return resp
+
+                with reference_write_lock(state):
+                    check_request_generation(state, context="Load FASTA")
+                    assert_workspace_not_publishing(state, context="Load FASTA")
+                    if workspace_generation(state) != init_gen:
+                        raise WorkspaceReplacedError(init_gen, workspace_generation(state), "Workspace was replaced while loading FASTA.")
+                    if workspace_project_epoch(state) != init_epoch:
+                        raise CheckpointRefusalError(
+                            "project_switched",
+                            "Workspace project changed while loading FASTA.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                    if workspace_reference_rev(state) != init_ref_rev:
+                        raise CheckpointRefusalError(
+                            "reference_changed",
+                            "Active reference changed while loading FASTA.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                    if raw_prot and _live_mutation_signature_locked(state) != init_sig:
+                        raise CheckpointRefusalError(
+                            "workspace_mutated",
+                            "Workspace changed after safety checkpoint was created; refusing stale FASTA load.",
+                            status_code=409,
+                            category="conflict",
+                        )
                     err = state._load_fasta(path)
                     if err is None and state.fasta is not None:
                         state.reference_pairs = None
                         state.fasta_error = None
-                        from services.recent_genomes import record
-                        record(state)
-                        return {
+                        bump_workspace_mutation_rev(state)
+                        bump_workspace_reference_rev(state)
+                        resp = {
                             "success": True,
                             "path": state.fasta_path,
                             "sequences": state.fasta.nreferences,
                             "inferred_genome": state.current_genome,
                         }
-                    state.fasta_error = err or "Failed to load FASTA"
-                    return {"success": False, "error": state.fasta_error}
-            except Exception as e:
-                return set_error(str(e))
-    return await asyncio.to_thread(load)
+                    else:
+                        state.fasta_error = err or "Failed to load FASTA"
+                        return {"success": False, "error": state.fasta_error}
+                from services.session_files import fasta_sequence_digest
+                if resp.get("path"):
+                    resp["reference_sequence_digest"] = fasta_sequence_digest(resp["path"])
+                from services.recent_genomes import record
+                record(state)
+                return resp
+        except (WorkspaceReplacedError, CheckpointRefusalError):
+            if staged is not None:
+                BrowserState.dispose_staged_fasta(staged)
+                staged = None
+            raise
+        except Exception as e:
+            if staged is not None:
+                BrowserState.dispose_staged_fasta(staged)
+                staged = None
+            return set_error(str(e))
+        finally:
+            if staged is not None:
+                BrowserState.dispose_staged_fasta(staged)
+            if retired_fasta is not None:
+                _close_handle_off_lock(state, retired_fasta)
+            if claimed_tokens:
+                _release_protection_tokens(state, claimed_tokens, op_id=op_id)
+
+    try:
+        return await asyncio.to_thread(load)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
 @router.post("/api/load_plasmid")
 async def load_plasmid_endpoint(path: str, state=Depends(get_state)):
     """Load a native plasmid map as a supplemental chromosome/reference."""
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
+
     original_path = path
     path = normalize_local_path(path)
     try:
@@ -395,6 +806,10 @@ async def load_plasmid_endpoint(path: str, state=Depends(get_state)):
         plasmid = await asyncio.to_thread(_parse_map, path)
         result = await asyncio.to_thread(_load_plasmid_into_state, state, plasmid, path)
         return {**result, **(await asyncio.to_thread(_reconcile_loaded_maps, state, [plasmid.name]))}
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -412,6 +827,8 @@ def _reconcile_loaded_maps(state, names) -> dict:
 @router.post("/api/load_plasmids")
 async def load_plasmids_endpoint(paths: list[str] = Body(..., embed=True), state=Depends(get_state)):
     """Load multiple native plasmid maps as supplemental chromosomes."""
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
     loaded = []
     errors = []
     for raw_path in paths or []:
@@ -424,6 +841,9 @@ async def load_plasmids_endpoint(paths: list[str] = Body(..., embed=True), state
                 continue
             plasmid = await asyncio.to_thread(_parse_map, path)
             loaded.append(await asyncio.to_thread(_load_plasmid_into_state, state, plasmid, path))
+        except (WorkspaceReplacedError, CheckpointRefusalError) as exc:
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=getattr(exc, "status_code", 409), content=exc.to_response_body())
         except Exception as exc:
             errors.append({"path": original_path, "error": str(exc)})
 
@@ -532,8 +952,13 @@ async def open_plasmid_dataset_endpoint(
         if error:
             return {"success": False, "error": error}
         paths.append(path)
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
     try:
         return await asyncio.to_thread(_open_plasmid_dataset, state, map_path, paths, reference_fasta)
+    except (WorkspaceReplacedError, CheckpointRefusalError) as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=getattr(exc, "status_code", 409), content=exc.to_response_body())
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -548,34 +973,69 @@ async def confirm_plasmid_link_endpoint(
 ):
     """Link a BAM contig to a map when its sequence could not be checked (the user says it is that plasmid)."""
     # In a worker: the link is published under the state lock (services/genome_loading).
-    return await asyncio.to_thread(_confirm_plasmid_link, state, chrom, dataset_id, contig, offset)
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
+    try:
+        return await asyncio.to_thread(_confirm_plasmid_link, state, chrom, dataset_id, contig, offset)
+    except (WorkspaceReplacedError, CheckpointRefusalError) as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=getattr(exc, "status_code", 409), content=exc.to_response_body())
 
 
 def _confirm_plasmid_link(state, chrom, dataset_id, contig, offset):
-    from services.plasmid_reconcile import apply_link, links_payload
+    from services.genome_loading import state_lock
+    from services.plasmid_reconcile import apply_link, links_payload, map_sequence, sequence_md5
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        check_request_generation,
+        workspace_generation,
+    )
 
-    meta = (state.plasmid_metadata or {}).get(chrom) or {}
-    if meta.get("source") != "plasmid_map":
-        return {"success": False, "error": f"{chrom} is not a loaded plasmid map"}
-    map_chrom = meta.get("map_chrom") or chrom
-    dataset = state.datasets.get(dataset_id)
-    if dataset is None:
-        return {"success": False, "error": f"Dataset not found: {dataset_id}"}
+    # R19-H03: Snapshot dataset object, map sequence digest, and workspace generation under
+    # state_lock BEFORE reading BAM headers off-lock, then revalidate all three + publication
+    # state atomically inside apply_link()!
+    with state_lock(state):
+        check_request_generation(state, context="Confirm plasmid link")
+        assert_workspace_not_publishing(state, context="Confirm plasmid link")
+        init_gen = workspace_generation(state)
+        meta = dict((state.plasmid_metadata or {}).get(chrom) or {})
+        if meta.get("source") != "plasmid_map":
+            return {"success": False, "error": f"{chrom} is not a loaded plasmid map"}
+        map_chrom = meta.get("map_chrom") or chrom
+        map_meta = dict((state.plasmid_metadata or {}).get(map_chrom) or {})
+        size = int(map_meta.get("size") or 0)
+        expected_map_md5 = sequence_md5(map_sequence(state, map_chrom) or "")
+        dataset = (state.datasets or {}).get(dataset_id)
+        if dataset is None:
+            return {"success": False, "error": f"Dataset not found: {dataset_id}"}
+        ds_paths = list(dataset.paths or [dataset.path])
+
     lengths = {}
     try:
         from services.remote_sources.opening import open_alignment_file
-        for path in dataset.paths or [dataset.path]:
+        for path in ds_paths:
             with open_alignment_file(path, "rb", check_sq=False) as bam:
                 lengths.update(zip(bam.references, bam.lengths))
     except Exception as exc:
         return {"success": False, "error": f"Could not read {dataset_id}: {exc}"}
-    size = int((state.plasmid_metadata.get(map_chrom) or {}).get("size") or 0)
     if contig not in lengths:
         return {"success": False, "error": f"{dataset_id} has no contig {contig}"}
     if int(lengths[contig]) != size:
         return {"success": False, "error": f"{contig} is {int(lengths[contig]):,} bp and {map_chrom} is {size:,} bp: they cannot be the same plasmid"}
-    link = apply_link(state, map_chrom, dataset_id, contig, offset, method="confirmed", verified=False,
-                      detail="linked by you (same length; sequence not checked)")
+    link = apply_link(
+        state,
+        map_chrom,
+        dataset_id,
+        contig,
+        offset,
+        method="confirmed",
+        verified=False,
+        detail="linked by you (same length; sequence not checked)",
+        expect_map_md5=expected_map_md5,
+        expect_dataset=dataset,
+        expect_generation=init_gen,
+        strict_conflict=True,
+    )
     return {"success": True, "link": link, **links_payload(state, link["chrom"])}
 
 
@@ -593,10 +1053,21 @@ async def set_circular_chrom_endpoint(
     state=Depends(get_state),
 ):
     """Mark or unmark a loaded chromosome as circular."""
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
     from services.genome_loading import publishes_reference
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+    )
 
     @publishes_reference
     def mark(state):
+        check_request_generation(state, context="Set circular chromosome")
+        assert_workspace_not_publishing(state, context="Set circular chromosome")
         try:
             size = state._chrom_size_for(chrom)
             if not size:
@@ -614,11 +1085,21 @@ async def set_circular_chrom_endpoint(
                     key: meta for key, meta in (state.circular_chroms or {}).items()
                     if key not in {chrom, translated}
                 }
+                lin = set(getattr(state, "linear_chrom_overrides", None) or ())
+                lin.add(str(translated or chrom))
+                state.linear_chrom_overrides = lin
                 state.refresh_circular_chrom_flags()
+            bump_workspace_mutation_rev(state)
+            bump_workspace_reference_rev(state)
             return {"success": True, "chrom": chrom, "circular": circular, "size": size}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
-    return await asyncio.to_thread(mark, state)
+    try:
+        return await asyncio.to_thread(mark, state)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
 @router.get("/api/genomes")
@@ -628,7 +1109,12 @@ async def get_genomes():
 
 
 @router.post("/api/load_genome")
-async def load_genome(genome_id: str, confirm_large: bool = False, state=Depends(get_state)):
+async def load_genome(
+    genome_id: str,
+    confirm_large: bool = False,
+    request: Request = None,
+    state=Depends(get_state),
+):
     """Load an online genome (remote FASTA + cached GTF download).
 
     Runs blocking I/O (pysam, downloads, GTF parsing) in a thread pool
@@ -657,28 +1143,155 @@ async def load_genome(genome_id: str, confirm_large: bool = False, state=Depends
         if genome_already_loaded(state, genome_id):
             return {"success": True, "genome": genome_id, "message": "Genome already loaded"}
 
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
     from services.runtime import allow_shared_writes
+    from services.workspace_generation import WorkspaceReplacedError
+
+    raw_pid = request.headers.get("X-FiberBrowser-Project-Id") if request is not None else None
+    raw_prot = request.headers.get("X-FiberBrowser-Protection-Token") if request is not None else None
 
     def load():
+        import secrets as _secrets
+        from services.checkpoint_store import CheckpointStore, valid_project_id
+        from services.checkpoints import (
+            _claim_protection_tokens_for_op,
+            _live_mutation_signature_locked,
+            _release_protection_tokens,
+            release_protection_token_for_request,
+        )
+        from services.genome_loading import state_lock
         from services.http_download import download_policy
-        events: list = []
-        with allow_shared_writes(), download_policy(confirmed=confirm_large, events=events):
-            result = load_genome_blocking(state, genome_id, GENOME_REGISTRY[genome_id])
-        large = [e for e in events if e["kind"] in ("large_confirmed", "large_unknown_size")]
-        if large:
-            result["download_warnings"] = large
-        pending = next((e for e in events if e["kind"] == "confirm"), None)
-        if pending is not None and not result.get("needs_confirmation"):
-            result.update(needs_confirmation=True, download=pending)
-        if result.get("success"):
-            # Datasets given this genome as their own now fit the main one: the
-            # second copy goes (services/panel_genomes.py).
-            from services.panel_genomes import release_main_genome
-            release_main_genome(state)
-            from services.recent_genomes import record
-            record(state)
-        return result
-    return await asyncio.to_thread(load)
+        from services.workspace_generation import (
+            assert_workspace_not_publishing,
+            check_request_generation,
+            workspace_generation,
+            workspace_project_epoch,
+            workspace_project_id,
+            workspace_reference_rev,
+        )
+
+        from services.checkpoints import _release_protection_claim_for_continuation
+
+        op_id = f"load-genome:{_secrets.token_urlsafe(8)}"
+        claimed_tokens: list = []
+        keep_prot_for_confirm = False
+        continuation_sig = None
+        continuation_gen = None
+        continuation_tainted = False
+        try:
+            with state_lock(state):
+                check_request_generation(state, context="Load genome")
+                assert_workspace_not_publishing(state, context="Load genome")
+                live_pid = workspace_project_id(state, create=False)
+                if raw_pid and live_pid is not None and str(live_pid) != str(raw_pid).strip():
+                    raise CheckpointRefusalError(
+                        "project_switched",
+                        "Workspace project changed before loading genome.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                init_gen = workspace_generation(state)
+                init_epoch = workspace_project_epoch(state)
+                init_ref_rev = workspace_reference_rev(state)
+                init_sig = _live_mutation_signature_locked(state)
+            if raw_prot:
+                prot_pid = str(raw_pid).strip() if raw_pid else (str(live_pid) if live_pid else None)
+                if prot_pid and valid_project_id(prot_pid):
+                    pstore = CheckpointStore(prot_pid)
+                    claimed_tokens = _claim_protection_tokens_for_op(
+                        state,
+                        op_id,
+                        pstore,
+                        None,
+                        owner_epoch=init_epoch,
+                        owner_generation=init_gen,
+                        expected_mutation_sig=init_sig,
+                        expected_continuation_genome_id=genome_id,
+                        is_continuation_confirm=bool(confirm_large),
+                        explicit_token=raw_prot,
+                        ttl_seconds=None,
+                    )
+            events: list = []
+            with allow_shared_writes(), download_policy(confirmed=confirm_large, events=events):
+                result = load_genome_blocking(
+                    state,
+                    genome_id,
+                    GENOME_REGISTRY[genome_id],
+                    expected_generation=init_gen,
+                    expected_project_epoch=init_epoch,
+                    expected_mutation_sig=init_sig if raw_prot else None,
+                    expected_reference_rev=init_ref_rev,
+                )
+            post_install_sig = result.pop("_post_install_mutation_sig", None)
+            post_install_gen = result.pop("_post_install_generation", None)
+            large = [e for e in events if e["kind"] in ("large_confirmed", "large_unknown_size")]
+            if large:
+                result["download_warnings"] = large
+            pending = next((e for e in events if e["kind"] == "confirm"), None)
+            if pending is not None and not result.get("needs_confirmation"):
+                result.update(needs_confirmation=True, download=pending)
+            if result.get("success"):
+                from services.panel_genomes import _close_panel_handles, release_main_genome
+                detached_panels: list = []
+                # R16-M04: Atomically verify post-install signature, release main-genome panel copies,
+                # and snapshot continuation_sig under state_lock BEFORE off-lock record() & digest()!
+                with state_lock(state):
+                    if post_install_sig is not None and (
+                        _live_mutation_signature_locked(state) != post_install_sig
+                        or (post_install_gen is not None and workspace_generation(state) != post_install_gen)
+                    ):
+                        continuation_tainted = True
+                    _, detached_panels = release_main_genome(state, defer_close=True)
+                    continuation_sig = _live_mutation_signature_locked(state)
+                    continuation_gen = workspace_generation(state)
+                if detached_panels:
+                    _close_panel_handles(detached_panels)
+                from services.recent_genomes import record
+                record(state)
+                if result.get("fasta_path"):
+                    from services.session_files import fasta_sequence_digest
+                    result["reference_sequence_digest"] = fasta_sequence_digest(result["fasta_path"])
+            if result.get("needs_confirmation"):
+                # R14-M10 / R15-M07 / R16-M04: Rebind protection token for confirmation ONLY if
+                # NO unrelated workspace mutation occurred between controlled phase-1 install and now!
+                with state_lock(state):
+                    live_sig_now = _live_mutation_signature_locked(state)
+                    live_gen_now = workspace_generation(state)
+                if result.get("success"):
+                    if (
+                        not continuation_tainted
+                        and continuation_sig is not None
+                        and live_sig_now == continuation_sig
+                        and live_gen_now == continuation_gen
+                    ):
+                        keep_prot_for_confirm = True
+                else:
+                    if live_sig_now == init_sig and live_gen_now == init_gen:
+                        continuation_sig = init_sig
+                        continuation_gen = init_gen
+                        keep_prot_for_confirm = True
+            return result
+        finally:
+            if keep_prot_for_confirm and claimed_tokens:
+                _release_protection_claim_for_continuation(
+                    state,
+                    claimed_tokens,
+                    op_id=op_id,
+                    new_mutation_sig=continuation_sig,
+                    new_owner_generation=continuation_gen,
+                    continuation_genome_id=genome_id,
+                    continuation_confirm_only=True,
+                )
+            elif claimed_tokens:
+                _release_protection_tokens(state, claimed_tokens, op_id=op_id)
+
+    try:
+        return await asyncio.to_thread(load)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
 @router.get("/api/genome/fasta_assembly")
@@ -714,13 +1327,36 @@ async def reset_annotation(genome_id: str, confirm_large: bool = False, state=De
     from services.runtime import current_sandbox_id, get_public_mode
     if get_public_mode() or current_sandbox_id() is not None:
         raise HTTPException(status_code=403, detail="The annotation can't be changed here")
-    from services.genome_loading import load_genome_annotation_blocking
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.genome_loading import load_genome_annotation_blocking, state_lock
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+        workspace_reference_rev,
+    )
 
     def load():
         from services.http_download import download_policy
+        with state_lock(state):
+            check_request_generation(state, context="Reset annotation")
+            assert_workspace_not_publishing(state, context="Reset annotation")
+            init_gen = workspace_generation(state)
+            init_epoch = workspace_project_epoch(state)
+            init_ref_rev = workspace_reference_rev(state)
         events: list = []
         with download_policy(confirmed=confirm_large, events=events):
-            result = load_genome_annotation_blocking(state, genome_id, GENOME_REGISTRY[genome_id])
+            result = load_genome_annotation_blocking(
+                state,
+                genome_id,
+                GENOME_REGISTRY[genome_id],
+                expected_generation=init_gen,
+                expected_project_epoch=init_epoch,
+                expected_reference_rev=init_ref_rev,
+            )
         pending = next((e for e in events if e["kind"] == "confirm"), None)
         if pending is not None and not result.get("needs_confirmation"):
             result.update(needs_confirmation=True, download=pending)
@@ -728,7 +1364,63 @@ async def reset_annotation(genome_id: str, confirm_large: bool = False, state=De
             from services.recent_genomes import record
             record(state)
         return result
-    return await asyncio.to_thread(load)
+
+    try:
+        return await asyncio.to_thread(load)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
+
+
+def _one_token(request: Optional[Request]) -> None:
+    """A status or Cancel naming its run by ``token`` names one (audit 63 e4): a repeated ``token=`` is refused, as a
+    repeated ``download_token`` is, never read as its last value."""
+    if request is None:
+        return
+    from urllib.parse import parse_qs
+    values = parse_qs(request.scope.get("query_string", b"").decode("utf-8", "replace"), keep_blank_values=True).get("token")
+    if values is not None and len(values) > 1:
+        raise HTTPException(status_code=400, detail="token is given more than once: name one download")
+
+
+@router.get("/api/genome/download_progress")
+def genome_download_progress(genome_id: str, token: Optional[str] = None, request: Request = None):
+    """A registry genome's download while a load, an annotation reset, a recent genome's open or a panel genome's
+    attachment of it runs (services/download_progress.py): ``state`` (``idle``, ``running``, ``cancelling``,
+    ``finished``), ``stage`` (``downloading``, ``decompressing``, ``indexing``), ``item`` (``sequence`` /
+    ``genes``), ``bytes``, ``total`` (null when the server does not say), ``rate`` (bytes/s), ``url``. Polled by
+    the page while its request is pending; the request's own answer says how it ended."""
+    if genome_id not in GENOME_REGISTRY:
+        raise HTTPException(status_code=404, detail=f"Unknown genome: {genome_id}")
+    from services import download_progress
+    _one_token(request)
+    # ``token``: the run the request sent with that ``download_token`` joined (never a later run of the genome).
+    try:
+        return download_progress.status(genome_id, token)
+    except download_progress.InvalidDownloadToken as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/genome/download_cancel")
+def genome_download_cancel(genome_id: str, run: Optional[int] = None, token: Optional[str] = None,
+                           request: Request = None):
+    """Stop the genome's running download at its next chunk: the partial file is removed, the pending request
+    answers ``cancelled`` and the loaded reference and annotation stay. Nothing running (or ``run`` given and another
+    download running now): nothing happens. Local work only (a public server's genome is shared by every visitor)."""
+    if genome_id not in GENOME_REGISTRY:
+        raise HTTPException(status_code=404, detail=f"Unknown genome: {genome_id}")
+    from services.runtime import current_sandbox_id, get_public_mode
+    if get_public_mode() or current_sandbox_id() is not None:
+        raise HTTPException(status_code=403, detail="Downloads can't be cancelled here")
+    from services import download_progress
+    _one_token(request)
+    # ``run``: the download the Cancel was pressed for (its status's ``run``); a later one is left alone.
+    # ``token``: the run of the request sent with that ``download_token`` (before it started: when it starts).
+    try:
+        return download_progress.cancel(genome_id, run=run, token=token)
+    except download_progress.InvalidDownloadToken as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -786,16 +1478,49 @@ async def recent_genomes_open(key: str = Body(..., embed=True), confirm_large: b
                               state=Depends(get_state)):
     """Load a pinned or recent genome in one step: a registry genome through the genome load (its cache, its
     annotation), a local FASTA with its paired annotation. What is already loaded is kept (no re-download, no
-    reload). A missing file is reported, never asked for."""
+    reload). A missing file is reported, never asked for.
+
+    Stages all FASTA/GTF/realpath I/O strictly OFF locks and revalidates workspace generation and project
+    epoch before installing (R15-M05, R15-H10).
+    """
     _refuse_recent()
-    from services.recent_genomes import find, record
-    entry = find(key)
-    if entry is None:
-        return {"success": False, "error": "Not in your recent genomes"}
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
 
     def load():
-        from services.genome_loading import reference_lock
+        # R16-M06: Run recent_genomes.find(key) strictly inside the worker thread (off asyncio event loop).
+        from services.recent_genomes import find, record
+        entry = find(key)
+        if entry is None:
+            return {"success": False, "error": "Not in your recent genomes"}
+
+        from services.genome_loading import _close_handle_off_lock, reference_write_lock, state_lock
         from services.http_download import download_policy
+        from services.session_files import fasta_sequence_digest
+        from services.workspace_generation import (
+            assert_workspace_not_publishing,
+            bump_workspace_mutation_rev,
+            bump_workspace_reference_rev,
+            check_request_generation,
+            workspace_generation,
+            workspace_project_epoch,
+            workspace_reference_rev,
+        )
+        from state.browser_state import BrowserState
+
+        with state_lock(state):
+            check_request_generation(state, context="Open recent genome")
+            assert_workspace_not_publishing(state, context="Open recent genome")
+            init_gen = workspace_generation(state)
+            init_epoch = workspace_project_epoch(state)
+            init_ref_rev = workspace_reference_rev(state)
+            cur_fasta_loaded = getattr(state, "fasta", None) is not None
+            cur_fasta_path = getattr(state, "fasta_path", None)
+            init_fasta_id = id(getattr(state, "fasta", None))
+            cur_gtf_loaded = getattr(state, "gtf_data", None) is not None
+            cur_gtf_path = getattr(state, "gtf_path", None)
+
         if entry.get("kind") == "registry":
             gid = entry.get("genome_id")
             if gid not in GENOME_REGISTRY:
@@ -803,7 +1528,16 @@ async def recent_genomes_open(key: str = Body(..., embed=True), confirm_large: b
             events: list = []
             from services.runtime import allow_shared_writes
             with allow_shared_writes(), download_policy(confirmed=confirm_large, events=events):
-                result = load_genome_blocking(state, gid, GENOME_REGISTRY[gid])
+                result = load_genome_blocking(
+                    state,
+                    gid,
+                    GENOME_REGISTRY[gid],
+                    expected_generation=init_gen,
+                    expected_project_epoch=init_epoch,
+                    expected_reference_rev=init_ref_rev,
+                )
+            result.pop("_post_install_mutation_sig", None)
+            result.pop("_post_install_generation", None)
             pending = next((e for e in events if e["kind"] == "confirm"), None)
             if pending is not None and not result.get("needs_confirmation"):
                 result.update(needs_confirmation=True, download=pending)
@@ -811,44 +1545,147 @@ async def recent_genomes_open(key: str = Body(..., embed=True), confirm_large: b
                 from services.panel_genomes import release_main_genome
                 release_main_genome(state)
                 record(state)
+                if result.get("fasta_path"):
+                    result["reference_sequence_digest"] = fasta_sequence_digest(result["fasta_path"])
             return result
+
         fasta, gtf = entry.get("fasta"), entry.get("gtf")
         if not fasta or not os.path.isfile(fasta):
             return {"success": False, "missing": True, "error": f"File not found: {fasta}"}
         access = path_access_error(fasta, original_path=fasta, expected="file")
         if access:
             return {"success": False, "error": access}
-        result = {"success": False, "fasta_path": fasta}
-        with reference_lock(state):
-            current = getattr(state, "fasta_path", None)
-            if getattr(state, "fasta", None) is not None and current and "://" not in str(current) \
-                    and os.path.realpath(current) == fasta:
-                result["already_loaded"] = True
-            else:
-                err = state._load_fasta(fasta)
-                if err is not None or state.fasta is None:
-                    state.fasta_error = err or "Failed to load FASTA"
-                    return {"success": False, "error": state.fasta_error}
-                state.reference_pairs = None
-                state.fasta_error = None
-            result["fasta_loaded"] = True
+
+        # Strictly OFF locks: canonicalize paths, stage FASTA, and parse GTF (R15-M05).
+        target_fasta_real = os.path.realpath(fasta)
+        already_fasta = bool(
+            cur_fasta_loaded
+            and cur_fasta_path
+            and "://" not in str(cur_fasta_path)
+            and os.path.realpath(str(cur_fasta_path)) == target_fasta_real
+        )
+        use_staged_fasta = (
+            isinstance(state, BrowserState)
+            and hasattr(state, "stage_fasta_off_lock")
+            and "_load_fasta" not in getattr(state, "__dict__", {})
+            and type(state)._load_fasta is BrowserState._load_fasta
+        )
+        staged_fasta = None
+        fasta_err = None
+        retired_fasta = None
+        staged_gtf_data = None
+        gtf_status = "none"
+        gtf_error = None
+        try:
+            if not already_fasta and use_staged_fasta:
+                staged_fasta, fasta_err = state.stage_fasta_off_lock(fasta)
+
             if gtf and os.path.isfile(gtf):
-                loaded_gtf = getattr(state, "gtf_path", None)
-                if not (getattr(state, "gtf_data", None) is not None and loaded_gtf and os.path.realpath(loaded_gtf) == gtf):
+                target_gtf_real = os.path.realpath(gtf)
+                already_gtf = bool(
+                    cur_gtf_loaded
+                    and cur_gtf_path
+                    and os.path.realpath(str(cur_gtf_path)) == target_gtf_real
+                )
+                if already_gtf:
+                    gtf_status = "already"
+                else:
                     from services.gene_annotations import load_gtf
-                    state.gtf_data = load_gtf(gtf)
-                    state.gtf_path = gtf
-                result["gtf_loaded"] = True
+                    staged_gtf_data = load_gtf(gtf)
+                    gtf_status = "staged"
             elif gtf:
-                result["gtf_loaded"] = False
-                result["gtf_error"] = f"Annotation not found: {gtf}"
-            result["success"] = True
-            result["genome_id"] = getattr(state, "current_genome", None)
-            transcripts = (getattr(state, "gtf_data", None) or {}).get("transcripts") if getattr(state, "gtf_data", None) else None
-            result["gene_count"] = len(transcripts) if transcripts is not None else 0
-        record(state)
-        return result
-    return await asyncio.to_thread(load)
+                gtf_status = "missing"
+                gtf_error = f"Annotation not found: {gtf}"
+
+            result = {"success": False, "fasta_path": fasta}
+            with reference_write_lock(state):
+                check_request_generation(state, context="Open recent genome")
+                assert_workspace_not_publishing(state, context="Open recent genome")
+                cur_gen = workspace_generation(state)
+                if cur_gen != init_gen:
+                    raise WorkspaceReplacedError(
+                        init_gen,
+                        cur_gen,
+                        "Workspace was replaced while opening recent genome.",
+                    )
+                cur_epoch = workspace_project_epoch(state)
+                if cur_epoch != init_epoch:
+                    raise CheckpointRefusalError(
+                        "project_switched",
+                        "Workspace project changed while opening recent genome.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                if workspace_reference_rev(state) != init_ref_rev:
+                    raise CheckpointRefusalError(
+                        "reference_changed",
+                        "Active reference or annotation changed while opening recent genome.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                if already_fasta:
+                    if (
+                        getattr(state, "fasta", None) is None
+                        or getattr(state, "fasta_path", None) != cur_fasta_path
+                        or id(getattr(state, "fasta", None)) != init_fasta_id
+                    ):
+                        raise CheckpointRefusalError(
+                            "reference_changed",
+                            "Active FASTA changed while opening recent genome.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                    result["already_loaded"] = True
+                elif use_staged_fasta:
+                    if fasta_err is not None or staged_fasta is None:
+                        state.fasta_error = fasta_err or "Failed to load FASTA"
+                        return {"success": False, "error": state.fasta_error}
+                    retired_fasta = state.install_staged_fasta_locked(staged_fasta)
+                    staged_fasta = None
+                    state.reference_pairs = None
+                    state.fasta_error = None
+                else:
+                    err = state._load_fasta(fasta)
+                    if err is not None or state.fasta is None:
+                        state.fasta_error = err or "Failed to load FASTA"
+                        return {"success": False, "error": state.fasta_error}
+                    state.reference_pairs = None
+                    state.fasta_error = None
+                result["fasta_loaded"] = True
+                if gtf_status == "staged":
+                    state.gtf_data = staged_gtf_data
+                    state.gtf_path = gtf
+                    result["gtf_loaded"] = True
+                elif gtf_status == "already":
+                    result["gtf_loaded"] = True
+                elif gtf_status == "missing":
+                    result["gtf_loaded"] = False
+                    result["gtf_error"] = gtf_error
+                result["success"] = True
+                result["genome_id"] = getattr(state, "current_genome", None)
+                transcripts = (getattr(state, "gtf_data", None) or {}).get("transcripts") if getattr(state, "gtf_data", None) else None
+                result["gene_count"] = len(transcripts) if transcripts is not None else 0
+                if not already_fasta or gtf_status == "staged":
+                    bump_workspace_mutation_rev(state)
+                    bump_workspace_reference_rev(state)
+            if retired_fasta is not None:
+                _close_handle_off_lock(state, retired_fasta)
+                retired_fasta = None
+            result["reference_sequence_digest"] = fasta_sequence_digest(fasta)
+            record(state)
+            return result
+        finally:
+            if staged_fasta is not None:
+                BrowserState.dispose_staged_fasta(staged_fasta)
+            if retired_fasta is not None:
+                _close_handle_off_lock(state, retired_fasta)
+
+    try:
+        return await asyncio.to_thread(load)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
 @router.get("/api/genome/check")
@@ -876,12 +1713,84 @@ def reference_pairs_endpoint(state=Depends(get_state)):
 
 
 @router.post("/api/reference_pairs")
-def load_reference_pairs_endpoint(pairs: list[dict[str, str | None]] = Body(...), state=Depends(get_state)):
-    from services.genome_loading import reference_lock
-    from services.reference_collection import load_reference_pairs
+async def load_reference_pairs_endpoint(pairs: list[dict[str, str | None]] = Body(...), state=Depends(get_state)):
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.genome_loading import _close_handle_off_lock, reference_write_lock, state_lock
+    from services.reference_collection import (
+        dispose_staged_reference_pairs,
+        install_staged_reference_pairs_locked,
+        stage_reference_pairs_off_lock,
+    )
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+        workspace_reference_rev,
+    )
+
+    def _run():
+        with state_lock(state):
+            check_request_generation(state, context="Load reference pairs")
+            assert_workspace_not_publishing(state, context="Load reference pairs")
+            init_gen = workspace_generation(state)
+            init_epoch = workspace_project_epoch(state)
+            init_ref_rev = workspace_reference_rev(state)
+
+        staged = stage_reference_pairs_off_lock(pairs)
+        retired_fasta = None
+        installed_pairs = None
+        try:
+            with reference_write_lock(state):
+                check_request_generation(state, context="Load reference pairs")
+                assert_workspace_not_publishing(state, context="Load reference pairs")
+                cur_gen = workspace_generation(state)
+                if cur_gen != init_gen:
+                    raise WorkspaceReplacedError(
+                        init_gen,
+                        cur_gen,
+                        "Workspace was replaced while loading reference pairs.",
+                    )
+                cur_epoch = workspace_project_epoch(state)
+                if cur_epoch != init_epoch:
+                    raise CheckpointRefusalError(
+                        "project_switched",
+                        "Workspace project changed while loading reference pairs.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                if workspace_reference_rev(state) != init_ref_rev:
+                    raise CheckpointRefusalError(
+                        "reference_changed",
+                        "Active reference or annotation changed while loading reference pairs.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                result, retired_fasta = install_staged_reference_pairs_locked(state, staged)
+                staged = None
+                installed_pairs = list(getattr(state, "reference_pairs", None) or pairs or ())
+                bump_workspace_mutation_rev(state)
+                bump_workspace_reference_rev(state)
+            if isinstance(result, dict) and installed_pairs:
+                from services.session_files import fasta_collection_sequence_digest
+                result["reference_sequence_digest"] = fasta_collection_sequence_digest(installed_pairs)
+            return result
+        finally:
+            if staged is not None:
+                dispose_staged_reference_pairs(staged)
+            if retired_fasta is not None:
+                _close_handle_off_lock(state, retired_fasta)
+
     try:
-        with reference_lock(state):
-            return load_reference_pairs(state, pairs)
+        return await asyncio.to_thread(_run)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
     except Exception as error:
         return {"success": False, "error": str(error)}
 
@@ -939,7 +1848,9 @@ def attach_panel_genome_endpoint(
         paths[name] = path
     if genome_id and genome_id not in GENOME_REGISTRY:
         raise HTTPException(status_code=404, detail=f"Unknown genome: {genome_id}")
+    from services.checkpoint_schema import CheckpointRefusalError
     from services.http_download import download_policy
+    from services.workspace_generation import WorkspaceReplacedError
     events: list = []
     try:
         with download_policy(confirmed=bool(confirm_large), events=events):
@@ -949,6 +1860,11 @@ def attach_panel_genome_endpoint(
         if large:
             result["download_warnings"] = large
         return result
+    except CheckpointRefusalError as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=getattr(exc, "status_code", 409), content=exc.to_response_body())
+    except (HTTPException, WorkspaceReplacedError):
+        raise
     except KeyError as exc:
         return {"success": False, "error": str(exc.args[0] if exc.args else exc)}
     except Exception as exc:

@@ -148,6 +148,22 @@ Blocked examples include `/api/load_fasta`, `/api/load_gtf`,
 The compact-read endpoints return JSON by default, including for the Python
 client. Callers can request `Accept: application/vnd.fiberbrowser.reads.v1`
 for columnar binary reads with the same data. Responses include `Vary: Accept`.
+
+### Cluster Pop-outs, Checkpoints, And Performance Modes (3.2)
+
+| Endpoint | Use |
+|---|---|
+| `GET /api/popout_tree` | Fetch the workspace's pop-out lineage tree (open/closed nodes, twins, folders, window names). |
+| `POST /api/popout_tree/open` | Lazily reopen a closed pop-out node (materializing its read-ID pool on demand). |
+| `PATCH /api/popout_tree/nodes/{node_id}` | Update a node's note, folder assignment, or label. |
+| `POST /api/popout_tree/trim`, `/undo`, `/redo` | Trim nodes/branches with scoped undo/redo. |
+| `POST /api/popout_tree/export`, `/import` | Export or import a portable pop-out tree JSON (read-ID lists, no BAMs). |
+| `GET /api/checkpoints`, `POST /api/checkpoints` | List or create a named workspace checkpoint (persisting exact refills and panel scopes). |
+| `GET /api/checkpoints/compare` | Compare two checkpoints side by side. |
+| `POST /api/checkpoints/{id}/restore`, `/branch` | Restore or branch from a saved checkpoint. |
+| `GET /api/checkpoints/projects`, `POST /api/checkpoints/projects/{id}/open` | List and switch checkpoint projects. |
+| `GET /api/app/performance`, `POST /api/app/performance` | Inspect or switch Performance mode (`auto`, `low`, `standard`, `high`, `custom`) and Custom overrides. |
+| `POST /api/app/performance/release_caches` | Release server working-set and profile caches on demand. |
 The binary body starts with `FBR1`, a little-endian 32-bit JSON header length,
 and the UTF-8 header padded to an eight-byte boundary. The remaining bytes hold
 aligned typed columns. Header vector descriptors contain an offset relative to
@@ -217,6 +233,7 @@ Min footprints threshold unless the request says otherwise. The parameters are
 | `POST /api/reads/stats` | all four, plus `min_footprints` |
 | `GET /api/coverage` | `include_duplicates`, `include_qcfail`, `hide_uncalled` |
 | `GET /api/jupyter/reads`, `POST /api/cluster` | `hide_uncalled` (the working set always hides duplicates and QC-fail reads) |
+| `GET /api/reads/min_footprints_hidden` | `min_footprints` (default: the open browser's setting, else **5**, the browser's default), `include_duplicates`, `include_qcfail`, `spanning` (default: the open browser's, else off), `dataset_ids`. It returns what Min footprints hides in the region (the toolbar's count), per dataset and in all. |
 
 With no browser tab, a headless figure (`POST /api/render`) drawn from the
 defaults starts from the settings the notebook pushed through
@@ -286,6 +303,7 @@ Settings added in 3.1, accepted by `POST /api/jupyter/settings` and reported
 back by `GET /api/jupyter/settings`:
 
 - `min_footprints`: -1 is "All reads, including uncalled".
+- `min_footprints_auto_relax` (3.2): Min footprints' auto-relax on or off.
 - `min_fp_quality`, `show_duplicate_reads`, `show_qc_fail_reads`.
 - `metaprofile_follow_active_layers`.
 - `layer_color_overrides`: merged in, `null` forgets one. Add

@@ -146,9 +146,9 @@ export function SessionLinkHost({ request = STARTUP_LINK_REQUEST }: { request?: 
     // A session link carries its own reference: the user's choice.
     markReferenceChosen();
     const result = await openLink(linkId, [...selected].sort((a, b) => a - b));
-    if (result.success || (result.opened ?? 0) > 0) {
-      await applyOpenedLink(result);
-    }
+    // Nothing opened, but its genome may have loaded before the tracks failed: the reference contract refuses the
+    // first request that reads the page's reference (utils/referenceContract, audit 63 e8).
+    if (result.success || (result.opened ?? 0) > 0) await applyOpenedLink(result);
     finish(Boolean(result.genome?.loaded) || Boolean(result.genome?.has_fasta));
     if (result.success && !(result.errors?.length) && !(result.warnings?.length)) {
       setPhase(null);

@@ -4,6 +4,7 @@ import { previewHidden } from '../utils/previewFeatures';
 import { mainViewForPanel, panelFollowers, withLinkedPanelMoving } from '../utils/panelExtensions';
 import { isPublicServerPage } from '../utils/publicServerFlag';
 import { revealDrawerPanel } from './drawerTabsStore';
+import { announcePanelCollapse } from './minimizedBarStore';
 import type { BrowserState } from './browserStore';
 import type { PanelConfig, SubTrackConfig, SubTrackType, PanelLayout, PanelContentType, AnalysisPanelType } from '../types';
 import { canonicalPanelType, getAnalysisPanel, isAnalysisPanel, normalizeAnalysisPanelContentTypes, retiredPanelOpener } from '../plugins/registry';
@@ -227,7 +228,14 @@ export interface PanelSlice {
   duplicatePanel: (panelId: string) => string;
 
   // Panel config
-  setPanelCollapsed: (panelId: string, collapsed: boolean) => void;
+  /** Minimize or restore a panel (state kept; instant; one undo step). Announced to the minimized-panels bar first (its
+   *  animation and notice, stores/minimizedBarStore.ts) unless `quiet` (a step of the tour, a test's reset: no
+   *  announcement, no undo step). A restore ends another panel's full view and unfolds the panel's row. */
+  setPanelCollapsed: (panelId: string, collapsed: boolean, opts?: {
+    quiet?: boolean;
+    /** false: no undo step here (the caller records one step for several changes, e.g. Restore all, a drag-restore). */
+    history?: boolean;
+  }) => void;
   setPanelDataset: (panelId: string, datasetId: string) => void;
   setPanelLayout: (panelId: string, layout: PanelLayout) => void;
 
@@ -900,6 +908,10 @@ export function createPanelSlice(set: (partial: Partial<BrowserState> | ((state:
         const map = (state as unknown as Record<string, Record<string, unknown>>)[name];
         if (map && from in map) moved[name] = { ...map, [source.id]: map[from] };
       }
+      // A live refill pass moves with its labels (its `written` is the same map): they stay the refill's, never the
+      // fit's under the new key (3.1.4 merge Codex #11).
+      const refill = (state as unknown as { clusterRefillInfo?: Record<string, unknown> }).clusterRefillInfo;
+      if (refill && from in refill) moved.clusterRefillInfo = { ...refill, [source.id]: refill[from] };
       // Its hidden reads (Hide read) move with it too: they live in their own store (Codex round 3 #18).
       const hidden = useReadActionsStore.getState().excludedReadIds;
       if (hidden[from]?.size) useReadActionsStore.setState({ excludedReadIds: { ...hidden, [source.id]: new Set(hidden[from]) } });
@@ -909,16 +921,34 @@ export function createPanelSlice(set: (partial: Partial<BrowserState> | ((state:
     return newId;
   },
 
-  setPanelCollapsed: (panelId, collapsed) => set(state => ({
-    // Shown again by hand: no longer held folded by a split or comparison (closing that later leaves it be).
-    panels: state.panels.map(p => {
-      if (p.id !== panelId) return p;
-      if (collapsed) return { ...withoutGraphFold(p), collapsed };
-      const { collapsedBySplitGroup: _a, collapsedByHaplotypeGroup: _b, collapsedByContactRegionGroup: _c, ...rest } = withoutGraphFold(p);
-      return { ...rest, collapsed };
-    }),
-    fullViewPanelId: collapsed && state.fullViewPanelId === panelId ? null : state.fullViewPanelId,
-  })),
+  setPanelCollapsed: (panelId, collapsed, opts) => {
+    const before = get().panels.find(p => p.id === panelId);
+    const changes = Boolean(before) && Boolean(before!.collapsed) !== collapsed;
+    const recorded = changes && !opts?.quiet && opts?.history !== false;
+    if (recorded) seedLayoutHistory();
+    // Announced before the change, while the panel (or its label) is still where it was.
+    if (changes && !opts?.quiet) announcePanelCollapse({ panelId, collapsed });
+    set(state => {
+      // Restored: it shows. Another panel's full view ends and its row unfolds (as panelReveal does), so a restore
+      // never leaves the panel hidden behind a maximised one or in a folded row.
+      const row = before?.layoutRow ?? 0;
+      const unfoldRow = !collapsed && changes && state.collapsedRows.has(row);
+      return {
+        // Shown again by hand: no longer held folded by a split or comparison (closing that later leaves it be).
+        panels: state.panels.map(p => {
+          if (p.id !== panelId) return p;
+          if (collapsed) return { ...withoutGraphFold(p), collapsed };
+          const { collapsedBySplitGroup: _a, collapsedByHaplotypeGroup: _b, collapsedByContactRegionGroup: _c, ...rest } = withoutGraphFold(p);
+          return { ...rest, collapsed };
+        }),
+        fullViewPanelId: collapsed
+          ? (state.fullViewPanelId === panelId ? null : state.fullViewPanelId)
+          : (changes && state.fullViewPanelId && state.fullViewPanelId !== panelId ? null : state.fullViewPanelId),
+        ...(unfoldRow ? { collapsedRows: new Set([...state.collapsedRows].filter(r => r !== row)) } : {}),
+      };
+    });
+    if (recorded) pushLayoutHistory(`${collapsed ? 'Minimize' : 'Restore'} panel`);
+  },
 
   setPanelDataset: (panelId, datasetId) => set(state => ({
     panels: state.panels.map(p => p.id === panelId ? { ...p, datasetId } : p),

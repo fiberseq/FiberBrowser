@@ -3,6 +3,7 @@
  * Pure helpers on the chrom name and the pool's status, so any component can ask without importing the store.
  */
 import type { MetaLocusStatus } from './api';
+import { hubWorkspaceEnabled } from '../plots/hubWorkspaceFlag';
 
 export const META_PREFIX = 'meta:';
 
@@ -77,8 +78,16 @@ export function metaHiddenTrack(type: string, metaprofileComposite = false): boo
 }
 
 /** Analysis panels that need a real genome position (or, for the feature hub, real-coordinate scan tables in v1):
- * not offered on the meta contig. */
-export const META_HIDDEN_PANELS: ReadonlySet<string> = new Set([
+ * not offered on the meta contig. The 3.2 hub shell (hub workspace flag on) is offered there: its tabs that read real
+ * coordinates (All feature sets, Associate, Overlay) say why they are disabled, Combinations works. With the flag off
+ * the hub stays hidden on the meta contig, as in 3.1.1. Callers keep using `.has` (a flag-aware set). */
+class MetaHiddenPanels extends Set<string> {
+  override has(contentType: string): boolean {
+    if (contentType === 'feature-hub' && hubWorkspaceEnabled()) return false;
+    return super.has(contentType);
+  }
+}
+export const META_HIDDEN_PANELS: ReadonlySet<string> = new MetaHiddenPanels([
   'primer-design', 'contact-map', 'graph-view', 'variants', 'circular-genome', 'capture', 'annotations', 'track-browser',
   'feature-hub', 'insertion-lens',
 ]);

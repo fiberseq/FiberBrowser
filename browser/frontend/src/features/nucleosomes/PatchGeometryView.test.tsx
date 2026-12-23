@@ -18,6 +18,8 @@ import { geometryTrackLanes } from './GeometryFeatureTrack';
 import { hubProviders, hitSelectionEntry, selectionRefs } from '../hub/hubState';
 import { featureKey, featureKindDef } from '../../stores/featureStore';
 import { useNucJob } from './nucJob';
+import { useTrackMenuStore } from '../../stores/trackMenuStore';
+import { CLASS_SELECT_DEFAULTS } from '../classSelect/model';
 import type { NucGeometryResult, NucPanelState } from './types';
 
 vi.mock('./api', async original => ({ ...(await original<typeof import('./api')>()), nucGeometries: vi.fn() }));
@@ -373,6 +375,49 @@ describe('geometries as features: hub, selection, saved, track, first open', () 
     expect([...useNucGeoFocusStore.getState().focused]).toEqual(['low:1']);
   });
 
+  it('the class list: right-click on a row or a lane selects the geometry and opens the class menu; cmd-click toggles', async () => {
+    useBrowserStore.setState({
+      panels: [{ id: 'pz', contentType: 'dataset', datasetId: 'z', subTracks: [] }, { id: 'pb', contentType: 'dataset', datasetId: 'b', subTracks: [] }],
+      selectedFeatures: [], classSelectParams: CLASS_SELECT_DEFAULTS, _historyStack: [], _historyPointer: -1,
+    } as never);
+    useTrackMenuStore.setState({ menu: null });
+    vi.mocked(nucGeometries).mockResolvedValue(result('near'));
+    await render();
+    const row = (id: string) => container.querySelector(`[data-testid="nuc-geo-row"][data-geometry="${id}"]`) as HTMLDivElement;
+    const ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 });
+    await act(async () => { row('L1').dispatchEvent(ctx); });
+    expect(ctx.defaultPrevented).toBe(true);                        // never the browser's own menu
+    let sel = useBrowserStore.getState().selectedFeatures;
+    expect(sel.map(f => f.label)).toEqual(['L1']);
+    expect(sel[0]).toMatchObject({ kind: 'nuc-geometry', id: 'geometry-low:1500-3000' });
+    expect(row('L1').getAttribute('data-feature-selected')).toBe('true');
+    expect(useNucGeoFocusStore.getState().focused.size).toBe(0);    // a right-click selects, it does not focus
+    const menu = useTrackMenuStore.getState().menu!;
+    // drawn for a read panel of one of the analysis' datasets, with the class actions only (no track admin items)
+    expect(menu).toMatchObject({ panelId: 'pb', type: 'nuc-geometries', x: 30, y: 40, bare: true });
+    const actions = menu.own!.flatMap(e => (e.kind === 'item' ? [e.action] : []));
+    expect(actions).toEqual(expect.arrayContaining(['cs:remove', 'cs:only', 'cs:filter-all', 'cs:cluster', 'cs:quantify', 'cs:clear']));
+    expect(actions.some(a => a.startsWith('track:'))).toBe(false);
+    // the change is one undo step
+    expect(useBrowserStore.getState()._historyStack.at(-1)?.label).toMatch(/^Select classes/);
+    // a right-click on a map lane adds that geometry too
+    const lane = container.querySelector('[data-testid="nuc-geo-lanes-lane"][data-class="G1"]') as SVGGElement;
+    await act(async () => { lane.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 })); });
+    sel = useBrowserStore.getState().selectedFeatures;
+    expect(sel.map(f => f.label)).toEqual(['L1', 'G1']);
+    expect(useTrackMenuStore.getState().menu!.title).toContain('G1');
+    // cmd-click on a name toggles it out (no menu change), as on the geometry track
+    useTrackMenuStore.setState({ menu: null });
+    const name = row('G1').querySelector('[data-testid="nuc-geo-name"]') as HTMLButtonElement;
+    await act(async () => { name.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })); });
+    expect(useBrowserStore.getState().selectedFeatures.map(f => f.label)).toEqual(['L1']);
+    expect(useTrackMenuStore.getState().menu).toBeNull();
+    // the menu's Clear runs through the class actions
+    await act(async () => { menu.onOwn!('cs:clear'); });
+    expect(useBrowserStore.getState().selectedFeatures).toHaveLength(0);
+    expect(row('L1').getAttribute('data-feature-selected')).toBeNull();
+  });
+
   it('the star saves a geometry; the Saved list matches it to the analysis by its edges and removes it', async () => {
     vi.mocked(nucGeometries).mockResolvedValue(result('near'));
     await render();
@@ -408,6 +453,28 @@ describe('geometries as features: hub, selection, saved, track, first open', () 
     expect(container.textContent).not.toContain('run Analyse first');
     expect(container.querySelector('[data-testid="nuc-geo-card"]')).toBeNull();
     expect(useNucGeoRuns.getState().runs.nuc1).toBeUndefined();
+  });
+
+  it('a hub analysis keeps its geometry run when its body unmounts (another hub tab); a legacy panel id does not', async () => {
+    const hub0 = (useBrowserStore.getState() as unknown as { featureHub: Record<string, unknown> }).featureHub;
+    try {
+      vi.mocked(nucGeometries).mockResolvedValue(result('near'));
+      useBrowserStore.setState({ featureHub: { ...hub0, find: { nucleosomes: { active: 'nuc1', analyses: [{ id: 'nuc1', label: 'Nucleosomes 1', config: {} }] } } } } as never);
+      await render();
+      expect(useNucGeoRuns.getState().runs.nuc1).toBeDefined();
+      act(() => root.unmount());                       // switching to another hub tab unmounts the Nucleosomes body
+      expect(useNucGeoRuns.getState().runs.nuc1).toBeDefined();
+      root = createRoot(container);
+      // no hub analysis and no panel of that id: the unmount drops it, as before
+      useBrowserStore.setState({ featureHub: { ...hub0, find: {} } } as never);
+      await render();
+      expect(useNucGeoRuns.getState().runs.nuc1).toBeDefined();
+      act(() => root.unmount());
+      expect(useNucGeoRuns.getState().runs.nuc1).toBeUndefined();
+      root = createRoot(container);
+    } finally {
+      useBrowserStore.setState({ featureHub: hub0 } as never);
+    }
   });
 
   it('track lanes: high geometries on the upper lanes, low ones below, overlapping ones apart', () => {

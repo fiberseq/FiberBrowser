@@ -773,11 +773,13 @@ def _basename(path: str) -> str:
 def build(*, tool: str, cl: str, ds: str, table: Table, entry_path: str, enzyme: str,
           platform: Optional[str], outdir: str, cores: int, input_override: Optional[str] = None,
           keep_old: Optional[list[str]] = None, exists: Callable[[str], bool] = os.path.exists,
-          indexed: Callable[[str], bool] = lambda p: False, call_table: Optional[Table] = None) -> dict:
+          indexed: Callable[[str], bool] = lambda p: False, call_table: Optional[Table] = None,
+          cpg_mask_policy: Optional[str] = None) -> dict:
     """The re-call of a recorded command: its new arguments and everything that changed.
 
     ``call_table``: fiberhmm-call's options, to read a pipeline command's --call-args
-    (required when it has them).
+    (required when it has them). ``cpg_mask_policy`` (DddA): the CpG mask for the re-call
+    in place of the recorded one (a listed rewrite; ``cpg_mask`` in the result).
 
     Raises CommandError (``needs_input`` set when the main input is missing or
     recorded relative to a folder the header does not name)."""
@@ -1034,6 +1036,20 @@ def build(*, tool: str, cl: str, ds: str, table: Table, entry_path: str, enzyme:
     if unknown:
         raise CommandError(f"There is no original behaviour to keep for {sorted(unknown)[0]} in this re-call.")
 
+    cpg_mask = None
+    if enzyme == "ddda" and any(c["id"] == "ddda_cpg" for c in changes):
+        # Called before FiberHMM 3.0's CpG mask: the listed default change (keep the original = --no-use-m5c) is
+        # the one choice, so no CpG mask control is offered.
+        if cpg_mask_policy:
+            raise CommandError("This BAM was called before FiberHMM 3.0 masked DddA CpGs: to call it with the mask "
+                               "off as the original was, keep the original behaviour below; otherwise the re-call "
+                               "uses FiberHMM's default CpG mask.")
+    elif enzyme == "ddda" and table.has(CPG_MASK_FLAG):
+        items, cpg_mask = _choose_cpg_mask(table, items, cpg_mask_policy, nested_flags, rewrites, override_dests)
+    elif cpg_mask_policy:
+        raise CommandError(f"The CpG mask is a DddA setting; this BAM is {enzyme}." if enzyme != "ddda" else
+                           f"This FiberHMM's {tool} has no {CPG_MASK_FLAG}; update FiberHMM to choose the CpG mask.")
+
     args = argv_of(items)
     input_files = [v for i in items if i["dest"] in input_dests for v in i["values"]] + nested_inputs
     last = {i["dest"]: i["values"][0] for i in items if i["values"] and outputs_kind.get(i["dest"]) == "prefix"}
@@ -1044,7 +1060,57 @@ def build(*, tool: str, cl: str, ds: str, table: Table, entry_path: str, enzyme:
             "written": written_files(tool, output_bam, outdir, last),
             "flags": sorted(flags_used), "changed_defaults": changes,
             "original_args": recorded_args, "quoted": quoted, "call_args_rewritten": call_args_rewritten,
-            "override_dests": override_dests}
+            "override_dests": override_dests, "cpg_mask": cpg_mask}
+
+
+CPG_MASK_FLAG = "--cpg-mask-policy"
+
+
+def _choose_cpg_mask(table: Table, items: list[dict], policy: Optional[str], nested_flags: set[str],
+                     rewrites: list[dict], override_dests: list[str]) -> tuple[list[dict], dict]:
+    """The DddA CpG mask of a header re-call: the recorded one, or ``policy`` in its place (listed rewrites whose
+    dests the silent-change check allows). "off" is --no-use-m5c (it replaces a recorded --use-m5c or policy); a
+    policy chosen for a run recorded with --no-use-m5c drops that."""
+    from services.pipeline_inputs import CPG_DEFAULT_POLICY, CPG_OFF_FLAG, cpg_mask_refusal
+    action = table.by_option[CPG_MASK_FLAG]
+    m5c = table.by_option.get(CPG_OFF_FLAG)
+    choices = [str(c) for c in action.get("choices") or []] + (["off"] if m5c is not None else [])
+    policy_items = [i for i in items if i["dest"] == action["dest"] and i["values"]]
+    m5c_items = [i for i in items if m5c is not None and i["dest"] == m5c["dest"]]
+    recorded_policy = policy_items[-1]["values"][0] if policy_items else None
+    recorded_off = bool(m5c_items) and m5c_items[-1]["flag"] == CPG_OFF_FLAG
+    recorded = "off" if recorded_off else (recorded_policy or CPG_DEFAULT_POLICY)
+    info = {"recorded": recorded, "chosen": None, "choices": choices or None}
+    if not policy or policy == recorded:
+        return items, info
+    refusal = cpg_mask_refusal(policy, choices or None)
+    if refusal:
+        raise CommandError(refusal)
+    if {CPG_MASK_FLAG, "--use-m5c", CPG_OFF_FLAG} & nested_flags:
+        raise CommandError("The original --call-args set the CpG mask for fiberhmm-call, which would override the "
+                           "choice here; the Library will not edit them. Start a New DAF-seq run instead.")
+    why = "you chose this CpG mask"
+    if policy == "off":
+        items = [i for i in items if i["dest"] not in (action["dest"], m5c["dest"])]
+        items.append({"flag": CPG_OFF_FLAG, "spelled": None, "dest": m5c["dest"], "action": m5c, "values": []})
+        override_dests += [action["dest"], m5c["dest"]]
+        rewrites.append({"flag": CPG_OFF_FLAG, "from": None, "to": CPG_OFF_FLAG, "why": why})
+        if recorded_policy:
+            rewrites.append({"flag": CPG_MASK_FLAG, "from": recorded_policy, "to": None,
+                             "why": "CpG mask off has no policy"})
+    else:
+        if recorded_off:
+            items = [i for i in items if i["dest"] != m5c["dest"]]
+            override_dests.append(m5c["dest"])
+            rewrites.append({"flag": CPG_OFF_FLAG, "from": CPG_OFF_FLAG, "to": None, "why": why})
+        items = [i for i in items if i["dest"] != action["dest"]]
+        if policy != CPG_DEFAULT_POLICY or recorded_policy:
+            items.append({"flag": CPG_MASK_FLAG, "spelled": None, "dest": action["dest"], "action": action,
+                          "values": [policy]})
+            rewrites.append({"flag": CPG_MASK_FLAG, "from": recorded_policy, "to": policy, "why": why})
+        override_dests.append(action["dest"])
+    info["chosen"] = policy
+    return items, info
 
 
 # What fiberhmm-call writes beside a prefix (call.py _refuse_call_path_aliases), and next to its BAM.

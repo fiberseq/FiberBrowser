@@ -92,49 +92,53 @@ async def clear_cache(state=Depends(get_state)):
 @router.post("/api/quality_filters")
 async def set_quality_filters(request: Request, state=Depends(get_state)):
     """Set per-layer quality filters applied at working-set level."""
-    return set_quality_filters_payload(state, await json_object_body(request))
+    body = await json_object_body(request)
+    return await asyncio.to_thread(set_quality_filters_payload, state, body)
 
 
 @router.get("/api/quality_filters")
 async def get_quality_filters(state=Depends(get_state)):
     """Get current per-layer quality filters."""
-    return get_quality_filters_payload(state)
+    return await asyncio.to_thread(get_quality_filters_payload, state)
 
 
 @router.post("/api/legacy_layer_inference")
 async def set_legacy_layer_inference(request: Request, state=Depends(get_state)):
     """Set legacy footprint-stream layer inference used by working-set caches."""
-    return set_legacy_layer_inference_payload(state, await json_object_body(request))
+    body = await json_object_body(request)
+    return await asyncio.to_thread(set_legacy_layer_inference_payload, state, body)
 
 
 @router.post("/api/read_end_footprints")
 async def set_read_end_footprints(request: Request, state=Depends(get_state)):
     """Hide (default) or keep footprints under 90 bp cut off at read ends, in reads and analyses."""
-    return set_read_end_footprints_payload(state, await json_object_body(request))
+    body = await json_object_body(request)
+    return await asyncio.to_thread(set_read_end_footprints_payload, state, body)
 
 
 @router.get("/api/read_end_footprints")
 async def get_read_end_footprints(state=Depends(get_state)):
     """Whether read-end footprints under the cutoff are hidden (``set``: a client set it on this workspace)."""
-    return get_read_end_footprints_payload(state)
+    return await asyncio.to_thread(get_read_end_footprints_payload, state)
 
 
 @router.get("/api/read_settings")
 async def get_read_settings(state=Depends(get_state)):
     """The workspace's read settings and their revision (an open window checks it on focus and on a poll)."""
-    return get_read_settings_payload(state)
+    return await asyncio.to_thread(get_read_settings_payload, state)
 
 
 @router.post("/api/read_settings/join")
 async def join_read_settings(request: Request, state=Depends(get_state)):
     """A page opening on this workspace: keep the read settings a client already set, else take the page's."""
-    return join_read_settings_payload(state, await json_object_body(request))
+    body = await json_object_body(request)
+    return await asyncio.to_thread(join_read_settings_payload, state, body)
 
 
 @router.get("/api/legacy_layer_inference")
 async def get_legacy_layer_inference(state=Depends(get_state)):
     """Get current legacy footprint-stream layer inference settings."""
-    return get_legacy_layer_inference_payload(state)
+    return await asyncio.to_thread(get_legacy_layer_inference_payload, state)
 
 
 @router.get("/api/meta")
@@ -222,6 +226,7 @@ async def get_coverage(
     lift_correspondence_only: bool = Query(False, description="Live lift: map correspondence only, without decoding BAM records"),
     include_qcfail: bool = Query(False, description="Include SAM QC-fail reads (0x200)"),
     hide_uncalled: Optional[bool] = Query(None, description="Leave out BAM reads without footprint calls, as the read panel does (absent: the request's rule; min_footprints=-1 shows them)"),
+    strand: Optional[str] = Query(None, pattern="^(CT|GA|ct|ga|both|BOTH)?$", description="A DAF panel's strand: only that strand's BAM records count, as its read track shows them"),
     state=Depends(get_state),
 ):
     """Return binned read counts across a region (duplicate-flagged molecules
@@ -242,7 +247,7 @@ async def get_coverage(
         include_duplicates=include_duplicates, include_qcfail=include_qcfail,
         lift_hap=lift_hap,
         lift_correspondence_only=lift_correspondence_only,
-        hide_uncalled=hide_uncalled,
+        hide_uncalled=hide_uncalled, strand=strand,
     )
 
 

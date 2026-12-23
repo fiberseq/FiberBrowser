@@ -203,7 +203,7 @@ def test_recall_carries_the_original_calling_settings(tmp_path, monkeypatch):
     for flag in ("--dedup off", "--snp-screen off", "--prob-threshold 200", "--alignments all",
                  "--no-chimera-filter", "--min-mapq 40"):
         assert flag in argv, flag
-    assert "MAPQ 40" in created["option_labels"] and "ML threshold 200" in created["option_labels"]
+    assert "MAPQ 40" in created["option_labels"] and "Probability cutoff 200" in created["option_labels"]
 
 
 def test_recalled_settings_round_trip_through_the_real_pipeline_parser(tmp_path, monkeypatch):

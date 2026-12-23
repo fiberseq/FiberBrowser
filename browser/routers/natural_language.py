@@ -659,6 +659,8 @@ class NaturalLanguagePlanRequest(BaseModel):
     text: str
     context: Optional[dict[str, Any]] = None
     model: Optional[str] = None
+    # "teach" (default: guided walkthroughs) or "act" (executable action plan after review).
+    mode: Optional[str] = None
     previous_turns: Optional[list[dict[str, Any]]] = None
     # Troubleshooting context the browser computes (utils/copilotDiagnostics.ts).
     diagnostics: Optional[list[dict[str, Any]]] = None
@@ -679,6 +681,7 @@ async def stream_browser_command(req: NaturalLanguagePlanRequest, request: Reque
         req.context,
         app=request.app,
         model=req.model,
+        mode=req.mode,
         previous_turns=req.previous_turns,
         diagnostics=req.diagnostics,
         raw_state=req.raw_state,
@@ -710,6 +713,7 @@ async def plan_browser_command(req: NaturalLanguagePlanRequest, request: Request
         req.context,
         app=request.app,
         model=req.model,
+        mode=req.mode,
         previous_turns=req.previous_turns,
         diagnostics=req.diagnostics,
         raw_state=req.raw_state,
@@ -765,9 +769,7 @@ async def agent_step_endpoint(req: AgentStepRequest, request: Request, state=Dep
             if mlx_probe["reachable"]:
                 return {"success": False, "error": "mlx_lm.server is reachable but has not reported a loaded model yet"}
             return {"success": False, "error": "mlx_lm.server not reachable"}
-        model = req.model or available[0]
-        if model not in available:
-            model = available[0]
+        model = nlc.MLX_SERVED_MODEL
     else:
         available = await asyncio.to_thread(list_ollama_models, timeout=1.0)
         if not available:
@@ -859,6 +861,23 @@ async def copilot_download_status_endpoint():
     """Live status of an in-app model download (bytes_done/bytes_total/pct/state)."""
     from services.copilot_lifecycle import get_download_status
     return get_download_status()
+
+
+@router.post("/api/nl/install_runtime")
+async def install_copilot_runtime_endpoint():
+    """One-click install of mlx-lm + huggingface_hub into this arm64 Python (local only)."""
+    from services.copilot_lifecycle import start_runtime_install
+    if os.environ.get("FIBERBROWSER_PUBLIC_MODE", "").strip().lower() in {"1", "true", "yes"}:
+        raise HTTPException(status_code=403, detail="Runtime installation is disabled in public mode.")
+    status = start_runtime_install()
+    return {"success": status.get("state") != "error", **status}
+
+
+@router.get("/api/nl/install_runtime_status")
+async def install_copilot_runtime_status_endpoint():
+    """Live status of an in-app MLX runtime installation."""
+    from services.copilot_lifecycle import get_runtime_install_status
+    return get_runtime_install_status()
 
 
 class SessionLogRequest(BaseModel):

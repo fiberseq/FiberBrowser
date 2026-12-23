@@ -4,6 +4,8 @@ import { usePanelGenomeStore } from '../../../stores/panelGenomeStore';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../../stores/browserStore';
+import { useReadActionsStore } from '../../../stores/readActionsStore';
+import type { PanelScope } from '../../../utils/panelDisplayScope';
 import { analyzeFootprints, type FootprintAnalysisResult } from '../../../api/footprints';
 import { declareGenome, DECLARABLE_GENOMES } from '../../../api/reference';
 import type { FootprintGroup } from '../../../types';
@@ -66,6 +68,7 @@ export function CartEntryInspect({ group, targetDatasetIds, width }: CartEntryIn
       orthogonalTracks: s.orthogonalTracks,
     })));
   useSplitPanelStore(s => s.reads);
+  useReadActionsStore(s => s.excludedReadIds);
   const sourceKey = useBrowserStore(s => JSON.stringify(footprintSource(s, group, targetDatasetIds)));
   const source = useMemo(() => JSON.parse(sourceKey) as ReturnType<typeof footprintSource>, [sourceKey]);
   const scopedIds = useMemo(() => source.datasetIds, [sourceKey]);
@@ -371,7 +374,7 @@ function CartEntryVPlot({
   genome: string | null;
   reversed: boolean;
   readIdsByDataset?: Record<string, string[]>;
-  readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+  readScopesByDataset?: Record<string, PanelScope>;
   width: number;
   analysisSampleCount: number | null;
   analysisSampleSeed: string;

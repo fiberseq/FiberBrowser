@@ -246,23 +246,23 @@ function ParamControls({ params, setParams, cohort, setCohort, auto, setAuto }: 
     <NumField label={label} value={params[key]} min={min} step={step} testId={`nuc-reg-${key}`} title={title} onChange={v => setParams({ [key]: v })} />;
   return <div className="flex flex-col gap-1.5" data-testid="nuc-reg-controls">
     <Row label="Regularity score" testId="nuc-reg-score-row">
-      <Select label="signal" value={params.signal} testId="nuc-reg-signal" options={[['m6a', 'm6A'], ['occupancy', 'Footprints']]}
+      <Select label="Signal" value={params.signal} testId="nuc-reg-signal" options={[['m6a', 'm6A'], ['occupancy', 'Footprints']]}
         onChange={v => setParams({ signal: v })} title="m6A calls, or footprint occupancy (1 inside a nucleosome call)" />
-      {field('window_bp', 'window', 'Window length (bp) of each spectrum', 64, 100)}
-      {field('step_bp', 'step', 'Distance (bp) between window centres: the tile width', 10, 50)}
-      <label className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400" title="Repeat lengths (bp) the peak is searched in">band
+      {field('window_bp', 'window (bp)', 'Window length (bp) of each spectrum', 64, 100)}
+      {field('step_bp', 'step (bp)', 'Distance (bp) between window centres: the tile width', 10, 50)}
+      <label className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400" title="Repeat lengths (bp) the peak is searched in">repeat lengths (bp)
         <input type="number" value={params.band_bp[0]} min={60} step={5} className="input-tool min-h-0 w-12 rounded px-1 py-0.5 text-[11px]"
           data-testid="nuc-reg-band-lo" onChange={e => { const v = Number(e.target.value); if (v > 0 && v < params.band_bp[1]) setParams({ band_bp: [v, params.band_bp[1]] }); }} />–
         <input type="number" value={params.band_bp[1]} max={355} step={5} className="input-tool min-h-0 w-12 rounded px-1 py-0.5 text-[11px]"
           data-testid="nuc-reg-band-hi" onChange={e => { const v = Number(e.target.value); if (v > params.band_bp[0] && v <= 355) setParams({ band_bp: [params.band_bp[0], v] }); }} /></label>
-      {field('min_calls', 'min calls', 'm6A windows need at least this many calls', 1)}
-      {field('mask_open_bp', 'open mask', 'Mask open stretches at least this long (bp) before the spectrum; 0 = off', 0, 50)}
-      {field('thin_per_kb', 'thin to', 'Thin m6A calls to this many per kb before scoring; 0 = off', 0, 5)}
-      <Select label="ends" value={params.ends} testId="nuc-reg-ends" options={[['blank', 'blank'], ['extend', 'extend'], ['truncated', 'truncated']]}
+      {field('min_calls', 'minimum m6A calls', 'm6A windows need at least this many calls', 1)}
+      {field('mask_open_bp', 'mask open ≥ (bp)', 'Mask open stretches at least this long (bp) before the spectrum; 0 = off', 0, 50)}
+      {field('thin_per_kb', 'thin m6A to (per kb)', 'Thin m6A calls to this many per kb before scoring; 0 = off', 0, 5)}
+      <Select label="read ends" value={params.ends} testId="nuc-reg-ends" options={[['blank', 'blank'], ['extend', 'extend'], ['truncated', 'truncated']]}
         onChange={v => setParams({ ends: v })}
         title="Read ends: blank scores full windows only (the first and last ~875 bp of a read and reads under one window get no tile); extend paints the outer tiles out to the read ends; truncated scores windows cut at the read end down to a minimum width" />
-      {params.ends === 'truncated' && field('end_min_bp', 'end min', 'Narrowest cut window (bp) scored at a read end', 64, 100)}
-      {params.ends === 'truncated' && field('short_min_bp', 'short min', 'Narrowest window (bp) scored on reads shorter than the window', 64, 100)}
+      {params.ends === 'truncated' && field('end_min_bp', 'shortest end window (bp)', 'Narrowest cut window (bp) scored at a read end', 64, 100)}
+      {params.ends === 'truncated' && field('short_min_bp', 'shortest window, short reads (bp)', 'Narrowest window (bp) scored on reads shorter than the window', 64, 100)}
       <button type="button" className="ml-auto text-ink-muted underline" data-testid="nuc-reg-defaults" onClick={() => setParams(DEFAULT_REG_PARAMS)}>Score defaults</button>
     </Row>
     <Row label="Molecules" testId="nuc-reg-cohort-row">

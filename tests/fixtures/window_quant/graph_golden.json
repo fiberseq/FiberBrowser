@@ -1,0 +1,943 @@
+{
+ "carriers_datasets_raw": {
+  "result": {
+   "cells": [
+    {
+     "measure": "graph:opening",
+     "group": "gc:A:carrier",
+     "value": 0.09302325581395349,
+     "lo": 0.036771640631712774,
+     "hi": 0.21602703641253584,
+     "n": 43,
+     "k": 4,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "graph:opening",
+     "group": "gc:A:non-carrier",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.08966685370757142,
+     "n": 39,
+     "k": 0,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "graph:opening",
+     "group": "gc:B:carrier",
+     "value": 0.1724137931034483,
+     "lo": 0.0759785725289123,
+     "hi": 0.34548439890195237,
+     "n": 29,
+     "k": 5,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "graph:opening",
+     "group": "gc:B:non-carrier",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.24249400665524085,
+     "n": 12,
+     "k": 0,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gc:A:carrier",
+     "value": 0.17176757595919273,
+     "lo": 0.146786768619733,
+     "hi": 0.19348039278045207,
+     "n": 43,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gc:A:non-carrier",
+     "value": 0.10028169014084506,
+     "lo": 0.08173782658995565,
+     "hi": 0.11980495102463812,
+     "n": 39,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gc:B:carrier",
+     "value": 0.07726438188494492,
+     "lo": 0.05277595561858948,
+     "hi": 0.10388611903489584,
+     "n": 29,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gc:B:non-carrier",
+     "value": 0.12152332049636286,
+     "lo": 0.08307564575645757,
+     "hi": 0.15965673810440503,
+     "n": 12,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "size:band",
+     "group": "gc:A:carrier",
+     "value": 0.44047619047619047,
+     "lo": 0.2957136150234742,
+     "hi": 0.5909250960307298,
+     "n": 33,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "size:band",
+     "group": "gc:A:non-carrier",
+     "value": 0.4787234042553192,
+     "lo": 0.3333333333333333,
+     "hi": 0.6266779661016949,
+     "n": 35,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "size:band",
+     "group": "gc:B:carrier",
+     "value": 0.5849056603773585,
+     "lo": 0.4,
+     "hi": 0.7692708333333333,
+     "n": 24,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "size:band",
+     "group": "gc:B:non-carrier",
+     "value": 0.42857142857142855,
+     "lo": 0.21428571428571427,
+     "hi": 0.7,
+     "n": 12,
+     "k": null,
+     "low": true,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "gc:A:carrier",
+     "title": "sample A (lifted) · carriers (interior)",
+     "color": "#b45309",
+     "dataset": "A"
+    },
+    {
+     "id": "gc:A:non-carrier",
+     "title": "sample A (lifted) · non-carriers (junction ± 150 bp)",
+     "color": "#475569",
+     "dataset": "A"
+    },
+    {
+     "id": "gc:B:carrier",
+     "title": "sample A (GRCh38) · carriers (junction ± 150 bp)",
+     "color": "#c2410c",
+     "dataset": "B"
+    },
+    {
+     "id": "gc:B:non-carrier",
+     "title": "sample A (GRCh38) · non-carriers (junction ± 150 bp)",
+     "color": "#0e7490",
+     "dataset": "B"
+    }
+   ],
+   "measures": [
+    {
+     "id": "graph:opening",
+     "label": "Opening ≥ 150 bp",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "graph",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound",
+     "baseline": null,
+     "method": "wilson"
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0–90 bp",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "source": "size-band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options",
+     "baseline": null,
+     "method": "bootstrap"
+    }
+   ],
+   "tests": {
+    "graph:opening": {
+     "stat": 6.7702721826501255,
+     "df": 2,
+     "p": 0.03387303220614464,
+     "q": 0.03387303220614464,
+     "method": "chi2"
+    },
+    "layer:fire": null,
+    "size:band": null
+   },
+   "reference": "gc:A:carrier",
+   "boundsBp": 310,
+   "seed": 7,
+   "resamples": 1000
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (lifted) · carriers (interior)\t43\t4\t0.0930233\t0.0367716\t0.216027\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.033873\t0.033873\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (lifted) · non-carriers (junction ± 150 bp)\t39\t0\t0\t0\t0.0896669\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.033873\t0.033873\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (GRCh38) · carriers (junction ± 150 bp)\t29\t5\t0.172414\t0.0759786\t0.345484\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.033873\t0.033873\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (GRCh38) · non-carriers (junction ± 150 bp)\t12\t0\t0\t0\t0.242494\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tyes\t0.033873\t0.033873\nAccessibility\tlayers\tfraction of covered bp\tsample A (lifted) · carriers (interior)\t43\tNA\t0.171768\t0.146787\t0.19348\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tsample A (lifted) · non-carriers (junction ± 150 bp)\t39\tNA\t0.100282\t0.0817378\t0.119805\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tsample A (GRCh38) · carriers (junction ± 150 bp)\t29\tNA\t0.0772644\t0.052776\t0.103886\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tsample A (GRCh38) · non-carriers (junction ± 150 bp)\t12\tNA\t0.121523\t0.0830756\t0.159657\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (lifted) · carriers (interior)\t33\tNA\t0.440476\t0.295714\t0.590925\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (lifted) · non-carriers (junction ± 150 bp)\t35\tNA\t0.478723\t0.333333\t0.626678\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (GRCh38) · carriers (junction ± 150 bp)\t24\tNA\t0.584906\t0.4\t0.769271\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (GRCh38) · non-carriers (junction ± 150 bp)\t12\tNA\t0.428571\t0.214286\t0.7\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tyes\tNA\tNA"
+ },
+ "carriers_pooled_enrich_compare": {
+  "result": {
+   "cells": [
+    {
+     "measure": "graph:opening",
+     "group": "gc:all:carrier",
+     "value": 0.1388888888888889,
+     "lo": 0.0772273077029898,
+     "hi": 0.23713187250556306,
+     "n": 72,
+     "k": 10,
+     "low": false,
+     "method": "wilson",
+     "enrich": 0.6350859801469926,
+     "enrichLo": 0.1572469139236465,
+     "enrichHi": 0.9060732616087258,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "graph:opening",
+     "group": "gc:all:non-carrier",
+     "value": 0.0196078431372549,
+     "lo": 0.0034696926410608536,
+     "hi": 0.10304568726144975,
+     "n": 51,
+     "k": 1,
+     "low": false,
+     "method": "wilson",
+     "enrich": -2.189342455269553,
+     "enrichLo": -2.778588725301137,
+     "enrichHi": -0.20605006645549745,
+     "cmp": -0.119281045751634,
+     "cmpLo": -0.21763054187192118,
+     "cmpHi": -0.023122491989921314
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gc:all:carrier",
+     "value": 0.12168338199822268,
+     "lo": 0.10148554218200903,
+     "hi": 0.13866153368907164,
+     "n": 72,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": 0.23040713516274955,
+     "enrichLo": -0.06052230928697833,
+     "enrichHi": 0.4845102555427487,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gc:all:non-carrier",
+     "value": 0.11777262180974478,
+     "lo": 0.09626490321410763,
+     "hi": 0.1376407300369561,
+     "n": 51,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": 0.12733216034982367,
+     "enrichLo": -0.24840375528200437,
+     "enrichHi": 0.4950192548569198,
+     "cmp": -0.003910760188477899,
+     "cmpLo": -0.034080745814982494,
+     "cmpHi": 0.02660931124003755
+    },
+    {
+     "measure": "size:band",
+     "group": "gc:all:carrier",
+     "value": 0.4632352941176471,
+     "lo": 0.3622477976697926,
+     "hi": 0.5668145161290321,
+     "n": 53,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": 0.032775036091620025,
+     "enrichLo": -0.4147504031119391,
+     "enrichHi": 0.4583946837878503,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "size:band",
+     "group": "gc:all:non-carrier",
+     "value": 0.37623762376237624,
+     "lo": 0.25802315963606287,
+     "hi": 0.4914473684210524,
+     "n": 38,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": -0.27783367328455966,
+     "enrichLo": -0.9286081947950445,
+     "enrichHi": 0.2672492673822508,
+     "cmp": -0.08699767035527084,
+     "cmpLo": -0.25232843502587665,
+     "cmpHi": 0.07260333808823373
+    }
+   ],
+   "groups": [
+    {
+     "id": "gc:all:carrier",
+     "title": "carriers",
+     "color": "#b45309",
+     "dataset": null
+    },
+    {
+     "id": "gc:all:non-carrier",
+     "title": "non-carriers",
+     "color": "#475569",
+     "dataset": null
+    }
+   ],
+   "measures": [
+    {
+     "id": "graph:opening",
+     "label": "Opening ≥ 150 bp",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "graph",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound",
+     "baseline": "region",
+     "method": "wilson"
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": "flank",
+     "method": "bootstrap",
+     "units": "exact"
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0–90 bp",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "source": "size-band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options",
+     "baseline": "flank",
+     "method": "bootstrap"
+    }
+   ],
+   "tests": {
+    "graph:opening": {
+     "stat": 5.21602845683728,
+     "df": 1,
+     "p": 0.022379606200911263,
+     "q": 0.022379606200911263,
+     "method": "chi2"
+    },
+    "layer:fire": null,
+    "size:band": null
+   },
+   "reference": "gc:all:carrier",
+   "boundsBp": 310,
+   "seed": 11,
+   "resamples": 400
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nOpening ≥ 150 bp\tgraph\tshare of reads\tcarriers\t72\t10\t0.138889\t0.0772273\t0.237132\twilson\t0.635086\t0.157247\t0.906073\t0\tNA\tNA\tno\t0.0223796\t0.0223796\nOpening ≥ 150 bp\tgraph\tshare of reads\tnon-carriers\t51\t1\t0.0196078\t0.00346969\t0.103046\twilson\t-2.18934\t-2.77859\t-0.20605\t-0.119281\t-0.217631\t-0.0231225\tno\t0.0223796\t0.0223796\nAccessibility\tlayers\tfraction of covered bp\tcarriers\t72\tNA\t0.121683\t0.101486\t0.138662\tbootstrap\t0.230407\t-0.0605223\t0.48451\t0\tNA\tNA\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tnon-carriers\t51\tNA\t0.117773\t0.0962649\t0.137641\tbootstrap\t0.127332\t-0.248404\t0.495019\t-0.00391076\t-0.0340807\t0.0266093\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tcarriers\t53\tNA\t0.463235\t0.362248\t0.566815\tbootstrap\t0.032775\t-0.41475\t0.458395\t0\tNA\tNA\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tnon-carriers\t38\tNA\t0.376238\t0.258023\t0.491447\tbootstrap\t-0.277834\t-0.928608\t0.267249\t-0.0869977\t-0.252328\t0.0726033\tno\tNA\tNA"
+ },
+ "haplotype_datasets_log2": {
+  "result": {
+   "cells": [
+    {
+     "measure": "graph:opening",
+     "group": "gh:A:mat_chr3",
+     "value": 0.11627906976744186,
+     "lo": 0.026319444444444465,
+     "hi": 0.23107142857142846,
+     "n": 43,
+     "k": 5,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "graph:opening",
+     "group": "gh:A:pat_chr3",
+     "value": 0.07692307692307693,
+     "lo": 0,
+     "hi": 0.1624921433060968,
+     "n": 39,
+     "k": 3,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": -0.5961030583263563,
+     "cmpLo": -2.442590470227658,
+     "cmpHi": 1.6069489665939558
+    },
+    {
+     "measure": "graph:opening",
+     "group": "gh:B:grch38_chr3",
+     "value": 0.07317073170731707,
+     "lo": 0,
+     "hi": 0.1530518394648829,
+     "n": 41,
+     "k": 3,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": -0.6682528440821919,
+     "cmpLo": -2.7126432969373204,
+     "cmpHi": 1.641802886020765
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gh:A:mat_chr3",
+     "value": 0.14859616024858507,
+     "lo": 0.12801974693208293,
+     "hi": 0.1706641170851577,
+     "n": 43,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gh:A:pat_chr3",
+     "value": 0.10272559452709307,
+     "lo": 0.08418573947350186,
+     "hi": 0.12242282433034128,
+     "n": 39,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": -0.5326011566943062,
+     "cmpLo": -0.8524645753632429,
+     "cmpHi": -0.194191816407646
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gh:B:grch38_chr3",
+     "value": 0.0666587026639589,
+     "lo": 0.04553105599625974,
+     "hi": 0.08657665185503485,
+     "n": 41,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": -1.1565316922840057,
+     "cmpLo": -1.713329310564287,
+     "cmpHi": -0.6996285641951324
+    },
+    {
+     "measure": "size:band",
+     "group": "gh:A:mat_chr3",
+     "value": 0.5060240963855421,
+     "lo": 0.3559972426470589,
+     "hi": 0.6546006944444444,
+     "n": 33,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "size:band",
+     "group": "gh:A:pat_chr3",
+     "value": 0.5405405405405406,
+     "lo": 0.39333660188981995,
+     "hi": 0.7200947745901639,
+     "n": 29,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0.09519673782657725,
+     "cmpLo": -0.5514249144915913,
+     "cmpHi": 0.6994477163027327
+    },
+    {
+     "measure": "size:band",
+     "group": "gh:B:grch38_chr3",
+     "value": 0.5,
+     "lo": 0.35676923076923084,
+     "hi": 0.6458976833976833,
+     "n": 35,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": -0.01727799143183547,
+     "cmpLo": -0.6162110837661567,
+     "cmpHi": 0.6196484876267232
+    }
+   ],
+   "groups": [
+    {
+     "id": "gh:A:mat_chr3",
+     "title": "sample A (lifted) · MAT",
+     "color": "#2563eb",
+     "dataset": "A"
+    },
+    {
+     "id": "gh:A:pat_chr3",
+     "title": "sample A (lifted) · PAT",
+     "color": "#7c3aed",
+     "dataset": "A"
+    },
+    {
+     "id": "gh:B:grch38_chr3",
+     "title": "sample A (GRCh38) · target",
+     "color": "#be123c",
+     "dataset": "B"
+    }
+   ],
+   "measures": [
+    {
+     "id": "graph:opening",
+     "label": "Opening ≥ 150 bp",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "graph",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound",
+     "baseline": null,
+     "method": "bootstrap"
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0–90 bp",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "source": "size-band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options",
+     "baseline": null,
+     "method": "bootstrap"
+    }
+   ],
+   "tests": {
+    "graph:opening": {
+     "stat": 0.5886671468066819,
+     "df": 2,
+     "p": 0.7450279284869082,
+     "q": 0.7450279284869082,
+     "method": "chi2"
+    },
+    "layer:fire": null,
+    "size:band": null
+   },
+   "reference": "gh:A:mat_chr3",
+   "boundsBp": 310,
+   "seed": 3,
+   "resamples": 300
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (lifted) · MAT\t43\t5\t0.116279\t0.0263194\t0.231071\tbootstrap\tNA\tNA\tNA\t0\tNA\tNA\tno\t0.745028\t0.745028\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (lifted) · PAT\t39\t3\t0.0769231\t0\t0.162492\tbootstrap\tNA\tNA\tNA\t-0.596103\t-2.44259\t1.60695\tno\t0.745028\t0.745028\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (GRCh38) · target\t41\t3\t0.0731707\t0\t0.153052\tbootstrap\tNA\tNA\tNA\t-0.668253\t-2.71264\t1.6418\tno\t0.745028\t0.745028\nAccessibility\tlayers\tfraction of covered bp\tsample A (lifted) · MAT\t43\tNA\t0.148596\t0.12802\t0.170664\tbootstrap\tNA\tNA\tNA\t0\tNA\tNA\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tsample A (lifted) · PAT\t39\tNA\t0.102726\t0.0841857\t0.122423\tbootstrap\tNA\tNA\tNA\t-0.532601\t-0.852465\t-0.194192\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tsample A (GRCh38) · target\t41\tNA\t0.0666587\t0.0455311\t0.0865767\tbootstrap\tNA\tNA\tNA\t-1.15653\t-1.71333\t-0.699629\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (lifted) · MAT\t33\tNA\t0.506024\t0.355997\t0.654601\tbootstrap\tNA\tNA\tNA\t0\tNA\tNA\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (lifted) · PAT\t29\tNA\t0.540541\t0.393337\t0.720095\tbootstrap\tNA\tNA\tNA\t0.0951967\t-0.551425\t0.699448\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (GRCh38) · target\t35\tNA\t0.5\t0.356769\t0.645898\tbootstrap\tNA\tNA\tNA\t-0.017278\t-0.616211\t0.619648\tno\tNA\tNA"
+ },
+ "homozygous_carriers_only": {
+  "result": {
+   "cells": [
+    {
+     "measure": "graph:opening",
+     "group": "gc:A:carrier",
+     "value": 0.12727272727272726,
+     "lo": 0.06304210427364636,
+     "hi": 0.24017027655909073,
+     "n": 55,
+     "k": 7,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "gc:A:carrier",
+     "value": 0.11366101977801886,
+     "lo": 0.0946298530935187,
+     "hi": 0.13334792438061482,
+     "n": 55,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "size:band",
+     "group": "gc:A:carrier",
+     "value": 0.6631578947368421,
+     "lo": 0.5416385135135136,
+     "hi": 0.7792658071855152,
+     "n": 38,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "gc:A:carrier",
+     "title": "sample A (lifted) · carriers (interior)",
+     "color": "#b45309",
+     "dataset": "A"
+    }
+   ],
+   "measures": [
+    {
+     "id": "graph:opening",
+     "label": "Opening ≥ 150 bp",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "graph",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound",
+     "baseline": null,
+     "method": "wilson"
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    },
+    {
+     "id": "size:band",
+     "label": "Footprints 0–90 bp",
+     "kind": "ratio",
+     "unit": "share of footprints in the size band",
+     "source": "size-band",
+     "enrichment": true,
+     "windowed": true,
+     "note": "footprints counted by their centre (one wider than the view, with no known centre, is left out); the band is set in Options",
+     "baseline": null,
+     "method": "bootstrap"
+    }
+   ],
+   "tests": {
+    "graph:opening": null,
+    "layer:fire": null,
+    "size:band": null
+   },
+   "reference": "gc:A:carrier",
+   "boundsBp": 310,
+   "seed": 5,
+   "resamples": 1000
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (lifted) · carriers (interior)\t55\t7\t0.127273\t0.0630421\t0.24017\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tsample A (lifted) · carriers (interior)\t55\tNA\t0.113661\t0.0946299\t0.133348\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFootprints 0–90 bp\tsize-band\tshare of footprints in the size band\tsample A (lifted) · carriers (interior)\t38\tNA\t0.663158\t0.541639\t0.779266\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "datasets_pooled_reads": {
+  "result": {
+   "cells": [
+    {
+     "measure": "graph:opening",
+     "group": "ds:A",
+     "value": 0.04878048780487805,
+     "lo": 0.019131065567745804,
+     "hi": 0.1188146192257594,
+     "n": 82,
+     "k": 4,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "graph:opening",
+     "group": "ds:B",
+     "value": 0.14634146341463414,
+     "lo": 0.0688424814129593,
+     "hi": 0.28443458042480957,
+     "n": 41,
+     "k": 6,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "ds:A",
+     "value": 0.14440454124189064,
+     "lo": 0.12776176750690288,
+     "hi": 0.16280582680500102,
+     "n": 82,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "layer:fire",
+     "group": "ds:B",
+     "value": 0.0986328125,
+     "lo": 0.07851921253527515,
+     "hi": 0.11989060551965501,
+     "n": 41,
+     "k": null,
+     "low": false,
+     "method": "bootstrap",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "ds:A",
+     "title": "sample A (lifted)",
+     "color": "#be123c",
+     "dataset": "A"
+    },
+    {
+     "id": "ds:B",
+     "title": "sample A (GRCh38)",
+     "color": "#2563eb",
+     "dataset": "B"
+    }
+   ],
+   "measures": [
+    {
+     "id": "graph:opening",
+     "label": "Opening ≥ 150 bp",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "graph",
+     "enrichment": true,
+     "windowed": true,
+     "note": "reads with an accessibility or FIRE call of at least 150 bp overlapping the bound",
+     "baseline": null,
+     "method": "wilson"
+    },
+    {
+     "id": "layer:fire",
+     "label": "Accessibility",
+     "kind": "fraction",
+     "unit": "fraction of covered bp",
+     "source": "layers",
+     "enrichment": true,
+     "windowed": true,
+     "baseline": null,
+     "method": "bootstrap",
+     "units": "exact"
+    }
+   ],
+   "tests": {
+    "graph:opening": {
+     "stat": 3.2535462991851443,
+     "df": 1,
+     "p": 0.07126910587310067,
+     "q": 0.07126910587310067,
+     "method": "g"
+    },
+    "layer:fire": null
+   },
+   "reference": "ds:A",
+   "boundsBp": 310,
+   "seed": 9,
+   "resamples": 1000
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (lifted)\t82\t4\t0.0487805\t0.0191311\t0.118815\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.0712691\t0.0712691\nOpening ≥ 150 bp\tgraph\tshare of reads\tsample A (GRCh38)\t41\t6\t0.146341\t0.0688425\t0.284435\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.0712691\t0.0712691\nAccessibility\tlayers\tfraction of covered bp\tsample A (lifted)\t82\tNA\t0.144405\t0.127762\t0.162806\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nAccessibility\tlayers\tfraction of covered bp\tsample A (GRCh38)\t41\tNA\t0.0986328\t0.0785192\t0.119891\tbootstrap\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ }
+}

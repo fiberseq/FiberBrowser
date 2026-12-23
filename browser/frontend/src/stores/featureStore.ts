@@ -34,6 +34,23 @@ export interface FeatureRef {
   /** "Class 3". */
   label?: string;
   colour?: string;
+  /**
+   * Why it is not available in the current view, though it stays selected (a geometry the panel's re-analysis over
+   * filtered or grouped reads did not find again). Not part of its identity; the selection bar shows it under
+   * "not here", and Cluster / Sort / Filter leave it out (its reads are never counted as absent).
+   */
+  notHere?: string;
+}
+
+/** Selected and usable in the view on `chrom`: on that chromosome (or none) and not marked not available. */
+export function featureHere(f: FeatureRef, chrom: string, same: (a: string, b: string) => boolean): boolean {
+  return !f.notHere && featureHasStates(f) && (!f.chrom || same(f.chrom, chrom));
+}
+
+/** A hub hit selected without per-read states (a Difference, a graph bubble: "selected, not combinable"): it stays
+ * selected and is shown, but Cluster / Sort / Filter leave it out, as they do a feature that is not here. */
+export function featureHasStates(f: FeatureRef): boolean {
+  return !f.hubHit || f.hubHit.hasStates !== false;
 }
 
 /** A feature as drawn and listed. */
@@ -74,6 +91,10 @@ export interface FeatureKindDef {
   regionMode?: (f: FeatureRef, ctx?: { layers?: Record<string, unknown> }) => string | null;
   /** The hub feature type its refs stand for ('fp.class'; features/hub/kinds.ts keeps the table one to one). */
   typeId?: string;
+  /** Its own track marks its selected features, also a hub hit of it carrying its entry (`hubHit`): the hub draws
+   * no outline over the reads for it (one selection, HUB_32 P2). Refs without `hubHit` are always drawn by their
+   * track (the class-track identity). */
+  drawsSelection?: boolean;
   /** Insertion boundaries: a ref with `start === end` keeps its coordinates (the true interval is the boundary). */
   zeroWidth?: boolean;
   /**
@@ -119,6 +140,13 @@ export function registerFeatureKind(def: FeatureKindDef): void {
 
 export function featureKindDef(kind: string): FeatureKindDef | undefined {
   return kinds.get(kind);
+}
+
+/** Registers the kind of a saved ref this build has not registered yet, when it can (the feature hub: a ref carrying
+ * its hub entry registers its type's kind). Called before such a ref would be dropped. */
+let kindFallback: ((raw: Record<string, unknown>) => void) | null = null;
+export function setFeatureKindFallback(fn: ((raw: Record<string, unknown>) => void) | null): void {
+  kindFallback = fn;
 }
 
 /** The kinds hints name ("Select footprint classes first"), in their order. */
@@ -170,7 +198,8 @@ export function normalizeFeatureRefs(value: unknown): FeatureRef[] {
   for (const v of value) {
     if (!v || typeof v !== 'object') continue;
     const r = v as Record<string, unknown>;
-    const def = typeof r.kind === 'string' ? kinds.get(r.kind) : undefined;
+    let def = typeof r.kind === 'string' ? kinds.get(r.kind) : undefined;
+    if (!def && typeof r.kind === 'string' && kindFallback) { kindFallback(r); def = kinds.get(r.kind); }
     if (!def) continue;  // a kind of a plugin pack this build doesn't have
     if (typeof r.source !== 'string' || typeof r.id !== 'string' || !r.source || !r.id) continue;
     if (def.perDataset && !r.hubHit && (typeof r.datasetId !== 'string' || !r.datasetId)) continue;
@@ -183,6 +212,7 @@ export function normalizeFeatureRefs(value: unknown): FeatureRef[] {
       && (Number(r.end) > Number(r.start) || (def.zeroWidth && Number(r.end) === Number(r.start)))) { ref.start = Number(r.start); ref.end = Number(r.end); }
     if (typeof r.label === 'string' && r.label) ref.label = r.label;
     if (typeof r.colour === 'string' && r.colour) ref.colour = r.colour;
+    if (typeof r.notHere === 'string' && r.notHere) ref.notHere = r.notHere;
     const key = featureKey(ref);
     if (seen.has(key)) continue;
     seen.add(key);

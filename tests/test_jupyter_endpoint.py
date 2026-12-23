@@ -426,3 +426,36 @@ def test_motif_search_endpoint_requires_regions_or_synced_peaks():
         "error": "No regions provided and no peaks synced from browser",
         "hits": [],
     }
+
+
+def test_hub_tab_queues_for_the_tab_and_the_synced_hub_state_reaches_notebooks():
+    import pytest
+    from pydantic import ValidationError
+    jupyter = FakeJupyterState()
+    queued = queue_browser_settings_update(jupyter, JupyterBrowserSettingsRequest(hub_tab="assoc"))
+    assert queued["updated"] == ["hub_tab"] and jupyter.pending_settings_update == {"hub_tab": "assoc"}
+    with pytest.raises(ValidationError):
+        JupyterBrowserSettingsRequest(hub_tab="Not a tab")
+    hub = {"tab": "assoc", "active": "assoc", "workspace_flag": True, "tabs": [{"id": "sets", "meta_locus": "reason"}]}
+    sync_browser_settings_for_request(jupyter, JupyterBrowserSettingsSnapshotRequest(hub=hub))
+    assert get_browser_settings_payload(jupyter)["settings"]["hub"] == hub
+
+
+def test_feature_selection_queues_validated_and_its_summary_keeps_the_order():
+    import pytest
+    from pydantic import ValidationError
+    jupyter = FakeJupyterState()
+    queue_browser_settings_update(jupyter, JupyterBrowserSettingsRequest(feature_selection={"refs": [{"kind": "fp-class", "source": "j", "id": "a"}]}))
+    assert jupyter.pending_settings_update["feature_selection"] == {"mode": "replace", "refs": [{"kind": "fp-class", "source": "j", "id": "a"}]}
+    queue_browser_settings_update(jupyter, JupyterBrowserSettingsRequest(feature_selection={"mode": "add", "refs": [{"set_id": "s", "hit_id": "h"}]}))
+    queue_browser_settings_update(jupyter, JupyterBrowserSettingsRequest(feature_selection={"mode": "remove", "refs": [{"kind": "fp-class", "source": "j", "id": "a"}]}))
+    summary = jupyter.pending_settings_update["feature_selection"]
+    assert [op["mode"] for op in summary["ops"]] == ["replace", "add", "remove"]
+    # Each call stays in the ordered queue; an explicit empty replace (clear) survives and starts over.
+    assert [c["feature_selection"]["mode"] for c in jupyter.pending_settings_updates] == ["replace", "add", "remove"]
+    queue_browser_settings_update(jupyter, JupyterBrowserSettingsRequest(feature_selection={"mode": "replace", "refs": []}))
+    assert jupyter.pending_settings_update["feature_selection"] == {"mode": "replace", "refs": []}
+    with pytest.raises(ValidationError):
+        JupyterBrowserSettingsRequest(feature_selection={"mode": "toggle", "refs": []})
+    with pytest.raises(ValidationError):
+        JupyterBrowserSettingsRequest(feature_selection={"refs": ["x"]})

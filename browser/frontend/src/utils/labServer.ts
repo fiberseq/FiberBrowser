@@ -24,9 +24,22 @@ export function isLabServerPage(): boolean {
   return labInfo() !== null;
 }
 
+export const LAB_USER_HEADER = 'X-FiberBrowser-Lab-User';
+
 /** A signed-in lab member (not an anonymous catalog visitor). */
 export function labMember(): string | null {
   return labInfo()?.user ?? null;
+}
+
+/**
+ * Header binding checkpoint/session requests to the lab member injected at page load.
+ * If another tab signs into a different lab account and replaces cookies, the backend
+ * rejects stale tabs with HTTP 409 `lab_session_changed`.
+ */
+export function labSessionHeaders(): Record<string, string> {
+  if (!isLabServerPage()) return {};
+  const member = labMember();
+  return member ? { [LAB_USER_HEADER]: member } : {};
 }
 
 /** Whether runs ("New DAF-seq run") are available here: always locally, on a lab server only when enabled. */

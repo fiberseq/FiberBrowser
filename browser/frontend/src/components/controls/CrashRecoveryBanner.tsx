@@ -20,7 +20,8 @@ import type { AutoSaveEntry } from '../../stores/historyStorage';
 import { RotateCcw } from '../ui/Icons';
 import {
   decideLaunchOffer, describeSavedSession, getLastSessionPreference, getLaunchInfo,
-  setLaunchOfferPending, setLaunchUi, supersedeLastSession, type LaunchOffer,
+  setLaunchOfferPending, setLaunchUi, supersedeLastSession,
+  type LastSessionPreference, type LaunchInfo, type LaunchOffer, type PreviousExit,
 } from '../../utils/launchSession';
 import type { SavedCluster } from '../../types/clustering';
 import { genomeLoadHasFasta } from '../../utils/genomeAutoload';
@@ -32,13 +33,27 @@ import { otherTabLive, startTabHeartbeat, stopTabHeartbeat, watchOtherTabs } fro
 import { restoreSavedProjection } from '../../utils/projectionExport';
 import { withoutMissingPackState } from '../../api/sessionPacks';
 import { clampMinSvSupport, SV_MIN_SUPPORT_DEFAULT, clampMinSvVaf, SV_MIN_VAF_DEFAULT } from '../tracks/read-track/svDrawing';
-import { DEFAULT_MIN_FOOTPRINTS } from '../../stores/uiSlice';
+import { DEFAULT_MIN_FOOTPRINTS, normalizeMinFootprintsRelaxed } from '../../stores/uiSlice';
 import { recoverExtensions } from '../../stores/storeExtensions';
 import { restoreGallery } from '../../features/plots/gallery';
 import { emptyPlotsWorkspace, normalizePlotsWorkspace, type PlotsWorkspaceState } from '../../features/plots/plotsState';
 import { isMetaChrom, renameMetaChroms } from '../../features/metaLocus/metaChrom';
 import { restoreMetaLocusSession, savedMetaPoolChrom, useMetaLocusStore, type MetaLocusSession } from '../../features/metaLocus/metaLocusStore';
 import { bumpDatasetGeneration } from '../../utils/startupDatasets';
+import {
+  getObservedWorkspaceGeneration,
+  getWorkspaceGeneration,
+} from '../../features/checkpoints/workspaceGeneration';
+import { stampReference } from '../../utils/regionReference';
+import type { CaptureRegion } from '../../types/capture';
+import {
+  clearRecoverySnapshot,
+  getRecoveryStatus,
+  type CheckpointRecoveryStatus,
+  type CheckpointSummary,
+} from '../../api/checkpoints';
+import { useCheckpointStore } from '../../stores/checkpointStore';
+import { formatCheckpointSummary } from '../../features/checkpoints/summary';
 
 /** Normalize path for comparison (resolve trailing slashes, case on macOS). */
 function normPath(p: string): string {
@@ -69,12 +84,18 @@ function sameDatasetConfiguration(saved: SerializedDataset, loaded: Dataset): bo
  * - Only adds datasets not already on the backend
  * - Returns the final dataset list + an ID mapping (saved ID → actual ID)
  */
-async function reconcileDatasets(savedDatasets: SerializedDataset[]): Promise<{
+async function reconcileDatasets(
+  savedDatasets: SerializedDataset[],
+  problems: string[] = [],
+  hasGenerationChanged: () => boolean = () => false,
+): Promise<{
   datasets: any[];
   idMap: Record<string, string>;
+  aborted?: boolean;
 }> {
   // 1. Get currently loaded datasets from backend
   const { datasets: currentDatasets } = await getDatasets();
+  if (hasGenerationChanged()) return { datasets: [], idMap: {}, aborted: true };
 
   // 2. Match saved datasets to existing or add missing ones
   const idMap: Record<string, string> = {};
@@ -85,6 +106,7 @@ async function reconcileDatasets(savedDatasets: SerializedDataset[]): Promise<{
   const taken = new Set<string>();
 
   for (const saved of savedDatasets) {
+    if (hasGenerationChanged()) return { datasets: [], idMap, aborted: true };
     if (!saved.paths || saved.paths.length === 0) continue;
 
     // Reuse a backend dataset only when it holds exactly the saved files: a
@@ -105,14 +127,16 @@ async function reconcileDatasets(savedDatasets: SerializedDataset[]): Promise<{
         try {
           const { restoreMoleculeProvenance } = await import('../../utils/datasetUndo');
           await restoreMoleculeProvenance(saved, existingDs);
-        } catch {
+        } catch (e) {
           console.warn(`Crash recovery: could not restore the molecule provenance of ${saved.id}`);
+          problems.push(`molecule provenance of ${saved.label || saved.id} (${e instanceof Error ? e.message : String(e)})`);
         }
       }
       continue;
     }
 
-    // Not on backend — add it
+    // Not on backend — recheck workspace generation right before mutating backend (R12-H13)!
+    if (hasGenerationChanged()) return { datasets: [], idMap, aborted: true };
     try {
       const pathArg = saved.paths.length === 1 ? saved.paths[0] : saved.paths;
       const result = saved.live_lift
@@ -129,12 +153,17 @@ async function reconcileDatasets(savedDatasets: SerializedDataset[]): Promise<{
         try {
           const { restoreMoleculeProvenance } = await import('../../utils/datasetUndo');
           await restoreMoleculeProvenance(saved, result.dataset);
-        } catch {
+        } catch (e) {
           console.warn(`Crash recovery: could not restore the molecule provenance of ${saved.id}`);
+          problems.push(`molecule provenance of ${saved.label || saved.id} (${e instanceof Error ? e.message : String(e)})`);
         }
+      } else {
+        const errMsg = (result as { error?: string }).error ?? 'failed to reload';
+        problems.push(`dataset ${saved.label || saved.id} (${errMsg})`);
       }
-    } catch {
+    } catch (e) {
       console.warn(`Crash recovery: failed to reload dataset ${saved.id}`);
+      problems.push(`dataset ${saved.label || saved.id} (${e instanceof Error ? e.message : String(e)})`);
     }
   }
 
@@ -250,24 +279,38 @@ export async function restoreReference(s: Pick<SerializedState, 'fastaPath' | 'r
  * Restore a serialized state snapshot into the store, bypassing setViewport().
  * If the snapshot includes datasets, reconcile them with the backend first.
  */
-export async function restoreSnapshot(saved: SerializedState) {
+export interface RestoreSnapshotOutcome {
+  problems: string[];
+  generationChanged: boolean;
+}
+
+export async function restoreSnapshot(saved: SerializedState): Promise<RestoreSnapshotOutcome> {
+  const startGen = getWorkspaceGeneration();
+  const startObsGen = getObservedWorkspaceGeneration();
+  const hasGenerationChanged = () => {
+    const curGen = getWorkspaceGeneration();
+    const curObsGen = getObservedWorkspaceGeneration();
+    return (
+      (startGen !== null && curGen !== null && curGen !== startGen)
+      || (startObsGen !== null && curObsGen !== null && curObsGen !== startObsGen)
+    );
+  };
+  // What could not be put back: said once the rest is restored.
+  const problems: string[] = [];
   // Saved by a build with plugin packs this one lacks: their panels, and the datasets only those showed, are left out
   // before anything is reopened (api/sessionPacks.ts).
   let s = withoutMissingPackState(saved);
-  // Highlights, pins and exclusions belong to the workspace being replaced.
-  useReadActionsStore.getState().reset();
   // 1. Reconcile datasets with backend (avoids duplicates, builds ID map)
   let idMap: Record<string, string> = {};
   if (s.datasets && s.datasets.length > 0) {
-    const result = await reconcileDatasets(s.datasets);
+    const result = await reconcileDatasets(s.datasets, problems, hasGenerationChanged);
+    if (result.aborted || hasGenerationChanged()) return { problems, generationChanged: true };
     idMap = result.idMap;
     useBrowserStore.setState({ datasets: result.datasets } as any);
     bumpDatasetGeneration();
   }
 
   const hasRemap = Object.keys(idMap).some(k => idMap[k] !== k);
-  // What could not be put back: said once the rest is restored.
-  const problems: string[] = [];
 
   // 1a. Restore reference genome / FASTA on the backend first. Only a reference that
   // loaded becomes the page's: otherwise the page keeps the one the server has
@@ -379,6 +422,10 @@ export async function restoreSnapshot(saved: SerializedState) {
 
   // 6. Restore UI state: everything undo knows how to put back (so fields
   // added to snapshots later come back too), then the recovery specifics.
+  // Abort before clobbering the browser store if another window replaced the workspace mid-restore (R11-H15).
+  if (hasGenerationChanged()) return { problems, generationChanged: true };
+  // Highlights, pins and exclusions belong to the workspace being replaced.
+  useReadActionsStore.getState().reset();
   // Crash recovery puts back what an undo step leaves alone (the Plots builder: extensions' ``recover``).
   const base = { ...deserializeSavedState(r), ...recoverExtensions(r as unknown as Record<string, unknown>) } as Record<string, unknown>;
   delete base.datasets;  // the backend's list, reconciled above
@@ -473,6 +520,11 @@ export async function restoreSnapshot(saved: SerializedState) {
     minFootprints: r.minFootprints,
     minFootprintsAuto: r.minFootprintsAuto ?? false,
     minFootprintsBeforeAllReads: r.minFootprintsBeforeAllReads ?? (r.minFootprints >= 0 ? r.minFootprints : DEFAULT_MIN_FOOTPRINTS),
+    minFootprintsRelaxed: normalizeMinFootprintsRelaxed(r.minFootprintsRelaxed),
+    minFootprintsAutoRelax: r.minFootprintsAutoRelax !== false,
+    // 3.1.4's cutoff and origin flag, as history restores them (merge audit 63 Codex r1 #13)
+    minFootprintsAutoRelaxMin: typeof r.minFootprintsAutoRelaxMin === 'number' && r.minFootprintsAutoRelaxMin >= 0 ? r.minFootprintsAutoRelaxMin : 10,
+    minFootprintsAutoRelaxed: typeof r.minFootprintsAutoRelaxed === 'boolean' ? r.minFootprints === 0 && r.minFootprintsAutoRelaxed : false,
     showDuplicateReads: r.showDuplicateReads ?? false,
     showQcFailReads: r.showQcFailReads ?? false,
     enabledCigarTypes: r.enabledCigarTypes,
@@ -506,7 +558,9 @@ export async function restoreSnapshot(saved: SerializedState) {
     footprintGroups: r.footprintGroups as any,
     footprintCrossHighlight: r.footprintCrossHighlight,
     savedClusters: renameGenomeKeys(hasRemap ? remapSavedClusters((s.savedClusters ?? []) as SavedCluster[], idMap) : (s.savedClusters ?? []), genomeKeys) as any,
-    captureRegions: (r.captureRegions ?? []) as any,
+    // Regions keep the reference they were made on (the saved one; audit 63 e8): never the server's instead.
+    captureRegions: stampReference((r.captureRegions ?? []) as CaptureRegion[],
+      { assembly: s.currentGenome ?? null, fasta: s.fastaPath ?? null }) as any,
     capturePadding: r.capturePadding ?? 0,
     hiddenStripPanels: toSet<string>(r.hiddenStripPanels),
     collapsedRows: toSet<number>(r.collapsedRows),
@@ -590,10 +644,14 @@ export async function restoreSnapshot(saved: SerializedState) {
   if (problems.length > 0) {
     useBrowserStore.getState().setError(`Reopened, except ${problems.join('; ')}.`);
   }
+  const generationChanged = hasGenerationChanged();
   // 14. The meta-locus the page was on: its pool is process-local (gone after a restart), so it is reopened from
   // the autosaved spec and working set (its datasets under their reopened ids), as a saved session does. Not
   // awaited: a pool may take a while to build (its progress strip shows it).
-  void restoreMetaLocusAfterRecovery(s.metaLocus, r.chrom, idMap);
+  if (!generationChanged) {
+    void restoreMetaLocusAfterRecovery(s.metaLocus, r.chrom, idMap);
+  }
+  return { problems, generationChanged };
 }
 
 /** A saved meta-locus with its datasets, and the dataset of each added read (``[dataset id, read name, site index]``),
@@ -822,18 +880,98 @@ function plotsBuilderChanged(saved: unknown): boolean {
   return comparable(normalizePlotsWorkspace(saved)) !== comparable(emptyPlotsWorkspace());
 }
 
+/** Whether a durable server recovery summary represents protectable work (datasets or dataset-free analysis). */
+export function recoverySummaryHasWork(summary: CheckpointSummary | null | undefined): boolean {
+  if (!summary) return false;
+  if (summary.has_work === true) return true;
+  if (Boolean(summary.has_reference)) return true;
+  if (Number(summary.dataset_count ?? 0) > 0) return true;
+  if (Number(summary.panel_count ?? 0) > 0) return true;
+  if (Number(summary.plot_count ?? 0) > 0) return true;
+  if (Number(summary.cluster_fit_count ?? 0) > 0) return true;
+  if (Number(summary.cluster_count ?? 0) > 0) return true;
+  if (Number(summary.catalog_count ?? 0) > 0) return true;
+  if (Number(summary.saved_tracks_count ?? 0) > 0) return true;
+  if (Number(summary.capture_region_count ?? 0) > 0) return true;
+  if (Number(summary.selected_features_count ?? 0) > 0) return true;
+  if (Number(summary.selected_peaks_count ?? 0) > 0) return true;
+  if (Number(summary.pinned_reads_count ?? 0) > 0) return true;
+  if (Number(summary.hub_anchors_count ?? 0) > 0) return true;
+  if (Number(summary.hub_scans_count ?? 0) > 0) return true;
+  if (Number(summary.hub_pinned_count ?? 0) > 0) return true;
+  if (Number(summary.excluded_reads_count ?? 0) > 0) return true;
+  if (Number(summary.filtered_panel_count ?? 0) > 0) return true;
+  if (Boolean(summary.has_external_files)) return true;
+  return false;
+}
+
+/**
+ * Apply the same launch-classification model as IndexedDB autosave to durable server-side
+ * crash recovery: clean restarts respect user preference & Welcome, same-boot reloads never
+ * masquerade as a prior crash, and crashed earlier runs offer amber crash recovery.
+ */
+export function decideServerRecoveryOffer(
+  status: CheckpointRecoveryStatus | null,
+  launch: LaunchInfo | null,
+  options: {
+    preference?: LastSessionPreference;
+    otherTabLive?: boolean;
+  } = {},
+): LaunchOffer {
+  const rec = status?.success ? status.recovery : null;
+  if (!rec) return null;
+  if (!recoverySummaryHasWork(rec.summary)) return null;
+  const effectiveLaunch: LaunchInfo | null = launch ?? (status?.launch ? {
+    boot_id: status.launch.boot_id,
+    previous_exit: status.launch.previous_exit as PreviousExit,
+    previous_boot_id: status.launch.previous_boot_id,
+    started: status.launch.started,
+  } : null);
+  const recBootId = rec.boot_id ?? null;
+  const currentBootId = effectiveLaunch?.boot_id ?? null;
+  // A recovery written during THIS live server run is not an interrupted prior run
+  // (even if the run before this one had crashed).
+  if (recBootId && currentBootId && recBootId === currentBootId) {
+    return null;
+  }
+  const fromEarlierRun = Boolean(recBootId && currentBootId && recBootId !== currentBootId);
+  if (!fromEarlierRun && options.otherTabLive) {
+    return null;
+  }
+  const prevBootId = effectiveLaunch?.previous_boot_id ?? null;
+  // Clean exit describes ONLY the immediately preceding server boot (`previous_boot_id`).
+  // An older crash snapshot from an earlier boot (before a subsequent empty clean run)
+  // MUST NOT be downgraded to a clean reopen or discarded under a "fresh" preference.
+  const matchesPreviousBoot = !prevBootId || (recBootId !== null && recBootId === prevBootId);
+  if (fromEarlierRun && effectiveLaunch?.previous_exit === 'clean' && matchesPreviousBoot) {
+    const preference = options.preference ?? 'ask';
+    if (preference === 'fresh') return 'discard';
+    return preference === 'reopen' ? 'auto-reopen' : 'reopen';
+  }
+  return 'recover';
+}
+
 /** The longest the Welcome card waits for the launch offer to be decided (ms). */
 const DECIDING_WELCOME_MS = 3_000;
+/** Brief bound on waiting for startup CLI dataset list so a hung /api/datasets never stalls recovery offers. */
+const STARTUP_IDS_WAIT_MS = 250;
+const RECOVERY_STATUS_RETRY_MS = [5_000, 15_000, 30_000] as const;
 
 export function CrashRecoveryBanner() {
   const [autoSave, setAutoSave] = useState<AutoSaveEntry | null>(null);
   const [offer, setOffer] = useState<LaunchOffer>(null);
   const [dismissed, setDismissed] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [serverRecovery, setServerRecovery] = useState<CheckpointRecoveryStatus | null>(null);
+  const [serverOffer, setServerOffer] = useState<LaunchOffer>(null);
+  const [serverRecoveryDismissed, setServerRecoveryDismissed] = useState(false);
+  const savedCheckpointCount = useCheckpointStore(s => s.checkpoints.length);
   // The offer stays until it's used or dismissed, or a new dataset is loaded
   // (then this is a different session). Datasets the server already had when
   // the page opened (CLI launches) don't count.
   const [startupDatasetIds, setStartupDatasetIds] = useState<Set<string> | null>(null);
+  const launchRestoreCompletedRef = useRef(false);
+  const retireLaunchArbitrationRef = useRef<(() => void) | null>(null);
   const datasetIds = useBrowserStore(s => s.datasets.map(d => d.id).join('\n'));
   // Datasets a restore opens are not a new session.
   const sessionStarted = !restoring && startupDatasetIds !== null
@@ -843,8 +981,9 @@ export function CrashRecoveryBanner() {
     if (!sessionStarted) return;
     // Another session started instead of reopening the last one (Start fresh): it replaces the saved one. Crash
     // recovery keeps its save until there is work to replace it with.
-    if (offer === 'reopen') supersedeLastSession();
+    if (offer === 'reopen' || serverOffer === 'reopen') supersedeLastSession();
     setDismissed(true);
+    setServerRecoveryDismissed(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionStarted]);
 
@@ -856,27 +995,413 @@ export function CrashRecoveryBanner() {
    * restore is complete and saved again (a half-restored page never replaces
    * it); a failed restore keeps the offer to try again.
    */
-  const runRestore = async (entry: AutoSaveEntry, kind: LaunchOffer): Promise<boolean> => {
+  const runRestore = async (
+    entry: AutoSaveEntry,
+    kind: LaunchOffer,
+    opts?: { expectedGeneration?: number | null },
+  ): Promise<boolean> => {
+    // R11-H15: Validate saved recovery identity, route matching durable server recovery through
+    // transactional server staging, protect any populated workspace with an automatic safety
+    // checkpoint first, and fail closed without overwriting autosave if ANY reconstruction error
+    // or concurrent workspace replacement occurred during fallback recovery!
+    const validOptionalString = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && v.trim().length > 0);
+    const validOptionalGen = (v: unknown) =>
+      v === undefined || v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
+    if (
+      !entry
+      || !entry.state
+      || typeof entry.state !== 'object'
+      || typeof entry.timestamp !== 'number'
+      || !Number.isFinite(entry.timestamp)
+      || !validOptionalString(entry.projectId)
+      || !validOptionalString(entry.activeCheckpointId)
+      || !validOptionalGen(entry.workspaceGeneration)
+    ) {
+      useBrowserStore.getState().setError('Saved crash recovery snapshot has invalid identity metadata and could not be restored.');
+      return false;
+    }
+    const { workspaceHasProtectableWork } = await import('../../features/checkpoints/summary');
+    if (kind === 'auto-reopen' && workspaceHasProtectableWork(useBrowserStore.getState())) {
+      return false;
+    }
+    // Route applicable IndexedDB recovery carrying projectId through transactional server staging
+    // whenever the server holds a matching durable recovery snapshot for that project that is at
+    // least as fresh (so we never downgrade to piecemeal restoration or drop newer local edits).
+    if (entry.projectId) {
+      let matchedStatus: CheckpointRecoveryStatus | null = null;
+      if (serverRecovery?.project_id === entry.projectId && serverRecovery.recovery) {
+        matchedStatus = serverRecovery;
+      } else {
+        try {
+          const queried = await getRecoveryStatus();
+          if (queried?.recovery && queried.project_id === entry.projectId) {
+            matchedStatus = queried;
+          }
+        } catch {
+          // Older server or offline: fall through to guarded fallback below.
+        }
+      }
+      if (matchedStatus?.recovery) {
+        const srvTs = Date.parse(matchedStatus.recovery.updated_at);
+        const sameGenRecent = typeof entry.workspaceGeneration === 'number'
+          && matchedStatus.recovery.workspace_generation === entry.workspaceGeneration
+          && !Number.isNaN(srvTs)
+          && srvTs >= entry.timestamp - 60_000;
+        const srvAtLeastAsFresh = !Number.isNaN(srvTs) && srvTs >= entry.timestamp - 2_000;
+        if (srvAtLeastAsFresh || sameGenRecent) {
+          return runServerRestore(matchedStatus, kind);
+        }
+      }
+    }
+    const { guardDestructiveActionWithContext, needsSafetyBackup } = await import('../../features/checkpoints/autoCheckpoint');
+    const { releaseProtectionToken } = await import('../../api/checkpoints');
+    let fallbackProtToken: string | null = null;
+    let fallbackProjId: string | null = null;
+    let fallbackGen: number | null = opts?.expectedGeneration ?? getWorkspaceGeneration();
+    if (needsSafetyBackup(useBrowserStore.getState(), useCheckpointStore.getState())) {
+      const guard = await guardDestructiveActionWithContext({
+        reason: 'before_session_replace',
+        name: 'Before restoring crash recovery',
+        actionLabel: 'restore saved crash recovery',
+      });
+      if (!guard.proceed) return false;
+      fallbackProtToken = guard.protectionToken;
+      fallbackProjId = guard.projectId;
+      fallbackGen = guard.workspaceGeneration ?? fallbackGen;
+    }
     setRestoring(true);
     setLaunchUi({ restoring: true });
     setLaunchOfferPending(true);
+
+    // R12-H13 + R13-H11..H13 + R14-H08 + R14-H09 + R14-H10:
+    // - Use the canonical server session schema (`reference.genome`, `panel_genomes.contexts`,
+    //   `derived_layers` declarations).
+    // - Refuse unrepresentable exact state (live-lift, restricted read_pool without pool payload,
+    //   missing dataset paths, derived layers missing bundle paths) cleanly WITHOUT touching live state.
+    // - NEVER fall back to piecemeal /api/datasets/add on transport error, 404/405/501, or indeterminate
+    //   responses lacking workspace_generation; reconcile against server generation and fail closed!
+    // - Enforce server-side `require_empty_workspace: true` on automatic launch reopen (`kind === 'auto-reopen'`)!
+    // - Verify reconstructed registry reference sequence identity (has_fasta + current_genome) before succeeding!
+    // - Route successful transactional responses through runCoordinatedWork(targetGen) so delayed
+    //   superseded imports NEVER overwrite newer frontend state or replace the recovery entry!
+    const tryTransactionalIdbImport = async (): Promise<void> => {
+      const st = withoutMissingPackState(entry.state);
+      const savedDatasets = Array.isArray(st.datasets) ? st.datasets : [];
+      if (savedDatasets.some(d => Boolean(d.live_lift))) {
+        throw new Error('This saved snapshot contains live-lift datasets that cannot be reconstructed transactionally from browser storage alone.');
+      }
+      if (savedDatasets.some(d => Boolean((d as { read_pool?: unknown }).read_pool))) {
+        throw new Error('This saved snapshot contains restricted cluster pop-out datasets whose molecule membership requires a server-side checkpoint or recovery snapshot.');
+      }
+      // R15-H09: Explicitly refuse Phase 3 meta-locus state in browser crash recovery rather than silently degrading!
+      const rawMetaLocus = (st as { metaLocus?: unknown }).metaLocus;
+      if (rawMetaLocus && typeof rawMetaLocus === 'object') {
+        throw new Error('This saved snapshot contains an active meta-locus view, which is not yet supported for exact crash recovery.');
+      }
+      // R15-H08: Explicitly refuse snapshots captured mid-refill rather than silently losing refill results!
+      if ((st as { incompleteRefillPending?: boolean }).incompleteRefillPending) {
+        throw new Error('This saved snapshot had an incomplete cluster refill and cannot be reconstructed exactly.');
+      }
+      const hasPaths = savedDatasets.every(d => Array.isArray(d.paths) && d.paths.length > 0);
+      if (!hasPaths) {
+        throw new Error('This saved snapshot is missing dataset file paths required for transactional crash recovery.');
+      }
+      const panelGenomes: Record<string, unknown> = {};
+      const pgAssignments: Record<string, string> = {};
+      const pgContexts: Record<string, unknown> = {};
+      for (const ds of savedDatasets) {
+        if (ds.reference?.key && ds.reference.source) {
+          pgAssignments[ds.id] = ds.reference.key;
+          pgContexts[ds.reference.key] = ds.reference.source;
+        }
+      }
+      if (Object.keys(pgAssignments).length > 0) {
+        panelGenomes.datasets = pgAssignments;
+        panelGenomes.contexts = pgContexts;
+      }
+      const refBlock: Record<string, unknown> = {};
+      if (st.currentGenome) refBlock.genome = st.currentGenome;
+      if (st.fastaPath) refBlock.fasta_path = st.fastaPath;
+      if (typeof st.referenceSequenceDigest === 'string' && st.referenceSequenceDigest.trim()) {
+        refBlock.sequence_digest = st.referenceSequenceDigest.trim();
+      }
+      if (Array.isArray(st.referencePairs) && st.referencePairs.length > 0) {
+        refBlock.pairs = st.referencePairs;
+      }
+      if (Array.isArray(st.genomeDeclarations) && st.genomeDeclarations.length > 0) {
+        refBlock.genome_declarations = st.genomeDeclarations;
+      }
+      const serializedDatasets = savedDatasets.map(ds => {
+        const rawDerived = (ds as { derived_layers?: Record<string, unknown> }).derived_layers;
+        let derivedOut: Record<string, unknown> | undefined;
+        if (rawDerived && typeof rawDerived === 'object' && Object.keys(rawDerived).length > 0) {
+          for (const [layerKey, layerVal] of Object.entries(rawDerived)) {
+            const lv = layerVal as { bundle_path?: unknown; bundle_paths?: unknown } | null;
+            const hasBundle = Boolean(
+              (typeof lv?.bundle_path === 'string' && lv.bundle_path.trim())
+              || (Array.isArray(lv?.bundle_paths) && lv.bundle_paths.some(p => typeof p === 'string' && p.trim())),
+            );
+            if (!hasBundle) {
+              throw new Error(`Dataset "${ds.label || ds.id}" has derived layer "${layerKey}" without a portable bundle path; refusing incomplete crash recovery.`);
+            }
+          }
+          derivedOut = rawDerived;
+        }
+        return {
+          id: ds.id,
+          label: ds.label,
+          paths: ds.paths,
+          color: ds.color,
+          data_type: ds.data_type ?? 'bam',
+          ...(ds.molecule_groups ? { molecule_groups: ds.molecule_groups } : {}),
+          ...(ds.joint_dedup ? { joint_dedup: ds.joint_dedup } : {}),
+          ...(derivedOut ? { derived_layers: derivedOut } : {}),
+        };
+      });
+      const sessionPayload: Record<string, unknown> = {
+        version: '2.0',
+        viewport: {
+          chrom: st.chrom ?? null,
+          start: typeof st.start === 'number' ? st.start : 0,
+          end: typeof st.end === 'number' ? st.end : 0,
+        },
+        datasets: serializedDatasets,
+        overlays: [],
+        orthogonal_tracks: [],
+        ...(Object.keys(refBlock).length > 0 ? { reference: refBlock } : {}),
+        ...(Object.keys(panelGenomes).length > 0 ? { panel_genomes: panelGenomes } : {}),
+        frontend: st as unknown as Record<string, unknown>,
+      };
+      const { fetchApiResponse } = await import('../../api/sharedFetch');
+      const { workspaceGenerationHeaders } = await import('../../features/checkpoints/workspaceGeneration');
+      const { hydrateServerImportResult } = await import('../../api/session');
+      const { runCoordinatedWork } = await import('../../features/checkpoints/hydrationCoordinator');
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...workspaceGenerationHeaders(),
+      };
+      if (fallbackGen !== null) headers['X-FiberBrowser-Workspace-Generation'] = String(fallbackGen);
+      if (fallbackProjId) headers['X-FiberBrowser-Project-Id'] = fallbackProjId;
+      if (fallbackProtToken) headers['X-FiberBrowser-Protection-Token'] = fallbackProtToken;
+      let resp: Response;
+      try {
+        resp = await fetchApiResponse('/api/session/import', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            session: sessionPayload,
+            import_checkpoints: false,
+            strict_exact_eligibility: true,
+            strict_reference_identity: true,
+            ...(kind === 'auto-reopen' ? { require_empty_workspace: true } : {}),
+            ...(fallbackGen !== null ? { expected_generation: fallbackGen } : {}),
+            ...(fallbackProjId ? { expected_project_id: fallbackProjId } : {}),
+            ...(fallbackProtToken ? { protection_token: fallbackProtToken } : {}),
+          }),
+        });
+      } catch (transportErr) {
+        // NEVER fall back to piecemeal /api/datasets/add on transport error (R13-H11)!
+        try {
+          const revResp = await fetchApiResponse('/api/workspace/revision');
+          if (revResp.ok) {
+            const revData = (await revResp.json()) as { workspace_generation?: unknown };
+            if (typeof revData?.workspace_generation === 'number' && fallbackGen !== null && revData.workspace_generation > fallbackGen) {
+              throw new Error('Connection dropped after the server workspace changed; reload or refresh before retrying recovery so no newer work is overwritten.');
+            }
+          }
+        } catch (reconcileErr) {
+          if (reconcileErr instanceof Error && reconcileErr.message.includes('server workspace changed')) {
+            throw reconcileErr;
+          }
+        }
+        throw new Error(
+          `Connection lost during transactional crash recovery (${transportErr instanceof Error ? transportErr.message : String(transportErr)}); no partial datasets were applied.`,
+        );
+      }
+      if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        // R14-H08: NEVER fall back to piecemeal /api/datasets/add when atomic import is unavailable!
+        throw new Error(`Transactional crash recovery is unavailable on this server (HTTP ${resp.status}); refusing partial reconstruction.`);
+      }
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = (await resp.json()) as Record<string, unknown>;
+      } catch {
+        data = null;
+      }
+      if (!resp.ok || !data || data.success === false || data.activated === false) {
+        const errMsg = String(data?.message || data?.error || data?.detail || `HTTP ${resp.status}`);
+        throw new Error(errMsg);
+      }
+      // R14-H08: An indeterminate 200 response lacking workspace_generation MUST NOT trigger incremental
+      // reconstruction — reconcile against server revision and fail closed preserving the IndexedDB snapshot!
+      if (typeof data.workspace_generation !== 'number') {
+        try {
+          const revResp = await fetchApiResponse('/api/workspace/revision');
+          if (revResp.ok) {
+            const revData = (await revResp.json()) as { workspace_generation?: unknown };
+            if (typeof revData?.workspace_generation === 'number' && fallbackGen !== null && revData.workspace_generation > fallbackGen) {
+              throw new Error('Server workspace generation advanced during an indeterminate recovery response; refresh before retrying.');
+            }
+          }
+        } catch (reconcileErr) {
+          if (reconcileErr instanceof Error && reconcileErr.message.includes('Server workspace generation advanced')) {
+            throw reconcileErr;
+          }
+        }
+        throw new Error('Transactional crash recovery returned an indeterminate response without workspace_generation; refusing partial reconstruction.');
+      }
+      const targetGen = data.workspace_generation;
+      const obsBeforeHydrate = getObservedWorkspaceGeneration();
+      const appliedBeforeHydrate = getWorkspaceGeneration();
+      if (
+        (typeof obsBeforeHydrate === 'number' && targetGen < obsBeforeHydrate)
+        || (typeof appliedBeforeHydrate === 'number' && targetGen <= appliedBeforeHydrate)
+      ) {
+        throw new Error('Crash recovery was superseded by a newer workspace change; keeping newer workspace state.');
+      }
+      const expectedGenome = typeof st.currentGenome === 'string' && st.currentGenome.trim() ? st.currentGenome.trim() : null;
+      const coord = await runCoordinatedWork<Record<string, unknown>, Record<string, unknown>>(
+        targetGen,
+        async () => data!,
+        async p => {
+          const hydrated = await hydrateServerImportResult(p, {
+            checkpointMode: true,
+            historyBaselineLabel: kind === 'recover' ? 'Restored session' : 'Reopened last session',
+          });
+          const rejectedRefills = (hydrated as { _rejectedRefills?: Record<string, string> })._rejectedRefills;
+          const malformedFields = (hydrated as { _malformedFields?: string[] })._malformedFields;
+          const resObj = (hydrated.results ?? {}) as { contact_map_error?: string; consensus_runs_failed?: unknown[]; fasta_error?: string };
+          const cmErr = resObj.contact_map_error;
+          const fastaErr = resObj.fasta_error;
+          const failedConsensus = Array.isArray(resObj.consensus_runs_failed) ? resObj.consensus_runs_failed : [];
+          // R14-H10, R15-H07, R16-H07: Verify saved reference sequence AND full-content digest across
+          // registry genomes, local FASTAs, and reference collections!
+          const expectedDigest = typeof st.referenceSequenceDigest === 'string' && st.referenceSequenceDigest.trim()
+            ? st.referenceSequenceDigest.trim()
+            : null;
+          const actualDigest = (
+            (hydrated as { reference_sequence_digest?: string | null }).reference_sequence_digest
+            ?? ((hydrated as { reference?: { sequence_digest?: string | null } }).reference?.sequence_digest ?? null)
+          );
+          const digestMismatch = Boolean(expectedDigest && (!actualDigest || actualDigest !== expectedDigest));
+          const missingSavedRefSeq = Boolean(
+            digestMismatch
+            || (
+              expectedGenome
+              && (
+                !(hydrated.has_fasta || hydrated.fasta_loaded || useBrowserStore.getState().hasFasta)
+                || (hydrated.current_genome !== expectedGenome && useBrowserStore.getState().currentGenome !== expectedGenome)
+              )
+            ),
+          );
+          // R15-H08: Verify EVERY saved completed cluster refill key was reconstructed with matching membership!
+          const expectedSavedRefills = (st.savedClusterRefills && typeof st.savedClusterRefills === 'object')
+            ? (st.savedClusterRefills as Record<string, {
+                workingReadIds?: string[];
+                addedAssignments?: Record<string, number>;
+                total?: number;
+                added?: number;
+              }>)
+            : null;
+          const missingSavedRefills: string[] = [];
+          if (expectedSavedRefills) {
+            const liveStore = useBrowserStore.getState();
+            const liveRefillInfo = liveStore.clusterRefillInfo ?? {};
+            const liveClusterAssignments = liveStore.clusterAssignments ?? {};
+            for (const [rKey, expectedRf] of Object.entries(expectedSavedRefills)) {
+              const restoredRf = liveRefillInfo[rKey];
+              if (!restoredRf) {
+                missingSavedRefills.push(rKey);
+                continue;
+              }
+              const liveAssign = restoredRf.written ?? liveClusterAssignments[rKey] ?? {};
+              if (
+                (typeof expectedRf?.total === 'number' && restoredRf.total !== expectedRf.total)
+                || (typeof expectedRf?.added === 'number' && restoredRf.added !== expectedRf.added)
+              ) {
+                missingSavedRefills.push(rKey);
+                continue;
+              }
+              if (expectedRf?.addedAssignments && typeof expectedRf.addedAssignments === 'object') {
+                const addedMismatch = Object.entries(expectedRf.addedAssignments).some(
+                  ([rid, lbl]) => liveAssign[rid] !== lbl,
+                );
+                if (addedMismatch) {
+                  missingSavedRefills.push(rKey);
+                  continue;
+                }
+              }
+              if (Array.isArray(expectedRf?.workingReadIds)) {
+                const missingRead = expectedRf.workingReadIds.some(
+                  rid => !(rid in liveAssign),
+                );
+                if (missingRead) {
+                  missingSavedRefills.push(rKey);
+                }
+              }
+            }
+          }
+          const hasProblem = Boolean(
+            (rejectedRefills && Object.keys(rejectedRefills).length > 0)
+            || missingSavedRefills.length > 0
+            || (malformedFields && malformedFields.length > 0)
+            || cmErr
+            || fastaErr
+            || hydrated.incomplete_consensus_runs
+            || failedConsensus.length > 0
+            || missingSavedRefSeq,
+          );
+          return {
+            result: hydrated,
+            verification: {
+              verified: !hasProblem,
+              ...(missingSavedRefSeq
+                ? { error: `Saved reference genome "${expectedGenome}" was not reconstructed with matching sequence data.` }
+                : missingSavedRefills.length > 0
+                  ? { error: `Saved cluster refill results were not fully restored for: ${missingSavedRefills.join(', ')}.` }
+                  : {}),
+            },
+          };
+        },
+        { verified: false },
+        { mode: 'session_import' },
+      );
+      const obsAfter = getObservedWorkspaceGeneration();
+      if (coord.skippedStale || (typeof obsAfter === 'number' && targetGen < obsAfter)) {
+        throw new Error('Crash recovery was superseded by a newer workspace change; keeping newer workspace state.');
+      }
+      if (!coord.verification?.verified) {
+        const resObj = ((coord.result?.results ?? {}) as { contact_map_error?: string; fasta_error?: string });
+        const vErr = (coord.verification as { error?: string } | undefined)?.error;
+        throw new Error(vErr || resObj.fasta_error || resObj.contact_map_error || 'Crash recovery state could not be fully verified.');
+      }
+    };
+
     try {
-      await restoreSnapshot(entry.state);
-      // The reopened session is where Undo stops (M9).
-      startHistoryAtRestoredState(kind === 'recover' ? 'Restored session' : 'Reopened last session');
-      markRestoredWork();
+      await tryTransactionalIdbImport();
     } catch (e) {
+      if (fallbackProtToken) void releaseProtectionToken(fallbackProtToken, fallbackProjId);
       console.error('Crash recovery failed:', e);
       adoptOpenDatasets();
       setRestoring(false);
       setLaunchUi({ restoring: false });
-      setLaunchOfferPending(kind !== 'recover');
+      setLaunchOfferPending(true);
       const what = kind === 'recover' ? 'restore the session' : 'reopen your last session';
       useBrowserStore.getState().setError(`Could not ${what}: ${e instanceof Error ? e.message : String(e)}. Try ${kind === 'recover' ? 'Restore' : 'Reopen'} again.`);
       return false;
     }
+    if (fallbackProtToken) void releaseProtectionToken(fallbackProtToken, fallbackProjId);
+    markRestoredWork();
     adoptOpenDatasets();
+    launchRestoreCompletedRef.current = true;
+    retireLaunchArbitrationRef.current?.();
+    setOffer(null);
     setDismissed(true);
+    // Hide any redundant server recovery offer without destroying its on-disk snapshot until
+    // the restored session produces a new verified save.
+    setServerOffer(null);
+    setServerRecoveryDismissed(true);
+    useCheckpointStore.getState().setServerRecoveryOfferActive(false);
     setRestoring(false);
     setLaunchUi({ restoring: false });
     // Saved again as restored (under this run), then the autosave goes on.
@@ -888,6 +1413,63 @@ export function CrashRecoveryBanner() {
     return true;
   };
 
+  /**
+   * Restore durable server-side crash/restart recovery using the shared restoring state so
+   * Welcome and new-session detection never interfere while datasets hydrate. Preserves the
+   * on-disk recovery snapshot until a subsequent verified durable save replaces it (or the user
+   * explicitly dismisses/discards it) so a crash immediately after recovery never loses data.
+   */
+  const runServerRestore = async (
+    status: CheckpointRecoveryStatus,
+    kind: LaunchOffer,
+    autoOptions?: { expectedGeneration?: number | null },
+  ): Promise<boolean> => {
+    setRestoring(true);
+    setLaunchUi({ restoring: true });
+    setLaunchOfferPending(true);
+    try {
+      const rec = status.recovery;
+      const restoreOpts = kind === 'auto-reopen'
+        ? {
+            expectedDigest: rec?.content_digest ?? null,
+            expectedUpdatedAt: rec?.updated_at ?? null,
+            ...(autoOptions?.expectedGeneration != null ? { expectedGeneration: autoOptions.expectedGeneration } : {}),
+            requireEmptyWorkspace: true,
+          }
+        : {
+            expectedDigest: rec?.content_digest ?? null,
+            expectedUpdatedAt: rec?.updated_at ?? null,
+          };
+      const { restored, verified } = await useCheckpointStore.getState().restoreRecoveryByProject(
+        status.project_id ?? undefined,
+        restoreOpts,
+      );
+      adoptOpenDatasets();
+      if (restored && verified) {
+        launchRestoreCompletedRef.current = true;
+        retireLaunchArbitrationRef.current?.();
+        setServerOffer(null);
+        setServerRecoveryDismissed(true);
+        setOffer(null);
+        setDismissed(true);
+        useCheckpointStore.getState().setServerRecoveryOfferActive(false);
+        setLaunchOfferPending(false);
+        return true;
+      }
+      if (restored && !verified) {
+        // Backend committed the workspace, but displayed-read verification did not pass:
+        // preserve the on-disk recovery snapshot and keep the warning/retry path available.
+        if (kind === 'auto-reopen') setServerOffer('recover');
+        return false;
+      }
+      if (kind === 'auto-reopen') setServerOffer('reopen');
+      return false;
+    } finally {
+      setRestoring(false);
+      setLaunchUi({ restoring: false });
+    }
+  };
+
   const handleRestore = async (entry = autoSave) => {
     if (!entry) return;
     await runRestore(entry, offer);
@@ -896,18 +1478,29 @@ export function CrashRecoveryBanner() {
   useEffect(() => {
     let cancelled = false;
     setLaunchUi({ deciding: true });
+    useCheckpointStore.getState().setLaunchDecisionPending(true);
     // Storage that never answers (blocked IndexedDB) must not keep the Welcome card away for good.
     // (It also caps the wait for the datasets below.)
     const decidingTimer = window.setTimeout(() => setLaunchUi({ deciding: false }), DECIDING_WELCOME_MS);
-    // The datasets the server already had (CLI launches). Nothing offered: the
-    // Welcome card still waits until they are on the page (the page lists them
-    // a moment after the decision; the card flashed over them).
-    const startupIds = getDatasets()
-      .then(res => (res.datasets ?? []).map((d: { id: string }) => d.id))
-      .catch(() => [] as string[]);
+    // The datasets the server already had (CLI launches). Keep an explicit tri-state
+    // (unknown | failed | empty | populated) AND bind to the startup workspace generation so a
+    // slow, failing, or pre-mutation /api/datasets response NEVER authorizes automatic workspace
+    // replacement over newly created work (N2).
+    const initialGen = getWorkspaceGeneration();
+    const initialObsGen = getObservedWorkspaceGeneration();
+    const startupIds: Promise<{ ok: true; ids: string[]; workspaceGeneration: number | null } | { ok: false }> = getDatasets()
+      .then(res => ({
+        ok: true as const,
+        ids: (res.datasets ?? []).map((d: { id: string }) => d.id),
+        workspaceGeneration: typeof (res as { workspace_generation?: unknown }).workspace_generation === 'number'
+          ? (res as { workspace_generation: number }).workspace_generation
+          : null,
+      }))
+      .catch(() => ({ ok: false as const }));
     let unsubscribe = () => {};
     let stopWatching = () => {};
-    const startupShown = startupIds.then(ids => new Promise<void>(resolve => {
+    const startupShown = startupIds.then(res => new Promise<void>(resolve => {
+      const ids = res.ok ? res.ids : [];
       if (cancelled || ids.length === 0 || useBrowserStore.getState().datasets.length > 0) { resolve(); return; }
       unsubscribe = useBrowserStore.subscribe(s => {
         if (s.datasets.length > 0) { unsubscribe(); resolve(); }
@@ -916,32 +1509,407 @@ export function CrashRecoveryBanner() {
       window.setTimeout(() => { unsubscribe(); resolve(); }, DECIDING_WELCOME_MS);
     }));
     const decidedNoOffer = () => {
+      useCheckpointStore.getState().setLaunchDecisionPending(false);
       void startupShown.then(() => {
         if (cancelled) return;
         window.clearTimeout(decidingTimer);
         setLaunchUi({ deciding: false });
       });
     };
-    Promise.all([loadAutoSave(), getLaunchInfo(), startupIds]).then(([entry, launch, cliIds]) => {
-      if (cancelled) return;
-      const othersLive = launch ? otherTabLive(launch.boot_id) : false;
-      const decide = (others: boolean) => decideLaunchOffer(entry, launch, {
-        hasWork: autoSaveHasWork, preference: getLastSessionPreference(), otherTabLive: others,
+
+    // Unified, non-blocking launch decision across independent sources:
+    // - IndexedDB autosave (never timed out or dropped if slow; retains unresolved-source protection)
+    // - Durable server recovery (resolves independently via its own status/launch payload, with retry on error)
+    // - Startup CLI datasets (UI banners present after bounded wait; automatic restore requires confirmed empty!)
+    let recoveryRetryTimer: number | undefined;
+    let recoveryRetryAttempt = 0;
+    let startupWaitTimer: number | undefined;
+    let idbLaunchWaitTimer: number | undefined;
+    let serverAutoReopenTimer: number | undefined;
+    let serverAutoReopenCancelled = false;
+    let serverIdbWaitDone = false;
+    let launchRestoreCompleted = false;
+    // Single launch auto-restore owner: at most one source (IDB or server) may ever run auto-reopen.
+    let autoRestoreOwner: 'idb' | 'server' | null = null;
+    let idbSettled = false;
+    let srvSettled = false;
+    let idbOfferActive: LaunchOffer = null;
+    let srvOfferActive: LaunchOffer = null;
+    let startupDatasetsState: 'unknown' | 'failed' | 'empty' | 'populated' = 'unknown';
+    let startupInspectedGen: number | null = null;
+    let cliIdsResolved: string[] | null = null;
+    let pendingServerAutoStatus: CheckpointRecoveryStatus | null = null;
+    let pendingIdbAutoEntry: AutoSaveEntry | null = null;
+    let latestLaunch: LaunchInfo | null = null;
+    let tabHeartbeatStarted = false;
+    let idbPresenceCheckDone = false;
+
+    const cancelServerAutoReopen = () => {
+      serverAutoReopenCancelled = true;
+      pendingServerAutoStatus = null;
+      if (serverAutoReopenTimer !== undefined) {
+        window.clearTimeout(serverAutoReopenTimer);
+        serverAutoReopenTimer = undefined;
+      }
+    };
+
+    const ensureTabHeartbeat = (launch: LaunchInfo | null) => {
+      if (!launch || tabHeartbeatStarted || cancelled) return;
+      tabHeartbeatStarted = true;
+      startTabHeartbeat(launch.boot_id);
+    };
+
+    const recordLaunchInfo = (launch: LaunchInfo | null) => {
+      if (!launch) return;
+      if (!latestLaunch) latestLaunch = launch;
+      // Once IDB's initial other-tab check has finished (or launch restoration already completed),
+      // register tab presence immediately regardless of which endpoint supplied launch metadata (M13).
+      if (idbPresenceCheckDone || launchRestoreCompleted || launchRestoreCompletedRef.current) {
+        ensureTabHeartbeat(latestLaunch);
+      }
+    };
+
+    // Retire BOTH launch sources' arbitration state once either restore completes (R5-5)
+    // so a delayed callback from the losing source can NEVER reinstate launchOfferPending,
+    // while ALWAYS ensuring tab-presence heartbeat registration succeeds (R6-5, M13).
+    retireLaunchArbitrationRef.current = () => {
+      launchRestoreCompleted = true;
+      idbPresenceCheckDone = true;
+      cancelServerAutoReopen();
+      pendingIdbAutoEntry = null;
+      srvOfferActive = null;
+      idbOfferActive = null;
+      srvSettled = true;
+      idbSettled = true;
+      setLaunchOfferPending(false);
+      useCheckpointStore.getState().setLaunchDecisionPending(false);
+      useCheckpointStore.getState().setServerRecoveryOfferActive(false);
+      if (latestLaunch) {
+        ensureTabHeartbeat(latestLaunch);
+      } else {
+        void launchPromise.then(l => recordLaunchInfo(l));
+      }
+    };
+
+    const hasStartedNewWork = (cliIds: string[]) => {
+      const now = useBrowserStore.getState();
+      if (useCheckpointStore.getState().dirtySinceCheckpoint) return true;
+      return now.datasets.some(d => !cliIds.includes(d.id))
+        || (now._historyStack ?? []).some(snapshot => snapshot.kind !== 'navigation');
+    };
+
+    const startupWorkspaceStillUnchanged = (): boolean => {
+      const curGen = getWorkspaceGeneration();
+      const curObs = getObservedWorkspaceGeneration();
+      // Anchor startup decision to initialGen (if already adopted at mount) or startupInspectedGen.
+      // Initial null -> startupInspectedGen adoption (e.g. null -> 1) is NOT a workspace replacement (M09),
+      // while any genuinely newer generation (> anchorGen) cancels automatic reopen (N2).
+      const anchorGen = initialGen ?? startupInspectedGen;
+      if (anchorGen !== null) {
+        if (curGen !== null && curGen > anchorGen) return false;
+        if (curObs !== null && curObs > anchorGen) return false;
+      } else if (initialObsGen !== null) {
+        if (curGen !== null && curGen > initialObsGen) return false;
+        if (curObs !== null && curObs > initialObsGen) return false;
+      }
+      return true;
+    };
+
+    const tryDispatchPendingAutoReopen = () => {
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+      if (autoRestoreOwner !== null) return;
+      // N2: NEVER automatically replace the workspace until /api/datasets confirms an empty startup
+      // workspace AND neither workspace generation nor local state has advanced since mount!
+      if (startupDatasetsState !== 'empty') return;
+      if (!startupWorkspaceStillUnchanged()) {
+        cancelServerAutoReopen();
+        pendingIdbAutoEntry = null;
+        return;
+      }
+      const liveCliIds = cliIdsResolved ?? [];
+      if (liveCliIds.length > 0 || hasStartedNewWork(liveCliIds)) return;
+
+      if (pendingIdbAutoEntry && idbOfferActive === 'auto-reopen') {
+        cancelServerAutoReopen();
+        autoRestoreOwner = 'idb';
+        const entry = pendingIdbAutoEntry;
+        pendingIdbAutoEntry = null;
+        void restoreAuto(entry, { expectedGeneration: startupInspectedGen ?? initialGen });
+        return;
+      }
+
+      if (
+        pendingServerAutoStatus
+        && srvOfferActive === 'auto-reopen'
+        && !serverAutoReopenCancelled
+        && idbOfferActive === null
+      ) {
+        if (idbSettled || serverIdbWaitDone) {
+          autoRestoreOwner = 'server';
+          const status = pendingServerAutoStatus;
+          pendingServerAutoStatus = null;
+          void runServerRestore(status, 'auto-reopen', {
+            expectedGeneration: startupInspectedGen ?? initialGen,
+          });
+        } else if (serverAutoReopenTimer === undefined) {
+          serverAutoReopenTimer = window.setTimeout(() => {
+            serverAutoReopenTimer = undefined;
+            serverIdbWaitDone = true;
+            tryDispatchPendingAutoReopen();
+          }, STARTUP_IDS_WAIT_MS);
+        }
+      }
+    };
+
+    const updateDecisionState = () => {
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+      if (srvSettled) {
+        useCheckpointStore.getState().setLaunchDecisionPending(false);
+      }
+      if (idbOfferActive || srvOfferActive) {
+        window.clearTimeout(decidingTimer);
+        setLaunchUi({ deciding: false });
+        // Hold autosave overwrites whenever a Welcome reopen or server recovery offer is active,
+        // or while IndexedDB has not settled yet.
+        setLaunchOfferPending(
+          (idbOfferActive !== null && idbOfferActive !== 'recover')
+          || srvOfferActive !== null
+          || !idbSettled,
+        );
+        return;
+      }
+      if (idbSettled && srvSettled) {
+        decidedNoOffer();
+        setLaunchOfferPending(false);
+        return;
+      }
+      if (idbSettled && !srvSettled) {
+        // IDB settled with no offer; do not let a slow/hung server recovery call block IDB saves.
+        // Server recovery remains independently protected by `launchDecisionPending: true`.
+        setLaunchOfferPending(false);
+      }
+      // If !idbSettled && srvSettled with no server offer, leave launchOfferPending undecided
+      // so a late-resolving IndexedDB crash snapshot stays protected until it settles.
+    };
+
+    const fetchRecoveryResult = () =>
+      getRecoveryStatus().then(
+        status => ({ ok: true as const, status }),
+        () => ({ ok: false as const, status: null }),
+      );
+
+    const applyServerRecoveryStatus = (
+      recStatus: CheckpointRecoveryStatus | null,
+      launch: LaunchInfo | null,
+      cliIds: string[],
+    ) => {
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) {
+        const fallbackLaunch = (launch ?? recStatus?.launch ?? null) as LaunchInfo | null;
+        if (fallbackLaunch) recordLaunchInfo(fallbackLaunch);
+        return;
+      }
+      useCheckpointStore.getState().setServerRecoveryStatusUnknown(false);
+      const effectiveLaunch = (launch ?? recStatus?.launch ?? null) as LaunchInfo | null;
+      if (effectiveLaunch) {
+        recordLaunchInfo(effectiveLaunch);
+      }
+      const othersLive = effectiveLaunch ? otherTabLive(effectiveLaunch.boot_id) : false;
+      const preference = getLastSessionPreference();
+      let nextSrv = decideServerRecoveryOffer(recStatus, effectiveLaunch, {
+        preference, otherTabLive: othersLive,
       });
-      const next = decide(othersLive);
+      const startedAlready = hasStartedNewWork(cliIds);
+      if (nextSrv === 'discard' && recStatus?.recovery) {
+        supersedeLastSession();
+        void clearRecoverySnapshot(recStatus.project_id ?? undefined, {
+          expectedDigest: recStatus.recovery.content_digest ?? null,
+          expectedUpdatedAt: recStatus.recovery.updated_at ?? null,
+        }).catch(() => {});
+        nextSrv = null;
+      }
+      if ((nextSrv === 'reopen' || nextSrv === 'auto-reopen') && (startedAlready || cliIds.length > 0 || startupDatasetsState === 'populated')) {
+        supersedeLastSession();
+        cancelServerAutoReopen();
+        nextSrv = null;
+      }
+      // If /api/datasets already failed, never auto-reopen over an unknown workspace; offer manual reopen.
+      if (nextSrv === 'auto-reopen' && startupDatasetsState === 'failed') {
+        nextSrv = 'reopen';
+      }
+      if (!recStatus?.recovery) nextSrv = null;
+      // If IDB already claimed automatic restoration, never queue a competing server auto-reopen.
+      if (nextSrv === 'auto-reopen' && autoRestoreOwner !== null) {
+        nextSrv = null;
+      }
+
+      srvSettled = true;
+      srvOfferActive = nextSrv;
+      if (nextSrv && recStatus?.recovery) {
+        if (nextSrv === 'recover' && startedAlready) {
+          adoptOpenDatasets();
+          setServerRecoveryDismissed(false);
+        }
+        setServerRecovery(recStatus);
+        setServerOffer(nextSrv);
+        setServerRecoveryDismissed(false);
+        // Set synchronously so background recovery cannot race before the next React effect flush.
+        useCheckpointStore.getState().setServerRecoveryOfferActive(true);
+      }
+      updateDecisionState();
+      if (nextSrv === 'auto-reopen' && recStatus?.recovery && !serverAutoReopenCancelled && autoRestoreOwner === null) {
+        pendingServerAutoStatus = recStatus;
+        if (idbSettled) {
+          serverIdbWaitDone = true;
+          tryDispatchPendingAutoReopen();
+        } else if (serverAutoReopenTimer === undefined) {
+          // Give fast IndexedDB a brief moment to settle first; tryDispatchPendingAutoReopen
+          // still gates actual dispatch on startupDatasetsState === 'empty' (N2).
+          serverAutoReopenTimer = window.setTimeout(() => {
+            serverAutoReopenTimer = undefined;
+            serverIdbWaitDone = true;
+            tryDispatchPendingAutoReopen();
+          }, STARTUP_IDS_WAIT_MS);
+        }
+      }
+    };
+
+    let recoveryRetryInFlight = false;
+    const runRecoveryStatusReconcile = () => {
+      if (cancelled || recoveryRetryInFlight || !useCheckpointStore.getState().serverRecoveryStatusUnknown) return;
+      if (recoveryRetryTimer !== undefined) {
+        window.clearTimeout(recoveryRetryTimer);
+        recoveryRetryTimer = undefined;
+      }
+      recoveryRetryInFlight = true;
+      void fetchRecoveryResult().then(res => {
+        recoveryRetryInFlight = false;
+        if (cancelled) return;
+        if (!res.ok) {
+          scheduleRecoveryStatusRetry();
+          return;
+        }
+        // Always reconcile serverRecoveryStatusUnknown and launch heartbeat independently of
+        // whether IDB already completed launch recovery (R5-5, M12, M13).
+        useCheckpointStore.getState().setServerRecoveryStatusUnknown(false);
+        const recLaunch = (res.status?.launch ?? null) as LaunchInfo | null;
+        if (recLaunch) recordLaunchInfo(recLaunch);
+        if (launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+        applyServerRecoveryStatus(res.status, latestLaunch, cliIdsResolved ?? []);
+      });
+    };
+
+    const scheduleRecoveryStatusRetry = () => {
+      if (cancelled || recoveryRetryTimer !== undefined) return;
+      // Capped backoff retry (never permanently stops retrying while serverRecoveryStatusUnknown is true) (M12).
+      const idx = Math.min(recoveryRetryAttempt++, RECOVERY_STATUS_RETRY_MS.length - 1);
+      const delay = RECOVERY_STATUS_RETRY_MS[idx];
+      recoveryRetryTimer = window.setTimeout(() => {
+        recoveryRetryTimer = undefined;
+        runRecoveryStatusReconcile();
+      }, delay);
+    };
+
+    const onRecoveryReconnect = () => {
+      if (useCheckpointStore.getState().serverRecoveryStatusUnknown) {
+        runRecoveryStatusReconcile();
+      }
+    };
+    window.addEventListener('focus', onRecoveryReconnect);
+    window.addEventListener('online', onRecoveryReconnect);
+
+    const startupIdsBounded = Promise.race([
+      startupIds.then(r => (r.ok ? r.ids : null)),
+      new Promise<string[] | null>(resolve => {
+        startupWaitTimer = window.setTimeout(() => resolve(null), STARTUP_IDS_WAIT_MS);
+      }),
+    ]);
+
+    const idbPromise = loadAutoSave().catch(() => null as AutoSaveEntry | null);
+    const launchPromise = getLaunchInfo().then(
+      info => {
+        recordLaunchInfo(info);
+        return info;
+      },
+      () => null as LaunchInfo | null,
+    );
+    const recoveryPromise = fetchRecoveryResult();
+
+    // Source 1 (Server durable recovery): resolves independently without waiting for IndexedDB
+    // or a slow /api/session/launch whenever recovery status already includes launch metadata.
+    void Promise.all([recoveryPromise, startupIdsBounded]).then(async ([recResult, quickCliIds]) => {
+      if (cancelled) return;
+      if (recResult.ok && recResult.status?.launch) {
+        recordLaunchInfo(recResult.status.launch as LaunchInfo);
+      }
+      if (launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+      const cliIds = cliIdsResolved ?? quickCliIds ?? [];
+      if (!recResult.ok) {
+        useCheckpointStore.getState().setServerRecoveryStatusUnknown(true);
+        srvSettled = true;
+        srvOfferActive = null;
+        updateDecisionState();
+        scheduleRecoveryStatusRetry();
+        return;
+      }
+      const effectiveLaunch = ((recResult.status?.launch as LaunchInfo | undefined) ?? latestLaunch ?? await Promise.race([
+        launchPromise,
+        new Promise<LaunchInfo | null>(resolve => window.setTimeout(() => resolve(null), STARTUP_IDS_WAIT_MS)),
+      ])) as LaunchInfo | null;
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+      applyServerRecoveryStatus(recResult.status, effectiveLaunch, cliIds);
+    }).catch(() => {
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+      srvSettled = true;
+      srvOfferActive = null;
+      updateDecisionState();
+    });
+
+    // Source 2 (IndexedDB autosave): NEVER timed out or dropped; once IDB settles, bound the wait
+    // on /api/session/launch so a hung launch endpoint never stalls IDB crash recovery indefinitely.
+    void Promise.all([idbPromise, startupIdsBounded]).then(async ([entry, quickCliIds]) => {
+      if (cancelled) return;
+      if (launchRestoreCompleted || launchRestoreCompletedRef.current) {
+        if (latestLaunch) {
+          ensureTabHeartbeat(latestLaunch);
+        } else {
+          void launchPromise.then(l => ensureTabHeartbeat(l));
+        }
+        return;
+      }
+      const launch = latestLaunch ?? await Promise.race([
+        launchPromise,
+        new Promise<LaunchInfo | null>(resolve => {
+          idbLaunchWaitTimer = window.setTimeout(() => {
+            idbLaunchWaitTimer = undefined;
+            resolve(latestLaunch);
+          }, STARTUP_IDS_WAIT_MS);
+        }),
+      ]);
+      if (idbLaunchWaitTimer !== undefined) {
+        window.clearTimeout(idbLaunchWaitTimer);
+        idbLaunchWaitTimer = undefined;
+      }
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+
+      const cliIds = cliIdsResolved ?? quickCliIds ?? [];
+      const othersLive = launch ? otherTabLive(launch.boot_id) : false;
+      const preference = getLastSessionPreference();
+      const decide = (others: boolean) => decideLaunchOffer(entry, launch, {
+        hasWork: autoSaveHasWork, preference, otherTabLive: others,
+      });
+      let nextIdb = decide(othersLive);
+
       // Held back only because another page of this run looked live: if that page crashed (its beat expires
       // rather than closing), the recovery is offered then.
-      if (!next && othersLive && launch && entry && decide(false) === 'recover') {
+      if (!nextIdb && othersLive && launch && entry && decide(false) === 'recover') {
         stopWatching = watchOtherTabs(launch.boot_id, how => {
-          if (cancelled || how !== 'crashed') return;
-          // The other page kept saving until it crashed: offer its latest save, if it still qualifies and no
-          // other page of this run is live now (and this page has not started a session of its own).
+          if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current || how !== 'crashed') return;
           void loadAutoSave().then(latest => {
-            if (cancelled || !latest || otherTabLive(launch.boot_id)) return;
-            const offer = decideLaunchOffer(latest, launch, {
+            if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current || !latest || otherTabLive(launch.boot_id)) return;
+            const delayed = decideLaunchOffer(latest, launch, {
               hasWork: autoSaveHasWork, preference: getLastSessionPreference(), otherTabLive: false,
             });
-            if (offer !== 'recover') return;
+            if (delayed !== 'recover') return;
             setAutoSave(latest);
             setOffer('recover');
             setLaunchOfferPending(false);
@@ -949,69 +1917,137 @@ export function CrashRecoveryBanner() {
         });
       }
       // Decided: from now on this page counts as open (after the check, so two tabs opened together after a
-      // crash both offer the restore).
-      if (launch) startTabHeartbeat(launch.boot_id);
-      if (!entry || !next) {
-        decidedNoOffer();
-        setLaunchOfferPending(false);  // nothing offered: the autosave may go on
-        return;
+      // crash both offer the restore). If launch was slow/failed, recordLaunchInfo attaches heartbeat as soon
+      // as EITHER /api/session/launch OR /api/checkpoints/recovery supplies launch metadata (M13).
+      idbPresenceCheckDone = true;
+      if (launch ?? latestLaunch) {
+        ensureTabHeartbeat(launch ?? latestLaunch);
+      } else {
+        void launchPromise.then(l => recordLaunchInfo(l));
       }
-      // A late decision (storage or the server slow to answer, past the Welcome card's wait): the user may have started
-      // a session already (opened a dataset, done something). The last session is then declined, as when the
-      // Welcome card's other choices are used; a crash's offer is still shown (its banner), never held invisibly.
-      const now = useBrowserStore.getState();
-      const startedAlready = now.datasets.some(d => !cliIds.includes(d.id))
-        || (now._historyStack ?? []).some(snapshot => snapshot.kind !== 'navigation');
-      if ((next === 'reopen' || next === 'auto-reopen') && startedAlready) {
-        decidedNoOffer();
+
+      const startedAlready = hasStartedNewWork(cliIds);
+      const prevBootId = launch?.previous_boot_id ?? null;
+      const matchesPreviousBoot = !prevBootId
+        || (entry?.bootId !== null && entry?.bootId !== undefined && entry.bootId === prevBootId);
+
+      if (nextIdb === 'discard') {
         supersedeLastSession();
-        setLaunchOfferPending(false);
-        return;
+        void clearAutoSave(entry?.timestamp);
+        nextIdb = null;
       }
-      if (next === 'recover' && startedAlready) {
-        // Not dismissed by the session started before anything was offered: the banner stays up until Restore /
-        // Dismiss (or a dataset opened after it).
-        adoptOpenDatasets();
-        setDismissed(false);
+      if ((nextIdb === 'reopen' || nextIdb === 'auto-reopen') && (startedAlready || cliIds.length > 0 || startupDatasetsState === 'populated')) {
+        if (!matchesPreviousBoot && entry && (entry.acted || autoSaveHasWork(entry.state))) {
+          nextIdb = 'recover';
+        } else {
+          supersedeLastSession();
+          nextIdb = null;
+        }
       }
-      if ((next === 'reopen' || next === 'auto-reopen') && cliIds.length > 0) {
-        // Data opened on the command line takes precedence: no Welcome card, so no "Reopen last session" either. The
-        // offer is declined (Start fresh, not remembered): this session is saved from now on. Reopened without asking
-        // (remembered), the last session's datasets and reference would replace the file just opened (the app opened
-        // with a BAM): declined too.
-        decidedNoOffer();
-        supersedeLastSession();
-        setLaunchOfferPending(false);
-        return;
+      if (nextIdb === 'auto-reopen' && startupDatasetsState === 'failed') {
+        nextIdb = 'reopen';
       }
-      if (next === 'discard') {
-        // Remembered "Start fresh": the last session isn't offered or kept.
-        decidedNoOffer();
-        supersedeLastSession();
-        void clearAutoSave();
-        setLaunchOfferPending(false);
-        return;
+      if (!entry) nextIdb = null;
+
+      // Single auto-restore owner: if server recovery already started auto-restoring, never run a
+      // second competing IDB auto-restore over it!
+      if (nextIdb === 'auto-reopen' && autoRestoreOwner !== null) {
+        nextIdb = null;
       }
-      window.clearTimeout(decidingTimer);
-      // Decided: the offer is up from now on (the last session on the Welcome card, a crash in the banner).
-      setLaunchUi({ deciding: false });
-      setAutoSave(entry);
-      setOffer(next);
-      // The offered session stays saved until the user decides (crash recovery
-      // keeps the older rule: a save with work is not replaced by an idle page).
-      setLaunchOfferPending(next !== 'recover');
-      if (next === 'auto-reopen') void restoreAuto(entry);
+
+      idbSettled = true;
+      idbOfferActive = nextIdb;
+
+      if (nextIdb && entry) {
+        if (nextIdb === 'recover' && startedAlready) {
+          adoptOpenDatasets();
+          setDismissed(false);
+        }
+        setAutoSave(entry);
+        setOffer(nextIdb);
+      }
+      updateDecisionState();
+
+      if (nextIdb === 'auto-reopen' && entry) {
+        cancelServerAutoReopen();
+        pendingIdbAutoEntry = entry;
+        tryDispatchPendingAutoReopen();
+      } else if (nextIdb === null) {
+        // IDB settled with no offer; if server recovery is waiting on IDB, it can proceed once startup is empty.
+        tryDispatchPendingAutoReopen();
+      }
     }).catch(() => {
-      decidedNoOffer();
-      void getLaunchInfo().then(launch => { if (launch && !cancelled) startTabHeartbeat(launch.boot_id); });
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+      idbPresenceCheckDone = true;
+      idbSettled = true;
+      idbOfferActive = null;
+      if (latestLaunch) ensureTabHeartbeat(latestLaunch);
+      updateDecisionState();
+      tryDispatchPendingAutoReopen();
+      void launchPromise.then(launch => recordLaunchInfo(launch));
     });
-    void startupIds.then(ids => { if (!cancelled) setStartupDatasetIds(new Set(ids)); });
+
+    // Reconcile startup CLI datasets whenever /api/datasets settles (even if slower than STARTUP_IDS_WAIT_MS).
+    void startupIds.then(res => {
+      if (cancelled || launchRestoreCompleted || launchRestoreCompletedRef.current) return;
+      if (!res.ok) {
+        startupDatasetsState = 'failed';
+        cancelServerAutoReopen();
+        pendingIdbAutoEntry = null;
+        if (idbOfferActive === 'auto-reopen') {
+          idbOfferActive = 'reopen';
+          setOffer('reopen');
+        }
+        if (srvOfferActive === 'auto-reopen') {
+          srvOfferActive = 'reopen';
+          setServerOffer('reopen');
+        }
+        updateDecisionState();
+        return;
+      }
+      const ids = res.ids;
+      startupInspectedGen = res.workspaceGeneration;
+      cliIdsResolved = ids;
+      setStartupDatasetIds(new Set(ids));
+      if (ids.length > 0 || !startupWorkspaceStillUnchanged()) {
+        startupDatasetsState = 'populated';
+        cancelServerAutoReopen();
+        pendingIdbAutoEntry = null;
+        if (idbOfferActive === 'reopen' || idbOfferActive === 'auto-reopen') {
+          supersedeLastSession();
+          idbOfferActive = null;
+          setOffer(null);
+          setDismissed(true);
+        }
+        if (srvOfferActive === 'reopen' || srvOfferActive === 'auto-reopen') {
+          supersedeLastSession();
+          srvOfferActive = null;
+          setServerOffer(null);
+          setServerRecoveryDismissed(true);
+          useCheckpointStore.getState().setServerRecoveryOfferActive(false);
+        }
+        updateDecisionState();
+      } else {
+        startupDatasetsState = 'empty';
+        tryDispatchPendingAutoReopen();
+      }
+    });
+
     return () => {
       cancelled = true;
+      retireLaunchArbitrationRef.current = null;
+      window.removeEventListener('focus', onRecoveryReconnect);
+      window.removeEventListener('online', onRecoveryReconnect);
+      cancelServerAutoReopen();
       unsubscribe();
       stopWatching();
       stopTabHeartbeat();
       window.clearTimeout(decidingTimer);
+      if (startupWaitTimer !== undefined) window.clearTimeout(startupWaitTimer);
+      if (idbLaunchWaitTimer !== undefined) window.clearTimeout(idbLaunchWaitTimer);
+      if (recoveryRetryTimer !== undefined) window.clearTimeout(recoveryRetryTimer);
+      useCheckpointStore.getState().setLaunchDecisionPending(false);
+      useCheckpointStore.getState().setServerRecoveryStatusUnknown(false);
       setLaunchUi({ deciding: false, offerShown: false, restoring: false, lastSession: null });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1019,37 +2055,167 @@ export function CrashRecoveryBanner() {
 
   // Reopen without asking (remembered): say so while it runs, then step aside;
   // if it fails, ask instead.
-  const restoreAuto = async (entry: AutoSaveEntry) => {
-    if (!(await runRestore(entry, 'auto-reopen'))) setOffer('reopen');
+  const restoreAuto = async (entry: AutoSaveEntry, opts?: { expectedGeneration?: number | null }) => {
+    if (!(await runRestore(entry, 'auto-reopen', opts))) setOffer('reopen');
   };
 
   const visible = Boolean(autoSave && offer && !dismissed && !sessionStarted);
   // "Reopen last session" is a button of the Welcome card; the crash-recovery offer (and an automatic reopen's
   // note) is this banner.
   const onWelcome = visible && offer === 'reopen';
-  // Gone (a new dataset loaded, dismissed): the autosave goes on.
-  const wasVisible = useRef(false);
+  const hasUndecidedServerRecovery = Boolean(
+    serverRecovery?.recovery
+    && serverOffer
+    && !serverRecoveryDismissed
+    && !sessionStarted,
+  );
+  const serverActive = Boolean(!visible && hasUndecidedServerRecovery);
+  const serverOnWelcome = serverActive && serverOffer === 'reopen';
+  const serverAutoReopen = serverActive && serverOffer === 'auto-reopen';
+  const showServerRecovery = serverActive && serverOffer === 'recover';
+
+  // Gone (a new dataset loaded, dismissed): the autosave goes on once no offer remains undecided.
+  const wasOfferShown = useRef(false);
+  const anyOfferVisible = visible || serverActive;
+  const anyBannerShown = (visible && !onWelcome) || showServerRecovery || serverAutoReopen;
   useEffect(() => {
-    if (wasVisible.current && !visible) setLaunchOfferPending(false);
-    if (wasVisible.current || visible) setLaunchUi({ offerShown: visible && !onWelcome });
-    wasVisible.current = visible;
-  }, [visible, onWelcome]);
-  // Latest restore for the Welcome card's button (it may render before this component re-renders).
+    if (wasOfferShown.current && !anyOfferVisible) setLaunchOfferPending(false);
+    if (wasOfferShown.current || anyBannerShown) setLaunchUi({ offerShown: anyBannerShown });
+    wasOfferShown.current = anyOfferVisible;
+  }, [anyOfferVisible, anyBannerShown]);
+
+  // Latest restore callbacks for the Welcome card's button.
   const restoreRef = useRef(handleRestore);
   restoreRef.current = handleRestore;
+  const serverRestoreRef = useRef(runServerRestore);
+  serverRestoreRef.current = runServerRestore;
   const savedAt = autoSave?.timestamp ?? 0;
   const summary = autoSave ? describeSavedSession(autoSave.state) : '';
+  const serverRec = serverRecovery?.recovery ?? null;
+  const serverSavedAt = serverRec ? (Date.parse(serverRec.updated_at) || 0) : 0;
+  const serverSummary = serverRec ? formatCheckpointSummary(serverRec.summary) : '';
+
   useEffect(() => {
-    setLaunchUi({ lastSession: onWelcome ? { summary, savedAt, reopen: () => void restoreRef.current() } : null });
-  }, [onWelcome, summary, savedAt]);
+    if (onWelcome) {
+      setLaunchUi({ lastSession: { summary, savedAt, reopen: () => void restoreRef.current() } });
+    } else if (serverOnWelcome && serverRecovery) {
+      setLaunchUi({
+        lastSession: {
+          summary: serverSummary,
+          savedAt: serverSavedAt,
+          reopen: () => void serverRestoreRef.current(serverRecovery, 'reopen'),
+        },
+      });
+    } else {
+      setLaunchUi({ lastSession: null });
+    }
+  }, [onWelcome, summary, savedAt, serverOnWelcome, serverRecovery, serverSummary, serverSavedAt]);
+
+  useEffect(() => {
+    // Keep server recovery protected even when an IndexedDB offer is currently displayed on top.
+    useCheckpointStore.getState().setServerRecoveryOfferActive(hasUndecidedServerRecovery);
+    return () => {
+      useCheckpointStore.getState().setServerRecoveryOfferActive(false);
+    };
+  }, [hasUndecidedServerRecovery]);
+
+  if (serverAutoReopen && serverRecovery?.recovery) {
+    return (
+      <div
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-brand-100 bg-brand-50 px-4 py-2 text-[12px] dark:border-brand-400/20 dark:bg-brand-400/10"
+        role="region"
+        aria-label="Reopening your last session"
+        data-testid="reopen-last-session"
+      >
+        <RotateCcw size={14} aria-hidden="true" className="text-brand-700 dark:text-brand-300" />
+        <span className="flex-1 text-gray-800 dark:text-gray-100">
+          {restoring ? 'Reopening your last session' : 'Your last session'}
+          {serverSummary && <span className="text-gray-600 dark:text-gray-300"> ({serverSummary})</span>}
+          {serverSavedAt > 0 && <span className="ml-1 text-gray-500 dark:text-gray-400">from {formatTimeAgo(serverSavedAt)}</span>}
+        </span>
+      </div>
+    );
+  }
+
+  if (showServerRecovery && serverRecovery?.recovery) {
+    const rec = serverRecovery.recovery;
+    const recTs = Date.parse(rec.updated_at);
+    const recSummary = formatCheckpointSummary(rec.summary);
+    const ckptCount = Math.max(serverRecovery.checkpoints_count ?? 0, savedCheckpointCount);
+    const handleRecoverServer = async () => {
+      await runServerRestore(serverRecovery, 'recover');
+    };
+    const handleOpenSavedCheckpoints = () => {
+      if (serverRecovery.project_id) {
+        void useCheckpointStore.getState().openProjectById(serverRecovery.project_id);
+      } else {
+        useCheckpointStore.getState().openDrawer();
+      }
+    };
+    const handleDismissServer = () => {
+      setServerRecoveryDismissed(true);
+      void clearRecoverySnapshot(serverRecovery.project_id ?? undefined, {
+        expectedDigest: rec.content_digest ?? null,
+        expectedUpdatedAt: rec.updated_at ?? null,
+      }).catch(() => {});
+    };
+
+    return (
+      <div
+        className="bg-amber-50 dark:bg-amber-900/30 border-b border-amber-200 dark:border-amber-700 px-4 py-2 flex flex-wrap items-center gap-2 text-sm"
+        data-testid="server-recovery-banner"
+      >
+        <RotateCcw size={14} aria-hidden="true" className="text-amber-600 dark:text-amber-300 shrink-0" />
+        <span className="text-amber-800 dark:text-amber-200 flex-1 min-w-[200px]">
+          Interrupted workspace found
+          {!Number.isNaN(recTs) && <span className="ml-1 text-amber-700 dark:text-amber-300">from {formatTimeAgo(recTs)}</span>}
+          {rec.summary?.locus && (
+            <span className="text-amber-600 dark:text-amber-400 ml-1">({rec.summary.locus})</span>
+          )}
+          <span className="text-amber-600 dark:text-amber-400 ml-1">— {recSummary}</span>
+        </span>
+        <button
+          type="button"
+          onClick={() => void handleRecoverServer()}
+          disabled={restoring}
+          className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-medium"
+          data-testid="server-recovery-restore-button"
+        >
+          {restoring ? 'Recovering…' : 'Recover unsaved work'}
+        </button>
+        {ckptCount > 0 && (
+          <button
+            type="button"
+            onClick={handleOpenSavedCheckpoints}
+            disabled={restoring}
+            className="px-3 py-1 rounded border border-amber-300 dark:border-amber-600 bg-white/80 dark:bg-amber-950/40 hover:bg-white dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-xs font-medium"
+            data-testid="server-recovery-open-checkpoints"
+          >
+            Open saved checkpoints ({ckptCount})
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={handleDismissServer}
+          disabled={restoring}
+          className="px-3 py-1 rounded bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 text-xs font-medium"
+          data-testid="server-recovery-dismiss-button"
+        >
+          Dismiss
+        </button>
+      </div>
+    );
+  }
 
   if (!visible || !autoSave || onWelcome) return null;
 
   const handleDismiss = () => {
     supersedeLastSession();
     setDismissed(true);
-    setLaunchOfferPending(false);
-    void clearAutoSave();
+    // Keep launchOfferPending true if a separate durable server recovery offer is still undecided,
+    // and never silently delete the server recovery snapshot when dismissing an IndexedDB offer.
+    setLaunchOfferPending(hasUndecidedServerRecovery);
+    void clearAutoSave(autoSave.timestamp);
   };
 
   if (offer === 'auto-reopen') {
@@ -1095,6 +2261,17 @@ export function CrashRecoveryBanner() {
       >
         {restoring ? 'Restoring...' : 'Restore'}
       </button>
+      {savedCheckpointCount > 0 && (
+        <button
+          type="button"
+          onClick={() => useCheckpointStore.getState().openDrawer()}
+          disabled={restoring}
+          className="px-3 py-1 rounded border border-amber-300 dark:border-amber-600 bg-white/80 dark:bg-amber-950/40 hover:bg-white dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-xs font-medium"
+          data-testid="crash-recovery-open-checkpoints"
+        >
+          Open checkpoints ({savedCheckpointCount})
+        </button>
+      )}
       <button
         onClick={handleDismiss}
         disabled={restoring}

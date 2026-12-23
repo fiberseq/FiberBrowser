@@ -2,6 +2,7 @@
 import { registerWindowQuantState } from './store';
 import { registerQuantifyWindowPanel } from './panel';
 import './sources';
+import './selectionSource';
 
 let done = false;
 

@@ -36,8 +36,11 @@ def expandable_alt_block(ref_bp, alt_bp):
 
 def inspect(state, dataset, *, chrom, start, end, target, policy=None,
             include_duplicates=False, include_putative=True, include_conflicting=False,
-            include_ambiguous=False, analysis_scope=None, native_dataset_id=None, include_qcfail=False):
-    """One frozen target, policy, molecule cohort and qualified row membership."""
+            include_ambiguous=False, analysis_scope=None, native_dataset_id=None, include_qcfail=False, view=None):
+    """One frozen target, policy, molecule cohort and qualified row membership. ``view``: with Spanning reads only,
+    the panel view the lifted cohort's projected rows must cover (merge audit 63 Codex 32 r3 #12)."""
+    from services.signal_evidence import request_spanning
+    view = (int(view[0]), int(view[1])) if view is not None and request_spanning() else None
     from services.background_work import dataset_identity
     from .identity import content_id
     revision = _workspace_revision(state, [dataset.id, *([native_dataset_id] if native_dataset_id else [])])
@@ -58,8 +61,10 @@ def inspect(state, dataset, *, chrom, start, end, target, policy=None,
         result = projected_analysis(state, dataset, chrom=chrom, start=start, end=end, target=target,
             feature="split", policy=projection_policy, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
             analysis_scope=analysis_scope or "lifted_only", native_dataset_id=native_dataset_id,
-            contexts=contexts, evidence_policy=evidence_policy)
+            contexts=contexts, evidence_policy=evidence_policy, view=view)
         result["evidence_policy"] = evidence_policy
+        if view is not None:
+            result["scope"]["spanning_view"] = list(view)
         result["scope"]["data_revision"] = revision
         result["chemistry_default"] = default
         return result
@@ -69,7 +74,7 @@ def inspect(state, dataset, *, chrom, start, end, target, policy=None,
     ref_bp, alt_bp = target["ref_end"]-target["ref_start"], target["alt_bp"]
     if ref_bp and alt_bp:
         result = _native_both_span_calls(state, dataset, chrom=chrom, start=start, end=end, target=target,
-            policy=projection_policy, evidence_policy=evidence_policy, contexts=contexts)
+            policy=projection_policy, evidence_policy=evidence_policy, contexts=contexts, view=view)
         result["scope"]["data_revision"] = revision
         result["chemistry_default"] = default
         return result
@@ -79,7 +84,7 @@ def inspect(state, dataset, *, chrom, start, end, target, policy=None,
     t, length = ("I", alt_bp) if alt_bp >= ref_bp else ("D", ref_bp)
     native = sv_split_payload(state, dataset_id=dataset.id, chrom=chrom, start=start, end=end,
         t=t, ref=target["ref_start"], length=length, target_end=target["ref_end"],
-        payload_version=2, **evidence_policy)
+        payload_version=2, spanning=view, **evidence_policy)
     envelope = native["differences"]
     calls = envelope["calls_by_molecule"]
     scope = {**envelope["scope"], "data_revision": revision}
@@ -406,7 +411,7 @@ def dataset_chemistry_default(dataset):
     return None
 
 
-def _native_both_span_calls(state, dataset, *, chrom, start, end, target, policy, evidence_policy, contexts=None):
+def _native_both_span_calls(state, dataset, *, chrom, start, end, target, policy, evidence_policy, contexts=None, view=None):
     """Use explicit ref and alt spans for replacements, never a pure-I/D proxy."""
     from .projected_service import native_bundles, native_call, _public_projection
     from .projection import ProjectionBudget
@@ -419,7 +424,7 @@ def _native_both_span_calls(state, dataset, *, chrom, start, end, target, policy
     try:
         bundles, reasons, interrupted = native_bundles(state, dataset.id, chrom, start, end,
             include_sequence=target["target_type"] == "exact", include_duplicates=evidence_policy["include_duplicates"],
-            include_qcfail=evidence_policy.get("include_qcfail", False), budget=budget)
+            include_qcfail=evidence_policy.get("include_qcfail", False), budget=budget, span=view)
         index, calls, counts, geometry_counts = MembershipIndex(), {}, [0, 0, 0], [0, 0, 0]
         likelihood_budget = LikelihoodBudget(LikelihoodPolicy())
         for key, records in bundles.items():
@@ -718,14 +723,14 @@ def _workspace_revision(state, dataset_ids):
         paths = getattr(dataset, 'paths', [])
         contexts.append([dataset_id, getattr(dataset, 'consensus_chemistry', None),
             contig_links(state, dataset_id=dataset_id), [contig_links(state, path=p) for p in paths]])
-    from services.signal_evidence import read_policy_key, request_hide_uncalled, request_min_footprints
+    from services.signal_evidence import read_policy_key, request_hide_uncalled, request_min_footprints, request_spanning
     # The cohort follows the read filters (Min footprints' uncalled rule and threshold, duplicates / QC-fail, footprint
     # quality): frozen calls name the setting they were made under. Older revisions unchanged at the defaults.
     mf = request_min_footprints()
     policy = read_policy_key()
     return content_id("workspace-data-revision:v2", [dataset_identity(state,dataset_ids),signal_filter_key(state),
         *([] if request_hide_uncalled() else ["uncalled-shown"]), *([] if mf == 5 else [f"min-footprints-{mf}"]),
-        *([] if not policy else [list(policy)]),
+        *([] if not policy else [list(policy)]), *(["spanning"] if request_spanning() else []),
         reference_identity(state), getattr(state, 'chrom_map', None), contexts])
 
 

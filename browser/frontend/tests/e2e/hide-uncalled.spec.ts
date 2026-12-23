@@ -59,16 +59,16 @@ test('uncalled reads are hidden at every Min footprints; "All reads, including u
   const status = page.getByTestId('panel-read-status').first();
   await expect(status).toContainText(`${count} uncalled`, { timeout: 30_000 });
 
-  // Min footprints in Read filters (found with the settings search).
-  await page.getByTestId('settings-rail-file').click();
-  await page.getByTestId('settings-search-input').fill('min footprints');
-  const control = page.getByTestId('settings-sidebar').locator('[data-setting-id="view.min-footprints"]');
+  // Min footprints in the toolbar's Filter group (3.2): one click opens it.
+  await page.getByTestId('min-footprints-chip').click();
+  const control = page.getByTestId('min-footprints-popover');
   await expect(control).toBeVisible();
 
   // 0: every called read; the uncalled ones stay hidden.
   // (min_footprints=0 rides on the request since 3.1.3: every analysis gets the value too.)
   const zero = readsResponse(page, url => url.searchParams.get('hide_uncalled') === 'true' && (url.searchParams.get('min_footprints') ?? '0') === '0');
   await control.getByTestId('min-footprints-input').fill('0');
+  await control.getByTestId('min-footprints-input').press('Enter');
   const before = await (await zero).json() as ReadsPayload;
   expect(before.signal_counts?.uncalled_hidden).toBe(count);
   const ids = new Set(before.reads.map(r => r.id));
@@ -123,10 +123,10 @@ test('the paths that read BAM records themselves follow the rule; signal filters
     const regions = await json('/api/reads/regions', { ...view, min_reads: '1', ...(hide ? { hide_uncalled: hide } : {}) });
     expect(regions.success).not.toBe(false);
   }
-  // The Read Filters section lists no signal filters.
+  // The Read Filters section lists no signal filters (and points to Min footprints in the toolbar).
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fiberbrowser:open-sidebar-section', {
     detail: { sectionId: 'view', subsectionId: 'view.advanced' } })));
-  await expect(page.locator('[data-setting-id="view.min-footprints"]').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('min-footprints-sidebar-pointer')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('signal-filters')).toHaveCount(0);
   await expect(page.getByTestId('signal-hide-background')).toHaveCount(0);
 });

@@ -5,8 +5,9 @@
  *
  * Pinned to the tracked NAPA demo BAM (chr19:47514000-47518000).
  */
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { test, expect, DEMO_FIXTURE } from './fixtures/server';
+import { pinHubFlag } from './fixtures/panelActions';
 import type { Page, Request } from '@playwright/test';
 
 test.use({ fixtureBam: 'demo' });
@@ -304,7 +305,7 @@ test('BED region sets: a large set reads in chunks with regions done / total, el
   expect(errors).toEqual([]);
 });
 
-test('Differential features: peaks between two clusters, volcano / MA / table, swap, go to a feature, Hub, Gallery', async ({ server, page }) => {
+test('Differential features (in the Feature hub since 3.2): peaks between two clusters, volcano / MA / table, swap, go to a feature, Keep, Gallery opens it in the hub', async ({ server, page }) => {
   test.setTimeout(300_000);
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -315,9 +316,8 @@ test('Differential features: peaks between two clusters, volcano / MA / table, s
     localStorage.clear();
     sessionStorage.clear();
     sessionStorage.setItem('fiberhmm_welcome_dismissed', '1');
-    // Selected → Hub needs the experimental full-window hub.
-    localStorage.setItem('fiberbrowser_experimental_hub_workspace', 'true');
   });
+  await pinHubFlag(page, true);  // a hub-only test: the hub on, also in a hub-off run (FIBERBROWSER_E2E_HUB_FLAG=0)
   await page.goto(server.baseUrl);
   await page.waitForLoadState('networkidle');
   await page.evaluate((r: typeof REGION) => (window as any).__FIBERBROWSER_STORE__.getState().setViewport(r.chrom, r.start, r.end), REGION);
@@ -338,18 +338,29 @@ test('Differential features: peaks between two clusters, volcano / MA / table, s
   await clustered;
   await expect.poll(() => page.evaluate(() => Object.values((window as any).__FIBERBROWSER_STORE__.getState().clusterAssignments as Record<string, object>)
     .reduce((n: number, a) => n + Object.keys(a).length, 0)), { timeout: 60_000 }).toBeGreaterThan(10);
+
+  // Plots' builder has no Differential type any more.
   await page.keyboard.press('p');
   const ws = page.getByTestId('plots-workspace');
   await expect(ws).toBeVisible();
+  await expect(ws.getByTestId('plots-type-metaprofile')).toBeVisible();
+  await expect(ws.getByTestId('plots-type-differential')).toHaveCount(0);
 
+  // The hub's Compare › Differential.
+  await page.keyboard.press('h');
+  const hub = page.getByTestId('hub-workspace');
+  await expect(hub).toBeVisible();
   const asked: string[] = [];
   page.on('request', r => { if (r.url().includes('/api/plots/differential')) asked.push(r.postData() || ''); });
-  await ws.getByTestId('plots-type-differential').click();
-  await expect(ws.getByTestId('plots-diff-features-peaks')).toHaveAttribute('aria-pressed', 'true');
+  await hub.getByTestId('hub-nav-differential').click();
+  // Nothing selected: features default to every hub set in view.
+  await expect(hub.getByTestId('hub-diff')).toHaveAttribute('data-features', 'all');
+  await hub.getByTestId('hub-diff-features-peaks').click();
+  await expect(hub.getByTestId('hub-diff-features-peaks')).toHaveAttribute('aria-pressed', 'true');
   // One dataset: by dataset says what it needs; by cluster compares the two clusters.
-  await expect(ws.getByTestId('plots-diff-blocker')).toContainText('two datasets');
-  await ws.getByTestId('plots-group-cluster').click();
-  const plot = ws.getByTestId('plots-diff-plot');
+  await expect(hub.getByTestId('plots-diff-blocker')).toContainText('two datasets');
+  await hub.getByTestId('hub-diff-group-cluster').click();
+  const plot = hub.getByTestId('plots-diff-plot');
   await expect(plot).toHaveAttribute('data-state', 'current', { timeout: 120_000 });
   const body = JSON.parse(asked[asked.length - 1]);
   expect(body.groups.A.reads && body.groups.B.reads).toBeTruthy();
@@ -358,60 +369,69 @@ test('Differential features: peaks between two clusters, volcano / MA / table, s
   expect(Number(await plot.getAttribute('data-tested'))).toBeGreaterThan(0);
   const up = Number(await plot.getAttribute('data-up')), down = Number(await plot.getAttribute('data-down'));
   expect(up + down).toBeGreaterThan(0);  // at least the clustering peak
-  await expect(ws.getByTestId('plots-diff-volcano')).toBeVisible();
-  await expect(ws.getByTestId('plots-diff-ma')).toBeVisible();
-  await expect(ws.getByTestId('plots-diff-row')).toHaveCount(body.features.length);
+  await expect(hub.getByTestId('plots-diff-volcano')).toBeVisible();
+  await expect(hub.getByTestId('plots-diff-ma')).toBeVisible();
+  await expect(hub.getByTestId('plots-diff-row')).toHaveCount(body.features.length);
   // Sort by Δ, then swap A and B: the calls swap sides.
-  await ws.getByTestId('plots-diff-sort-delta').click();
-  await ws.getByTestId('plots-diff-swap').click();
+  await hub.getByTestId('plots-diff-sort-delta').click();
+  await hub.getByTestId('plots-diff-swap').click();
   await expect(plot).toHaveAttribute('data-up', String(down), { timeout: 120_000 });
   await expect(plot).toHaveAttribute('data-down', String(up));
   await expect(plot).toHaveAttribute('data-state', 'current');
 
-  // Go to a feature: the browser moves; the plot (pinned to the clustered locus) stays current, no new request.
-  const before = asked.length;
-  await ws.getByTestId('plots-diff-goto').last().click();
-  await page.waitForTimeout(1500);
-  await expect(plot).toHaveAttribute('data-state', 'current');
-  expect(asked.length).toBe(before);
-
-  // A volcano point: the browser goes to that feature; the pinned plot stays current.
-  const top = (await ws.getByTestId('plots-diff-volcano').getAttribute('data-top')) ?? '';
+  // A volcano point: the browser goes to that feature (the hub follows the view).
+  const top = (await hub.getByTestId('plots-diff-volcano').getAttribute('data-top')) ?? '';
   const [tx, ty] = top.split(',').map(Number);
   expect(Number.isFinite(tx) && Number.isFinite(ty)).toBe(true);
   const viewBefore = await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().start);
-  await ws.getByTestId('plots-diff-volcano').click({ position: { x: tx, y: ty } });
+  await hub.getByTestId('plots-diff-volcano').click({ position: { x: tx, y: ty } });
   await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().start)).not.toBe(viewBefore);
-  await expect(plot).toHaveAttribute('data-state', 'current');
-  expect(asked.length).toBe(before);
+  await page.evaluate((r: typeof REGION) => (window as any).__FIBERBROWSER_STORE__.getState().setViewport(r.chrom, r.start, r.end), REGION);
+  await expect(plot).toHaveAttribute('data-state', 'current', { timeout: 120_000 });
 
-  // Called features → the Feature hub, selected there.
-  await ws.getByTestId('plots-diff-select-called').click();
-  await ws.getByTestId('plots-diff-to-hub').click();
-  await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().featureHub.selected.length)).toBe(up + down);
+  // Called features → the hub selection.
+  const called = Number(await plot.getAttribute('data-up')) + Number(await plot.getAttribute('data-down'));
+  await hub.getByTestId('plots-diff-select-called').click();
+  await hub.getByTestId('plots-diff-to-hub').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().featureHub.selected.length)).toBe(called);
+
+  // Keep → a Gallery card; the card opens back in the hub from its stored table (no new request).
+  await hub.getByTestId('hub-diff-keep').click();
+  await expect(hub.getByTestId('hub-diff-kept')).toBeVisible();
   await page.keyboard.press('p');
-  await expect(ws).toBeVisible();
-
-  // The Gallery card redraws from its stored table: no new request.
   await ws.getByTestId('plots-tab-gallery').click();
   const card = ws.getByTestId('gallery-view').getByTestId('gallery-card').filter({ has: page.getByTestId('gallery-meta').filter({ hasText: 'Differential features' }) }).last();
   await expect(card).toBeVisible();
+  await expect(card.getByTestId('gallery-remake')).toHaveCount(0);
   const n = asked.length;
-  await card.getByTestId('gallery-open').click();
-  await expect(plot).toHaveAttribute('data-seeded', 'true', { timeout: 30_000 });
+  await card.getByTestId('gallery-open-in-hub').click();
+  await expect(hub).toBeVisible();
+  await expect(hub.getByTestId('plots-diff-plot')).toHaveAttribute('data-seeded', 'true', { timeout: 30_000 });
   await page.waitForTimeout(1000);
   expect(asked.length).toBe(n);
+  // Open in Plots: read-only there, with Open in Hub.
+  await page.keyboard.press('p');
+  await ws.getByTestId('plots-tab-gallery').click();
+  await card.getByTestId('gallery-open').click();
+  await expect(ws.getByTestId('plots-diff-builder-moved')).toBeVisible();
+  await expect(ws.getByTestId('plots-diff-moved')).toBeVisible();
+  await expect(ws.getByTestId('plots-diff-plot')).toHaveAttribute('data-seeded', 'true', { timeout: 30_000 });
+  await page.waitForTimeout(1000);
+  expect(asked.length).toBe(n);
+  await ws.getByTestId('plots-diff-open-in-hub').click();
+  await expect(hub.getByTestId('hub-tab-differential')).toBeVisible();
 
   // Called features → Filter (the reads open at any of them), then → Cluster (on them): each goes back to the reads.
-  await ws.getByTestId('plots-tab-plot').click();
-  await ws.getByTestId('plots-diff-select-called').click();
-  await ws.getByTestId('plots-diff-to-filter').click();
-  await expect(ws).toHaveCount(0, { timeout: 60_000 });
-  await page.keyboard.press('p');
-  await ws.getByTestId('plots-diff-select-called').click();
+  await expect(hub.getByTestId('plots-diff-plot')).toHaveAttribute('data-state', 'current', { timeout: 120_000 });
+  await hub.getByTestId('plots-diff-select-called').click();
+  await hub.getByTestId('plots-diff-to-filter').click();
+  await expect(hub).toHaveCount(0, { timeout: 60_000 });
+  await page.keyboard.press('h');
+  await expect(hub.getByTestId('plots-diff-plot')).toHaveAttribute('data-state', 'current', { timeout: 120_000 });
+  await hub.getByTestId('plots-diff-select-called').click();
   const reclustered = page.waitForResponse(r => r.url().includes('/api/cluster_all') && r.ok(), { timeout: 90_000 });
-  await ws.getByTestId('plots-diff-to-cluster').click();
-  await expect(ws).toHaveCount(0, { timeout: 60_000 });
+  await hub.getByTestId('plots-diff-to-cluster').click();
+  await expect(hub).toHaveCount(0, { timeout: 60_000 });
   await reclustered;
   expect(errors).toEqual([]);
 });
@@ -744,4 +764,47 @@ test('Uncalled reads: Plots leave them out by default and ask for them only with
   await expect(ws.getByTestId('plots-profile-plot')).toHaveAttribute('data-state', 'current', { timeout: 90_000 });
   expect(urls.filter(u => u.includes('/api/cluster/vplot')).every(u => u.includes('hide_uncalled=false'))).toBe(true);
   expect(urls.some(u => u.includes('/api/reads/compact') && u.includes('hide_uncalled=false'))).toBe(true);
+});
+
+test('3.2: no Nucleosome spacing type or Group by BED file; a saved session with either opens as Metaprofile / None with a notice', async ({ server, page }, info) => {
+  test.setTimeout(180_000);
+  await openPlots(page, server.baseUrl);
+  const ws = page.getByTestId('plots-workspace');
+  await expect(ws.getByTestId('plots-type-metaprofile')).toBeVisible();
+  // The stubs are gone; Where › BED region sets stays (under More options).
+  await expect(ws.getByTestId('plots-type-nuc-spacing')).toHaveCount(0);
+  await expect(ws.getByTestId('plots-group-bed')).toHaveCount(0);
+  await expect(ws.locator('[data-testid^="plots-type-"] span', { hasText: /^soon$/i })).toHaveCount(0);
+  await ws.getByTestId('plots-more-options').click();
+  await expect(ws.getByTestId('plots-where-bed')).toHaveCount(1);
+  await expect(ws.getByTestId('plots-retired-notice')).toHaveCount(0);
+
+  // A session saved with the retired choices (an older build or a hand-edited file).
+  const download = page.waitForEvent('download');
+  await page.getByTestId('save-session-button').click();
+  const sessionPath = info.outputPath('retired-plot-options.json');
+  await (await download).saveAs(sessionPath);
+  const session = JSON.parse(readFileSync(sessionPath, 'utf8'));
+  session.frontend.plotsWorkspace.current = { ...session.frontend.plotsWorkspace.current, type: 'nuc-spacing', groupBy: 'bed' };
+  writeFileSync(sessionPath, JSON.stringify(session));
+  await page.route(/\/api\/pick_file(?:\?|$)/, route => route.fulfill({ json: { success: true, path: sessionPath, paths: [sessionPath] } }));
+  await page.keyboard.press('Escape');
+  const [imported] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === '/api/session/import' && r.request().method() === 'POST', { timeout: 60_000 }),
+    page.getByTestId('load-file-button').click(),
+  ]);
+  expect(imported.ok()).toBe(true);
+  await expect.poll(() => page.evaluate(() => {
+    const p = (window as any).__FIBERBROWSER_STORE__.getState().plotsWorkspace.current;
+    return `${p.type}/${p.groupBy}`;
+  }), { timeout: 20_000 }).toBe('metaprofile/none');
+  if (!(await ws.isVisible())) await page.keyboard.press('p');
+  const notice = page.getByTestId('plots-retired-notice');
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  await expect(notice).toContainText('Metaprofile');
+  await expect(notice).toContainText('grouped by None');
+  await expect(page.getByTestId('plots-type-metaprofile')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('plots-group-none')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('plots-retired-notice-dismiss').click();
+  await expect(notice).toHaveCount(0);
 });

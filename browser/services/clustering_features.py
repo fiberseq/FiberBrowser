@@ -11,6 +11,7 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from services.read_columns import IntColumn
 from services.read_marks import m6a_positions
 
 CLUSTER_RULE_MODE_PREFIX = "cluster_rule:"
@@ -520,7 +521,6 @@ def _weighted_intervals_for_mode(
     matches the older DataFrame clustering path.
     """
     layers = read.get("layers") or {}
-    intervals = list(intervals)
 
     if mode.startswith(CLUSTER_RULE_MODE_PREFIX):
         rule_id = mode[len(CLUSTER_RULE_MODE_PREFIX):]
@@ -533,23 +533,34 @@ def _weighted_intervals_for_mode(
             rule_context=cluster_rule_context,
         )
 
+    def _unit_list(raw):
+        if raw is None or len(raw) == 0:
+            return []
+        if type(raw) is IntColumn and raw.width is not None and raw.width >= 2:
+            return [(a, b, 1.0) for a, b in raw.array[:, :2].tolist()]
+        return [(iv[0], iv[1], 1.0) for iv in raw]
+
     if mode in ("msp", "fire"):
         # FIRE calls only: a read without any (or whose calls were all filtered
         # out, leaving an empty layer) has none here, not accessible gaps.
         layer = layers.get("msp")
         if layer is not None:
-            return [(iv[0], iv[1], 1.0) for iv in layer.get("intervals") or []]
-        return [(iv[0], iv[1], 1.0) for iv in read.get("fire") or []]
+            return _unit_list(layer.get("intervals"))
+        return _unit_list(read.get("fire"))
 
     if mode == "accessibility":
         # A present layer is authoritative, even when a quality gate emptied it.
         layer = layers.get("msp")
         if layer is not None:
-            return [(iv[0], iv[1], 1.0) for iv in layer.get("intervals") or []]
+            return _unit_list(layer.get("intervals"))
         fire_intervals = read.get("fire")
         if fire_intervals:
-            return [(iv[0], iv[1], 1.0) for iv in fire_intervals]
+            return _unit_list(fire_intervals)
         # No FIRE calls (e.g. DAF-seq): accessible = gaps and short footprints.
+        if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 3:
+            arr = intervals.array
+            sub = arr[arr[:, 2] < subnucleosomal_threshold, :2]
+            return [(a, b, 1.0) for a, b in sub.tolist()] if len(sub) else []
         return [
             (iv[0], iv[1], 1.0)
             for iv in intervals
@@ -560,14 +571,29 @@ def _weighted_intervals_for_mode(
     if mode in ("tf", "tf_layer", "tf_density"):
         layer = layers.get("tf")
         if layer is not None:
+            raw_tf = layer.get("intervals") or []
+            if type(raw_tf) is IntColumn and raw_tf.width is not None and raw_tf.width >= 3:
+                arr = raw_tf.array
+                if not len(arr):
+                    return []
+                weights = np.clip(arr[:, 2] / subnucleosomal_threshold, 0, 1).tolist()
+                return [(a, b, float(w)) for (a, b), w in zip(arr[:, :2].tolist(), weights)]
             return [
                 (
                     iv[0],
                     iv[1],
                     float(np.clip((iv[2] if len(iv) > 2 else subnucleosomal_threshold) / subnucleosomal_threshold, 0, 1)),
                 )
-                for iv in layer.get("intervals") or []
+                for iv in raw_tf
             ]
+        if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 3:
+            arr = intervals.array
+            mask = (arr[:, 2] > 0) & (arr[:, 2] < subnucleosomal_threshold)
+            sub = arr[mask]
+            if not len(sub):
+                return []
+            weights = np.clip(sub[:, 2] / subnucleosomal_threshold, 0, 1).tolist()
+            return [(a, b, float(w)) for (a, b), w in zip(sub[:, :2].tolist(), weights)]
         return [
             (iv[0], iv[1], float(np.clip(iv[2] / subnucleosomal_threshold, 0, 1)))
             for iv in intervals
@@ -577,7 +603,11 @@ def _weighted_intervals_for_mode(
     if mode in ("nuc", "nuc_layer"):
         layer = layers.get("nuc")
         if layer is not None:
-            return [(iv[0], iv[1], 1.0) for iv in layer.get("intervals") or []]
+            return _unit_list(layer.get("intervals"))
+        if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 3:
+            arr = intervals.array
+            sub = arr[arr[:, 2] >= subnucleosomal_threshold, :2]
+            return [(a, b, 1.0) for a, b in sub.tolist()] if len(sub) else []
         return [
             (iv[0], iv[1], 1.0)
             for iv in intervals
@@ -818,23 +848,111 @@ def extract_features_from_compact(
     features = np.zeros((len(compact_reads), total_cols), dtype=np.float32)
     read_ids = [read.get("analysis_id") or read["id"] for read in compact_reads]
 
+    _UNIT_FAST_MODES = frozenset({"accessibility", "msp", "fire", "nuc", "nuc_layer"})
+    active_modes = {mode for _, positions, mode in peak_col_info if mode != "off" and positions}
+    need_m6a = bool(active_modes & {"mod", "modification", "m6a"})
+    need_m5c = "m5c" in active_modes
+    need_deam = "deam" in active_modes
+    half_step = step // 2
+    peak_rel_info = [
+        (
+            start_col_idx,
+            [abs_pos - region_start for abs_pos in positions],
+            mode,
+            np.asarray([abs_pos - region_start for abs_pos in positions], dtype=np.int64) if positions else None,
+        )
+        for start_col_idx, positions, mode in peak_col_info
+    ]
+
+    def _unit_mode_arrays(read, mode, intervals):
+        """Return (starts_1d, ends_1d) int64 arrays for unit-weight modes, or None if empty/fallback."""
+        layers = read.get("layers") or {}
+        raw = None
+        filter_kind = 0
+        if mode in ("msp", "fire"):
+            layer = layers.get("msp")
+            raw = layer.get("intervals") if layer is not None else read.get("fire")
+        elif mode == "accessibility":
+            layer = layers.get("msp")
+            if layer is not None:
+                raw = layer.get("intervals")
+            else:
+                fire_ivs = read.get("fire")
+                if fire_ivs is not None and len(fire_ivs) > 0:
+                    raw = fire_ivs
+                else:
+                    raw = intervals
+                    filter_kind = 1
+        elif mode in ("nuc", "nuc_layer"):
+            layer = layers.get("nuc")
+            if layer is not None:
+                raw = layer.get("intervals")
+            else:
+                raw = intervals
+                filter_kind = 2
+        if raw is None or len(raw) == 0:
+            return None
+        if type(raw) is IntColumn and raw.width is not None and raw.width >= (3 if filter_kind else 2):
+            arr = raw.array
+            if filter_kind == 1:
+                arr = arr[arr[:, 2] < subnucleosomal_threshold]
+            elif filter_kind == 2:
+                arr = arr[arr[:, 2] >= subnucleosomal_threshold]
+            if not len(arr):
+                return None
+            starts_a = arr[:, 0]
+            if starts_a.size > 1 and not bool((starts_a[:-1] <= starts_a[1:]).all()):
+                return False
+            return starts_a, arr[:, 1]
+        if filter_kind == 0:
+            starts_l = [iv[0] for iv in raw]
+            ends_l = [iv[1] for iv in raw]
+        elif filter_kind == 1:
+            starts_l = []
+            ends_l = []
+            for iv in raw:
+                if iv[2] < subnucleosomal_threshold:
+                    starts_l.append(iv[0])
+                    ends_l.append(iv[1])
+        else:
+            starts_l = []
+            ends_l = []
+            for iv in raw:
+                if iv[2] >= subnucleosomal_threshold:
+                    starts_l.append(iv[0])
+                    ends_l.append(iv[1])
+        if not starts_l:
+            return None
+        starts_a = np.asarray(starts_l, dtype=np.int64)
+        if starts_a.size > 1 and not bool((starts_a[:-1] <= starts_a[1:]).all()):
+            return False
+        return starts_a, np.asarray(ends_l, dtype=np.int64)
+
     for read_idx, read in enumerate(compact_reads):
+        row = features[read_idx]
         for col, term, left, right in class_columns:
             resolver = cluster_rule_context.get('resolve_footprint_class')
             group = term.get('group') or {}
             if not resolver or not group.get('consensusStateId') or not group.get('consensusJobId'):
                 raise ValueError('Choose a saved footprint class from the Cart and restore its analysis')
             spans = resolver(read, group, region_start)
-            features[read_idx, col] = float(any(a < right and b > left for a, b, _ in spans))
+            row[col] = float(any(a < right and b > left for a, b, _ in spans))
         intervals = read.get("intervals", [])
-        methyl_m6a = m6a_positions(read)
-        methyl_m5c = read.get("methyl_m5c") or []
-        deam_events = read.get("deam") or []
-        deam_positions = sorted(event[0] for event in deam_events) if deam_events else []
-        interval_cache: dict[str, tuple[list[tuple[int, int, float]], list[int]]] = {}
+        methyl_m6a = m6a_positions(read) if need_m6a else None
+        methyl_m5c = (read.get("methyl_m5c") or []) if need_m5c else None
+        deam_positions = None
+        if need_deam:
+            deam_events = read.get("deam") or []
+            if type(deam_events) is IntColumn and deam_events.width is not None and deam_events.width >= 1:
+                deam_positions = np.sort(deam_events.array[:, 0]) if len(deam_events) else ()
+            else:
+                deam_positions = sorted(event[0] for event in deam_events) if deam_events else ()
+        interval_cache: dict[str, list[tuple[int, int, float]]] = {}
+        unit_cache: dict[str, Any] = {}
+        is_lifted_read = bool(read.get("live_lift"))
 
-        for start_col_idx, positions, mode in peak_col_info:
-            if mode == "off" or not positions:
+        for start_col_idx, rel_positions, mode, rel_arr in peak_rel_info:
+            if mode == "off" or rel_arr is None:
                 continue
 
             if mode in ("mod", "modification", "m6a", "m5c", "deam"):
@@ -844,19 +962,43 @@ def extract_features_from_compact(
                     mark_list = deam_positions
                 else:
                     mark_list = methyl_m6a
-                if not mark_list:
+                if mark_list is None or len(mark_list) == 0:
                     continue
-
-                for pos_offset, abs_pos in enumerate(positions):
-                    rel_pos = abs_pos - region_start
-                    lo = bisect_left(mark_list, rel_pos - step // 2)
-                    hi = bisect_right(mark_list, rel_pos + step // 2)
+                if type(mark_list) is IntColumn and mark_list.width is None:
+                    mark_arr = mark_list.array
+                    lo = np.searchsorted(mark_arr, rel_arr - half_step, side="left")
+                    hi = np.searchsorted(mark_arr, rel_arr + half_step, side="right")
+                    features[read_idx, start_col_idx:start_col_idx + len(rel_arr)] = (hi > lo)
+                    continue
+                if isinstance(mark_list, np.ndarray):
+                    lo = np.searchsorted(mark_list, rel_arr - half_step, side="left")
+                    hi = np.searchsorted(mark_list, rel_arr + half_step, side="right")
+                    features[read_idx, start_col_idx:start_col_idx + len(rel_arr)] = (hi > lo)
+                    continue
+                for pos_offset, rel_pos in enumerate(rel_positions):
+                    lo = bisect_left(mark_list, rel_pos - half_step)
+                    hi = bisect_right(mark_list, rel_pos + half_step)
                     if hi > lo:
-                        features[read_idx, start_col_idx + pos_offset] = 1.0
+                        row[start_col_idx + pos_offset] = 1.0
                 continue
 
-            cached = interval_cache.get(mode)
-            if cached is None:
+            if not is_lifted_read and mode in _UNIT_FAST_MODES:
+                if mode not in unit_cache:
+                    unit_cache[mode] = _unit_mode_arrays(read, mode, intervals)
+                fast_bounds = unit_cache[mode]
+                if fast_bounds is None:
+                    continue
+                if fast_bounds is not False:
+                    starts_a, ends_a = fast_bounds
+                    idx = np.searchsorted(starts_a, rel_arr, side="right") - 1
+                    safe = np.maximum(idx, 0)
+                    hit = (idx >= 0) & (starts_a[safe] <= rel_arr) & (rel_arr < ends_a[safe])
+                    if hit.any():
+                        features[read_idx, start_col_idx:start_col_idx + len(rel_arr)] = hit
+                    continue
+
+            weighted_intervals = interval_cache.get(mode)
+            if weighted_intervals is None:
                 weighted_intervals = _weighted_intervals_for_mode(
                     read,
                     mode,
@@ -867,27 +1009,27 @@ def extract_features_from_compact(
                     cluster_feature_rules=cluster_feature_rules_by_id,
                     cluster_rule_context=cluster_rule_context,
                 )
-                if read.get("live_lift"):
+                if is_lifted_read:
                     from services.read_selection import read_body_spans
                     weighted_intervals = sorted((max(a, x), min(b, y), value)
                         for a, b, value in weighted_intervals for x, y in read_body_spans(read)
                         if min(b, y) > max(a, x))
-                starts = [start for start, _, _ in weighted_intervals]
-                interval_cache[mode] = (weighted_intervals, starts)
-            else:
-                weighted_intervals, starts = cached
+                interval_cache[mode] = weighted_intervals
 
             if not weighted_intervals:
                 continue
 
-            for pos_offset, abs_pos in enumerate(positions):
-                rel_pos = abs_pos - region_start
-                interval_idx = bisect_right(starts, rel_pos) - 1
-                if interval_idx < 0:
-                    continue
-                start, end, value = weighted_intervals[interval_idx]
-                if start <= rel_pos < end:
-                    features[read_idx, start_col_idx + pos_offset] = value
+            # Rel positions and weighted_intervals are both sorted by start;
+            # a two-pointer scan finds the exact same rightmost interval with
+            # start <= rel_pos as bisect_right(starts, rel_pos) - 1.
+            n_iv = len(weighted_intervals)
+            iv_idx = 0
+            for pos_offset, rel_pos in enumerate(rel_positions):
+                while iv_idx + 1 < n_iv and weighted_intervals[iv_idx + 1][0] <= rel_pos:
+                    iv_idx += 1
+                iv_start, iv_end, value = weighted_intervals[iv_idx]
+                if iv_start <= rel_pos < iv_end:
+                    row[start_col_idx + pos_offset] = value
 
     if metric_columns:
         _fill_metric_columns(features, compact_reads, metric_columns, metric_cohort)

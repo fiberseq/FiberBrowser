@@ -252,7 +252,8 @@ def declare_layers(state, dataset_ids) -> None:
         available = getattr(ds, 'available_layers', None)
         if derived is None or available is None:
             continue
-        has = any(STORE.has_rows(p) for p in getattr(ds, 'paths', None) or () if isinstance(p, str) and '://' not in p)
+        ds_paths = ds.peek_paths() if hasattr(ds, 'peek_paths') else (getattr(ds, 'paths', None) or ())
+        has = any(STORE.has_rows(p) for p in ds_paths if isinstance(p, str) and '://' not in p)
         for g in LAYER_GROUPS + ON_DEMAND_GROUPS:
             meta = derived.get(g)
             ours = isinstance(meta, dict) and meta.get('kind') == 'nuc-live'

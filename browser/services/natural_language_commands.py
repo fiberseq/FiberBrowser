@@ -38,6 +38,7 @@ COPILOT_API_UNSAFE_PATTERNS: tuple[str, ...] = (
     r"^/api/shutdown$",
     r"^/api/quit$",
     r"^/api/cancel_shutdown$",
+    r"^/api/(terminate|kill|exit|restart|stop|exec|shell|eval)\b",
     r"^/api/new-window$",
     r"^/api/pick_",
     r"^/api/pick-file$",
@@ -102,6 +103,7 @@ COPILOT_OLLAMA_URL = os.environ.get("FIBERBROWSER_COPILOT_OLLAMA_URL", "http://1
 COPILOT_OLLAMA_TAGS_URL = os.environ.get("FIBERBROWSER_COPILOT_OLLAMA_TAGS_URL", "http://127.0.0.1:11434/api/tags")
 COPILOT_OLLAMA_TIMEOUT = float(os.environ.get("FIBERBROWSER_COPILOT_TIMEOUT", "120"))
 COPILOT_OLLAMA_KEEP_ALIVE = os.environ.get("FIBERBROWSER_COPILOT_KEEP_ALIVE", "60m")
+COPILOT_MAX_TOKENS = int(os.environ.get("FIBERBROWSER_COPILOT_MAX_TOKENS", "1024"))
 COPILOT_DATASET_CONTEXT_LIMIT = int(os.environ.get("FIBERBROWSER_COPILOT_DATASET_LIMIT", "12"))
 COPILOT_LABEL_MAX_CHARS = int(os.environ.get("FIBERBROWSER_COPILOT_LABEL_CHARS", "96"))
 
@@ -296,17 +298,21 @@ High-level browser actions (preferred when they fit):
     Locks/unlocks current peaks for reproducibility.
 
   select_peak_at
-    {"type":"select_peak_at","chrom":"2R","position":9974000,"tolerance_bp":500}
-    Selects the nearest detected peak to a position.
+    By 1-based ordinal (left-to-right in view): {"type":"select_peak_at","peak_index":2}  (-1 = last peak)
+    Multiple 1-based peaks: {"type":"select_peak_at","peak_indices":[1,2]}
+    By selector: {"type":"select_peak_at","which":"strongest"}  (or "all" | "first" | "last")
+    By position: {"type":"select_peak_at","chrom":"2R","position":9974000,"tolerance_bp":500}
+    By gene TSS: {"type":"select_peak_at","relative_to_gene":"eve","offset_bp":0,"tolerance_bp":1000}
+    Use BEFORE cluster_selected_peaks when the user names specific peak(s) (e.g. "2nd peak", "first two peaks", "strongest peak", "all peaks").
 
   cluster_selected_peaks
     {"type":"cluster_selected_peaks"}
-    Runs clustering on currently selected peaks.
+    Runs clustering on currently selected peaks. If the user names a peak (e.g. "2nd peak", "strongest peak", "all peaks") and it is not already selected, emit select_peak_at first (never guess raw coordinates when peak_index / which fits).
 
   cluster_peak_at_gene_tss
-    {"type":"cluster_peak_at_gene_tss","gene":"eve","padding_bp":5000,"tolerance_bp":500}
+    {"type":"cluster_peak_at_gene_tss","gene":"eve","padding_bp":5000,"tolerance_bp":1000}
     Navigates if needed, scans, selects the nearest peak to the gene TSS,
-    and runs clustering.
+    and runs clustering. ALWAYS prefer this single action over navigate_gene + scan_peaks + cluster_selected_peaks when asked to cluster a gene's TSS/promoter (if the user says "cluster the TSS" without naming a gene, use the gene in "Genes in view" or omit "gene" and the server resolves the TSS in view).
 
   set_cluster_method  (change the clustering algorithm)
     {"type":"set_cluster_method","method":"kmeans"}
@@ -707,14 +713,23 @@ def recommend_models_for_host(*, ram_gb: Optional[float] = None) -> dict[str, An
     # larger model; ties keep registry order), so what's recommended here is
     # what the browser starts.
     def _best(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        ranked = sorted(models, key=lambda m: (int(m.get("version") or 1), float(m.get("size_b") or 0)),
-                        reverse=True)
+        ranked = sorted(
+            models,
+            key=lambda m: (int(m.get("version") or 1), float(m.get("size_b") or 0), 1 if m.get("quantized") else 0),
+            reverse=True,
+        )
         return ranked[:1]
 
-    current = [m for m in annotated if m.get("trained") and not m.get("deprecated")]
+    from services.copilot_lifecycle import _is_model_cached
+
+    current = [
+        m for m in annotated
+        if m.get("trained") and not m.get("deprecated")
+        and (m.get("hf_repo") or _is_model_cached(m))
+    ]
     comfortable = _best([m for m in current if m["fit"] == "comfortable"])
     minimum = _best([m for m in current if m["fit"] == "minimum"])
-    any_trained = _best([m for m in annotated if m.get("trained")])
+    any_trained = _best([m for m in annotated if m.get("trained") and (m.get("hf_repo") or _is_model_cached(m))])
     recommended = (comfortable or minimum or any_trained or [None])[0]
 
     # latest_per_tier: id of the newest non-deprecated trained entry per
@@ -835,16 +850,50 @@ def _safe_routes(app) -> list[dict[str, Any]]:
     return routes
 
 
+# High-value safe /api/... routes included in the action-mode system prompt when
+# the full FastAPI app has hundreds of routes (prevents a 68 KB / 17k-token prompt
+# that slows prefill by 6x and overflows context windows). Runtime validation
+# still allows every safe route returned by _safe_routes(app).
+_CURATED_ACT_API_ROUTES: frozenset[str] = frozenset({
+    "/api/status",
+    "/api/datasets",
+    "/api/chroms",
+    "/api/search_genes",
+    "/api/scan_peaks",
+    "/api/cluster_all",
+    "/api/assign_to_clusters",
+    "/api/reads/stats",
+    "/api/quantify",
+    "/api/motif_overlaps",
+    "/api/footprint/stats",
+    "/api/app/performance",
+    "/api/checkpoints",
+    "/api/popout_tree",
+    "/api/session/export",
+    "/api/jupyter/region",
+    "/api/jupyter/goto",
+    "/api/jupyter/settings",
+    "/api/jupyter/clusters",
+    "/api/jupyter/peaks",
+    "/api/jupyter/filter",
+    "/api/jupyter/sort",
+    "/api/render/figure",
+    "/api/design_primers",
+    "/api/design_4c_primers",
+})
+
+
 def build_copilot_system_prompt(app, teach_only: Optional[bool] = None) -> str:
     """Stable prompt built once per FastAPI app. KV cache survives across calls.
 
     Teach-only (the default, COPILOT_TEACH_ONLY) lists the tutorial actions,
-    UI anchors, milestones and conditions; the operator prompt with the safe
-    /api catalog is kept for the legacy training corpus (teach_only=False).
+    UI anchors, milestones and conditions; action mode (teach_only=False)
+    lists the typed browser actions plus a compact curated safe /api catalog.
     """
     if teach_only is None:
         teach_only = copilot_tutorial.COPILOT_TEACH_ONLY
-    key = (id(app), bool(teach_only))
+    route_sig = len(getattr(app, "routes", ()) or ()) if app is not None else 0
+    key = (id(app), route_sig, bool(teach_only))
     cached = _PROMPT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -856,11 +905,15 @@ def build_copilot_system_prompt(app, teach_only: Optional[bool] = None) -> str:
             prompt = copilot_tutorial.build_teach_system_prompt()
             _PROMPT_CACHE[key] = prompt
             return prompt
-        routes = _safe_routes(app)
+        routes = [r for r in _safe_routes(app) if r["copilot_allowed"]]
+        # Keep small test apps verbatim; for the full browser app (~400 routes),
+        # show the curated high-value catalog so prefill stays ~3k tokens instead of 17k.
+        if len(routes) > 30:
+            curated = [r for r in routes if r["path"] in _CURATED_ACT_API_ROUTES]
+            if curated:
+                routes = curated
         lines = [SYSTEM_PROMPT_HEADER, "", "Safe /api/... catalog (use via api_call):"]
         for route in routes:
-            if not route["copilot_allowed"]:
-                continue
             method_str = "|".join(route["allowed_methods"])
             description = (route["description"] or "").strip()
             if description:
@@ -876,6 +929,16 @@ def build_copilot_system_prompt(app, teach_only: Optional[bool] = None) -> str:
 
 def _dynamic_backend_status() -> dict[str, Any]:
     """Backend-aware default-model + available-models, refreshed on every call."""
+    from services.copilot_lifecycle import (
+        active_model_id,
+        cached_models,
+        copilot_setup_message,
+        mlx_host_problem,
+        mlx_import_problem,
+    )
+    cached_ids = [str(m["id"]) for m in cached_models() if m.get("id")]
+    mlx_can_run = mlx_host_problem() is None
+    mlx_installed = mlx_can_run and (mlx_import_problem() is None)
     if COPILOT_BACKEND == "mlx":
         # 1s is too tight under load — mlx_lm.server can briefly stall when
         # generating, which caused the panel to flicker into "no models loaded"
@@ -883,9 +946,11 @@ def _dynamic_backend_status() -> dict[str, Any]:
         # capabilities poll cadence.
         probe = _cached_probe_mlx_server(timeout=4.0)
         available = list(probe["models"])
-        default = available[0] if available else COPILOT_DEFAULT_MODEL
+        served = active_model_id()
+        # Never expose arbitrary Hugging Face cache repos as the default model:
+        # mlx_lm.server serves its launched model under MLX_SERVED_MODEL.
+        default = served or (MLX_SERVED_MODEL if available else COPILOT_DEFAULT_MODEL)
         if not probe["reachable"]:
-            from services.copilot_lifecycle import copilot_setup_message
             warning = copilot_setup_message(COPILOT_BACKEND)
         elif not available:
             warning = "mlx_lm.server is reachable but has not reported a loaded model yet."
@@ -893,6 +958,9 @@ def _dynamic_backend_status() -> dict[str, Any]:
             warning = None
         return {
             "default_model": default,
+            "served_model": served,
+            "cached_models": cached_ids,
+            "mlx_installed": mlx_installed,
             "available_models": available,
             "model_warning": warning,
             "mlx_reachable": bool(probe["reachable"]),
@@ -906,6 +974,9 @@ def _dynamic_backend_status() -> dict[str, Any]:
     default, warning = resolve_ollama_model(COPILOT_DEFAULT_MODEL, available)
     return {
         "default_model": default,
+        "served_model": default if available else None,
+        "cached_models": cached_ids,
+        "mlx_installed": mlx_installed,
         "available_models": available,
         "model_warning": warning,
         "copilot_ready": len(available) > 0,
@@ -930,6 +1001,26 @@ def local_copilot_problem() -> Optional[str]:
     return _LOCAL_COPILOT_PROBLEM[0]
 
 
+def _resolve_mcp_info() -> dict[str, Any]:
+    """Best-effort absolute MCP launch spec for the running FiberBrowser server."""
+    try:
+        from fiberbrowser.mcp_server import resolve_mcp_command
+        return resolve_mcp_command()
+    except Exception:
+        pass
+    # Fallback when fiberbrowser package isn't on sys.path (e.g. browser/ imported directly)
+    root = Path(__file__).resolve().parent.parent.parent
+    exe = Path(sys.executable)
+    bin_name = "fiberbrowser.exe" if sys.platform == "win32" else "fiberbrowser"
+    sibling = exe.parent / bin_name
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return {"command": str(sibling), "args": ["mcp"], "resolution": "binary"}
+    script = root / "fiberbrowser" / "mcp_server.py"
+    if script.is_file():
+        return {"command": str(exe), "args": [str(script)], "resolution": "script"}
+    return {"command": "fiberbrowser", "args": ["mcp"], "resolution": "fallback"}
+
+
 def build_copilot_api_capabilities(app) -> dict[str, Any]:
     """Capabilities snapshot for the UI: route table, available models, system prompt."""
     key = id(app)
@@ -946,6 +1037,7 @@ def build_copilot_api_capabilities(app) -> dict[str, Any]:
             **_dynamic_backend_status(),
             "model_registry": recommend_models_for_host(),
             "local_copilot_problem": local_copilot_problem(),
+            "mcp": _resolve_mcp_info(),
         }
     routes = _safe_routes(app)
     notes = [
@@ -973,6 +1065,7 @@ def build_copilot_api_capabilities(app) -> dict[str, Any]:
         **_dynamic_backend_status(),
         "model_registry": recommend_models_for_host(),
         "local_copilot_problem": local_copilot_problem(),
+        "mcp": _resolve_mcp_info(),
     }
 
 
@@ -1075,11 +1168,104 @@ def _resolve_gene(state, query: str) -> Optional[dict[str, Any]]:
     }
 
 
+def _viewport_genes(state, context: Optional[dict[str, Any]], *, limit: int = 5) -> list[dict[str, Any]]:
+    """Return genes from state.gtf_data overlapping the current viewport.
+
+    Genes whose TSS lies inside [start, end] are ranked first (closest to
+    viewport center), followed by genes whose body overlaps the viewport.
+    """
+    ctx = context or {}
+    chrom = str(ctx.get("chrom") or "").strip()
+    start = _safe_int(ctx.get("start"))
+    end = _safe_int(ctx.get("end"))
+    if not chrom or start is None or end is None or end <= start:
+        return []
+    gtf = getattr(state, "gtf_data", None)
+    if not isinstance(gtf, dict):
+        return []
+    transcripts = gtf.get("transcripts")
+    if transcripts is None or getattr(transcripts, "empty", True):
+        return []
+    try:
+        from utils.chrom_aliases import same_chrom
+    except Exception:
+        def same_chrom(a: str, b: str) -> bool:
+            return str(a).lower().removeprefix("chr") == str(b).lower().removeprefix("chr")
+    try:
+        chrom_col = transcripts["chrom"].astype(str)
+        # Fast exact / chr-prefix filter before full same_chrom fallback
+        bare = chrom.removeprefix("chr")
+        candidates = {chrom, bare, f"chr{bare}"}
+        sub = transcripts[chrom_col.isin(candidates)]
+        if sub.empty:
+            mask = chrom_col.map(lambda c: same_chrom(c, chrom))
+            sub = transcripts[mask]
+        if sub.empty:
+            return []
+        overlap = sub[(sub["end"] >= start) & (sub["start"] <= end)]
+        if overlap.empty:
+            return []
+        mid = (start + end) / 2.0
+        seen: dict[str, tuple[tuple[int, float], dict[str, Any]]] = {}
+        for _, row in overlap.iterrows():
+            g_start = int(row["start"])
+            g_end = int(row["end"])
+            strand = str(row.get("strand", "+") or "+")
+            tss = g_start if strand != "-" else g_end - 1
+            g_name = str(row.get("gene_name") or row.get("gene_id") or "").strip()
+            g_id = str(row.get("gene_id") or g_name).strip()
+            if not g_name:
+                continue
+            tss_in_view = start <= tss <= end
+            rank = (0 if tss_in_view else 1, abs(tss - mid))
+            prev = seen.get(g_name.lower())
+            if prev is None or rank < prev[0]:
+                seen[g_name.lower()] = (rank, {
+                    "id": g_id,
+                    "name": g_name,
+                    "chrom": str(row["chrom"]),
+                    "start": min(g_start, g_end),
+                    "end": max(g_start, g_end),
+                    "strand": strand,
+                    "tss": int(tss),
+                    "tss_in_view": tss_in_view,
+                })
+        ranked = sorted(seen.values(), key=lambda item: item[0])
+        return [entry for _, entry in ranked[:limit]]
+    except Exception:
+        return []
+
+
+def _context_fallback_gene(state, context: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Resolve an implicit 'this gene' / 'the TSS' reference from selected gene or viewport."""
+    ctx = context or {}
+    rel = ctx.get("relativeGene") or getattr(state, "relativeGene", None)
+    if isinstance(rel, dict) and rel.get("chrom") and rel.get("tss") is not None:
+        return rel
+    selected = ctx.get("selectedGenes") or getattr(state, "selectedGenes", None) or []
+    if isinstance(selected, list) and selected:
+        first = selected[0]
+        if isinstance(first, dict) and first.get("name"):
+            resolved = _resolve_gene(state, str(first["name"]))
+            if resolved:
+                return resolved
+    in_view = _viewport_genes(state, context, limit=1)
+    return in_view[0] if in_view else None
+
+
+def _gene_mentioned_in_text(gene_name: str, command_text: str) -> bool:
+    if not gene_name or not command_text:
+        return True  # No command text to check against: preserve strict lookup.
+    return bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(gene_name)}(?![A-Za-z0-9_])", command_text, re.IGNORECASE))
+
+
 def _resolve_tss_relative(
     state,
     action: dict[str, Any],
     *,
     default_width_bp: int = 80,
+    context: Optional[dict[str, Any]] = None,
+    command_text: str = "",
 ) -> tuple[Optional[dict[str, Any]], list[str]]:
     """If action specifies relative_to_gene + offset_bp, compute strand-aware coords.
 
@@ -1089,14 +1275,25 @@ def _resolve_tss_relative(
     """
     gene_query = action.get("relative_to_gene") or action.get("gene_name")
     offset_raw = action.get("offset_bp")
-    if not gene_query or offset_raw is None:
+    if offset_raw is None:
         return None, []
     offset = _safe_int(offset_raw)
     if offset is None:
         return {}, [f"offset_bp '{offset_raw}' is not an integer."]
-    gene = _resolve_gene(state, str(gene_query))
-    if not gene:
-        return {}, [f"Gene '{gene_query}' was not found in the loaded GTF."]
+    gene: Optional[dict[str, Any]] = None
+    if gene_query:
+        gene = _resolve_gene(state, str(gene_query))
+        if not gene:
+            # If the model hallucinated an example gene (like "eve") that the user never
+            # mentioned, resolve against the gene actually in the user's viewport/selection.
+            if not _gene_mentioned_in_text(str(gene_query), command_text):
+                gene = _context_fallback_gene(state, context)
+            if not gene:
+                return {}, [f"Gene '{gene_query}' was not found in the loaded GTF."]
+    else:
+        gene = _context_fallback_gene(state, context)
+        if not gene:
+            return None, []
     tss = int(gene["tss"])
     strand = gene.get("strand") or "+"
     # Transcription-oriented: + = downstream of TSS in the read direction.
@@ -1193,7 +1390,7 @@ def _rewrite_raw_http_action(action: dict[str, Any]) -> Optional[dict[str, Any]]
     return None
 
 
-def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]]) -> tuple[Optional[dict[str, Any]], list[str]]:
+def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]], command_text: str = "") -> tuple[Optional[dict[str, Any]], list[str]]:
     if not isinstance(action, dict):
         return None, ["Model emitted a non-object action; skipped it."]
     # Rewrite raw "POST /api/..." steps to the typed api_call shape BEFORE
@@ -1334,7 +1531,59 @@ def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]]) 
         }, warnings
 
     if action_type == "select_peak_at":
-        relative, rel_warnings = _resolve_tss_relative(state, action, default_width_bp=2)
+        additive = bool(action.get("additive"))
+        # 1. Selector forms: peak_indices ([1, 2]), peak_index/ordinal (2 or -1), or which (strongest/all/first/last)
+        raw_indices = action.get("peak_indices")
+        if isinstance(raw_indices, list) and raw_indices:
+            indices = [i for i in (_safe_int(v) for v in raw_indices) if i is not None and i != 0]
+            if not indices:
+                return None, ["select_peak_at peak_indices must contain non-zero 1-based integers."]
+            label = str(action.get("label") or ("peaks " + ", ".join(f"#{i}" for i in indices)))
+            return {
+                "type": "select_peak_at",
+                "peak_indices": indices,
+                "additive": additive,
+                "label": label,
+            }, warnings
+
+        raw_ordinal = action.get("peak_index")
+        if raw_ordinal is None:
+            raw_ordinal = action.get("ordinal")
+        if raw_ordinal is None and action.get("position") is None and action.get("relative_to_gene") is None:
+            raw_ordinal = action.get("index")
+        if raw_ordinal is not None:
+            ordinal = _safe_int(raw_ordinal)
+            if ordinal is None or ordinal == 0:
+                return None, [f"select_peak_at peak_index must be a non-zero 1-based integer (got {raw_ordinal!r})."]
+            out: dict[str, Any] = {
+                "type": "select_peak_at",
+                "peak_index": int(ordinal),
+                "additive": additive,
+                "label": str(action.get("label") or ("last peak" if ordinal == -1 else f"peak #{ordinal}")),
+            }
+            # Attach known chrom/center from context peaks when available (helpful for display)
+            ctx_peaks = (context or {}).get("peaks")
+            if isinstance(ctx_peaks, list) and ctx_peaks:
+                idx = len(ctx_peaks) + ordinal if ordinal < 0 else ordinal - 1
+                if 0 <= idx < len(ctx_peaks) and isinstance(ctx_peaks[idx], dict):
+                    pk = ctx_peaks[idx]
+                    if pk.get("chrom"):
+                        out["chrom"] = str(pk["chrom"])
+                    if _safe_int(pk.get("center")) is not None:
+                        out["position"] = int(pk["center"])
+            return out, warnings
+
+        which_raw = str(action.get("which") or action.get("selector") or "").strip().lower()
+        if which_raw in {"all", "strongest", "first", "last", "top"}:
+            which_norm = "strongest" if which_raw == "top" else which_raw
+            return {
+                "type": "select_peak_at",
+                "which": which_norm,
+                "additive": additive,
+                "label": str(action.get("label") or (f"{which_norm} peaks" if which_norm == "all" else f"{which_norm} peak")),
+            }, warnings
+
+        relative, rel_warnings = _resolve_tss_relative(state, action, default_width_bp=2, context=context, command_text=command_text)
         if rel_warnings:
             return None, rel_warnings
         if relative:
@@ -1345,7 +1594,7 @@ def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]]) 
             chrom = str(action.get("chrom") or action.get("chromosome") or (context or {}).get("chrom") or "").strip()
             position = _safe_int(action.get("position"))
             if not chrom or position is None:
-                return None, ["Model requested peak selection without chrom/position; skipped."]
+                return None, ["Model requested peak selection without chrom/position or peak_index; skipped."]
             if position < 0:
                 return None, [
                     f"Rejected position {chrom}:{position}: genomic coordinates must be non-negative. "
@@ -1356,7 +1605,8 @@ def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]]) 
             "type": "select_peak_at",
             "chrom": chrom,
             "position": int(position),
-            "tolerance_bp": _safe_int(action.get("tolerance_bp"), 500) or 500,
+            "tolerance_bp": _safe_int(action.get("tolerance_bp"), 1000) or 1000,
+            "additive": additive,
             "label": label,
         }, warnings
 
@@ -1372,7 +1622,17 @@ def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]]) 
         if gene_name:
             gene = _resolve_gene(state, gene_name)
             if not gene:
-                return None, [f"Gene '{gene_name}' was not found in the loaded GTF."]
+                # Guard against hallucinated example genes (e.g. "eve") not in the user's prompt.
+                if not _gene_mentioned_in_text(gene_name, command_text):
+                    gene = _context_fallback_gene(state, context)
+                    if gene and gene.get("name"):
+                        gene_name = str(gene["name"])
+                if not gene:
+                    return None, [f"Gene '{gene_name}' was not found in the loaded GTF."]
+        elif action.get("tss") is None:
+            gene = _context_fallback_gene(state, context)
+            if gene and gene.get("name"):
+                gene_name = str(gene["name"])
         chrom = str(action.get("chrom") or action.get("chromosome") or (gene or {}).get("chrom") or (context or {}).get("chrom") or "").strip()
         tss = _safe_int(action.get("tss"), _safe_int((gene or {}).get("tss")))
         if not chrom or tss is None:
@@ -1384,7 +1644,7 @@ def _normalize_action(state, action: Any, *, context: Optional[dict[str, Any]]) 
             "chrom": chrom,
             "tss": tss,
             "padding_bp": _safe_int(action.get("padding_bp", action.get("padding")), 5000) or 5000,
-            "tolerance_bp": _safe_int(action.get("tolerance_bp"), 500) or 500,
+            "tolerance_bp": _safe_int(action.get("tolerance_bp"), 1000) or 1000,
         }, warnings
 
     if action_type == "query_motif_overlaps":
@@ -2210,7 +2470,13 @@ def _summarize_actions(actions: list[dict[str, Any]]) -> str:
     return "; ".join(labels)
 
 
-def _validate_plan(state, raw: Any, *, context: Optional[dict[str, Any]]) -> dict[str, Any]:
+def _validate_plan(
+    state,
+    raw: Any,
+    *,
+    context: Optional[dict[str, Any]],
+    command_text: str = "",
+) -> dict[str, Any]:
     if isinstance(raw, list):
         raw_actions: Iterable[Any] = raw
         summary = ""
@@ -2226,14 +2492,186 @@ def _validate_plan(state, raw: Any, *, context: Optional[dict[str, Any]]) -> dic
         return {"actions": [], "summary": "", "warnings": ["Model output was not a JSON object."]}
     actions: list[dict[str, Any]] = []
     warnings: list[str] = [str(w) for w in raw_warnings if w]
+    seen_peak_select = False
     for raw_action in raw_actions:
-        normalized, action_warnings = _normalize_action(state, raw_action, context=context)
+        normalized, action_warnings = _normalize_action(state, raw_action, context=context, command_text=command_text)
         if normalized is not None and isinstance(raw_action, dict):
             normalized = copilot_tutorial.apply_gating(normalized, raw_action, action_warnings)
+            # Chaining multiple select_peak_at actions in a single plan should add
+            # subsequent peaks rather than wiping out the earlier selection.
+            if normalized.get("type") == "select_peak_at":
+                if seen_peak_select and "additive" not in raw_action:
+                    normalized["additive"] = True
+                seen_peak_select = True
         warnings.extend(action_warnings)
         if normalized is not None:
             actions.append(normalized)
     return {"actions": actions, "summary": summary or _summarize_actions(actions), "warnings": warnings}
+
+
+_ORDINAL_WORDS: dict[str, int] = {
+    "first": 1, "1st": 1,
+    "second": 2, "2nd": 2,
+    "third": 3, "3rd": 3,
+    "fourth": 4, "4th": 4,
+    "fifth": 5, "5th": 5,
+    "sixth": 6, "6th": 6,
+    "seventh": 7, "7th": 7,
+    "eighth": 8, "8th": 8,
+    "ninth": 9, "9th": 9,
+    "tenth": 10, "10th": 10,
+    "last": -1,
+}
+_COUNT_WORDS: dict[str, int] = {"two": 2, "three": 3, "four": 4, "five": 5}
+
+
+def _extract_requested_peak_selector(text: str) -> Optional[dict[str, Any]]:
+    """Detect explicit ordinal/named peak references in the user's command text."""
+    low = (text or "").lower()
+    if "peak" not in low:
+        return None
+    # "first two peaks" / "first 3 peaks"
+    m_first_n = re.search(r"\b(?:first|top)\s+(2|3|4|5|two|three|four|five)\s+peaks?\b", low)
+    if m_first_n:
+        tok = m_first_n.group(1)
+        n = int(tok) if tok.isdigit() else _COUNT_WORDS.get(tok, 2)
+        indices = list(range(1, n + 1))
+        return {"type": "select_peak_at", "peak_indices": indices, "additive": False,
+                "label": "peaks " + ", ".join(f"#{i}" for i in indices)}
+    # "peaks 1 and 2" / "peaks 1, 2, and 3" / "1st and 2nd peaks"
+    m_list = re.search(r"\bpeaks?\s+#?(\d+)(?:\s*(?:,|and|&)\s*#?(\d+))+", low)
+    if m_list:
+        nums = [int(n) for n in re.findall(r"\d+", m_list.group(0)) if int(n) > 0]
+        if len(nums) >= 2:
+            return {"type": "select_peak_at", "peak_indices": nums, "additive": False,
+                    "label": "peaks " + ", ".join(f"#{i}" for i in nums)}
+    m_ords = re.findall(r"\b(1st|2nd|3rd|4th|5th|first|second|third|fourth|fifth|last)\b(?=\s+(?:and|or|,|\w+\s+)?peaks?)", low)
+    if len(m_ords) >= 2:
+        nums = [_ORDINAL_WORDS[w] for w in m_ords if w in _ORDINAL_WORDS]
+        return {"type": "select_peak_at", "peak_indices": nums, "additive": False,
+                "label": "peaks " + ", ".join(f"#{i}" for i in nums)}
+    # "all peaks" / "every peak"
+    if re.search(r"\b(all|every)\s+(?:the\s+)?(?:detected\s+|visible\s+)?peaks?\b", low):
+        return {"type": "select_peak_at", "which": "all", "additive": False, "label": "all peaks"}
+    # "strongest / highest / tallest / main / top peak"
+    if re.search(r"\b(strongest|highest|tallest|biggest|top)\s+peak\b", low):
+        return {"type": "select_peak_at", "which": "strongest", "additive": False, "label": "strongest peak"}
+    # Single ordinal: "2nd peak", "second peak", "peak 2", "peak #3", "last peak"
+    m_single = re.search(r"\b(1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last)\s+peak\b", low)
+    if m_single:
+        ord_val = _ORDINAL_WORDS[m_single.group(1)]
+        return {"type": "select_peak_at", "peak_index": ord_val, "additive": False,
+                "label": "last peak" if ord_val == -1 else f"peak #{ord_val}"}
+    m_num = re.search(r"\bpeak\s*#?(\d+)\b", low)
+    if m_num:
+        ord_val = int(m_num.group(1))
+        if ord_val > 0:
+            return {"type": "select_peak_at", "peak_index": ord_val, "additive": False,
+                    "label": f"peak #{ord_val}"}
+    return None
+
+
+def refine_act_peak_clustering_plan(
+    state,
+    text: str,
+    context: Optional[dict[str, Any]],
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    """Ground multi-step peak-selection + clustering plans in act mode.
+
+    1. When the user names an ordinal/selector peak ('2nd peak', 'first two
+       peaks', 'strongest peak', 'all peaks'), replace guessed raw coordinates
+       with an exact peak_index/peak_indices/which selector (or insert it before
+       cluster_selected_peaks if omitted).
+    2. When the user asks to cluster a TSS/promoter and the model emitted
+       [navigate_region(gene), scan_peaks, cluster_selected_peaks] without
+       selecting the TSS peak, insert select_peak_at(gene TSS) and drop any
+       redundant zoom-out navigate_region when that TSS is already in view.
+    """
+    actions = list(plan.get("actions") or [])
+    if not actions:
+        return plan
+
+    requested_sel = _extract_requested_peak_selector(text)
+    if requested_sel is not None:
+        has_select = any(a.get("type") == "select_peak_at" for a in actions)
+        if has_select:
+            # Replace guessed coordinate-only select_peak_at with the grounded ordinal selector.
+            rebuilt = []
+            replaced = False
+            for a in actions:
+                if (
+                    not replaced
+                    and a.get("type") == "select_peak_at"
+                    and a.get("peak_index") is None
+                    and a.get("peak_indices") is None
+                    and not a.get("which")
+                ):
+                    rebuilt.append(dict(requested_sel))
+                    replaced = True
+                else:
+                    rebuilt.append(a)
+            actions = rebuilt
+        else:
+            # Insert selector right before cluster_selected_peaks if present.
+            rebuilt = []
+            inserted = False
+            for a in actions:
+                if not inserted and a.get("type") == "cluster_selected_peaks":
+                    rebuilt.append(dict(requested_sel))
+                    inserted = True
+                rebuilt.append(a)
+            actions = rebuilt
+
+    low = (text or "").lower()
+    mentions_tss = bool(re.search(r"\b(tss|promoter)\b", low))
+    if mentions_tss and any(a.get("type") == "cluster_selected_peaks" for a in actions) and not any(
+        a.get("type") in ("select_peak_at", "cluster_peak_at_gene_tss") for a in actions
+    ):
+        # Find target gene from earlier navigate_region or viewport/selected gene.
+        target_gene: Optional[dict[str, Any]] = None
+        for a in actions:
+            if a.get("type") == "navigate_region" and isinstance(a.get("gene"), dict):
+                target_gene = a["gene"]
+                break
+        if target_gene is None:
+            target_gene = _context_fallback_gene(state, context)
+        if target_gene and target_gene.get("chrom") and target_gene.get("tss") is not None:
+            ctx = context or {}
+            ctx_chrom = str(ctx.get("chrom") or "")
+            ctx_start = _safe_int(ctx.get("start"))
+            ctx_end = _safe_int(ctx.get("end"))
+            tss_val = int(target_gene["tss"])
+            tss_already_in_view = (
+                ctx_chrom
+                and ctx_start is not None
+                and ctx_end is not None
+                and ctx_chrom.lower().removeprefix("chr") == str(target_gene["chrom"]).lower().removeprefix("chr")
+                and ctx_start <= tss_val <= ctx_end
+            )
+            tss_select = {
+                "type": "select_peak_at",
+                "chrom": str(target_gene["chrom"]),
+                "position": tss_val,
+                "tolerance_bp": 1000,
+                "additive": False,
+                "label": f"{target_gene.get('name') or target_gene['chrom']} TSS peak",
+            }
+            rebuilt = []
+            inserted = False
+            for a in actions:
+                if tss_already_in_view and a.get("type") == "navigate_region" and a.get("gene") == target_gene:
+                    # Don't zoom out across a giant gene body when the TSS is already in view!
+                    continue
+                if not inserted and a.get("type") == "cluster_selected_peaks":
+                    rebuilt.append(tss_select)
+                    inserted = True
+                rebuilt.append(a)
+            actions = rebuilt
+
+    if actions == plan.get("actions"):
+        return plan
+    return {**plan, "actions": actions}
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -2470,6 +2908,35 @@ def _user_message(
                 names.append(str(g["name"]))
         if names:
             lines.append(f"Selected genes: {', '.join(names)}")
+    else:
+        in_view = _viewport_genes(state, context, limit=4)
+        if in_view:
+            parts = []
+            for g in in_view:
+                tag = "TSS in view" if g.get("tss_in_view") else "overlaps view"
+                parts.append(f"{g['name']} ({g['chrom']}, {g['strand']} strand, TSS={int(g['tss']):,}, {tag})")
+            lines.append("Genes in view: " + "; ".join(parts))
+
+    # Detected peaks in the current viewport (1-based left-to-right) so requests like
+    # "cluster the 2nd peak" or "select the first two peaks" ground against real peaks.
+    ctx_peaks = ctx.get("peaks")
+    if isinstance(ctx_peaks, list) and ctx_peaks:
+        peak_bits = []
+        for idx, pk in enumerate(ctx_peaks[:12], start=1):
+            if not isinstance(pk, dict):
+                continue
+            p_start = _safe_int(pk.get("start"))
+            p_end = _safe_int(pk.get("end"))
+            p_center = _safe_int(pk.get("center"))
+            if p_start is None or p_end is None:
+                continue
+            sel_tag = ", selected" if pk.get("selected") else ""
+            ord_num = _safe_int(pk.get("ordinal"), idx) or idx
+            peak_bits.append(f"#{ord_num} {p_start:,}-{p_end:,} (center {p_center:,}{sel_tag})" if p_center is not None else f"#{ord_num} {p_start:,}-{p_end:,}{sel_tag}")
+        if peak_bits:
+            lines.append(f"Detected peaks in view ({len(ctx_peaks)} total, 1-based left-to-right): " + "; ".join(peak_bits))
+    elif ctx.get("selectedPeakCount") == 0 and isinstance(ctx_peaks, list):
+        lines.append("Detected peaks in view: none yet (run scan_peaks first).")
 
     # Analysis settings the user might want to tune.
     cluster_method = ctx.get("clusterMethod") or getattr(state, "cluster_method", None) or getattr(state, "clusterMethod", None)
@@ -2640,6 +3107,7 @@ def _mlx_chat_stream(messages: list[dict[str, str]], *, model: str, timeout: flo
         "messages": messages,
         "stream": True,
         "temperature": 0.1,
+        "max_tokens": COPILOT_MAX_TOKENS,
         # Token counts arrive in a usage chunk after the finish chunk.
         "stream_options": {"include_usage": True},
     }
@@ -2681,7 +3149,17 @@ def _mlx_chat_stream(messages: list[dict[str, str]], *, model: str, timeout: flo
                     return
                 continue
             choice = choices[0]
-            delta = (choice.get("delta") or {}).get("content") or ""
+            delta_obj = choice.get("delta") or {}
+            delta = delta_obj.get("content") or ""
+            reasoning = delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or ""
+            if reasoning and not delta:
+                yield {"message": {"thinking": reasoning}}
+                if choice.get("finish_reason"):
+                    finished = True
+                    if usage:
+                        yield {"message": {"content": ""}, "done": True, **_counts(usage)}
+                        return
+                continue
             if choice.get("finish_reason"):
                 finished = True
                 if usage:
@@ -2697,7 +3175,7 @@ def _ollama_chat_stream(messages: list[dict[str, str]], *, model: str, timeout: 
         "model": model,
         "messages": messages,
         "stream": True,
-        "options": {"temperature": 0.1},
+        "options": {"temperature": 0.1, "num_predict": COPILOT_MAX_TOKENS},
         "keep_alive": COPILOT_OLLAMA_KEEP_ALIVE,
     }
     request = urllib.request.Request(
@@ -2728,6 +3206,7 @@ def stream_natural_language_command(
     *,
     app,
     model: Optional[str] = None,
+    mode: Optional[str] = None,
     previous_turns: Optional[list[dict[str, Any]]] = None,
     diagnostics: Optional[list[dict[str, Any]]] = None,
     raw_state: Optional[dict[str, Any]] = None,
@@ -2735,12 +3214,17 @@ def stream_natural_language_command(
     """Yield NDJSON events that the frontend renders live.
 
     Events: start, thinking, token, raw, plan, warning, error, done.
+    ``mode``: ``"teach"`` (default — guided walkthroughs, never clicks operations)
+    or ``"act"`` (plans executable browser actions for user review + Run).
     """
     command = (text or "").strip()
     if not command:
         yield _event("error", message="Command text is empty.")
         yield _event("done")
         return
+
+    effective_mode = "act" if str(mode or "").strip().lower() == "act" else "teach"
+    teach_only = effective_mode == "teach"
 
     backend = COPILOT_BACKEND
     if backend == "mlx":
@@ -2755,18 +3239,14 @@ def stream_natural_language_command(
             yield _event("error", message=message, setup_needed=not mlx_probe["reachable"])
             yield _event("done")
             return
-        # mlx_lm.server's /v1/models lists every model in the Hugging Face cache,
-        # not the one it serves, and it loads whatever a request names. Asking
-        # for a listed model can silently swap the trained Copilot for an
-        # unrelated cached one, so a request names a model only when the user
-        # picked one that is listed; otherwise "default_model", which is the
-        # model the server was started with.
+        # mlx_lm.server's /v1/models lists EVERY model in the Hugging Face cache,
+        # not just the one it was launched with, and passing any other model id
+        # makes mlx_lm.server unload the Copilot model and load that HF repo!
+        # Always send MLX_SERVED_MODEL ("default_model") so the launched Copilot
+        # model is never hijacked by an unrelated cached repo.
         requested = (model or "").strip()
-        resolved_model = requested if requested and requested in available_models else MLX_SERVED_MODEL
-        model_warning = (
-            None if not requested or resolved_model == requested
-            else f"'{requested}' isn't available; using the model the Copilot server was started with."
-        )
+        resolved_model = MLX_SERVED_MODEL
+        model_warning = None
         chat_stream = _mlx_chat_stream
     else:
         available_models = list_ollama_models(timeout=1.0)
@@ -2784,7 +3264,7 @@ def stream_natural_language_command(
         resolved_model, model_warning = resolve_ollama_model(requested, available_models)
         chat_stream = _ollama_chat_stream
 
-    system_prompt = build_copilot_system_prompt(app)
+    system_prompt = build_copilot_system_prompt(app, teach_only=teach_only)
     user_message = _user_message(state, command, context, previous_turns=previous_turns,
                                  diagnostics=diagnostics, raw_state=raw_state)
     messages = [
@@ -2795,6 +3275,7 @@ def stream_natural_language_command(
     yield _event(
         "start",
         backend=backend,
+        mode=effective_mode,
         model=resolved_model,
         requested_model=requested,
         prompt_chars=sum(len(m["content"]) for m in messages),
@@ -2818,6 +3299,8 @@ def stream_natural_language_command(
                 yield _event("done")
                 return
             message = chunk.get("message") or {}
+            if message.get("thinking"):
+                yield _event("thinking", delta=str(message["thinking"]))
             delta = message.get("content") or chunk.get("response") or ""
             if delta:
                 full_content += delta
@@ -2856,9 +3339,13 @@ def stream_natural_language_command(
 
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     parsed = _extract_json_object(full_content)
-    plan = _validate_plan(state, parsed, context=context)
-    # Copilot teaches: steps that would run an operation are dropped here.
-    plan = copilot_tutorial.teach_only_plan(plan)
+    plan = _validate_plan(state, parsed, context=context, command_text=command)
+    # In teach mode, steps that would run an operation are dropped and turned into guidance;
+    # in act mode, validated safe operations stay in the plan for explicit user review + Run.
+    if teach_only:
+        plan = copilot_tutorial.teach_only_plan(plan)
+    else:
+        plan = refine_act_peak_clustering_plan(state, text, context, plan)
     plan = ensure_named_gene_navigation(state, text, context, plan)
     actions = plan["actions"]
     warnings = plan["warnings"]
@@ -2874,6 +3361,7 @@ def stream_natural_language_command(
         yield _event(
             "plan",
             success=False,
+            mode=effective_mode,
             planner=planner_id,
             actions=[],
             warnings=warnings or ["Model did not produce any executable actions."],
@@ -2887,6 +3375,7 @@ def stream_natural_language_command(
         yield _event(
             "plan",
             success=True,
+            mode=effective_mode,
             planner=planner_id,
             actions=actions,
             warnings=warnings,
@@ -2910,6 +3399,7 @@ def plan_natural_language_command(
     *,
     app,
     model: Optional[str] = None,
+    mode: Optional[str] = None,
     previous_turns: Optional[list[dict[str, Any]]] = None,
     diagnostics: Optional[list[dict[str, Any]]] = None,
     raw_state: Optional[dict[str, Any]] = None,
@@ -2930,6 +3420,7 @@ def plan_natural_language_command(
     thinking = ""
     setup_needed = False
     for line in stream_natural_language_command(state, text, context, app=app, model=model,
+                                                mode=mode,
                                                 previous_turns=previous_turns,
                                                 diagnostics=diagnostics, raw_state=raw_state):
         evt = json.loads(line)

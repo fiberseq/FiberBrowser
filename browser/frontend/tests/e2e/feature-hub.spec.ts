@@ -9,13 +9,13 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test, expect } from './fixtures/server';
+import { test as base, expect } from './fixtures/server';
+import { openHubSection, pinHubFlag } from './fixtures/panelActions';
 import { makeSyntheticData } from './fixtures/syntheticData';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASE = 128_602_000;
 const DIR = mkdtempSync(path.join(os.tmpdir(), 'fiberbrowser-e2e-hub-'));
-process.env.FIBERBROWSER_SCAN_CACHE_DIR = path.join(DIR, 'scan_cache');
 
 const data = makeSyntheticData({
   modules: ['fiberhmm.scan'],
@@ -32,12 +32,21 @@ for name, seed in (('hub_a.bam', 3), ('hub_b.bam', 11)):
   outputs: [path.join(DIR, 'hub_a.bam'), path.join(DIR, 'hub_b.bam')],
 });
 const bams = data.paths;
-test.use({ fixtureBam: bams?.[0] ?? 'demo' });
+// Two variants: the hub workspace flag off (the 3.1.1 docked hub, which still ships) and on (3.2: Sets and Compare).
+// Each scans into its own cache: the dialog's "to compute" and the saved sources assume a cold one. The server reads
+// the cache folder when it starts, after fixtureBam.
+const variant = (title: string) => (title.endsWith('(hub flag on)') ? 'on' : 'off');
+const test = base.extend({
+  fixtureBam: async ({}, use, info) => {
+    process.env.FIBERBROWSER_SCAN_CACHE_DIR = path.join(DIR, `scan_cache_${variant(info.title)}`);
+    await use(bams?.[0] ?? 'demo');
+  },
+});
 
 const store = <T,>(page: import('@playwright/test').Page, fn: (s: any) => T) =>
   page.evaluate(src => (new Function('s', `return (${src})(s)`))((window as any).__FIBERBROWSER_STORE__.getState()), fn.toString()) as Promise<T>;
 
-test('feature hub: scan, list, filter by prevalence, cluster regions, anchors in the session', async ({ page, server }, info) => {
+for (const hubFlag of [false, true]) test(`feature hub: scan, list, filter by prevalence, cluster regions, anchors in the session (hub flag ${hubFlag ? 'on' : 'off'})`, async ({ page, server }, info) => {
   test.skip(!bams, data.skipReason);
   test.setTimeout(420_000);
   const errors: string[] = [];
@@ -48,6 +57,7 @@ test('feature hub: scan, list, filter by prevalence, cluster regions, anchors in
     localStorage.clear();
     sessionStorage.clear();
   });
+  await pinHubFlag(page, hubFlag);
   await page.setViewportSize({ width: 1500, height: 1000 });
   const added = await (await page.request.post(`${server.baseUrl}/api/datasets/add`, { data: { path: bams![1], label: 'Dataset B' } })).json();
   expect(added.success).toBe(true);
@@ -59,6 +69,9 @@ test('feature hub: scan, list, filter by prevalence, cluster regions, anchors in
     s.openAnalysisPanel('feature-hub');
   }, [BASE + 21_000, BASE + 30_000]);
   await expect(page.getByTestId('hub-panel')).toBeVisible();
+  // The scan header and the hit list are on Hits (flag off, the default tab) or Sets (flag on: the hub opens on a Find tab).
+  await openHubSection(page, 'sets');
+  await expect(page.getByTestId('hub-panel')).toHaveAttribute('data-hub-mode', hubFlag ? 'docked' : 'classic');
 
   // Scan: the dialog shows the units, what is computed already, and the command line.
   await page.getByTestId('hub-scan').click();
@@ -97,6 +110,13 @@ test('feature hub: scan, list, filter by prevalence, cluster regions, anchors in
   await expect.poll(() => store(page, s => Object.values(s.clusterAssignments ?? {}).reduce((n: number, m: any) => n + Object.keys(m ?? {}).length, 0)),
     { timeout: 120_000 }).toBeGreaterThan(0);
   expect(await store(page, s => s.selectedPeaks.size)).toBe(kept);
+  // One selection (HUB_32 P2): the hits became the selected peaks Cluster used, so the class / hit selection is
+  // empty now (undo brings it back); select them again for the anchors.
+  expect(await store(page, s => s.selectedFeatures.length)).toBe(0);
+  await page.getByTestId('hub-select-shown').click();
+  await expect(page.getByTestId('hub-selected-count')).toHaveText(`${kept} selected`);
+  // The hub's rows are the toolbar's selection too.
+  expect(await store(page, s => s.selectedFeatures.length)).toBeGreaterThanOrEqual(kept);
 
   // Use as anchors: saved with the session.
   await page.getByTestId('hub-use-anchors').click();
@@ -110,7 +130,10 @@ test('feature hub: scan, list, filter by prevalence, cluster regions, anchors in
   expect(hub.anchors).toHaveLength(1);
   expect(hub.anchors[0].anchors).toHaveLength(kept);
   expect(hub.scans.map((s: any) => s.source)).toEqual(['cache', 'cache']);
-  // Hub refs stay out of the legacy selection (3.0.x reads it).
+  // Hub refs stay out of the legacy selection (3.0.x reads it); 3.2 keeps them in the hub's key, and the hub's view
+  // of them is written for 3.1.x.
   expect(session.frontend.selectedFeatures ?? []).toEqual([]);
+  expect(hub.selectedFeatures.length).toBeGreaterThanOrEqual(kept);
+  expect(hub.selected).toHaveLength(kept);
   expect(errors).toEqual([]);
 });

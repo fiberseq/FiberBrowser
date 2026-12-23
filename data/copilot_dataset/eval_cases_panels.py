@@ -120,45 +120,41 @@ _c(id="tx_pausing_walk", category="teach_panel",
    command="is Pol II paused at eve in this sample",
    phrasings=["check promoter-proximal pausing at eve", "how much paused polymerase is on eve"],
    context=V_ELSEWHERE,  # eve isn't in view, so the plan must go there
-   reference=plan("Pol II states at eve", nav("eve"),
-                  tr("gene-track", "Cmd/Ctrl+click eve to open Transcription.", "gene_selected", skip_if="has_selected_gene"),
-                  ex("transcription-states", "Pause counts reads with Pol II just inside the gene.", requires="has_selected_gene"),
-                  ex("transcription-distribution", "Distribution splits it by cluster.")),
-   expect={"key_anchors": ["gene-track", "transcription-states"], "try_it": ["gene_selected"],
-           "allowed_anchors": ["transcription-distribution", "transcription-filters", "transcription-cooccur",
-                               "transcription-pol2com"],
+   reference=plan("States at eve (State rules)", nav("eve"),
+                  ex("hub-nav-state-rules", "Press H for the Feature hub; State rules is under Find."),
+                  ex("state-rules-rule-set", "Load a rule set that defines a paused state; the built-in example is illustrative."),
+                  ex("state-rules-results", "After Run, eve's TSS row gives the share of reads in that state.")),
+   expect={"key_anchors": ["hub-nav-state-rules", "state-rules-rule-set"], "allowed_anchors": ['workspace-hub', 'hub-nav-state-rules', 'hub-tab-state-rules', 'state-rules-anchors', 'state-rules-rule-set', 'state-rules-load', 'state-rules-run', 'state-rules-results', 'state-rules-select', 'state-rules-export', 'hub-tray', 'search-bar', 'gene-track'],
            "navigate": {"gene": "eve"}})
 
 _c(id="tx_keep_elongating", category="teach_panel",
    command="show me only molecules with elongating polymerase",
-   phrasings=["hide reads that aren't elongating", "restrict to reads with Pol II in the body"],
+   phrasings=["hide reads that aren't elongating", "keep only reads in one state"],
    state_overrides=EVE,
-   reference=plan("Filter to elongating reads", op("transcription-state", "filters"),
-                  ex("transcription-states", "Tick Elongating.", requires="has_selected_gene"),
-                  tr("transcription-apply", "Click Apply.", "filter_applied")),
-   expect={"key_anchors": ["transcription-states", "transcription-apply"], "try_it": ["filter_applied"],
-           "allowed_anchors": ["transcription-clear", "transcription-thresholds", "transcription-min-pol2",
-                               "transcription-filters", "gene-track"], "state_true": ["has_selected_gene"]})
+   reference=plan("Filter to reads in a state (State rules)",
+                  ex("hub-nav-state-rules", "Press H for the Feature hub; State rules is under Find."),
+                  ex("state-rules-rule-set", "Load a rule set that defines an elongating state, then Run."),
+                  ex("state-rules-select", "Select the state on its row."),
+                  tr("hub-tray", "In the selection tray, click Filter.", "filter_applied")),
+   expect={"key_anchors": ["state-rules-select", "hub-tray"], "try_it": ["filter_applied"],
+           "allowed_anchors": ['workspace-hub', 'hub-nav-state-rules', 'hub-tab-state-rules', 'state-rules-anchors', 'state-rules-rule-set', 'state-rules-load', 'state-rules-run', 'state-rules-results', 'state-rules-select', 'state-rules-export', 'hub-tray', 'search-bar', 'gene-track']})
 
 _c(id="tx_min_count", category="teach_options",
    command="require at least three polymerases to call a read elongating",
-   phrasings=["raise the elongating Pol II minimum", "elongating needs more than one Pol II"],
+   phrasings=["raise a state's minimum count", "a state needs more than one call"],
    state_overrides=EVE,
-   reference=plan("Elongating threshold", op("transcription-state", "filters"),
-                  ex("transcription-thresholds", "Open State thresholds.", requires="has_selected_gene"),
-                  ex("transcription-min-pol2", "Set Minimum Pol II count to 3.")),
-   expect={"key_anchors": ["transcription-min-pol2"], "allowed_anchors": ["transcription-thresholds", "transcription-states",
-                                                                        "transcription-apply"],
-           "state_true": ["has_selected_gene"]})
+   reference=plan("A state's minimum count (State rules)",
+                  ex("hub-nav-state-rules", "Press H for the Feature hub; State rules is under Find."),
+                  ex("state-rules-rule-set", "Edit the state and set Calls to 3: a read needs three calls in its window.")),
+   expect={"key_anchors": ["state-rules-rule-set"], "allowed_anchors": ['workspace-hub', 'hub-nav-state-rules', 'hub-tab-state-rules', 'state-rules-anchors', 'state-rules-rule-set', 'state-rules-load', 'state-rules-run', 'state-rules-results', 'state-rules-select', 'state-rules-export', 'hub-tray', 'search-bar', 'gene-track']})
 
 _c(id="tx_what_pic", category="teach_what",
    command="what counts as a PIC read",
    phrasings=["definition of the pre-initiation complex state", "how is PIC decided"],
    state_overrides=EVE,
-   reference=plan("The PIC state",
-                  ex("transcription-states", "PIC is a pre-initiation footprint just upstream of the TSS.", requires="has_selected_gene")),
-   expect={"key_anchors": ["transcription-states"], "no_try_it": True,
-           "allowed_anchors": ["transcription-min-pol2", "transcription-filters"], "state_true": ["has_selected_gene"]})
+   reference=plan("What a state is (State rules)",
+                  ex("state-rules-rule-set", "In 3.2 a state is whatever your rule set defines: a window relative to the TSS, a size range and a test. There is no built-in PIC caller.")),
+   expect={"key_anchors": ["state-rules-rule-set"], "no_try_it": True, "allowed_anchors": ['workspace-hub', 'hub-nav-state-rules', 'hub-tab-state-rules', 'state-rules-anchors', 'state-rules-rule-set', 'state-rules-load', 'state-rules-run', 'state-rules-results', 'state-rules-select', 'state-rules-export', 'hub-tray', 'search-bar', 'gene-track']})
 
 # ── Co-accessibility ─────────────────────────────────────────────────
 _c(id="ca_enhancer_pair", category="teach_panel",

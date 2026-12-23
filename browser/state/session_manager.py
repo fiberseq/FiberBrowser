@@ -131,12 +131,26 @@ class SessionManager:
             return
         # Clear caches to free memory promptly (Python GC will handle the rest)
         _clear_caches(state)
+        # Release any private cluster pop-out read pools owned by this forked session.
+        try:
+            from services.read_pools import clear_all_pools
+            clear_all_pools(state)
+            from services.popout_tree import clear_popout_tree
+            clear_popout_tree(state)
+        except Exception as e:
+            print(f"[session-gc] read pool cleanup failed: {e}")
         # Consensus runs keep artifacts and a fit cache on disk.
         try:
             from services.consensus_workflow import dispose_session
             dispose_session(state)
         except Exception as e:
             print(f"[session-gc] consensus cleanup failed: {e}")
+        # Prepared checkpoint candidates may hold FASTA/pool handles until evicted.
+        try:
+            from services.checkpoints import dispose_workspace_checkpoints
+            dispose_workspace_checkpoints(state)
+        except Exception as e:
+            print(f"[session-gc] checkpoint cleanup failed: {e}")
         # Plugin packs drop their own work (each hook reports its own failure).
         from plugins.packs import run_hooks
         run_hooks("session_dispose", state)

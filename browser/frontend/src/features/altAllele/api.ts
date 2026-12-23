@@ -1,4 +1,6 @@
 import { fetchJson } from '../../api/sharedFetch';
+import { useBrowserStore } from '../../stores/browserStore';
+import { datasetHiddenJson } from '../insertion/datasetHidden';
 import type { Dataset } from '../../types/dataset';
 import type { AltAlleleInfo, AltAlleleLayout } from './types';
 import type { PanelGenomeInfo } from '../../api/panelGenomes';
@@ -48,8 +50,16 @@ export interface InsertionClusterSummary {
 
 /** GET /api/insertions/clusters: the insertions (>= minLen) in a region of a BAM dataset. */
 export async function insertionClustersInView(datasetId: string, chrom: string, start: number, end: number, minLen: number): Promise<{ success: boolean; error?: string; clusters: InsertionClusterSummary[] }> {
+  // The reads the panel shows rank the insertions (as the Insertions in view list): the duplicate / QC-fail toggles,
+  // with Spanning reads only the molecules spanning this view, and never a read hidden with Hide read in the dataset
+  // (merge audit 63 Codex 321 r3 #16).
+  const st = useBrowserStore.getState();
+  const hidden = datasetHiddenJson(datasetId, st);
   const params = new URLSearchParams({
     chrom, start: String(Math.max(0, Math.floor(start))), end: String(Math.ceil(end)), dataset_id: datasetId, min_len: String(minLen),
+    include_duplicates: String(Boolean(st.showDuplicateReads)), include_qcfail: String(Boolean(st.showQcFailReads)),
+    ...(st.spanningOnly ? { view_start: String(Math.max(0, Math.floor(start))), view_end: String(Math.ceil(end)) } : {}),
+    ...(hidden ? { hidden_reads: hidden } : {}),
   });
   return fetchJson(`/api/insertions/clusters?${params}`);
 }

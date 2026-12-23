@@ -262,6 +262,8 @@ function serverActivityMeta(item: ServerActivityItem, scope: string[]): {
       return { rank: 2, claims: ['/api/scan_peaks'], supersedes: ['j:scan'] };
     case 'sort_reads':
       return { rank: 2, claims: ['/api/sort_reads'], supersedes: [] };
+    case 'popout_materialize':
+      return { rank: 3, claims: ['/api/datasets/pop_out_clusters'], supersedes: [] };
     case 'genome_load':
     case 'gtf_load':
       return { rank: 2, claims: ['/api/load_genome', '/api/load_fasta', '/api/load_gtf'], supersedes: [] };

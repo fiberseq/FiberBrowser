@@ -255,12 +255,11 @@ try {
     await shoot(gpage, 'guide/x19_metaprofile_follow_layers.png');
   });
   await shot('min-footprints', async () => {
-    await gpage.getByTestId('settings-rail-file').click();
-    await gpage.getByTestId('settings-search-input').fill('min footprints');
-    const control = gpage.getByTestId('settings-sidebar').locator('[data-setting-id="view.min-footprints"]');
-    await control.waitFor();
-    await control.scrollIntoViewIfNeeded();
+    // 3.2: in the toolbar's Filter group, opened (threshold, default, All reads, auto-relax, the count in view).
     await settle(gpage, 1500);
+    await gpage.getByTestId('min-footprints-chip').click();
+    await gpage.getByTestId('min-footprints-popover').waitFor();
+    await settle(gpage, 800);
     await shoot(gpage, 'guide/x20_min_footprints.png');
   });
   await gpage.close();

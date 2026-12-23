@@ -7,9 +7,10 @@
  */
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -92,7 +93,7 @@ const nucSourceColor = (page: Page) => getState(page, s => {
 
 async function openLayerColours(page: Page) {
   const panel = page.locator('[data-panel-content-type="colormap"]');
-  if (!(await panel.isVisible().catch(() => false))) await panelButton(page, 'colormap').click();
+  if (!(await panel.isVisible().catch(() => false))) await openRailTile(page, 'colormap');
   await expect(panel).toBeVisible({ timeout: 15_000 });
   const details = panel.getByTestId('layer-colours-details');
   if (!(await details.evaluate(el => (el as HTMLDetailsElement).open))) await details.locator('summary').click();
@@ -145,7 +146,7 @@ test('a nucleosome layer colour reaches the read track, metaprofile and cluster 
   await expect.poll(() => metaprofilePicked(page), { timeout: 20_000 }).toBeGreaterThan(0);
 
   await cluster(page);
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const clusters = page.locator('[data-panel-content-type="cluster-detail"]');
   await clusters.locator('[data-analysis-tab="profiles"]').click();
   const chart = clusters.locator(`[data-testid="cluster-profile-chart"][data-layer="${nucKey}"]`);

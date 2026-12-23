@@ -1,0 +1,407 @@
+{
+  "description": "Shared Python/TypeScript refill identity parity fixture (R17-H05, R17-H06, R18-H04).",
+  "cases": [
+    {
+      "name": "default_colormap_empty_refill_nonempty_rules",
+      "stateKey": "demo",
+      "datasetId": "demo",
+      "datasetsHaveSignalTags": false,
+      "frontend": {
+        "chrom": "chr19",
+        "start": 1000,
+        "end": 5000,
+        "panels": [
+          {
+            "id": "p1",
+            "contentType": "dataset",
+            "datasetId": "demo",
+            "stateKey": "demo"
+          }
+        ],
+        "activeColormap": {
+          "name": "Default",
+          "rules": [],
+          "qualityFilters": [
+            {
+              "layer": "fire",
+              "qualityName": "aq",
+              "minValue": 230,
+              "enabled": true
+            }
+          ]
+        },
+        "minFootprints": 5,
+        "minFpQuality": 0,
+        "spanningOnly": false,
+        "showDuplicateReads": false,
+        "showQcFailReads": false,
+        "hideTerminalGaps": true,
+        "terminalGapThreshold": 500,
+        "signalFilters": {
+          "hideBackground": false,
+          "excludeUnscored": false,
+          "requireDetectable": false,
+          "requireStructure": false
+        },
+        "clusterAssignments": {
+          "demo": {
+            "r_fit_1": 0,
+            "r_fit_2": 1
+          }
+        },
+        "clusterFocus": {
+          "demo": [
+            0
+          ]
+        },
+        "clusterPatterns": {
+          "0": [
+            1,
+            0
+          ],
+          "1": [
+            0,
+            1
+          ]
+        },
+        "clusterPeakRegions": [
+          {
+            "chrom": "chr19",
+            "start": 1100,
+            "end": 1300
+          }
+        ],
+        "clusterModelSignature": "sig-parity-1",
+        "clusterModelLabelSpace": "default",
+        "clusterLabelSpace": {
+          "demo": "default"
+        },
+        "clusterFeatureRules": [
+          {
+            "id": "rule-1",
+            "name": "Wide nuc",
+            "autoName": "Wide nuc",
+            "nameEdited": false,
+            "enabled": true,
+            "scope": {
+              "kind": "selectedPeaks",
+              "peakLevelMin": null,
+              "peakLevelMax": null,
+              "geneId": null,
+              "geneName": null,
+              "genePart": "full",
+              "transcriptId": null,
+              "transcriptName": null,
+              "region": null,
+              "regionLabel": null
+            },
+            "terms": [
+              {
+                "id": "t1",
+                "source": "layer",
+                "layer": "nuc",
+                "sizeMin": 0,
+                "sizeMax": null,
+                "qualityGates": []
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "modelDigest": "104476ad61037241",
+        "scopeDigest": "all:0:c7c07cb",
+        "readPolicyKey": "5|0|0|0|0|0000|fire:aq:230",
+        "qualityFiltersKey": "[{\"layer\":\"fire\",\"quality_name\":\"aq\",\"min_value\":230}]",
+        "clusterFeatureRulesJson": "[{\"autoName\":\"Wide nuc\",\"enabled\":true,\"id\":\"rule-1\",\"name\":\"Wide nuc\",\"nameEdited\":false,\"scope\":{\"geneId\":null,\"geneName\":null,\"genePart\":\"full\",\"kind\":\"selectedPeaks\",\"peakLevelMax\":null,\"peakLevelMin\":null,\"region\":null,\"regionLabel\":null,\"transcriptId\":null,\"transcriptName\":null},\"terms\":[{\"id\":\"t1\",\"layer\":\"nuc\",\"qualityGates\":[],\"sizeMax\":null,\"sizeMin\":0,\"source\":\"layer\"}]}]"
+      }
+    },
+    {
+      "name": "custom_filters_excluded_reads_signal_tags_and_gap",
+      "stateKey": "panel_dup",
+      "datasetId": "demo",
+      "datasetsHaveSignalTags": true,
+      "frontend": {
+        "chrom": "chr19",
+        "start": 2000,
+        "end": 8000,
+        "panels": [
+          {
+            "id": "p2",
+            "contentType": "dataset",
+            "datasetId": "demo",
+            "stateKey": "panel_dup"
+          }
+        ],
+        "activeColormap": {
+          "name": "Custom",
+          "rules": [],
+          "qualityFilters": [
+            {
+              "layer": "msp",
+              "qualityName": "aq",
+              "minValue": 210,
+              "enabled": true
+            },
+            {
+              "layer": "m6a",
+              "qualityName": "ml",
+              "minValue": 180,
+              "enabled": false
+            }
+          ]
+        },
+        "minFootprints": 3,
+        "minFpQuality": 12,
+        "spanningOnly": true,
+        "showDuplicateReads": true,
+        "showQcFailReads": false,
+        "hideTerminalGaps": true,
+        "terminalGapThreshold": 250,
+        "signalFilters": {
+          "hideBackground": true,
+          "excludeUnscored": false,
+          "requireDetectable": true,
+          "requireStructure": false
+        },
+        "filteredReadIds": {
+          "panel_dup": [
+            "read_b",
+            "read_a",
+            "read_c"
+          ]
+        },
+        "jupyterReadFilter": {
+          "demo": [
+            "read_a",
+            "read_c",
+            "read_d"
+          ]
+        },
+        "excludedReadIds": {
+          "panel_dup": [
+            "read_c"
+          ]
+        },
+        "clusterAssignments": {
+          "panel_dup": {
+            "read_a": 0,
+            "read_b": 1
+          }
+        },
+        "clusterFocus": {
+          "panel_dup": [
+            0
+          ]
+        },
+        "clusterPatterns": {
+          "0": [
+            0.9,
+            0.1
+          ],
+          "1": [
+            0.2,
+            0.8
+          ]
+        },
+        "clusterPeakRegions": [
+          {
+            "chrom": "chr19",
+            "start": 2500,
+            "end": 3000
+          }
+        ],
+        "clusterModelSignature": "sig-parity-2",
+        "clusterModelLabelSpace": "spaceA",
+        "clusterLabelSpace": {
+          "panel_dup": "spaceA"
+        },
+        "clusterFeatureRules": [
+          {
+            "id": "rule-2",
+            "name": "Short TF",
+            "autoName": "Short TF",
+            "nameEdited": false,
+            "enabled": true,
+            "scope": {
+              "kind": "currentWindow",
+              "peakLevelMin": null,
+              "peakLevelMax": null,
+              "geneId": null,
+              "geneName": null,
+              "genePart": "full",
+              "transcriptId": null,
+              "transcriptName": null,
+              "region": null,
+              "regionLabel": null
+            },
+            "terms": [
+              {
+                "id": "t2",
+                "source": "layer",
+                "layer": "tf",
+                "sizeMin": 0,
+                "sizeMax": null,
+                "qualityGates": []
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "modelDigest": "a463d12e9ad2bce2",
+        "scopeDigest": "2:1:8fd210d3",
+        "readPolicyKey": "3|12|1|1|0|1010|fire:aq:210|gap250",
+        "qualityFiltersKey": "[{\"layer\":\"fire\",\"quality_name\":\"aq\",\"min_value\":210}]",
+        "clusterFeatureRulesJson": "[{\"autoName\":\"Short TF\",\"enabled\":true,\"id\":\"rule-2\",\"name\":\"Short TF\",\"nameEdited\":false,\"scope\":{\"geneId\":null,\"geneName\":null,\"genePart\":\"full\",\"kind\":\"currentWindow\",\"peakLevelMax\":null,\"peakLevelMin\":null,\"region\":null,\"regionLabel\":null,\"transcriptId\":null,\"transcriptName\":null},\"terms\":[{\"id\":\"t2\",\"layer\":\"tf\",\"qualityGates\":[],\"sizeMax\":null,\"sizeMin\":0,\"source\":\"layer\"}]}]"
+      }
+    },
+    {
+      "name": "small_exponent_and_non_bmp_parity",
+      "stateKey": "demo",
+      "datasetId": "demo",
+      "datasetsHaveSignalTags": false,
+      "frontend": {
+        "chrom": "chr19",
+        "start": 1000,
+        "end": 5000,
+        "panels": [
+          {
+            "id": "p1",
+            "contentType": "dataset",
+            "datasetId": "demo",
+            "stateKey": "demo"
+          }
+        ],
+        "activeColormap": {
+          "name": "SmallFloat",
+          "rules": [],
+          "qualityFilters": [
+            {
+              "layer": "fire",
+              "qualityName": "aq",
+              "minValue": 1e-6,
+              "enabled": true
+            }
+          ]
+        },
+        "minFootprints": 5,
+        "minFpQuality": 0,
+        "spanningOnly": false,
+        "showDuplicateReads": false,
+        "showQcFailReads": false,
+        "hideTerminalGaps": true,
+        "terminalGapThreshold": 500,
+        "signalFilters": {
+          "hideBackground": false,
+          "excludeUnscored": false,
+          "requireDetectable": false,
+          "requireStructure": false
+        },
+        "clusterAssignments": {
+          "demo": {
+            "r_fit_1": 0,
+            "r_fit_2": 1
+          }
+        },
+        "clusterFocus": {
+          "demo": [
+            0
+          ]
+        },
+        "clusterPatterns": {
+          "0": [
+            1e-6,
+            1e-7,
+            0.5
+          ],
+          "1": [
+            0,
+            1,
+            1e-6
+          ]
+        },
+        "clusterPeakRegions": [
+          {
+            "chrom": "chr19",
+            "start": 1100,
+            "end": 1300,
+            "label": "peak-🧬"
+          }
+        ],
+        "clusterModelSignature": "sig-🧬-1e-6",
+        "clusterModelLabelSpace": "space-🧬",
+        "clusterLabelSpace": {
+          "demo": "space-🧬"
+        },
+        "clusterMetricCohort": {
+          "threshold": 1e-6,
+          "epsilon": 1e-7,
+          "label": "🧬"
+        },
+        "clusterFeatureRules": [],
+        "filteredReadIds": {
+          "demo": [
+            "read-🧬-1",
+            "read-a"
+          ]
+        },
+        "excludedReadIds": {
+          "demo": [
+            "excl-🧬"
+          ]
+        },
+        "clusterRefill": true
+      },
+      "expected": {
+        "modelDigest": "03861ba294c2f99e",
+        "scopeDigest": "2:1:890aaf77",
+        "readPolicyKey": "5|0|0|0|0|0000|fire:aq:0.000001",
+        "qualityFiltersKey": "[{\"layer\":\"fire\",\"quality_name\":\"aq\",\"min_value\":0.000001}]",
+        "clusterFeatureRulesJson": "[]"
+      }
+    }
+  ],
+  "negative_cases": [
+    {
+      "name": "panel_label_space_mismatch",
+      "baseCase": "default_colormap_empty_refill_nonempty_rules",
+      "frontendPatch": {
+        "clusterLabelSpace": {
+          "demo": "other"
+        }
+      },
+      "refillPatch": {},
+      "expectedFrontendReason": "panel_not_refill_eligible"
+    },
+    {
+      "name": "fractional_viewport_start_mismatch",
+      "baseCase": "default_colormap_empty_refill_nonempty_rules",
+      "frontendPatch": {},
+      "refillPatch": {
+        "start": 1000.5
+      },
+      "expectedFrontendReason": "viewport_mismatch"
+    },
+    {
+      "name": "empty_panel_label_space_mismatch",
+      "baseCase": "default_colormap_empty_refill_nonempty_rules",
+      "frontendPatch": {
+        "clusterLabelSpace": {
+          "demo": ""
+        }
+      },
+      "refillPatch": {},
+      "expectedFrontendReason": "panel_not_refill_eligible"
+    },
+    {
+      "name": "missing_model_signature_without_optional_refill_fields",
+      "baseCase": "default_colormap_empty_refill_nonempty_rules",
+      "frontendDeleteKeys": ["clusterModelSignature"],
+      "frontendPatch": {},
+      "refillDeleteKeys": ["modelDigest", "scopeDigest", "readPolicyKey", "qualityFiltersKey"],
+      "refillPatch": {},
+      "expectedFrontendReason": "panel_not_refill_eligible"
+    }
+  ]
+}

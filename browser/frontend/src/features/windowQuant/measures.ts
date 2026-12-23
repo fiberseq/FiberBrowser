@@ -50,7 +50,9 @@ export interface MeasureDef {
   windowed: boolean;
   /** Genomic span (families: the class / variant / geometry), for "overlaps the window". */
   span?: [number, number];
-  available: true | { reason: string; step?: MeasureStep };
+  /** The chromosome of `span`: a measure loaded once counts only at hits on this chromosome (hits.ts spreadOnce). */
+  spanChrom?: string;
+  available: true | { reason: string; step?: MeasureStep; outsideBounds?: boolean };
   /** Short note for the header (e.g. "per molecule over the whole region"). */
   note?: string;
 }
@@ -60,6 +62,8 @@ export interface MeasureContext {
   view: { chrom: string; start: number; end: number; genome: string | null };
   /** The bounds the numbers are taken over (genomic [from, to)). */
   bounds: { from: number; to: number };
+  /** Bounds 'hits': the selected hits (hits.ts); `bounds` is then the view, and each source is loaded once per hit. */
+  hits?: ReadonlyArray<{ chrom: string; from: number; to: number }>;
   allReads: FootprintSizesTarget;
   clusters: FootprintSizesClusters | null;
   /** Data some sources get from hooks the caller runs (nucleosome regularity per molecule: 'nuc'). */

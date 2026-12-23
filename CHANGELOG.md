@@ -1,5 +1,216 @@
 # Changelog
 
+## 3.2.0 — 2026-12-23
+
+- **Built-in MCP server (`fiberbrowser mcp`) & Connect AI UI.** Connect
+  frontier AI assistants — **Google Antigravity (`agy`)**, **Codex CLI**,
+  **Claude Desktop / Claude Code**, and **Cursor** — directly to your live
+  FiberBrowser session with zero API keys or extra dependencies via
+  `fiberbrowser mcp` (or `fiberbrowser-mcp`). The 15 MCP tools let your AI
+  navigate genes and regions, scan peaks, cluster reads, pop out clusters,
+  quantify MSPs/nucleosomes/TF footprints (with genomic hotspot coordinates),
+  capture PNG screenshots of the live view, manage checkpoints, and switch
+  performance modes. Click the **✦ AI** button in the right rail for one-click
+  setup commands with auto-resolved executable paths. See
+  [Connect AI assistants (MCP)](docs/mcp.md).
+- **Overhauled Local Copilot & `⌘J` quick bubble.** The optional private local
+  Copilot now runs a faster **Qwen3-4B 4-bit** dual-mode model
+  (`mtcicero26/fiberbrowser-copilot-4b-v6-q4`) supporting both **Guide me**
+  (step-by-step UI instructions) and **Run actions** (including multi-step
+  ordinal peak and viewport TSS clustering), with one-click Apple Silicon MLX
+  setup, a **`⌘J`** quick bubble, and a non-blocking **What's new in 3.2**
+  mini-tutorial popup on first launch.
+- **Cleaner top bar and color-coded right rail.** **Browser | Hub | Plots**
+  moved to a compact top-bar toggle, the four rail settings icons collapsed
+  into a single **⚙** gear with in-drawer tabs (**File**, **Genome**, **View**,
+  **Analysis**), a dedicated **✦** rail button opens AI & Copilot, and the
+  right rail keeps color-coded panel tiles with folded strips by default for
+  **Reads** and **Vars**.
+- **Cluster pop-outs and the Pop-out tree.** Pop out any cluster (or selected
+  clusters) from the **Clusters** panel or toolbar into its own standalone
+  restricted dataset so you can pan, sub-cluster, quantify, call variants, and
+  compare it side by side with other datasets. On displayed-reads fits, pop-out
+  immediately refills every matching read from the full working set (matching
+  **Hide others**). Choose **Freeze** (fixed snapshot) or **Follow** (tracks
+  refreshed membership), pop out linked twins across panels, and organize every
+  open and closed pop-out in **Data & Sessions › Pop-out tree** with folders,
+  notes, window names, lazy reopen, undoable trim, and standalone **Save
+  tree… / Open tree…** JSON export/import.
+- **Checkpoints and projects.** Save named, versioned workspace checkpoints
+  from the top bar's **Checkpoints** button (beside Undo/Redo) or History
+  panel: compare two checkpoints side by side, restore exact workspace state
+  and completed cluster refills without re-running assignment, branch into a
+  new line of exploration, switch projects, rely on automatic safety
+  checkpoints before destructive actions, and export v3 sessions with
+  checkpoints included.
+- **Toolbar Performance mode & Custom preset.** Switch between **Auto**,
+  **High**, **Standard**, **Low**, and **Custom** directly from the top bar
+  without opening Settings, or click **Release caches** to free working-set and
+  profile caches on demand. **Custom** exposes per-setting controls for sample
+  target, working-read cap, decode workers, BAM threads, cache budgets, All-mode
+  display cap, and the in-RAM molecule buffer. Deep narrow loci in **Low** mode
+  now sample up to the 2,000-read working cap cleanly, and SV molecule spooling
+  uses compressed BGZF temp files plus a mode-scaled RAM buffer.
+- **Faster deep-locus navigation, displayed-reads clustering & SV floor.**
+  Clustering runs on the displayed reads first for rapid response and refills
+  from the full working set on demand when you focus (**Hide others**) or pop
+  out a cluster; panning preserves cluster focus. The **Differences** row
+  applies an adaptive SV display floor so rare 1-read SVs no longer clutter
+  deep loci, and initial-load auto peak scans are no longer starved by
+  background status polling.
+- **Min footprints is in the toolbar.** The read filter that is on by default
+  now sits in the Filter group, always on show with its value and how many
+  reads it hides in view (*Min footprints 5 (default) · 29 of 3,202
+  hidden*). Click it for the threshold, **Reset to default**, **All reads,
+  including uncalled** and auto-relax; it says when auto-relax lowered the
+  default. The sidebar's Read Filters points there. Python:
+  `get_read_filters()` reports the default and the counts, and
+  `get_hidden_reads()` counts any region.
+- **The rail is grouped.** The panel tiles sit in seven groups: Find, Reads,
+  Variants, Compare, Data, View and Tools. Click a group's header to fold it
+  to a strip of its tiles' colours, and click the strip to open it again.
+  Compare, View and Tools start folded, and the group of an open panel stays
+  open. Folds are kept on this computer. Three tiles have new colours so that
+  every tile is easy to tell apart: Find sequence, Rules and Labeling.
+- **Tutorial moved to the menus.** It opens from the **⋮** menu, **Help ›
+  Tutorial** in the app and ⌘K, and no longer has a rail tile.
+- **Select classes with a right-click.** Right-click a footprint class, an NFR
+  variant or a regularity geometry above the reads to select it. The menu
+  filters, clusters and sorts the reads by the selected classes, and the
+  selection bar in the toolbar's Cluster group shows them as chips with
+  Filter, Combinations, Split and Quantify. Shift- or ⌘-click adds or removes
+  a class.
+- **One selection everywhere.** The class tracks, the Feature hub's rows, the
+  selection bar and the Python client share one selection, saved with the
+  session. Sessions from 3.1 keep their hub selection.
+- **Combinations.** A new Feature hub tab counts each present/absent
+  combination of the selected classes per dataset, with each class's
+  prevalence and pairwise association.
+- **The Feature hub is one workspace for find, select and compare.** **H**
+  (or **Hub** in the workspace toggle) opens it in a full window beside
+  Browser and Plots, with a navigation column, an Overview of everything found
+  in view, a selection tray, and its tabs by section: **Find** (Footprint
+  classes, NFR families, Nucleosomes, State rules), **Sets** (All feature
+  sets), **Compare** (Combinations, Associate) and **Apply** (Overlay). Docked
+  beside the reads, it shows the same tabs as a strip. Switching keeps the
+  locus, the selection and the filters. On a meta-locus, Footprint classes and
+  Combinations work and the other tabs say why they need a real locus. See
+  [Feature hub workspace](docs/workflows/hub-workspace.md).
+- **Footprints, NFRs and Nucleosomes moved into the hub.** They are its Find
+  tabs, with their 3.1 contents, and have no rail tiles. ⌘K, links, scripts
+  (`open_panel`) and Cmd/Ctrl+click on a footprint open the tab. Nucleosomes
+  holds several analyses, each with its own scope, from its Analysis picker.
+- **State rules replace the Transcription panel.** Find › State rules labels
+  each read by rules you write (source layers, sizes, a window relative to
+  each anchor, tests, density and dependencies) at the TSSs and TESs of the
+  genes in view, picked genes or BED sites. It gives the share of reads in
+  each state per anchor and dataset with Wilson intervals, the joint states at
+  two anchors, state layers on the reads (`st_<id>`) and a TSV. Rule sets are
+  JSON files. The Transcription panel is gone; Cmd/Ctrl+click on a gene opens
+  State rules.
+- **Old sessions open in the hub.** A session saved with Footprints, NFRs,
+  Nucleosomes or Transcription open opens the docked hub at that tab with its
+  settings; nucleosome geometry sets keep their ids, and a Transcription
+  panel's gene becomes a State rules anchor (a line in the hub says what did
+  not carry over). Sessions saved by 3.2 still open in 3.1 with the active Find
+  tab as a panel.
+- **The 3.1 layout, for 3.2.x only.** `?hub_workspace=0` in the address, or
+  **Settings › Reads & Display › Read Display › Feature hub workspace** off,
+  brings back the 3.1 layout (no Hub workspace; Footprints, NFRs, Nucleosomes
+  and Transcription as panels). It is kept on this computer until turned on
+  again, and goes away in 3.3.
+- **Quantify over the selected hits.** The Quantify card's **Bounds ›
+  Selected hits** measures over every selected hit (each read and hit pair is
+  one unit; hits outside the view read their own locus). One hit gives the
+  same result as a window over it.
+- **Tour.** The guided tour shows the Hub button and the Find tabs. The hub's
+  sets load in a tour tab and on a public server (a tour tab's hub showed
+  "API error 403").
+- **Several windows in Quantify.** A metaprofile can carry several named
+  windows, each drawn as a coloured box with handles to move and resize it.
+  Each window has its own measures and statistic: mean (the default), sum or
+  max. A footprint class or NFR picked as a measure gets a window over its own
+  span. The card draws one bar per window in the window's colour, and the
+  table and TSV name the window and statistic. Sessions with one window open
+  as before.
+- **Differential and Quantify in the hub.** Compare › Differential tests the
+  selected classes (or everything found in view) between two datasets, and
+  Compare › Quantify runs the Quantify card at full width. **Compare by ›
+  Selection** groups reads by the selected classes: carriers against
+  non-carriers of the first class by default, or every combination. Its
+  numbers equal the Combinations shares. Differential left the Plots builder;
+  a kept Differential card opens in the hub. Clusters › Differences links to
+  the hub's Differential with the two picked clusters.
+- **Δ and q in the Find tables.** With two or more datasets open, the
+  Footprint classes table, the NFR family cards and the Nucleosomes geometry
+  table show each class's change in share against the first dataset (Δ) and
+  its adjusted p (q), from the same test as Differential.
+- **Synchronise regions sits in the Find group** of the rail. Compare holds
+  Contacts and appears when a contact map is loaded.
+- **Plain labels.** Find classes opens with a short Basic block (CpG mask for
+  DddA, class stringency, CPU cores); the rest is under Advanced. Labels and
+  help in the run wizard, Library re-call and the hub use plain words, and
+  diagnostic layers are hidden from the layer pickers.
+- **Carriers of a graph insertion.** Right-click an insertion in the graph
+  view for **Quantify this insertion…** and a **Carriers** menu: select,
+  filter or split the reads by carriers and non-carriers, and compare them per
+  dataset in a card with a profile along the insertion.
+- **DddA CpG mask.** With FiberHMM 3.3, the run wizard, Library re-call and
+  Find classes offer the DddA CpG mask, including **Off** for organisms
+  without CpG methylation such as *Drosophila*. Find classes follows the mask
+  recorded in the BAMs, and when inputs were made with different masks it
+  shows FiberHMM's message with buttons to run with the mask on or off. With
+  FiberHMM 3.2 the control is hidden.
+- **FiberHMM 3.3.** FiberBrowser 3.2 works with FiberHMM 3.2.2 and 3.3, and the
+  apps bundle FiberHMM 3.3.4. Files from
+  FiberHMM 3.3 carry `MA` tags only; FiberBrowser reads them as before. The in-app updater offers a FiberHMM
+  release only below 3.4 and only when the app's bundled environment meets
+  its dependencies. Pip installs still allow `fiberhmm[consensus]>=3.2.2,<4`.
+- **FiberHMM updates after an app update.** Installing a FiberHMM update
+  failed with "Unsupported FiberHMM overlay version." when an earlier app had
+  left settings for a FiberHMM this app no longer loads, and the update was
+  then offered at every check. Installing and **Use bundled FiberHMM** both
+  work now, and the old FiberHMM folders are removed.
+- **Analyses use the reads you see (from 3.1.3).** Every analysis follows the
+  read filters, as the read track does (Min footprints, signal filters, shown
+  duplicates and QC-fail reads, footprint quality, spanning reads only and
+  reads you hid). That includes the hub's Find, Compare and Quantify, the
+  Nucleosomes panel, Plots, scans and the Python API. A request without a
+  value uses the browser's default of 5. Quantify states its read basis in
+  one line, for example "4,560 reads (Min footprints 5)". A view of files
+  without footprint calls switches to **All reads, including uncalled** by
+  itself, and says so. `BrowserClient.cluster` uses Min footprints 5 by
+  default. An app that installed a FiberHMM update no newer than the one it
+  bundles runs the bundled FiberHMM and says so.
+- **Quantify window is an analysis panel.** It opens from its rail tile or a
+  metaprofile's right-click menu, has the usual header and close, keeps its
+  size while you pick measures, and reopens with its last inputs. Its window
+  section holds the x-axis, Select window, the window's bounds and
+  **+ Window**. The hub's Compare › Quantify shows the same Metaprofile
+  section and a link to the panel.
+- **A clean main view.** The metaprofile row carries no controls, and the
+  window band shows only while the Quantify window panel is open.
+- **Relative axis in its own band.** The relative axis is drawn as a normal
+  x-axis under the metaprofile, so it never covers the curves. Headless
+  figures draw it too.
+- **Fixes.** Find classes finishes and draws its class track even if you leave
+  its tab while it runs. Dragging a window on a metaprofile no longer gets
+  stuck in "Selecting…" when the view redraws during the drag.
+- **Plots.** The Nucleosome spacing and Group by BED file placeholders are
+  gone; Where = BED region sets does the second. A kept plot that used either
+  opens as a metaprofile, or without grouping, and says so.
+- **The Python API follows the hub.** New `BrowserClient` methods select
+  classes and read the selection back (`select_classes`,
+  `get_feature_selection`, `clear_feature_selection`), show and read the hub
+  (`set_hub_tab`, `get_hub_state`, `get_feature_sets`, `query_hits`,
+  `run_overlay`), find classes, NFRs and nucleosome geometries, and compare
+  them (`get_combinations`, `run_association`, `run_differential`), and run
+  State rules (`label_states`, `get_read_states`, `quantify_states`,
+  `figure_states`, `write_state_bam`). `set_workspace("hub")` opens the full
+  window. `quantify` takes several windows and, with `hits=[...]`, the
+  selected hits. See the
+  [Jupyter API](docs/jupyter-api.md#feature-hub-find-compare-and-quantify-32).
+
 ## 3.1.8 — 2026-12-22
 
 - **Faster displayed-reads clustering, preserved cluster focus on pan, and cleaner SV display.**
@@ -10,7 +221,6 @@
   while panning as long as cluster peaks remain in view, and structural variants
   now apply a configurable 1% minimum allele-frequency floor alongside minimum
   read support so ultra-rare singleton calls do not clutter high-depth loci.
-
 - **Faster startup and reliable auto-jump to reads.** Initial startup status
   probing now bounds dense BAM and BigBed coverage scans, isolates probe reads
   on private file handles so they do not wait behind active read loads, and
@@ -355,6 +565,14 @@ read panel agree. The apps bundle FiberHMM 3.2.2, and pip installs pull it.
   track hubs and share links, and Dfam TE downloads. 3.1.1 uses the
   certificate file it ships with. Earlier Mac apps can't offer 3.1.1
   themselves: download it from the releases page.
+- **Genome downloads show their progress.** Loading a catalog genome, "Reset
+  to hg38 genes", a recent genome and a panel genome show a card with a bar,
+  the bytes received of the total, the rate and the stage (download,
+  decompress, "Indexing genes…"). Cancel stops the download, removes the
+  partial file and keeps the loaded annotation. `load_genome`,
+  `reset_annotation`, `open_recent_genome` and `attach_panel_genome` take a
+  `progress` callback. A FiberHMM update shows its
+  download the same way and can be cancelled before it is installed.
 - **Nucleosome recall: Topology.** The run wizard's advanced options offer
   "Nucleosome recall: Conservative (default) / Topology" for Hia5 and DddB.
   Topology keeps fragment structure in nucleosome recall and works well on

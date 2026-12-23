@@ -3,8 +3,7 @@ import '../testSetup';
 import { describe, expect, it } from 'vitest';
 import { useBrowserStore } from '../../stores/browserStore';
 import { hubProviders } from '../hub/hubState';
-import { clearHubSv, registerSvHubProvider, rememberHubSv } from './hubProvider';
-import { readPolicyKeyOf } from '../../utils/readPolicyKey';
+import { clearHubSv, hubSvPolicy, registerSvHubProvider, rememberHubSv } from './hubProvider';
 
 const view = { chrom: 'chr1', start: 0, end: 10_000 } as never;
 const feed = (informative: number) => ({ datasetId: 'ds', chrom: 'chr1', start: 0, end: 10_000, dataChrom: 'chr1', dataStart: 0, dataEnd: 10_000,
@@ -17,11 +16,11 @@ describe('hub SV feeds follow the read filters (C-17)', () => {
     useBrowserStore.setState({ datasets: [{ id: 'ds', label: 'DS', data_type: 'bam' }], panels: [], minFootprints: 0 } as never);
     const sets = () => hubProviders().find(p => p.id === 'sv')!.sets(useBrowserStore.getState(), view);
     clearHubSv();
-    rememberHubSv(feed(20), readPolicyKeyOf(useBrowserStore.getState()));
+    rememberHubSv(feed(20), hubSvPolicy(useBrowserStore.getState(), 'ds'));
     expect(sets()).toHaveLength(1);
     useBrowserStore.setState({ minFootprints: 5 } as never);   // tightened: the Min 0 feed is stale
     expect(sets()).toHaveLength(0);
-    rememberHubSv(feed(8), readPolicyKeyOf(useBrowserStore.getState()));
+    rememberHubSv(feed(8), hubSvPolicy(useBrowserStore.getState(), 'ds'));
     expect(sets()).toHaveLength(1);
     clearHubSv();
   });

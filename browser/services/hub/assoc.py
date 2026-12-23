@@ -88,6 +88,11 @@ def _num(v, default, lo=None, hi=None, cast=int):
     return x
 
 
+def _request_flag(which: str) -> bool:
+    from services.signal_evidence import request_include_duplicates, request_include_qcfail
+    return request_include_duplicates() if which == 'duplicates' else request_include_qcfail()
+
+
 def normalize_request(req: dict) -> dict:
     """The run definition, validated (raises AssocInputError with a message for the user)."""
     if not isinstance(req, dict):
@@ -117,8 +122,10 @@ def normalize_request(req: dict) -> dict:
         metric='R' if o.get('metric') == 'R' else 'R_minus_null',
         strataBed=str(o.get('strataBed') or '') or None,
         anchorBed=str(o.get('anchorBed') or '') or None,
-        includeDuplicates=bool(o.get('includeDuplicates')),
-        includeQcFail=bool(o.get('includeQcFail')),
+        # Duplicate / QC-fail reads: the request's options, else the request's read policy (the read track's toggles,
+        # the Python client's set_read_policy), as every other analysis reads them (merge audit 63 Codex r1 #10).
+        includeDuplicates=bool(o['includeDuplicates']) if o.get('includeDuplicates') is not None else _request_flag('duplicates'),
+        includeQcFail=bool(o['includeQcFail']) if o.get('includeQcFail') is not None else _request_flag('qcfail'),
         heldOut=bool(o.get('heldOut')) and mode == 'M2' and (response or {}).get('kind') == 'phasing',
     )
     group = req.get('group') if isinstance(req.get('group'), dict) else None
@@ -126,14 +133,26 @@ def normalize_request(req: dict) -> dict:
         raise AssocInputError(f'Unknown group {group.get("kind")!r}')
     scope = req.get('scope') if isinstance(req.get('scope'), dict) else {'kind': 'view'}
     datasets = [str(d) for d in (req.get('datasets') or []) if isinstance(d, str)]
+    view = req.get('view')
+    view = ({'chrom': str(view['chrom']), 'start': int(view['start']), 'end': int(view['end'])}
+            if isinstance(view, dict) and view.get('chrom') is not None and view.get('start') is not None and view.get('end') is not None
+            else None)
+    # The reads hidden with Hide read in any of a dataset's panels ({dataset: [read ids]}; merge audit 63 Codex r2 #5):
+    # admitted as no molecule (assoc_inputs.read_hidden), and part of the kept definition the browser matches runs by.
+    hidden = req.get('hidden_reads')
+    hidden = {str(d): sorted({str(x) for x in v if x}) for d, v in hidden.items() if isinstance(v, list) and v} \
+        if isinstance(hidden, dict) else {}
     return dict(mode=mode, a=a, b=b, response=response, group=group if group and group.get('kind') not in (None, 'none') else None,
                 scope=scope, datasets=datasets, options=options, label=str(req.get('label') or '')[:200],
-                question=str(req.get('question') or '')[:40] or None)
+                question=str(req.get('question') or '')[:40] or None,
+                **({'hidden_reads': hidden} if hidden else {}),
+                # With Spanning reads only, the browser's view: browser hits' states keep the reads spanning it.
+                **({'view': view} if view else {}))
 
 
 # ------------------------------------------------------------------ gathering
 def _gather(state, ref: dict, regions, mols: Molecules, datasets, *, states: bool, label: str,
-            include_qcfail: bool = False) -> HitTable:
+            include_qcfail: bool = False, include_duplicates: bool = False) -> HitTable:
     kind = ref.get('kind')
     if kind == 'scan':
         table = scan_set_hits(state, str(ref.get('setId') or ''), regions, label=label)
@@ -147,7 +166,7 @@ def _gather(state, ref: dict, regions, mols: Molecules, datasets, *, states: boo
                 from .assoc_inputs import browser_set_states
                 browser_set_states(state, table, mols, datasets or [])
             elif table.type_id == 'var.sv':
-                sv_states(state, table, mols, datasets or [], include_duplicates=False, include_qcfail=include_qcfail)
+                sv_states(state, table, mols, datasets or [], include_duplicates=include_duplicates, include_qcfail=include_qcfail)
             else:
                 raise AssocInputError(f'{table.label} have no per-molecule states in the hub yet (SVs and scan sets do)')
         return table
@@ -236,7 +255,8 @@ def run(state, defn: dict, progress=None, cancel: Optional[threading.Event] = No
     from services.background_work import Cancelled as ReadsCancelled, cancel_scope
     try:
         # the job's cancel also stops read loading and working-set projection (their own checkpoints)
-        with cancel_scope(cancel):
+        from .assoc_inputs import hidden_reads_scope
+        with cancel_scope(cancel), hidden_reads_scope(defn.get('hidden_reads')):
             out = fn(state, defn, regions, stage)
     except ReadsCancelled:
         raise Cancelled() from None
@@ -280,10 +300,12 @@ def _run_m1(state, defn, regions, stage):
     mols = Molecules()
     ds = _datasets(state, defn)
     A = _gather(state, defn['a'], regions, mols, ds, states=True, label=_label(defn['a']),
-                include_qcfail=defn['options'].get('includeQcFail', False))
+                include_qcfail=defn['options'].get('includeQcFail', False),
+                include_duplicates=defn['options'].get('includeDuplicates', False))
     same = defn['b'].get('kind') == defn['a'].get('kind') == 'scan' and defn['b'].get('setId') == defn['a'].get('setId')
     B = A if same else _gather(state, defn['b'], regions, mols, ds, states=True, label=_label(defn['b']),
-                                   include_qcfail=defn['options'].get('includeQcFail', False))
+                                   include_qcfail=defn['options'].get('includeQcFail', False),
+                include_duplicates=defn['options'].get('includeDuplicates', False))
     inputs = dict(a=A.summary(), b=B.summary(), molecules=mols.n)
     limits: List[str] = []
     for t in (A, B):
@@ -656,7 +678,8 @@ def _run_m2_scalar(state, defn, regions, stage):
     mols = Molecules()
     ds = _datasets(state, defn)
     A = _gather(state, defn['a'], regions, mols, ds, states=True, label=_label(defn['a']),
-                include_qcfail=defn['options'].get('includeQcFail', False))
+                include_qcfail=defn['options'].get('includeQcFail', False),
+                include_duplicates=defn['options'].get('includeDuplicates', False))
     inputs = dict(a=A.summary(), response=f'{module}:{column}')
     if not A.rows:
         return dict(status='empty', inputs=inputs, limits=[f'No molecule has a state for the {A.label} in the scope.'])
@@ -986,7 +1009,9 @@ def submit(state, request: dict, *, runner=None) -> dict:
                     raise Cancelled()
                 job['status'] = 'running'
                 update_progress(job, 'starting', 'Starting')
-            result = (runner or run)(state, defn, progress, job['_cancel'])
+            from services.feature_states import states_view
+            with states_view(defn.get('view')):
+                result = (runner or run)(state, defn, progress, job['_cancel'])
             with lock:
                 if job['_cancel'].is_set():
                     raise Cancelled()

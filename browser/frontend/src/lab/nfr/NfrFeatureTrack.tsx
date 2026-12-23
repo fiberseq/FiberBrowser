@@ -23,6 +23,8 @@ import { requestSplitForFeatures } from '../../utils/splitPanels';
 import { useSplitPanelStore } from '../../stores/splitPanelStore';
 import { DisclosureChevron } from '../../components/ui/Disclosure';
 import { HoverLabel, useTrackLabels } from '../../components/tracks/TrackLabels';
+import { openClassMenu } from '../../features/classSelect/menu';
+import { toggleClasses } from '../../features/classSelect/actions';
 import { TRACK_BACKGROUND } from '../../components/tracks/TrackContainerConstants';
 
 export const NFR_FEATURE_HEADER = 18;
@@ -78,7 +80,7 @@ export function nfrRef(run: Pick<NfrRun, 'jobId' | 'result'>, n: NfrRegionResult
 
 /** Click: focus it in the panel (the selection stays as it is); shift / ctrl / cmd: add to (or take out of) the selection. */
 export function clickFeature(ref: FeatureRef, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, focus: () => void) {
-  if (e.shiftKey || e.ctrlKey || e.metaKey) useBrowserStore.getState().selectFeature(ref, true);
+  if (e.shiftKey || e.ctrlKey || e.metaKey) toggleClasses([ref]);
   else focus();
 }
 
@@ -153,7 +155,7 @@ export function NfrFeatureTrack({ width, height, datasetId, panelId, collapsed =
   const title = `Find NFR variants run ${run.jobId.slice(0, 8)} on ${result.region.chrom}:${bp(result.region.start)}–${bp(result.region.end)}. `
     + (arcsOn ? 'Arcs: NFR pairs of the run the NFRs panel shows (above: open together; below: rarely together). Click an NFR or variant to select it, a second one or an arc to inspect the pair in the panel. '
       : 'Click a variant to show it in the Accessibility panel. ')
-    + '▸ shows an NFR\'s variants; shift-click selects several for Cluster, Sort and Filter (main toolbar).';
+    + '▸ shows an NFR\'s variants; shift-click selects several for Cluster, Sort and Filter (main toolbar); right-click for the class actions.';
   const reveal = (n: NfrRegionResult, variantId?: string) => showNfr(run.jobId, n.id, false, variantId);
   const toPanelPairs = () => {
     useAccessibilityStore.getState().setPanelView({ panelTab: 'coaccess', pairsMode: 'elements' });
@@ -162,7 +164,7 @@ export function NfrFeatureTrack({ width, height, datasetId, panelId, collapsed =
   // A click: with the arcs here, select (a second element: the pair, in the panel; on its NFRs tab the card shows too);
   // without them (or another run), show it in the panel as before. Shift / ctrl / cmd: the toolbar's selection.
   const clickElement = (id: string, ref: FeatureRef, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, n: NfrRegionResult, variantId?: string) => {
-    if (e.shiftKey || e.ctrlKey || e.metaKey) { useBrowserStore.getState().selectFeature(ref, true); return; }
+    if (e.shiftKey || e.ctrlKey || e.metaKey) { toggleClasses([ref]); return; }
     if (!arcsOn) { reveal(n, variantId); return; }
     if (pickElement(id) === 'pair') toPanelPairs();
     else if (useAccessibilityStore.getState().panelTab === 'nfrs') reveal(n, variantId);
@@ -265,7 +267,8 @@ export function NfrFeatureTrack({ width, height, datasetId, panelId, collapsed =
                     x={band.x} y={barsTop + 1} width={band.w} height={barsH - classRow - 2} rx={3} fill={nfrColor(n.id)} fillOpacity={isHovered ? 0.16 : 0.08}
                     stroke={isSelected ? '#111827' : isHovered ? nfrColor(n.id) : 'none'} strokeWidth={isSelected ? 2 : 1} className="cursor-pointer"
                     onMouseEnter={() => useFeatureStore.getState().setHover(ref)} onMouseLeave={() => useFeatureStore.getState().setHover(null)}
-                    onClick={e => { e.stopPropagation(); clickElement(n.id, ref, e, n); }}>
+                    onClick={e => { e.stopPropagation(); clickElement(n.id, ref, e, n); }}
+                    onContextMenu={e => openClassMenu(e, { panelId, type: 'nfr-variants' }, [ref])}>
                     <title>{`${n.id} ${bp(ref.start!)}–${bp(ref.end!)}: ${n.variants.length} variant${n.variants.length === 1 ? '' : 's'}, ${n.callable.toLocaleString()} of ${n.reads.toLocaleString()} reads callable. Click: ${arcsOn ? 'select it' : 'show in the Accessibility panel'}; shift-click: select the NFR.`}</title>
                   </rect>
                   {folded && (() => {
@@ -277,6 +280,7 @@ export function NfrFeatureTrack({ width, height, datasetId, panelId, collapsed =
                         data-testid="nfr-feature-folded" data-nfr={n.id} data-focus={nfrPicked || undefined} data-in-pair={inPair(members) || undefined} className="cursor-pointer focus:outline-none"
                         onMouseEnter={() => useFeatureStore.getState().setHover(ref)} onMouseLeave={() => useFeatureStore.getState().setHover(null)}
                         onClick={e => { e.stopPropagation(); clickElement(n.id, ref, e, n); }}
+                        onContextMenu={e => openClassMenu(e, { panelId, type: 'nfr-variants' }, [ref])}
                         onDoubleClick={e => { e.stopPropagation(); fold(n.id, true); }}
                         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clickElement(n.id, ref, e, n); } }}>
                         <title>{`${n.id}: ${n.variants.length} variants folded to one (${n.variants.map(v => v.name).join(', ')}). ▸ or double-click shows them.`}</title>
@@ -307,6 +311,7 @@ export function NfrFeatureTrack({ width, height, datasetId, panelId, collapsed =
                         className="cursor-pointer focus:outline-none"
                         onMouseEnter={() => useFeatureStore.getState().setHover(vref)} onMouseLeave={() => useFeatureStore.getState().setHover(null)}
                         onClick={e => { e.stopPropagation(); clickElement(v.id, vref, e, n, v.id); }}
+                        onContextMenu={e => openClassMenu(e, { panelId, type: 'nfr-variants' }, [vref])}
                         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clickElement(v.id, vref, e, n, v.id); } }}>
                         <title>{`${n.id} ${v.name} ${v.relation}: ${bp(v.L)}–${bp(v.R)} (${bp(v.width)} bp), ${pct(v.prevalence)} of callable reads`}</title>
                         <rect x={r.x} y={y} width={r.w} height={Math.max(4, lane - 3)} rx={2} fill={colour}

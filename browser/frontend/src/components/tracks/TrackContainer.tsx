@@ -7,7 +7,10 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { useEphemeralStore } from '../../stores/ephemeralStore';
 import type { PanelConfig } from '../../types';
 import { MainViewBar, PanelSiteBar, PANEL_SITE_BAR_HEIGHT } from './PanelSiteBar';
-import { minimizedTrayShown } from './minimizedTray';
+import { groupByColumns, placeInRowBefore, type ColumnGroup } from '../../stores/panelArrangement';
+import { minimizedBarPlacement, minimizedBarShown, minimizedBarSlot } from './minimizedTray';
+import { MINIMIZED_BAR_HEIGHT, MinimizedBar, MinimizedNotice, useMinimizeAnnouncer } from './MinimizedBar';
+import { useMinimizedBarStore } from '../../stores/minimizedBarStore';
 import { usePanelLauncherStore } from '../../stores/panelLauncherStore';
 import { PanelHeader, PANEL_HEADER_HEIGHT } from './PanelHeader';
 import { DatasetPanelLayout } from './DatasetPanelLayout';
@@ -347,24 +350,6 @@ function HiddenSubTrackStrip({ panel }: { panel: PanelConfig }) {
 }
 
 /** Group row panels into columns. Panels sharing the same layoutColumn stack vertically. */
-interface ColumnGroup { column: number; panels: PanelConfig[] }
-function groupByColumns(rowPanels: PanelConfig[]): ColumnGroup[] {
-  const groups: ColumnGroup[] = [];
-  const colToIdx = new Map<number, number>(); // layoutColumn → group index
-  let nextImplicit = -1;
-  for (const p of rowPanels) {
-    const col = p.layoutColumn;
-    if (col != null && colToIdx.has(col)) {
-      groups[colToIdx.get(col)!].panels.push(p);
-    } else {
-      const c = col ?? nextImplicit--;
-      colToIdx.set(c, groups.length);
-      groups.push({ column: c, panels: [p] });
-    }
-  }
-  return groups;
-}
-
 interface Props {
   onScanPeaks?: () => void;
   scanning?: boolean;
@@ -372,7 +357,6 @@ interface Props {
 
 const isRenderModeNow = () => typeof window !== 'undefined' && !!window.__FIBERBROWSER_RENDER_MODE;
 const ROW_COLLAPSE_BAR_HEIGHT = 20;
-const MINIMIZED_BAR_HEIGHT = 34;
 
 export function TrackContainer({ onScanPeaks, scanning }: Props) {
   const matchedPanelIds = useBrowserStore(useShallow(s => s.peakRules.filter(r => r.matchGroup?.origin === 'sv')
@@ -458,6 +442,8 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
   }, [crosshairLabelShown]);
   // The crosshair is cut around panels with coordinates of their own (utils/crosshairSegments.ts); null: none here.
   const stripHeightRef = useRef(0);
+  // Where the minimized-panels bar sits (a per-viewer setting): it moves what is above the rows.
+  const minimizedBarPosition = useMinimizedBarStore(s => s.position);
   const [crosshairCuts, setCrosshairCuts] = useState<{ segments: CrosshairSegment[]; labelHidden: boolean } | null>(null);
   const crosshairShown = crosshairX !== null;
   useLayoutEffect(() => {
@@ -472,7 +458,7 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
     const labelLeft = Math.min(crosshairX! + 8, c.offsetWidth - 120);
     const labelHidden = overlapsExcluded({ left: labelLeft, right: labelLeft + 120, top: labelTop, bottom: labelTop + 20 }, excluded);
     setCrosshairCuts({ segments, labelHidden });
-  }, [crosshairShown, crosshairX, crosshairBottom, crosshairLabelTop]);
+  }, [crosshairShown, crosshairX, crosshairBottom, crosshairLabelTop, minimizedBarPosition]);
   const panels = useBrowserStore(s => s.panels);
   const fullViewPanelId = useBrowserStore(s => s.fullViewPanelId);
   const showHiddenTrackStrip = useBrowserStore(s => s.showHiddenTrackStrip);
@@ -525,6 +511,8 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
   const analysisStripCollapsed = useBrowserStore(s => s.analysisStripCollapsed);
   // Rail mode: the panel launchers are in the sidebar rail; no strip row above the reads.
   const railMode = usePanelLauncherStore(s => s.mode) === 'rail';
+  // Its motion / notice for each minimize (the bar's position is read above, with the crosshair).
+  useMinimizeAnnouncer(!isRenderModeNow());
 
   // Separate panels into visible set, then group by layoutRow
   // Full view keeps every panel mounted where it is (no remount, no refetch when it ends, nor when an export starts or
@@ -644,6 +632,10 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
     if (!panel) { setDragPanelIdx(null); setDropTarget(null); return; }
 
     const store = useBrowserStore.getState();
+    // A label from the minimized-panels bar: the panel is restored where it is dropped (the same tick as the move; one
+    // undo step for both, recorded below).
+    const restoring = Boolean(panel.collapsed) && panel.contentType === 'dataset';
+    if (restoring) store.setPanelCollapsed(panel.id, false, { history: false });
     // A side panel in the drawer dropped on the row comes out of the drawer, at the drop (as "Dock beside the reads",
     // but there); a panel of the row dropped on the drawer goes into it (as "Pin to the side"). The other panels keep
     // their widths (dockPanelAt).
@@ -685,9 +677,13 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
         }
       }
     } else {
-      store.movePanelToRow(panel.id, dropTarget.rowIndex, dropTarget.insertBefore);
+      // The drop names a column; the store counts the row's shown panels (stacked ones too): insert before the
+      // column's first panel (Codex minbar r1: dropping right of C beside a stack A/B landed between them).
+      const beforeId = columnStart(dropTarget.insertBefore);
+      useBrowserStore.setState(st => ({ panels: placeInRowBefore(st.panels, panel.id, dropTarget.rowIndex, beforeId) }));
     }
     useBrowserStore.getState().removeEmptyRows();
+    if (restoring) useBrowserStore.getState().pushSnapshot?.('Restore panel here', { kind: 'layout' });
     setDragPanelIdx(null); setDropTarget(null);
   }, [dragPanelIdx, dropTarget, panels, rowGroups]);
 
@@ -767,11 +763,26 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
   // Render a single panel column
   // Where full view in place puts the maximised panel, and its size: what full view laid out alone gave it (one row,
   // one column), so its rows are the ones it had in full view before.
-  const fullViewTop = (isRenderModeNow() || railMode ? 0 : analysisStripCollapsed ? ANALYSIS_STRIP_COLLAPSED_HEIGHT : ANALYSIS_STRIP_HEIGHT) + gap;
+  // The minimized-panels bar (MinimizedBar): its height is kept whether or not a panel is maximised (no re-layout), and
+  // above the datasets it stays over the maximised panel.
+  const minimizedBarHeight = !isRenderModeNow() && minimizedBarShown(panels) ? MINIMIZED_BAR_HEIGHT : 0;
+  const stripHeightNow = isRenderModeNow() || railMode ? 0 : analysisStripCollapsed ? ANALYSIS_STRIP_COLLAPSED_HEIGHT : ANALYSIS_STRIP_HEIGHT;
+  // Drawn above the datasets when set so, while a panel is maximised in place, or when below them it would be clipped.
+  const minimizedBarPlaced = (() => {
+    const expanded = rowGroups.filter(g => !collapsedRows.has(g.rowIndex)).length;
+    const reserved = stripHeightNow + rowGroups.length * ROW_COLLAPSE_BAR_HEIGHT + minimizedBarHeight + gap;
+    const rowH = expanded > 0 ? Math.max(200, Math.floor((dimensions.height - reserved) / expanded)) : 0;
+    return minimizedBarPlacement(minimizedBarPosition, {
+      rows: rowGroups.map(g => ({ folded: collapsedRows.has(g.rowIndex), hasDataset: g.panels.some(p => p.contentType === 'dataset') })),
+      containerHeight: dimensions.height, top: stripHeightNow, rowHeight: rowH, rowHeaderHeight: ROW_COLLAPSE_BAR_HEIGHT,
+      barHeight: minimizedBarHeight, fullView: fullViewInPlace,
+    });
+  })();
+  const minimizedBarAbove = minimizedBarPlaced === 'above-datasets' ? minimizedBarHeight : 0;
+  const fullViewTop = stripHeightNow + minimizedBarAbove + gap;
   const fullViewSize = {
     width: Math.max(0, dimensions.width - 2 * gap),
-    height: Math.max(0, dimensions.height - fullViewTop - ROW_COLLAPSE_BAR_HEIGHT
-      - (!railMode && minimizedTrayShown(panels, analysisStripCollapsed) ? MINIMIZED_BAR_HEIGHT : 0) - gap),
+    height: Math.max(0, dimensions.height - fullViewTop - ROW_COLLAPSE_BAR_HEIGHT - (minimizedBarHeight - minimizedBarAbove) - gap),
   };
   const renderPanel = useCallback((
     panel: PanelConfig,
@@ -954,9 +965,8 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
   // Calculate layout -- panels grouped by layoutRow
   // A row that scrolls sideways keeps this much under its panels for the scrollbar.
   const ROW_SCROLLBAR_ALLOWANCE = 12;
-  // Minimized dataset panels are strip buttons; this tray only while the strip is folded.
-  // (Rail mode: minimized datasets are tiles in the rail, PanelRail.)
-  const hasMinimized = !railMode && minimizedTrayShown(panels, analysisStripCollapsed);
+  // Minimized dataset panels: the minimized-panels bar (in rail and strip mode alike).
+  const minimizedSlot = minimizedBarSlot(rowGroups, minimizedBarPlaced);
 
 
   // Height distribution: divide among expanded rows equally
@@ -965,8 +975,10 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
   const expandedBarTotal = expandedRowCount * ROW_COLLAPSE_BAR_HEIGHT;
   const isRenderMode = typeof window !== 'undefined' && !!window.__FIBERBROWSER_RENDER_MODE;
   const stripHeight = isRenderMode || railMode ? 0 : analysisStripCollapsed ? ANALYSIS_STRIP_COLLAPSED_HEIGHT : ANALYSIS_STRIP_HEIGHT;
-  stripHeightRef.current = stripHeight;
-  const reservedHeight = stripHeight + collapsedBarTotal + expandedBarTotal + (hasMinimized ? MINIMIZED_BAR_HEIGHT : 0) + gap;
+  // What sits above the panel rows: the strip, and the minimized-panels bar when it is above the datasets.
+  const topChrome = stripHeight + minimizedBarAbove;
+  stripHeightRef.current = topChrome;
+  const reservedHeight = stripHeight + collapsedBarTotal + expandedBarTotal + minimizedBarHeight + gap;
   const rowHeight = expandedRowCount > 0
     ? Math.max(200, Math.floor((dimensions.height - reservedHeight) / expandedRowCount))
     : dimensions.height - reservedHeight;
@@ -1045,6 +1057,20 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
     return <div className="h-full w-full" style={{zoom:uiScale}}><TrackContainerSplitView containerRef={containerRef} dimensions={dimensions} /></div>;
   }
 
+  // The minimized-panels bar: below the last row with a dataset panel, or above the rows (the setting; and while a
+  // panel is maximised, or when below it would be clipped). Its height is reserved either way (no re-layout).
+  const minimizedBarNode = minimizedBarHeight > 0 ? (
+    <div key="minimized-bar" className="flex-shrink-0"
+      >
+      <MinimizedBar position={minimizedBarPlaced}
+        onLabelDragStart={(e, panelId) => {
+          const idx = panels.findIndex(p => p.id === panelId);
+          if (idx >= 0) handlePanelDragStart(e, idx);
+        }}
+        onLabelDragEnd={handlePanelDragEnd} />
+    </div>
+  ) : null;
+
   // ============================================================================
   // PANEL-BASED VIEW (replaces sideBySide + stacked modes)
   // ============================================================================
@@ -1072,9 +1098,9 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
               data-testid="ruler-crosshair"
               style={{
                 left: crosshairX,
-                top: stripHeight,
+                top: topChrome,
                 // Down to the bottom of the panels under the pointer (audit L8), else the container's.
-                ...(crosshairBottom != null ? { height: Math.max(0, crosshairBottom - stripHeight) } : { bottom: 0 }),
+                ...(crosshairBottom != null ? { height: Math.max(0, crosshairBottom - topChrome) } : { bottom: 0 }),
                 width: 1,
                 backgroundColor: 'rgba(100, 100, 100, 0.4)',
               }}
@@ -1091,7 +1117,7 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
               style={{
                 left: Math.min(crosshairX + 8, dimensions.width - 120),
                 // Just under the ruler, beside the pointer (not over the strip, the header or the width label).
-                top: crosshairLabelTop ?? stripHeight + gap + PANEL_HEADER_HEIGHT + AXIS_HEIGHT + 2,
+                top: crosshairLabelTop ?? topChrome + gap + PANEL_HEADER_HEIGHT + AXIS_HEIGHT + 2,
               }}
             >
               {crosshairLabel}
@@ -1101,10 +1127,11 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
       )}
 
       {/* Datasets being opened: a placeholder panel each, at once (stores/openingStore.ts) */}
-      {!isRenderMode && <OpeningPanels top={stripHeight} gap={gap} above={fullViewInPlace} />}
+      {!isRenderMode && <OpeningPanels top={topChrome} gap={gap} above={fullViewInPlace} />}
 
       {/* Row groups */}
-      {rowGroups.map((group) => {
+      {minimizedSlot < 0 && minimizedBarNode}
+      {rowGroups.flatMap((group, groupIndex) => { const rowEl = (() => {
         // Full view in place: every row stays (hidden); the maximised panel's row is laid out as usual, with its
         // ancestors left unpositioned so the panel covers the whole panel area.
         const holdsFullView = fullViewInPlace && group.panels.some(p => p.id === fullViewPanelId);
@@ -1478,30 +1505,25 @@ export function TrackContainer({ onScanPeaks, scanning }: Props) {
             ); })()}
           </div>
         );
-      })}
+      })(); return groupIndex === minimizedSlot ? [rowEl, minimizedBarNode] : [rowEl]; })}
 
-      {/* Minimized dataset panel chips */}
-      {hasMinimized && (
-        <div className="flex items-center gap-1.5 px-2 py-1.5 border-t border-gray-200 dark:border-gray-700 flex-wrap bg-gray-50 dark:bg-gray-800/50">
-          <span className="text-[11px] text-gray-400 dark:text-gray-500 mr-0.5">Minimized:</span>
-          {panels.filter(p => p.collapsed && p.contentType === 'dataset').map(p => {
-            const ds = datasets.find(d => d.id === p.datasetId);
-            return (
-              <button
-                key={p.id}
-                onClick={() => useBrowserStore.getState().setPanelCollapsed(p.id, false)}
-                className="text-[12px] px-2.5 py-1 rounded-md text-white whitespace-nowrap flex items-center gap-1.5 shadow-sm hover:brightness-110 transition-all"
-                style={{ backgroundColor: ds?.color || '#666' }}
-                title={`Click to restore ${ds?.label || 'Panel'}`}
-                data-tour="panel-expand"
-              >
-                <ChevronDown size={11} className="rotate-180 opacity-80" aria-hidden="true" />
-                {ds?.label || 'Panel'}
-              </button>
-            );
-          })}
+      {/* Every panel minimized and none open: a label dragged into the empty panel area is restored there. */}
+      {dragPanelIdx !== null && rowGroups.length === 0 && panels[dragPanelIdx]?.collapsed && (
+        <div className="m-2 flex flex-1 items-center justify-center rounded-md border-2 border-dashed border-brand-500/60 text-[12px] text-gray-500"
+          data-testid="minimized-drop-empty"
+          onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
+          onDrop={e => {
+            e.preventDefault();
+            const p = panels[dragPanelIdx];
+            if (p) useBrowserStore.getState().setPanelCollapsed(p.id, false);
+            setDragPanelIdx(null); setDropTarget(null);
+          }}>
+          Drop to restore here
         </div>
       )}
+
+      {/* "<name> minimized — Restore" (MinimizedBar) */}
+      {!isRenderMode && <MinimizedNotice />}
 
       {/* Drop zone below all rows — drag to bottom edge of last row handles this,
           but keep a thin catch-all zone for when cursor goes past the rows entirely */}

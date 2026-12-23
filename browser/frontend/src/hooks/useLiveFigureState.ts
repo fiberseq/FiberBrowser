@@ -9,6 +9,13 @@ import { fetchApiResponse } from '../api/sharedFetch';
 import { AUTO_SAVE_WATCHED_KEYS } from './useAutoSave';
 import { extensionKeys } from '../stores/storeExtensions';
 import { useReadActionsStore } from '../stores/readActionsStore';
+import { collectPanelReadScopes } from '../features/checkpoints/capture';
+import {
+  clientWindowId,
+  getWorkspaceGeneration,
+  isRestoringCheckpoint,
+} from '../features/checkpoints/workspaceGeneration';
+import { sessionRestoresInFlight } from '../utils/sessionRestore';
 import { usePerformanceStore } from '../stores/performanceStore';
 import { activeDynamicAdded } from '../features/clusterRefill/clusterRefill';
 
@@ -101,14 +108,18 @@ export function useLiveFigureState() {
     let pending = false;
     const push = () => {
       const state = useBrowserStore.getState();
-      if (state.publicMode || state.datasets.length === 0) return;
+      if (state.publicMode || state.datasets.length === 0 || isRestoringCheckpoint() || sessionRestoresInFlight() > 0) return;
       if (document.visibilityState === 'hidden') return;
       if (inFlight) { pending = true; return; } // keep uploads in order
       inFlight = true;
+      const gen = getWorkspaceGeneration();
       const body = {
         viewport: { chrom: state.chrom, start: state.start, end: state.end },
         frontend_state: { ...collectFrontendState(), ...liveOnlyFigureFields(state as unknown as Record<string, unknown>) },
         layout: trackAreaSize(),
+        ...(gen !== null ? { workspace_generation: gen } : {}),
+        window_id: clientWindowId(),
+        panel_read_scopes: collectPanelReadScopes(state),
       };
       fetchApiResponse('/api/render/live_state', {
         method: 'POST',

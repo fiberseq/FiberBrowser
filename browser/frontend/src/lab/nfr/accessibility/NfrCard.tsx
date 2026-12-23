@@ -29,12 +29,15 @@ import { ESTIMATORS, formatPct, formatShare } from '../../../utils/denominators'
 import { NfrDetails, VariantLanes, VariantRow } from './DiscoveryOverview';
 import { ReadControls, SavedNfrInspect, type SavedReadActions } from './SavedVariants';
 import { NfrJobOwnerContext } from './useNfrView';
+import { NfrDeltaQHead, type NfrDeltaQ } from './nfrDeltaQ';
 
 export interface CardCommon {
   actions: SavedReadActions;
   stateKeyMap: Record<string, string[]>;
   isFullView?: boolean;
   datasetLabel: (id: string) => string;
+  /** Δ and q per variant and dataset (hub only, two or more datasets; null otherwise: no columns). */
+  deltaQ?: NfrDeltaQ | null;
 }
 
 /** The star: kept (filled) or not; a click stars or unstars. */
@@ -157,12 +160,13 @@ export function LiveNfrCard({ nfr, result, jobId, starred, common, classesJoined
           <div ref={measure} className="mt-1.5 w-full">
             <VariantLanes nfr={nfr} width={Math.max(200, width)} highlight={hover ?? channelHover} />
           </div>
+          {common.deltaQ && <NfrDeltaQHead dq={common.deltaQ} />}
           <div className="mt-1 divide-y divide-gray-100 dark:divide-white/5" data-testid="nfr-variant-table">
             {nfr.variants.map(v => (
               <VariantRow key={v.id} v={v} nfr={nfr} profiles={profiles} checked={ticked.has(v.id)} focused={focused === v.id}
                 onToggle={on => tick(v.id, on)} feature={variantRef(run, v)}
                 featureSelected={selectedKeys.has(featureKey(variantRef(run, v)))} featureHovered={channelHover === v.name}
-                onHover={on => setHover(on ? v.name : null)} />
+                onHover={on => setHover(on ? v.name : null)} deltaQ={common.deltaQ} />
             ))}
           </div>
           <OtherConfigurations nfr={nfr} />

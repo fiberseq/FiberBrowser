@@ -17,6 +17,9 @@ class DummyClient(BrowserClient):
         self.url = "http://test"
         self.calls = []
 
+    def _maybe_safety_checkpoint(self, *args, **kwargs):
+        return None
+
     def _get(self, endpoint: str, params: dict = None) -> dict:
         self.calls.append(("GET", endpoint, params or {}))
         if endpoint == "/api/jupyter/reads":

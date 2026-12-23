@@ -92,8 +92,12 @@ def compute_scan_counts(
     numerator_starts: list[int] = []
     numerator_ends: list[int] = []
     mod_positions: list[int] = []
+    iv_col_chunks: list[np.ndarray] = []
+    num_col_chunks: list[np.ndarray] = []
+    mod_col_chunks: list[np.ndarray] = []
     layer_name = scan_signal_layer_name(signal_source)
     from services.background_work import checkpoint
+    from services.read_columns import IntColumn
 
     for n_read, read in enumerate(reads):
         if not n_read & 1023:
@@ -101,12 +105,21 @@ def compute_scan_counts(
         intervals = read.get("intervals") or []
 
         if signal_source == "fire":
-            _append_read_span(read, total_starts, total_ends, coordinate_offset)
-            for fs, fe in _fire_intervals_for_signal(read):
-                _append_range(numerator_starts, numerator_ends, fs, fe, coordinate_offset)
+            _append_read_span_fast(read, total_starts, total_ends, coordinate_offset, IntColumn)
+            raw_fire = _raw_fire_intervals_for_signal(read)
+            if type(raw_fire) is IntColumn and raw_fire.width is not None and raw_fire.width >= 2:
+                if len(raw_fire):
+                    num_col_chunks.append(raw_fire.array[:, :2])
+            elif raw_fire:
+                for iv in raw_fire:
+                    _append_range(numerator_starts, numerator_ends, iv[0], iv[1], coordinate_offset)
             continue
 
         if signal_source == "tf_density":
+            if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 3:
+                if len(intervals):
+                    iv_col_chunks.append(intervals.array[:, :3])
+                continue
             for interval_start, interval_end, size in intervals:
                 _append_range(total_starts, total_ends, interval_start, interval_end, coordinate_offset)
                 if 20 <= size < 65:
@@ -114,7 +127,15 @@ def compute_scan_counts(
             continue
 
         if signal_source in MODIFICATION_SIGNAL_SOURCES:
-            _append_read_span(read, total_starts, total_ends, coordinate_offset)
+            _append_read_span_fast(read, total_starts, total_ends, coordinate_offset, IntColumn)
+            raw_marks = _raw_marks_for_signal(read, signal_source)
+            if type(raw_marks) is IntColumn:
+                if len(raw_marks):
+                    if signal_source == "deam" and raw_marks.width is not None and raw_marks.width >= 1:
+                        mod_col_chunks.append(raw_marks.array[:, 0])
+                    elif raw_marks.width is None:
+                        mod_col_chunks.append(raw_marks.array)
+                continue
             for position in _marks_for_signal(read, signal_source):
                 shifted = int(position) - coordinate_offset
                 if 0 <= shifted < region_width:
@@ -122,35 +143,126 @@ def compute_scan_counts(
             continue
 
         if layer_name is not None:
-            _append_read_span(read, total_starts, total_ends, coordinate_offset)
+            _append_read_span_fast(read, total_starts, total_ends, coordinate_offset, IntColumn)
             layer_data = (read.get("layers") or {}).get(layer_name)
             if layer_data:
-                for layer_interval in layer_data.get("intervals", []):
-                    _append_range(
-                        numerator_starts,
-                        numerator_ends,
-                        layer_interval[0],
-                        layer_interval[1],
-                        coordinate_offset,
-                    )
+                layer_ivs = layer_data.get("intervals", [])
+                if type(layer_ivs) is IntColumn and layer_ivs.width is not None and layer_ivs.width >= 2:
+                    if len(layer_ivs):
+                        num_col_chunks.append(layer_ivs.array[:, :2])
+                else:
+                    for layer_interval in layer_ivs:
+                        _append_range(
+                            numerator_starts,
+                            numerator_ends,
+                            layer_interval[0],
+                            layer_interval[1],
+                            coordinate_offset,
+                        )
             elif signal_source in ("msp", "fire"):
                 # BAM reads without layers carry FIRE/MSP calls at top level.
-                for fire_interval in read.get("fire", []):
-                    _append_range(numerator_starts, numerator_ends, fire_interval[0], fire_interval[1], coordinate_offset)
+                fire_ivs = read.get("fire", [])
+                if type(fire_ivs) is IntColumn and fire_ivs.width is not None and fire_ivs.width >= 2:
+                    if len(fire_ivs):
+                        num_col_chunks.append(fire_ivs.array[:, :2])
+                else:
+                    for fire_interval in fire_ivs:
+                        _append_range(numerator_starts, numerator_ends, fire_interval[0], fire_interval[1], coordinate_offset)
             continue
 
+        if type(intervals) is IntColumn and intervals.width is not None and intervals.width >= 3:
+            if len(intervals):
+                iv_col_chunks.append(intervals.array[:, :3])
+            continue
         for interval_start, interval_end, size in intervals:
             _append_range(total_starts, total_ends, interval_start, interval_end, coordinate_offset)
             if size < subnucleosomal_threshold:
                 _append_range(numerator_starts, numerator_ends, interval_start, interval_end, coordinate_offset)
 
+    if iv_col_chunks:
+        stacked = np.concatenate(iv_col_chunks, axis=0)
+        c_starts = stacked[:, 0] - coordinate_offset if coordinate_offset else stacked[:, 0]
+        c_ends = stacked[:, 1] - coordinate_offset if coordinate_offset else stacked[:, 1]
+        c_sizes = stacked[:, 2]
+        if signal_source == "tf_density":
+            mask = (c_sizes >= 20) & (c_sizes < 65)
+        else:
+            mask = c_sizes < subnucleosomal_threshold
+        if total_starts:
+            all_t_starts = np.concatenate((np.asarray(total_starts, dtype=np.int64), c_starts))
+            all_t_ends = np.concatenate((np.asarray(total_ends, dtype=np.int64), c_ends))
+        else:
+            all_t_starts, all_t_ends = c_starts, c_ends
+        c_n_starts = c_starts[mask]
+        c_n_ends = c_ends[mask]
+        if numerator_starts:
+            all_n_starts = np.concatenate((np.asarray(numerator_starts, dtype=np.int64), c_n_starts))
+            all_n_ends = np.concatenate((np.asarray(numerator_ends, dtype=np.int64), c_n_ends))
+        else:
+            all_n_starts, all_n_ends = c_n_starts, c_n_ends
+        total_counts = _range_counts(all_t_starts, all_t_ends, region_width)
+        numerator = _range_counts(all_n_starts, all_n_ends, region_width)
+        return numerator, total_counts
+
     total_counts = _range_counts(total_starts, total_ends, region_width)
     if signal_source in MODIFICATION_SIGNAL_SOURCES:
-        numerator = _point_counts(mod_positions, region_width)
+        if mod_col_chunks:
+            pts = np.concatenate(mod_col_chunks, axis=0)
+            if coordinate_offset:
+                pts = pts - coordinate_offset
+            pts = pts[(pts >= 0) & (pts < region_width)]
+            if mod_positions:
+                pts = np.concatenate((np.asarray(mod_positions, dtype=np.int64), pts))
+            numerator = _point_counts(pts, region_width)
+        else:
+            numerator = _point_counts(mod_positions, region_width)
+    elif num_col_chunks:
+        stacked_num = np.concatenate(num_col_chunks, axis=0)
+        n_starts = stacked_num[:, 0] - coordinate_offset if coordinate_offset else stacked_num[:, 0]
+        n_ends = stacked_num[:, 1] - coordinate_offset if coordinate_offset else stacked_num[:, 1]
+        if numerator_starts:
+            n_starts = np.concatenate((np.asarray(numerator_starts, dtype=np.int64), n_starts))
+            n_ends = np.concatenate((np.asarray(numerator_ends, dtype=np.int64), n_ends))
+        numerator = _range_counts(n_starts, n_ends, region_width)
     else:
         numerator = _range_counts(numerator_starts, numerator_ends, region_width)
 
     return numerator, total_counts
+
+
+def _raw_fire_intervals_for_signal(read: dict[str, Any]):
+    """Return raw FIRE interval container (IntColumn or list), preferring quality-filtered layer payloads."""
+    layers = read.get("layers") or {}
+    layer_data = layers.get("msp") or layers.get("fire")
+    if layer_data:
+        return layer_data.get("intervals", ())
+    return read.get("fire", ())
+
+
+def _raw_marks_for_signal(read: dict[str, Any], signal_source: str):
+    if signal_source == "m6a":
+        return m6a_positions(read)
+    if signal_source == "m5c":
+        return read.get("methyl_m5c") or ()
+    return read.get("deam") or ()
+
+
+def _append_read_span_fast(
+    read: dict,
+    starts: list[int],
+    ends: list[int],
+    coordinate_offset: int,
+    int_column_cls,
+) -> None:
+    if not read.get("live_lift"):
+        ivs = read.get("intervals")
+        if type(ivs) is int_column_cls and ivs.width is not None and ivs.width >= 2:
+            arr = ivs.array
+            if arr.shape[0]:
+                starts.append(int(arr[0, 0]) - coordinate_offset)
+                ends.append(int(arr[-1, 1]) - coordinate_offset)
+            return
+    _append_read_span(read, starts, ends, coordinate_offset)
 
 
 def scan_signal_from_counts(numerator: np.ndarray, total_counts: np.ndarray) -> np.ndarray:

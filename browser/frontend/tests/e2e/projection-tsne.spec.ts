@@ -7,9 +7,10 @@
  * Pinned to the tracked NAPA demo BAM (chr19:47514000-47518000).
  */
 import { readFileSync } from 'fs';
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -52,7 +53,7 @@ async function clusterOnPeaks(page: Page, method: string) {
 }
 
 async function openProjection(page: Page) {
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.locator('[data-analysis-tab="projection"]').first().click({ force: true });
   return panel;

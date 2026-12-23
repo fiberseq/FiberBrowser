@@ -2,6 +2,28 @@
 // and usage-sharing flags use them too).
 
 const PREFER_FP16_KEY = 'fiberhmm_copilot_prefer_fp16';
+const COPILOT_MODE_KEY = 'fiberhmm_copilot_mode';
+
+export type CopilotMode = 'teach' | 'act';
+
+export function readCopilotMode(): CopilotMode {
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem(COPILOT_MODE_KEY) === 'act'
+      ? 'act'
+      : 'teach';
+  } catch {
+    return 'teach';
+  }
+}
+
+export function writeCopilotMode(mode: CopilotMode): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(COPILOT_MODE_KEY, mode);
+  } catch {
+    // Preference not saved; the session keeps working.
+  }
+}
 
 /** A '1' flag in localStorage; false when storage is missing or blocked (reading it throws). */
 export function readStoredFlag(key: string): boolean {

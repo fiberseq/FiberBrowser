@@ -998,17 +998,6 @@ RECORDS: list[dict] = [
            {'type': 'try_it', 'text': 'Pick "Paused Pol II at eve TSS" in the Filter dropdown and click Filter.', 'wait_for': 'filter_applied', 'anchor': 'filter-button'},
        ]),
 
-    _r(id='api_pol2_com', category='api_call',
-       command='compute the Pol II center-of-mass heatmap for the viewport',
-       phrasings=[
-           'compute Pol II center-of-mass for the viewport',
-       ],
-       context=V_DM6_2R,
-       thinking='"compute the Pol II center-of-mass heatmap for the viewport": I guide them through it rather than doing it. Where a control needs something first, the step asks for it.',
-       summary='Transcription State > pol2com',
-       actions=[
-           {'type': 'explain', 'text': "Click the gene in the gene track to select it. The Transcription panel's Pol II COM tab shows where Pol II sits along the gene, read by read.", 'panel_type': 'transcription-state', 'tab': 'pol2com', 'requires': 'has_selected_gene'},
-       ]),
 
     _r(id='api_coacc_matrix', category='api_call',
        command='give me the co-accessibility matrix for the current viewport as JSON',
@@ -2038,16 +2027,6 @@ RECORDS: list[dict] = [
            {'type': 'try_it', 'text': 'Choose Closed at selected peaks in the Filter dropdown and click Filter: only reads with that site closed stay.', 'wait_for': 'filter_applied', 'anchor': 'filter-button'},
        ]),
 
-    _r(id='ts_pol2_com_at_gene', category='transcription_state',
-       command='compute Pol II center-of-mass at the eve TSS',
-       context=V_DM6_2R,
-       state_overrides={'selected_gene': 'eve'},
-       thinking='Pol II centre of mass is computed for the selected gene in the Transcription panel; eve must be selected first.',
-       summary='Select eve; Transcription > Pol II COM',
-       actions=[
-           {'type': 'explain', 'text': 'Click eve in the gene track to select it.', 'panel_type': 'transcription-state', 'tab': 'pol2com', 'requires': 'has_selected_gene'},
-           {'type': 'explain', 'text': "The Transcription panel's Pol II COM tab shows where Pol II sits along eve, read by read.", 'panel_type': 'transcription-state', 'tab': 'pol2com'},
-       ]),
 
 
     # ── multi_step ──────────────────────────────────────────────────
@@ -2719,16 +2698,14 @@ RECORDS: list[dict] = [
     # ── multi_step ──────────────────────────────────────────────────
 
     _r(id='multi_pol2_workflow', category='multi_step',
-       command='navigate to eve, set the analysis seed to 7, lock peaks, and compute Pol II COM',
+       command='navigate to eve, set the analysis seed to 7 and lock peaks',
        context=V_DM6_2L,
-       state_overrides={'selected_gene': 'eve'},
-       thinking="Navigate to eve, then the seed, lock and the Transcription panel's Pol II COM view, which needs eve selected.",
-       summary='eve, seed 7, lock peaks, Pol II COM',
+       thinking='Navigate to eve, then the seed and the peak lock.',
+       summary='eve, seed 7, lock peaks',
        actions=[
            {'type': 'navigate_gene', 'gene': 'eve', 'padding_bp': 5000},
            {'type': 'explain', 'text': 'Set the sampling seed to 7 so the same reads are used every run.', 'anchor': 'reproducibility'},
            {'type': 'explain', 'text': 'Lock the peaks so they stay put.', 'anchor': 'peaks-lock'},
-           {'type': 'explain', 'text': "Click eve in the gene track to select it; the Transcription panel's Pol II COM tab shows where Pol II sits along it.", 'panel_type': 'transcription-state', 'tab': 'pol2com', 'requires': 'has_selected_gene'},
        ]),
 
     _r(id='multi_open_tss_then_motifs', category='multi_step',
@@ -3353,35 +3330,27 @@ RECORDS: list[dict] = [
     _r(id='filter_by_pause_state', category='transcription_state',
        command='show me only paused reads at eve',
        context=V_DM6_2R,
-       state_overrides={'selected_gene': 'eve'},
-       thinking='"show me only paused reads at eve": I guide them through it rather than doing it. Then the controls in the order they\'d use them: Transcription > Filters tab. Their clicks: Transcription > Filters tab; the steps after each wait until it has happened. Where a control needs something first, the step asks for it.',
-       summary='Transcription > Filters tab',
+       thinking='"show me only paused reads at eve": the Transcription panel was removed in 3.2, so I guide them through Find › State rules: a rule set that defines the state, Run, Select the state, then Filter from the selection tray.',
+       summary='Feature hub › State rules → Select → Filter',
        actions=[
-           {'type': 'explain', 'text': 'Select the gene first (click it in the gene track).', 'anchor': 'transcription-filters', 'requires': 'has_selected_gene'},
-           {'type': 'try_it', 'text': "In the Transcription panel's Filters tab, choose paused and click Apply: only paused reads stay.", 'wait_for': 'filter_applied', 'anchor': 'transcription-filters', 'requires': 'has_selected_gene'},
+           {'type': 'explain', 'text': 'Press H to open the Feature hub; State rules is under Find.', 'anchor': 'hub-nav-state-rules'},
+           {'type': 'explain', 'text': 'Load a rule set that defines the paused state (rule sets are your JSON files; the built-in example is illustrative), then click Run.', 'anchor': 'state-rules-rule-set'},
+           {'type': 'explain', 'text': "Click Select on the state's row: it joins the selection.", 'anchor': 'state-rules-select'},
+           {'type': 'try_it', 'text': 'In the selection tray, click Filter: only reads in that state stay.', 'wait_for': 'filter_applied', 'anchor': 'hub-tray'},
        ]),
 
     _r(id='filter_by_elongating_state', category='transcription_state',
        command='filter to elongating reads',
        context=V_DM6_2R,
-       state_overrides={'selected_gene': 'eve'},
-       thinking='"filter to elongating reads": I guide them through it rather than doing it. Then the controls in the order they\'d use them: Transcription > Filters tab. Their clicks: Transcription > Filters tab; the steps after each wait until it has happened. Where a control needs something first, the step asks for it.',
-       summary='Transcription > Filters tab',
+       thinking='"filter to elongating reads": the Transcription panel was removed in 3.2, so I guide them through Find › State rules: a rule set that defines the state, Run, Select the state, then Filter from the selection tray.',
+       summary='Feature hub › State rules → Select → Filter',
        actions=[
-           {'type': 'explain', 'text': 'Select the gene first (click it in the gene track).', 'anchor': 'transcription-filters', 'requires': 'has_selected_gene'},
-           {'type': 'try_it', 'text': "In the Transcription panel's Filters tab, choose elongating and click Apply: only elongating reads stay.", 'wait_for': 'filter_applied', 'anchor': 'transcription-filters', 'requires': 'has_selected_gene'},
+           {'type': 'explain', 'text': 'Press H to open the Feature hub; State rules is under Find.', 'anchor': 'hub-nav-state-rules'},
+           {'type': 'explain', 'text': 'Load a rule set that defines the elongating state (rule sets are your JSON files; the built-in example is illustrative), then click Run.', 'anchor': 'state-rules-rule-set'},
+           {'type': 'explain', 'text': "Click Select on the state's row: it joins the selection.", 'anchor': 'state-rules-select'},
+           {'type': 'try_it', 'text': 'In the selection tray, click Filter: only reads in that state stay.', 'wait_for': 'filter_applied', 'anchor': 'hub-tray'},
        ]),
 
-    _r(id='sort_by_pic_state', category='transcription_state',
-       command='sort reads by PIC state at sna',
-       context=V_DM6_2L,
-       state_overrides={'selected_gene': 'sna'},
-       thinking='"sort reads by PIC state at sna": I guide them through it rather than doing it. Then the controls in the order they\'d use them: Transcription > Filters tab, Sort. Their clicks: Sort; the steps after each wait until it has happened. Where a control needs something first, the step asks for it.',
-       summary='Transcription > Filters tab → Sort',
-       actions=[
-           {'type': 'explain', 'text': 'Select the gene (click it in the gene track), then in the Transcription panel choose PIC as the state.', 'anchor': 'transcription-filters', 'requires': 'has_selected_gene'},
-           {'type': 'try_it', 'text': 'Choose Transcription state in the Sort dropdown and click Sort: PIC reads go to the top.', 'wait_for': 'sorted', 'anchor': 'sort-button'},
-       ]),
 
     _r(id='sort_by_hyperburst', category='transcription_state',
        command='sort by hyperbursting reads first',
@@ -4121,7 +4090,7 @@ RECORDS: list[dict] = [
        thinking='"hide reads with fewer than 3 footprints": I guide them through it rather than doing it. Then the controls in the order they\'d use them: Read Filters.',
        summary='Read Filters',
        actions=[
-           {'type': 'explain', 'text': 'Set Min footprints to 3: reads with fewer footprints are hidden.', 'anchor': 'read-filters'},
+           {'type': 'explain', 'text': 'Min footprints is in the toolbar\'s Filter group (5 by default): click it and set 3; reads with fewer footprint calls are hidden.', 'anchor': 'min-footprints'},
        ]),
 
     _r(id='display_set_quality_filter', category='display',
@@ -4768,7 +4737,7 @@ RECORDS: list[dict] = [
        summary='Spanning only, Read Filters, filter rules',
        actions=[
            {'type': 'explain', 'text': 'Spanning only keeps the reads that cover the whole view.', 'anchor': 'spanning-toggle'},
-           {'type': 'explain', 'text': 'Read Filters in the sidebar hide reads by minimum footprints, span or quality.', 'anchor': 'read-filters'},
+           {'type': 'explain', 'text': 'Min footprints in the toolbar\'s Filter group hides reads with few footprint calls (5 by default); Read Filters in the sidebar hide reads by span or gaps.', 'anchor': 'read-filters'},
            {'type': 'explain', 'text': 'For a specific test (e.g. at least 2 TF footprints at the TSS), add a filter rule in Rules > Filter.', 'anchor': 'add-filter-rule'},
            {'type': 'explain', 'text': 'Pick it in the Filter dropdown and click Filter; Clear filter brings every read back.', 'anchor': 'filter-button'},
        ]),
@@ -4985,7 +4954,7 @@ RECORDS: list[dict] = [
        thinking='"hide reads with fewer than 5 footprints": I guide them through it rather than doing it. Then the controls in the order they\'d use them: Read Filters.',
        summary='Read Filters',
        actions=[
-           {'type': 'explain', 'text': 'Set Min footprints to 5: reads with fewer footprints are hidden.', 'anchor': 'read-filters'},
+           {'type': 'explain', 'text': 'Min footprints is in the toolbar\'s Filter group (5 by default): click it and set 5; reads with fewer footprint calls are hidden.', 'anchor': 'min-footprints'},
        ]),
 
 
@@ -5141,7 +5110,7 @@ RECORDS: list[dict] = [
        actions=[
            {'type': 'explain', 'text': 'Quality in the toolbar sets how confident a call must be to be drawn and counted.', 'anchor': 'quality-filters'},
            {'type': 'explain', 'text': 'Set a minimum per layer here.', 'anchor': 'quality-cutoffs'},
-           {'type': 'explain', 'text': 'Read Filters in the sidebar drop whole reads: minimum footprints, span, gaps.', 'anchor': 'read-filters'},
+           {'type': 'explain', 'text': 'Min footprints in the toolbar\'s Filter group drops reads with few footprint calls; Read Filters in the sidebar drop reads by span and gaps.', 'anchor': 'read-filters'},
            {'type': 'explain', 'text': 'Spanning only keeps just the reads covering the whole view.', 'anchor': 'spanning-toggle'},
        ]),
 

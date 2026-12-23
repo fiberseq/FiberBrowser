@@ -95,6 +95,12 @@ def _scoped_state(state, body):
     # Resolve and classify before panel scoping, cache lookup or BAM-only validation.
     dataset = _dataset_or_layers(state, body)
     scoped = copy(for_datasets(state, [dataset.id]))
+    # The reads hidden with Hide read in the dataset's panels (the any-panel rule), left out before any scan, grouping
+    # or counting (merge audit 63 Codex 32 r3 #3; 3.2.1 G4 #3).
+    hidden = body.get("hidden_read_ids")
+    if hidden is not None and (not isinstance(hidden, list) or not all(isinstance(x, str) for x in hidden)):
+        raise VariantsRequestError("hidden_read_ids must be a list of read names")
+    scoped._variant_hidden_ids = frozenset(hidden) if hidden else None
     raw_scope = {}
     for k in ("read_ids", "exact_read_ids", "filter_groups", "exclude_read_ids", "union_scopes"):
         if k in body and body[k] is not None:
@@ -119,6 +125,16 @@ def _scoped_state(state, body):
         scoped._variant_read_scope = None
         scoped._variant_read_scope_key = None
         scoped._variant_read_ids = None
+    # Optional DAF-seq strand restriction ('CT' or 'GA') from a strand-filtered panel (Round 44 H8).
+    raw_strand = body.get("strand")
+    if raw_strand is not None:
+        from services.read_strand import normalize_strand
+        try:
+            scoped._variant_strand = normalize_strand(str(raw_strand))
+        except ValueError as exc:
+            raise VariantsRequestError(str(exc), 400) from None
+    else:
+        scoped._variant_strand = None
     # Mark that this request explicitly captured the notebook read filter snapshot (even when unrestricted)
     # so downstream SV helpers do not re-read live notebook filters mid-request (Round 41 H8).
     scoped._variant_notebook_snapshot = True
@@ -201,6 +217,11 @@ def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=Non
                                         links=contig_links(state, path=path))
         if actual is None:
             continue
+        hidden_ids = getattr(state, "_variant_hidden_ids", None)
+        variant_strand = getattr(state, "_variant_strand", None)
+        record_strand_fn = None
+        if variant_strand is not None:
+            from services.read_strand import record_strand as record_strand_fn
         from services.read_selection import read_matches_compiled_scope
         provenance = signal_header(bam.header)
         from services.graph_lift import lift_hidden_predicate
@@ -217,6 +238,10 @@ def _records(state, dataset, chrom: str, start: int, end: int, hide_uncalled=Non
         lib_name = lib_groups.get(str(Path(path).expanduser().resolve())) if lib_groups else None
         occurrences: dict[str, int] = {}
         for read in bam.fetch(actual, max(0, int(start)), int(end)):
+            if hidden_ids and read.query_name in hidden_ids:
+                continue
+            if record_strand_fn is not None and record_strand_fn(read) != variant_strand:
+                continue
             qual_id: Optional[str] = None
             mol_key: Optional[str] = None
             if lib_name is not None:
@@ -303,6 +328,14 @@ def scan_params(body: dict) -> dict:
     mode = str(body.get("mode") or "auto").lower()
     if mode not in ("auto", "daf", "basecall"):
         raise VariantsRequestError("mode must be auto, daf or basecall")
+    raw_strand = body.get("strand")
+    strand = None
+    if raw_strand is not None:
+        from services.read_strand import normalize_strand
+        try:
+            strand = normalize_strand(str(raw_strand))
+        except ValueError as exc:
+            raise VariantsRequestError(str(exc), 400) from None
     return {
         "min_maf": _float(body.get("min_maf"), 0.1, 0.0, 0.5),
         "min_depth": _int(body.get("min_depth"), 20, 1, 1_000_000),
@@ -322,6 +355,7 @@ def scan_params(body: dict) -> dict:
         "spanning": _request_spanning(),
         # Off its default only (default scan identities unchanged); _records applies the request's otherwise.
         **({} if _request_max_terminal_gap() == 500 else {"max_terminal_gap": _request_max_terminal_gap()}),
+        **({} if not strand else {"strand": strand}),
     }
 
 
@@ -342,26 +376,31 @@ def _region(body: dict) -> tuple[str, int, int]:
     return chrom, start, end
 
 
-def _entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dict,
-           cancelled: Optional[Callable[[], bool]]) -> dict:
-    """The cached pileup of a view (read once per view and read filters)."""
-    dataset = _dataset(state, dataset_id)
-    stamps = _stamps(dataset.paths)
+def _entry_key(state, dataset_id: str, chrom: str, start: int, end: int, params: dict, stamps) -> tuple:
     fasta_name = getattr(getattr(state, "fasta", None), "filename", None)
     if isinstance(fasta_name, bytes):
         fasta_name = fasta_name.decode("utf-8", "replace")
     # The reference's identity: its path and, for a local file, its size and mtime (a reload of new content).
     fasta_id = (str(fasta_name), _stamps([fasta_name]) if fasta_name else None)
     from services.signal_evidence import signal_filter_key
+    return (dataset_id, chrom, start, end, params["min_bq"], params["min_mapq"], params["max_indel"],
+            params["include_duplicates"], params["include_qcfail"], stamps, str(fasta_id),
+            getattr(state, "_variant_read_scope_key", getattr(state, "_variant_read_ids", None)),
+            getattr(state, "_variant_hidden_ids", None), signal_filter_key(state),
+            params["hide_uncalled"], params.get("min_footprints"), params.get("min_fp_quality"), params.get("spanning"), params.get("max_terminal_gap"),
+            params.get("strand") or getattr(state, "_variant_strand", None))
+
+
+def _entry(state, dataset_id: str, chrom: str, start: int, end: int, params: dict,
+           cancelled: Optional[Callable[[], bool]]) -> dict:
+    """The cached pileup of a view (read once per view and read filters)."""
+    dataset = _dataset(state, dataset_id)
+    stamps = _stamps(dataset.paths)
     # Snapshot declared molecule_groups once as immutable sorted (path, label) pairs before building
     # the cache key and scanning records, and verify it did not change mid-scan before caching (Round 41 H8).
     mg_snapshot = _canonical_molecule_groups(getattr(dataset, "molecule_groups", None))
     mol_groups_key = mg_snapshot or None
-    key = (dataset_id, chrom, start, end, params["min_bq"], params["min_mapq"], params["max_indel"],
-           params["include_duplicates"], params["include_qcfail"], stamps, str(fasta_id),
-           getattr(state, "_variant_read_scope_key", getattr(state, "_variant_read_ids", None)), signal_filter_key(state),
-           params["hide_uncalled"], params.get("min_footprints"), params.get("min_fp_quality"), params.get("spanning"), params.get("max_terminal_gap"),
-           mol_groups_key)
+    key = _entry_key(state, dataset_id, chrom, start, end, params, stamps) + (mol_groups_key,)
     with _LOCK:
         hit = _CACHE.get(key) if stamps is not None else None
         if hit is not None:
@@ -410,7 +449,9 @@ def scan_key(dataset_id: str, chrom: str, start: int, end: int, params: dict, id
                                      *(() if not params.get("min_fp_quality") else (f"fp-quality-{params['min_fp_quality']}",)),
                                      *(() if not params.get("spanning") else ("spanning",)),
                                      *(() if params.get("max_terminal_gap", 500) == 500
-                                       else (f"max-gap-{params['max_terminal_gap']}",)), digest))
+                                       else (f"max-gap-{params['max_terminal_gap']}",)),
+                                     *(() if not params.get("strand")
+                                       else (f"strand-{params['strand']}",)), digest))
 
 
 def snps_payload(state, body: dict, cancelled: Optional[Callable[[], bool]] = None) -> dict:
@@ -746,7 +787,11 @@ def _genotype_payload(state, body, entry, called, matrix, mcands, col_of, candid
     result["tags"] = None
     if entry is None:
         result.update({"dataset_id": dataset_id, "region": {"chrom": chrom, "start": start, "end": end},
-                       "scan_key": scan_key(dataset_id, chrom, start, end, params), "mode": "sv"})
+                       # (with the identity a SNP scan's key has: files, reference, read subset, hidden reads, signal
+                       # filters and read rules; no pileup is built for it. Codex 321 r1 #12)
+                       "scan_key": scan_key(dataset_id, chrom, start, end, params,
+                                            _entry_key(state, dataset_id, chrom, start, end, params,
+                                                       _stamps(_dataset_or_layers(state, body).paths))), "mode": "sv"})
         return result
     return _finish(result, dataset_id, chrom, start, end, params, called, entry)
 
@@ -791,7 +836,9 @@ def clear_cache() -> None:
 # SVs in view, and how an SV's carriers line up with the SNP alleles
 
 def _sv_compact(state, dataset_id, chrom, start, end, floor, include_duplicates, cancelled=None, include_qcfail=False,
-                hide_uncalled=None, *, molecule_groups_override=None):
+                hide_uncalled=None, spanning_view=None, *, molecule_groups_override=None):
+    """``spanning_view``: the displayed view (start, end) Spanning reads only is judged on; None never judges it (a
+    fetch window is not a view; merge audit 63 Codex 32 r3 #10, as 3.2.1 G4 #7)."""
     from services import sv_endpoint
     from services.sv_evidence import select_cohort
     # The provider checks the server cancel scope during collection and spool
@@ -807,8 +854,17 @@ def _sv_compact(state, dataset_id, chrom, start, end, floor, include_duplicates,
     if cancelled is not None and cancelled():
         raise VariantsCancelled()
     from services.sv_evidence import resolve_hide_uncalled
-    return select_cohort(compact, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
-                         hide_uncalled=resolve_hide_uncalled(hide_uncalled))
+    out = select_cohort(compact, include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                        hide_uncalled=resolve_hide_uncalled(hide_uncalled))
+    if spanning_view is not None and _request_spanning():
+        # Spanning reads only, judged on the displayed view (the SV list and linkage pass theirs): the SNP matrix's
+        # reads. A molecule goes with its primary, per source file ((path, QNAME), as select_cohort keeps molecules).
+        vs, ve = int(spanning_view[0]), int(spanning_view[1])
+        mol = lambda c: (c.get('_key', (None,))[0], c["id"])  # noqa: E731
+        spans = {mol(c) for c in out if not c.get("supplementary")
+                 and c["reference_start"] <= vs and c["reference_end"] >= ve}
+        out = [c for c in out if mol(c) in spans]
+    return out
 
 
 def svs_payload(state, body: dict, cancelled: Optional[Callable[[], bool]] = None) -> dict:
@@ -826,7 +882,7 @@ def svs_payload(state, body: dict, cancelled: Optional[Callable[[], bool]] = Non
     include_duplicates = bool(body.get("include_duplicates", False))
     compact = _sv_compact(state, dataset_id, chrom, start, end, sv_extraction_floor(min_len),
                           include_duplicates, cancelled, include_qcfail=bool(body.get("include_qcfail", False)),
-                          hide_uncalled=body_hide_uncalled(body))
+                          hide_uncalled=body_hide_uncalled(body), spanning_view=fvl.body_spanning_view(body, start, end))
     summary = sv_summary_for_reads(compact, start, end, min_len, chrom=chrom, conflict_options=body.get("conflict_options"))
     if summary is None:
         from services.sv_events import _sv_molecule_key, _sv_molecule_key_map
@@ -862,7 +918,7 @@ def sv_linkage_payload(state, body: dict, cancelled: Optional[Callable[[], bool]
     col_of = {sid: j for j, sid in enumerate(matrix.ids)}
     mcands = _columns(entry, matrix, candidates)
     compact = _sv_compact(state, dataset_id, chrom, start, end, allele_floor(length), params["include_duplicates"], cancelled, include_qcfail=params["include_qcfail"],
-                          hide_uncalled=params["hide_uncalled"],
+                          hide_uncalled=params["hide_uncalled"], spanning_view=(start, end),
                           molecule_groups_override=entry.get("mg_snapshot", ()))
     classified = classify_compact(((c, c) for c in compact), t=t, ref=ref, length=length,
                                   include_duplicates=params["include_duplicates"], include_qcfail=params["include_qcfail"],

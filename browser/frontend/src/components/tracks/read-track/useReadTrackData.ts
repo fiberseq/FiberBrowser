@@ -243,6 +243,12 @@ export function carriesRegularityLayer(layers: readonly string[] | null | undefi
 
 /** What a dataset's rows come from, for read request keys: its source identity, and its regularity identity only
  * when the rows carry nucreg or nucpatch (regularity computed for a view never reloads the other rows). */
+/** The panel's ``sv_hidden_reads`` (sorted JSON) when it asks for an SV summary and hides reads; '' otherwise (merge
+ *  audit 63 Codex 32 r3 #1, #15: the band and the panel's feed leave out the reads the panel hides). */
+export function svHiddenParam(svSummaryEnabled: boolean, excludeIds: Set<string> | undefined): string {
+  return svSummaryEnabled && excludeIds && excludeIds.size > 0 ? JSON.stringify([...excludeIds].sort()) : '';
+}
+
 export function readRowsIdentity(
   d: { id: string; source_identity?: string; regularity_identity?: string; paths?: string[]; path?: string },
   withRegularity: boolean,
@@ -476,6 +482,9 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   // Watch refreshGeneration so triggerRefresh() (crash recovery, undo/redo) re-fetches reads
   const conflictOptions = useBrowserStore(s => s.svConflictOptions);
   const conflictOptionsKey = JSON.stringify(conflictOptions);
+  // The panel's reads hidden with Hide read: its SV summary (the band and the panel's feed) leaves them out, as the
+  // rows do (merge audit 63 Codex 32 r3 #1, #15); sent only with the summary, so a Hide read refetches only then.
+  const svHiddenKey = svHiddenParam(svSummaryEnabled, excludeIds);
   // Inert unless a loaded dataset carries signal tags (the filters are not offered then).
   const signalFilters = useBrowserStore(effectiveSignalFilters);
   const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
@@ -1291,6 +1300,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
             sv_conflict_options: conflictOptionsKey,
             include_sv_summary: String(svSummaryEnabled),
           });
+          if (svHiddenKey) fetchParams.set('sv_hidden_reads', svHiddenKey);
           fetchParams.set('refresh_generation', String(refreshGeneration));
           const source = useBrowserStore.getState().datasets.find(d => d.id === datasetId);
           fetchParams.set('source_identity', JSON.stringify(source ? readRowsIdentity(source, carriesRegularityLayer(requestedLayers)
@@ -1370,7 +1380,8 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
           // A one-strand panel filters on the server per request, which the
           // combined multi-dataset request doesn't do.
           // compact_all serves SV events at the cache floor only (50 bp).
-          const canBatchDatasets = !readStrand && !liftHap && !insertionIds && showsMainView && minSvLen >= SV_MIN_LEN_DEFAULT && canBatchReadDatasets(
+          // (a panel with reads hidden from its SV summary asks on its own: the combined request has one summary per dataset)
+          const canBatchDatasets = !svHiddenKey && !readStrand && !liftHap && !insertionIds && showsMainView && minSvLen >= SV_MIN_LEN_DEFAULT && canBatchReadDatasets(
             batchDatasetIds.split(',').filter(Boolean).length,
             needsCigar,
             requestFilterKey,
@@ -1549,7 +1560,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
 
     fetchReads();
     return () => { controller.abort(); };
-  }, [stateKey, chrom, start, end, datasetId, needsMethylation, needsLayers, requestedLayersKey, needsLayerQualities, batchNeedsMethylation, batchRequestedLayersKey, batchNeedsLayerQualities, useServerMetaprofile, serverMetaprofileLayersKey, needsCigar, needsMismatches, fillSmallGaps, fillGapSize, hideTerminalGaps, terminalGapThreshold, legacyLayerInference, legacyNucMinSize, showDuplicateReads, showQcFailReads, hideUncalledReads, isBAM, minFpQuality, minFootprints, spanningOnly, readDisplayMode, downsampleCount, allReadsDisplayCap, backgroundReadCap, height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, exportMatchedReadFetchCount, hasPushedReads, jupyterPushedReads, requestFilterIdsParam, requestFilterKey, useExactFilterIds, hasMixedOpaqueScope, emptyQualifiedIntersection, rootClusterFocusReadIdsKey, clusteredReadIdsKey, panelDynamicallyReassigned, liftedCohortNeedsFullPool, oversizedFilterNeedsFullPool, linkedSessionId, linkedRegion, linkedSortBy, panelLabel, refreshGeneration, maxRegionForReads, sampleSeed, batchDatasetIds, batchSourceIdentity, batchNeedsSvSummary, readStrand, liftHap, showsMainView, readEndFootprints, pinnedKey, minSvLen, svSummaryEnabled, conflictOptionsKey, loadAllReads, insertionIds, associationRevision, revealTick]);
+  }, [stateKey, chrom, start, end, datasetId, needsMethylation, needsLayers, requestedLayersKey, needsLayerQualities, batchNeedsMethylation, batchRequestedLayersKey, batchNeedsLayerQualities, useServerMetaprofile, serverMetaprofileLayersKey, needsCigar, needsMismatches, fillSmallGaps, fillGapSize, hideTerminalGaps, terminalGapThreshold, legacyLayerInference, legacyNucMinSize, showDuplicateReads, showQcFailReads, hideUncalledReads, isBAM, minFpQuality, minFootprints, spanningOnly, readDisplayMode, downsampleCount, allReadsDisplayCap, backgroundReadCap, height, readRowHeight, readSeparatorMode, readSeparatorMinHeight, readSeparatorWidth, exportMatchedReadFetchCount, hasPushedReads, jupyterPushedReads, requestFilterIdsParam, requestFilterKey, useExactFilterIds, hasMixedOpaqueScope, emptyQualifiedIntersection, rootClusterFocusReadIdsKey, clusteredReadIdsKey, panelDynamicallyReassigned, liftedCohortNeedsFullPool, oversizedFilterNeedsFullPool, linkedSessionId, linkedRegion, linkedSortBy, panelLabel, refreshGeneration, maxRegionForReads, sampleSeed, batchDatasetIds, batchSourceIdentity, batchNeedsSvSummary, readStrand, liftHap, showsMainView, readEndFootprints, pinnedKey, minSvLen, svSummaryEnabled, conflictOptionsKey, svHiddenKey, loadAllReads, insertionIds, associationRevision, revealTick]);
 
   // The deferred SV summary (above): its own request, abandoned only when a newer response replaces it.
   useEffect(() => {
@@ -1605,10 +1616,10 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
     const bins = Math.max(100, Math.min(width, 2000));
     const lift = { liftHap, liftKey, refreshGeneration };
     const key = coverageRequestKey(datasetId, chrom, start, end, bins, showDuplicateReads, lift, showQcFailReads, hideUncalledReads,
-      `${minFootprints}/${minFpQuality}/${spanningOnly ? 's' : ''}/g${coverageGap}`);
+      `${minFootprints}/${minFpQuality}/${spanningOnly ? 's' : ''}/g${coverageGap}/${readStrand ?? ''}`);
 
     getCoverage(chrom, start, end, bins, datasetId, { signal: controller.signal }, showDuplicateReads, lift, showQcFailReads, hideUncalledReads,
-      { spanning: !!spanningOnly, minFootprints, minFpQuality })
+      { spanning: !!spanningOnly, minFootprints, minFpQuality, strand: readStrand ?? null })
       .then(result => {
         if (controller.signal.aborted) return;
         setCoverage({ key, data: result.coverage, max: result.max,
@@ -1622,7 +1633,7 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
       });
 
     return () => controller.abort();
-  }, [chrom, start, end, datasetId, width, linkedSessionId, maxRegionForReads, showDuplicateReads, showQcFailReads, hideUncalledReads, minFootprints, minFpQuality, spanningOnly, coverageGap, liftHap, liftKey, refreshGeneration, coverageRevealTick]);
+  }, [chrom, start, end, datasetId, width, linkedSessionId, maxRegionForReads, showDuplicateReads, showQcFailReads, hideUncalledReads, minFootprints, minFpQuality, spanningOnly, coverageGap, liftHap, liftKey, refreshGeneration, coverageRevealTick, readStrand]);
 
   // Derive displayReads: apply client-side filters and ordering only
   const { displayReads, profileReads, displaySampleCount } = useMemo(() => {
@@ -1794,7 +1805,9 @@ export function useReadTrackData(params: UseReadTrackDataParams) {
   }, [chrom, start, end, modificationOverlays]);
 
   const coverageKey = coverageRequestKey(datasetId, chrom, start, end, Math.max(100, Math.min(width, 2000)), showDuplicateReads,
-    { liftHap, liftKey, refreshGeneration }, showQcFailReads, hideUncalledReads, `${minFootprints}/${minFpQuality}/${spanningOnly ? 's' : ''}/g${coverageGap}`);
+    { liftHap, liftKey, refreshGeneration }, showQcFailReads, hideUncalledReads,
+    // (The strand part as the request's key: 66f588a6d added it there only, so no coverage ever matched.)
+    `${minFootprints}/${minFpQuality}/${spanningOnly ? 's' : ''}/g${coverageGap}/${readStrand ?? ''}`);
   const currentCoverage = coverage && coverage.key === coverageKey ? coverage : null;
   const coverageData = currentCoverage?.data ?? null;
   const coverageMax = currentCoverage?.max ?? 0;

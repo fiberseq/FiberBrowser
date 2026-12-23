@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOCUS_BOX_MIN, PanelSiteBar, locusBoxMinWidth, siteBarLevel } from './PanelSiteBar';
 import { useBrowserStore } from '../../stores/browserStore';
-import { minimizedTrayShown } from './minimizedTray';
+import { minimizedBarShown } from './minimizedTray';
 import type { PanelConfig } from '../../types';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,11 +34,10 @@ describe('haplotype comparison views (M18)', () => {
     expect(container.querySelector('input')).not.toBeNull();
   });
 
-  it('minimized panels are listed in one place: the strip, or the tray when the strip is folded', () => {
+  it('minimized panels are listed in one place: the minimized-panels bar, whatever the launcher', () => {
     const panels = [{ contentType: 'dataset', collapsed: true }, { contentType: 'dataset', collapsed: false }] as PanelConfig[];
-    expect(minimizedTrayShown(panels, false)).toBe(false);
-    expect(minimizedTrayShown(panels, true)).toBe(true);
-    expect(minimizedTrayShown([{ contentType: 'dataset', collapsed: false }] as PanelConfig[], true)).toBe(false);
+    expect(minimizedBarShown(panels)).toBe(true);
+    expect(minimizedBarShown([{ contentType: 'dataset', collapsed: false }] as PanelConfig[])).toBe(false);
   });
 });
 

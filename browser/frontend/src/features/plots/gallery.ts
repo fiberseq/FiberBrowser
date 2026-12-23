@@ -18,6 +18,7 @@
  * Session format (version 2; version 1 loads as above):
  *   plotsGallery: { version: 2, cap: number, entries: GalleryEntry[], states: { [stateId]: SerializedState } }
  */
+import { noteRetiredPlotOptions } from './retiredPlotNotices';
 import { create } from 'zustand';
 import type { FootprintSizeData } from '../../api/clustering';
 import { normalizePlot, type PlotLocus, type PlotSpec } from './plotModel';
@@ -384,11 +385,94 @@ export const setCap = (g: GalleryState, cap: number): GalleryState =>
 
 export const entryState = (g: GalleryState, e: GalleryEntry): unknown => g.states[e.stateId];
 
+function isValidPackedMatrix(raw: unknown, maxRows?: number): raw is PackedMatrix {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const m = raw as Record<string, unknown>;
+  if (
+    typeof m.r !== 'number' || !Number.isInteger(m.r) || m.r < 0
+    || typeof m.c !== 'number' || !Number.isInteger(m.c) || m.c < 0
+    || (maxRows !== undefined && m.r > maxRows)
+    || m.r * m.c > 2_000_000
+    || typeof m.lo !== 'number' || !Number.isFinite(m.lo)
+    || typeof m.hi !== 'number' || !Number.isFinite(m.hi)
+    || m.lo > m.hi
+    || typeof m.q !== 'string'
+  ) {
+    return false;
+  }
+  try {
+    return fromBase64(m.q).byteLength === 2 * m.r * m.c;
+  } catch {
+    return false;
+  }
+}
+
+function isValidPackedProfile(raw: unknown): raw is PackedProfile {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.binBp !== 'number' || !Number.isFinite(p.binBp) || p.binBp <= 0 || !Array.isArray(p.groups)) {
+    return false;
+  }
+  return p.groups.every(g => (
+    !!g && typeof g === 'object' && !Array.isArray(g)
+    && typeof (g as Record<string, unknown>).id === 'string'
+    && typeof (g as Record<string, unknown>).title === 'string'
+    && typeof (g as Record<string, unknown>).nReads === 'number'
+    && Number.isFinite((g as Record<string, unknown>).nReads as number)
+    && ((g as Record<string, unknown>).nReads as number) >= 0
+    && isValidPackedMatrix((g as Record<string, unknown>).coverage, 1)
+    && isValidPackedMatrix((g as Record<string, unknown>).signal, 1)
+  ));
+}
+
+function isValidPackedHeatmap(raw: unknown): raw is PackedHeatmap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const h = raw as Record<string, unknown>;
+  if (
+    (h.mode !== 'reads' && h.mode !== 'features')
+    || typeof h.binBp !== 'number' || !Number.isFinite(h.binBp) || h.binBp <= 0
+    || typeof h.start !== 'number' || !Number.isFinite(h.start)
+    || !Array.isArray(h.groups)
+  ) {
+    return false;
+  }
+  const groupsOk = h.groups.every(g => (
+    !!g && typeof g === 'object' && !Array.isArray(g)
+    && typeof (g as Record<string, unknown>).id === 'string'
+    && typeof (g as Record<string, unknown>).title === 'string'
+  ));
+  if (!groupsOk) return false;
+  if (h.mode === 'reads') {
+    const rows = h.rows as Record<string, unknown> | undefined;
+    if (!rows || typeof rows !== 'object' || !isValidPackedMatrix(rows.values)) return false;
+    const n = rows.values.r;
+    return Array.isArray(rows.group) && rows.group.length === n
+      && Array.isArray(rows.start) && rows.start.length === n
+      && Array.isArray(rows.mean) && rows.mean.length === n;
+  }
+  const feat = h.features as Record<string, unknown> | undefined;
+  if (!feat || typeof feat !== 'object') return false;
+  return Array.isArray(feat.meta) && Array.isArray(feat.nReads)
+    && isValidPackedMatrix(feat.coverage) && isValidPackedMatrix(feat.signal);
+}
+
+function isValidPackedByPanel(v: unknown): v is PackedByPanel {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  for (const groups of Object.values(v as Record<string, unknown>)) {
+    if (!groups || typeof groups !== 'object' || Array.isArray(groups)) return false;
+    for (const grp of Object.values(groups as Record<string, unknown>)) {
+      if (!grp || typeof grp !== 'object' || Array.isArray(grp)) return false;
+      if (!isValidPackedMatrix((grp as Record<string, unknown>).matrix)) return false;
+    }
+  }
+  return true;
+}
+
 function normalizeEntry(raw: unknown, states: Record<string, unknown>, version: number): GalleryEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const loc = r.computedFor as Record<string, unknown> | undefined;
-  if (typeof r.id !== 'string' || !r.data || typeof r.data !== 'object' || !loc || typeof loc.chrom !== 'string') return null;
+  if (typeof r.id !== 'string' || !isValidPackedByPanel(r.data) || !loc || typeof loc.chrom !== 'string') return null;
   if (typeof r.stateId !== 'string' || !(r.stateId in states)) return null;
   return {
     id: r.id, name: typeof r.name === 'string' ? r.name.slice(0, 200) : '',
@@ -404,17 +488,39 @@ function normalizeEntry(raw: unknown, states: Record<string, unknown>, version: 
     plot: normalizePlot(r.plot),
     computedFor: { chrom: loc.chrom, start: Number(loc.start) || 0, end: Number(loc.end) || 0, genome: typeof loc.genome === 'string' ? loc.genome : null },
     requestKey: typeof r.requestKey === 'string' ? r.requestKey : '', data: r.data as PackedByPanel,
-    ...(r.profile && typeof r.profile === 'object' && Array.isArray((r.profile as PackedProfile).groups) ? { profile: r.profile as PackedProfile } : {}),
-    ...(r.heatmap && typeof r.heatmap === 'object' && Array.isArray((r.heatmap as PackedHeatmap).groups) ? { heatmap: r.heatmap as PackedHeatmap } : {}),
+    ...(isValidPackedProfile(r.profile) ? { profile: r.profile } : {}),
+    ...(isValidPackedHeatmap(r.heatmap) ? { heatmap: r.heatmap } : {}),
     ...(typeof r.note === 'string' ? { note: r.note.slice(0, 2000) } : {}),
     ...(r.diff && typeof r.diff === 'object' && Array.isArray((r.diff as PackedDiff).rows) && (r.diff as PackedDiff).groups
       ? { diff: { ...(r.diff as PackedDiff), rows: (r.diff as PackedDiff).rows.slice(0, MAX_STORED_DIFF_ROWS) } } : {}),
-    ...(r.supplied && typeof r.supplied === 'object' && Array.isArray((r.supplied as SuppliedData).series)
-      ? { supplied: { ...(Array.isArray((r.supplied as SuppliedData).matrices) ? { matrices: (r.supplied as SuppliedData).matrices!.filter(m => m && typeof m.id === 'string' && Array.isArray(m.rows))
-        .map(m => ({ ...m, rows: m.rows.map(row => ({ label: String(row.label ?? ''), values: (row.values ?? []).map(v => (typeof v === 'number' && Number.isFinite(v) ? v : null)) })) })) } : {}),
-        ...(Array.isArray((r.supplied as SuppliedData).xs) ? { xs: (r.supplied as SuppliedData).xs!.filter(v => typeof v === 'number') } : {}),
-        ...(isQuantResult((r.supplied as SuppliedData).quant) ? { quant: (r.supplied as SuppliedData).quant } : {}), series: (r.supplied as SuppliedData).series.filter(x => x && typeof x.id === 'string' && Array.isArray(x.values))
-        .map(x => ({ ...x, values: x.values.map(v => (typeof v === 'number' && Number.isFinite(v) ? v : null)) })) } } : {}),
+    ...(r.supplied && typeof r.supplied === 'object' && (Array.isArray((r.supplied as SuppliedData).series) || Array.isArray((r.supplied as SuppliedData).matrices))
+      ? {
+          supplied: {
+            ...(Array.isArray((r.supplied as SuppliedData).matrices)
+              ? {
+                  matrices: (r.supplied as SuppliedData).matrices!
+                    .filter(m => m && typeof m.id === 'string' && Array.isArray(m.rows))
+                    .map(m => ({
+                      ...m,
+                      rows: m.rows
+                        .filter(row => row && typeof row === 'object')
+                        .map(row => ({
+                          label: String(row.label ?? ''),
+                          values: (Array.isArray(row.values) ? row.values : []).map(v => (typeof v === 'number' && Number.isFinite(v) ? v : null)),
+                        })),
+                    })),
+                }
+              : {}),
+            ...(Array.isArray((r.supplied as SuppliedData).xs)
+              ? { xs: (r.supplied as SuppliedData).xs!.filter(v => typeof v === 'number') }
+              : {}),
+            ...(isQuantResult((r.supplied as SuppliedData).quant) ? { quant: (r.supplied as SuppliedData).quant } : {}),
+            series: (Array.isArray((r.supplied as SuppliedData).series) ? (r.supplied as SuppliedData).series : [])
+              .filter(x => x && typeof x.id === 'string' && Array.isArray(x.values))
+              .map(x => ({ ...x, values: x.values.map(v => (typeof v === 'number' && Number.isFinite(v) ? v : null)) })),
+          },
+        }
+      : {}),
     items: Array.isArray(r.items) ? (r.items as unknown[]).filter((i): i is { id: string; title: string; color?: string } =>
       !!i && typeof i === 'object' && typeof (i as { id?: unknown }).id === 'string' && typeof (i as { title?: unknown }).title === 'string') : [],
     thumb: typeof r.thumb === 'string' && r.thumb.startsWith('data:image/') ? r.thumb : '', stateId: r.stateId,
@@ -442,4 +548,15 @@ export function normalizeGallery(raw: unknown): GalleryState {
 /** The session's copy. */
 export const galleryForSave = (): GalleryState => useGalleryStore.getState();
 /** Session import: the session's Gallery, or an empty one. */
-export function restoreGallery(raw: unknown): void { useGalleryStore.setState(normalizeGallery(raw), true); }
+export function restoreGallery(raw: unknown): void {
+  const g = normalizeGallery(raw);
+  // Saved cards that named a retired builder option (plotModel retiredPlotNotes): a notice when one opens.
+  const rawEntries = raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).entries) ? (raw as Record<string, unknown>).entries as unknown[] : [];
+  for (const e of rawEntries) {
+    const r = e && typeof e === 'object' ? e as Record<string, unknown> : null;
+    const plot = r?.plot && typeof r.plot === 'object' ? r.plot as Record<string, unknown> : null;
+    const kept = plot && g.entries.find(x => x.id === r!.id);
+    if (kept) noteRetiredPlotOptions(plot, kept.plot.id);
+  }
+  useGalleryStore.setState(g, true);
+}

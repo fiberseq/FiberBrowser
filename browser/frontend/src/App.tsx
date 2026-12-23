@@ -28,6 +28,13 @@ import { LinkExpiryBanner } from './components/controls/LinkExpiryBanner';
 import { STARTUP_LINK_REQUEST, isSessionLinkValue, startupLinkOutcome } from './utils/sessionLinks';
 import { UI_THEME, roundedPanels } from './theme/uiTheme';
 import { usePerformanceStore } from './stores/performanceStore';
+import * as checkpointsApi from './api/checkpoints';
+import { useCheckpointStore } from './stores/checkpointStore';
+import {
+  clientWindowId,
+  observePendingCheckpointOp,
+  observeWorkspaceGeneration,
+} from './features/checkpoints/workspaceGeneration';
 
 declare global {
   interface Window {
@@ -35,12 +42,14 @@ declare global {
     __FIBERBROWSER_E2E_EXPOSE_STORE?: boolean;
     __FIBERBROWSER_STORE__?: typeof useBrowserStore;
     __FIBERBROWSER_TOUR_TAB__?: { openTourTab: typeof openTourTab };
+    __FIBERBROWSER_CHECKPOINTS__?: typeof checkpointsApi;
   }
 }
 
 if (typeof window !== 'undefined' && window.__FIBERBROWSER_E2E_EXPOSE_STORE) {
   window.__FIBERBROWSER_STORE__ = useBrowserStore;
   window.__FIBERBROWSER_TOUR_TAB__ = { openTourTab };
+  window.__FIBERBROWSER_CHECKPOINTS__ = checkpointsApi;
 }
 
 // Error boundary to prevent white screen crashes
@@ -385,12 +394,17 @@ function App() {
     // reload must not be mistaken for the page that just closed.
     const tabId = Math.random().toString(36).slice(2, 12);
     const heartbeat = () => {
-      fetchApiResponse(`/api/tabs/heartbeat?tab=${tabId}`, { method: 'POST' })
+      const visible = typeof document === 'undefined' ? true : document.visibilityState !== 'hidden';
+      const qs = `tab=${tabId}&window_id=${encodeURIComponent(clientWindowId())}&visible=${visible ? 'true' : 'false'}`;
+      fetchApiResponse(`/api/tabs/heartbeat?${qs}`, { method: 'POST' })
         .then(r => (r.ok ? r.json() : null))
         // The loaded datasets' key: a dataset added on the server (another tab, a script) is noticed.
         .then(body => {
           useServerDatasetsStore.getState().setKey(body?.datasets);
           ingestHeartbeatActivity(body?.activity, body?.activity_rev, body?.activity_server_id);
+          observeWorkspaceGeneration(body?.workspace_generation);
+          observePendingCheckpointOp(body?.pending_checkpoint_op);
+          useCheckpointStore.getState().observeServerRevision(body?.checkpoint_revision, body?.active_checkpoint_id);
           void adoptServerDatasetsIfEmpty();
         })
         .catch(() => {});

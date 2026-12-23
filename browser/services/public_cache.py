@@ -163,13 +163,17 @@ def fingerprint(state) -> Optional[str]:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def request_key(method: str, path: str, query: bytes, body: bytes, gzip_ok: bool, state_fp: str) -> str:
+def request_key(method: str, path: str, query: bytes, body: bytes, gzip_ok: bool, state_fp: str,
+                reference: bytes = b"") -> str:
+    """``reference``: the request's ``X-FiberBrowser-Reference`` header (services/reference_contract.py): a route
+    that checks it answers differently per claim (a refusal), so claims never share an answer."""
     from urllib.parse import parse_qsl, urlencode
     # Sorted by name only: a repeated parameter keeps its values' order (a
     # route reading the last one sees a different request when it differs).
     q = urlencode(sorted(parse_qsl(query.decode("latin-1"), keep_blank_values=True), key=lambda kv: kv[0]))
     h = hashlib.sha256()
-    for part in (method, path, q, "gzip" if gzip_ok else "identity", state_fp):
+    for part in (method, path, q, "gzip" if gzip_ok else "identity", state_fp,
+                 (reference or b"").decode("latin-1")):
         h.update(part.encode("utf-8"))
         h.update(b"\0")
     h.update(hashlib.sha256(body or b"").digest())

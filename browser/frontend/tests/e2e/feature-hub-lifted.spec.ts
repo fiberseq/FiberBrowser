@@ -102,6 +102,9 @@ test('feature hub: lifted source-frame hits, insertion hits absent on GRCh38, cr
     await page.waitForFunction(() => (window as any).__FIBERBROWSER_STORE__?.getState().datasets.length >= 2, null, { timeout: 120_000 });
     await store(page, s => s.openAnalysisPanel('feature-hub'));
     await expect(page.getByTestId('hub-panel')).toBeVisible();
+    // 3.2: the docked hub opens on its first Find tab; the scans and the hit table are its Sets tab.
+    await store(page, s => s.setFeatureHub((h: any) => ({ ui: { ...h.ui, tab: 'sets' } })));
+    await expect(page.getByTestId('hub-scan-path')).toBeVisible();
     for (const dir of [scans.source, scans.target]) {
       await page.getByTestId('hub-scan-path').fill(dir);
       await page.getByTestId('hub-scan-path').press('Enter');

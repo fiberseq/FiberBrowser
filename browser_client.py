@@ -41,6 +41,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import re
 import uuid
 import requests
 from typing import List, Dict, Optional, Union, Any, Tuple, TYPE_CHECKING, Sequence
@@ -150,6 +152,24 @@ READ_STATS_TSV_COLUMNS = [
 
 LEGACY_PRIMARY_DATASET_ID = "primary"
 
+# The browser's default Min footprints (the toolbar's Filter group): reads with fewer footprint calls, and reads
+# without footprint calls, are hidden until it is lowered. Figures drawn with no browser tab use it too.
+DEFAULT_MIN_FOOTPRINTS = 5
+
+
+def min_footprints_sentence(min_footprints: Optional[int]) -> str:
+    """What a Min footprints value does, in the toolbar's words ("Min footprints 5 (default): ...")."""
+    if min_footprints is None:
+        min_footprints = DEFAULT_MIN_FOOTPRINTS
+    value = int(min_footprints)
+    if value < 0:
+        return "All reads, including uncalled: every read is shown, including reads without footprint calls."
+    note = " (default)" if value == DEFAULT_MIN_FOOTPRINTS else ""
+    if value == 0:
+        return f"Min footprints 0{note}: reads without footprint calls are hidden; every read with a call is shown."
+    return (f"Min footprints {value}{note}: reads with fewer than {value} footprint calls, and reads without "
+            "footprint calls, are hidden.")
+
 PRIMER_ORDER_FORMATS = {
     "idt": {
         "filename": "primer_order_idt.csv",
@@ -195,6 +215,7 @@ ANALYSIS_PANEL_TYPES: Tuple[str, ...] = (
     "circular-genome",
     "dataset-layout",
     "nucleosomes",
+    "accessibility",
     "sequence-search",
     "variants",
     "insertion-lens",
@@ -269,6 +290,13 @@ ANALYSIS_PANEL_ALIASES = {
     "graph-view": "graph-view",
     "hub": "feature-hub",
     "feature-hub": "feature-hub",
+    # NFRs (the lab pack's panel). With the hub workspace flag on (3.2), these three panel types are the hub's Find
+    # tabs: open_panel('footprint-analysis' | 'accessibility' | 'nucleosomes') opens the docked hub at the tab.
+    "nfr": "accessibility",
+    "nfrs": "accessibility",
+    "nfr-families": "accessibility",
+    "accessibility": "accessibility",
+    "footprint-classes": "footprint-analysis",
 }
 
 # Plots and the feature hub's workspace cover the reads: they are workspaces (BrowserClient.set_workspace), not panels.
@@ -396,12 +424,35 @@ def _install_read_policy(session, client):
     return session
 
 
+class CheckpointError(RuntimeError):
+    """Structured error raised when a checkpoint capture or restore is refused."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Optional[str] = None,
+        status_code: int = 409,
+        remediation: str = "",
+        details: Optional[dict] = None,
+        body: Optional[dict] = None,
+    ) -> None:
+        self.code = code or "checkpoint_error"
+        self.status_code = int(status_code)
+        self.remediation = remediation
+        self.details = dict(details or {})
+        self.body = dict(body or {})
+        full = f"{message} ({remediation})" if remediation else message
+        super().__init__(full)
+
+
 class BrowserClient:
     """Client for interacting with a running FiberBrowser instance."""
     ANALYSIS_PANEL_TYPES = ANALYSIS_PANEL_TYPES
     ANALYSIS_PANEL_ALIASES = ANALYSIS_PANEL_ALIASES
     
-    def __init__(self, url: str = "http://localhost:8000", token: Optional[str] = None):
+    def __init__(self, url: str = "http://localhost:8000", token: Optional[str] = None,
+                 workspace: Optional[str] = None):
         """
         Connect to a FiberBrowser instance.
         
@@ -411,10 +462,14 @@ class BrowserClient:
             token: The server's access token. Default: the ``?token=`` of
                 ``url``, else ``FIBERBROWSER_TOKEN``, else the token the local
                 server on that port recorded in ``~/.fiberhmm/browser_runtime.json``.
+            workspace: Optional independent workspace ID (``ws-...``) to target
+                instead of the server's default workspace.
         """
         import os
         self.url, url_token = _split_token(url)
         self.token = token or url_token or os.environ.get("FIBERBROWSER_TOKEN") or _token_from_runtime_file(self.url)
+        self.workspace = workspace
+        self._project_id: Optional[str] = None
         self._session = None
         self._http_session()
         self._check_connection()
@@ -445,6 +500,9 @@ class BrowserClient:
             token = getattr(self, "token", None)
             if token:
                 session.headers[TOKEN_HEADER] = token
+            workspace = getattr(self, "workspace", None)
+            if workspace:
+                session.headers["X-FiberBrowser-Sandbox"] = str(workspace)
             self._session = session
         return session
 
@@ -461,9 +519,12 @@ class BrowserClient:
         params: dict = None,
         timeout: int = 60,
         files: dict = None,
+        headers: dict = None,
     ):
         """Make a POST request and return the raw response object."""
         kwargs = {"params": params, "timeout": timeout}
+        if headers:
+            kwargs["headers"] = headers
         if files is not None:
             kwargs["files"] = files
         else:
@@ -476,13 +537,16 @@ class BrowserClient:
         """Make GET request to browser API."""
         return self._get_response(endpoint, params=params, timeout=30).json()
     
-    def _post(self, endpoint: str, data: dict = None, params: dict = None) -> dict:
+    def _post(self, endpoint: str, data: dict = None, params: dict = None, headers: dict = None) -> dict:
         """Make POST request to browser API."""
-        return self._post_response(endpoint, data=data, params=params, timeout=30).json()
+        return self._post_response(endpoint, data=data, params=params, timeout=30, headers=headers).json()
     
-    def _delete(self, endpoint: str, params: dict = None) -> dict:
+    def _delete(self, endpoint: str, params: dict = None, headers: dict = None) -> dict:
         """Make DELETE request to browser API."""
-        r = self._http_session().delete(f"{self.url}{endpoint}", params=params, timeout=30)
+        kwargs: dict = {"params": params, "timeout": 30}
+        if headers:
+            kwargs["headers"] = headers
+        r = self._http_session().delete(f"{self.url}{endpoint}", **kwargs)
         r.raise_for_status()
         return r.json()
 
@@ -682,9 +746,8 @@ class BrowserClient:
         explicit_min = params.get("min_footprints")
         if explicit_min is None and isinstance(body, dict):
             explicit_min = body.get("min_footprints")
-        if explicit_min is None and "min_footprints" in in_url:
-            # A method's own threshold written into its URL (final 3.1.4 audit #9): it decides the uncalled rule too.
-            explicit_min = next(v for k, v in kept if k == "min_footprints")
+        if explicit_min is None:      # (a threshold on the URL is the call's too: Codex 321 r1 #5, final 3.1.4 audit #9)
+            explicit_min = next((v for k, v in kept if k == "min_footprints"), None)
         for key, value in policy.items():
             if key in params or key in in_url:
                 continue
@@ -933,14 +996,65 @@ class BrowserClient:
             params['label'] = label
         return self._post("/api/datasets/add_url", params=params)
 
-    def remove_dataset(self, dataset_id: str) -> dict:
+    def _safety_mutation_headers(self, receipt: Optional[dict]) -> dict:
+        """Build generation/project/protection headers from a safety-checkpoint receipt (R11-H11)."""
+        if not isinstance(receipt, dict):
+            return {}
+        hdrs: dict = {}
+        gen = receipt.get("workspace_generation")
+        if isinstance(gen, int) and not isinstance(gen, bool) and gen >= 1:
+            hdrs["X-FiberBrowser-Workspace-Generation"] = str(gen)
+        pid = receipt.get("project_id") or (receipt.get("checkpoint") or {}).get("project_id")
+        if isinstance(pid, str) and pid.strip():
+            hdrs["X-FiberBrowser-Project-Id"] = pid.strip()
+        ptok = receipt.get("protection_token")
+        if isinstance(ptok, str) and ptok.strip():
+            hdrs["X-FiberBrowser-Protection-Token"] = ptok.strip()
+        return hdrs
+
+    def _release_protection_best_effort(self, receipt: Optional[dict]) -> None:
+        if not isinstance(receipt, dict):
+            return
+        ptok = receipt.get("protection_token")
+        if not isinstance(ptok, str) or not ptok.strip():
+            return
+        pid = receipt.get("project_id") or (receipt.get("checkpoint") or {}).get("project_id")
+        try:
+            self._checkpoint_request(
+                "POST",
+                "/api/checkpoints/release-protection",
+                data={"protection_token": ptok.strip(), **({"project_id": pid} if pid else {})},
+            )
+        except Exception:
+            pass
+
+    def remove_dataset(self, dataset_id: str, *, safety_checkpoint: bool = True) -> dict:
         """
         Remove a dataset.
 
         Args:
             dataset_id: ID of the dataset to remove
+            safety_checkpoint: When True (default), saves an automatic safety
+                checkpoint before removing the dataset and binds the request to
+                its workspace generation and project (R10-H08, R11-H11).
         """
-        return self._delete(f"/api/datasets/{dataset_id}")
+        receipt = None
+        if safety_checkpoint:
+            receipt = self._maybe_safety_checkpoint(
+                f"Before removing dataset {dataset_id}",
+                reason="before_dataset_remove",
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
+        hdrs = self._safety_mutation_headers(receipt)
+        try:
+            if hdrs:
+                return self._delete(f"/api/datasets/{dataset_id}", headers=hdrs)
+            return self._delete(f"/api/datasets/{dataset_id}")
+        except BaseException:
+            self._release_protection_best_effort(receipt)
+            raise
 
     def refresh_dataset_capabilities(self, dataset_id: str = None) -> dict:
         """
@@ -960,7 +1074,8 @@ class BrowserClient:
 
     def save_session(self, filepath: str, chrom: str = None,
                      start: int = None, end: int = None,
-                     include_frontend_state: bool = True) -> dict:
+                     include_frontend_state: bool = True,
+                     include_checkpoints: bool = False) -> dict:
         """
         Export the current browser session to a JSON file.
 
@@ -972,6 +1087,9 @@ class BrowserClient:
             include_frontend_state: Include the browser-synced UI/settings
                 snapshot so Python-saved sessions preserve seeds, locked peaks,
                 footprint rules, quality filters, panel layout, and carts.
+            include_checkpoints: When True, writes a v3.0 session file containing
+                all retained checkpoints of the current project alongside the
+                active state.
 
         Returns:
             dict with session data
@@ -980,6 +1098,8 @@ class BrowserClient:
             region = self.get_region()
             chrom, start, end = region['chrom'], region['start'], region['end']
         data = {'chrom': chrom, 'start': int(start), 'end': int(end)}
+        if include_checkpoints:
+            data['include_checkpoints'] = True
         if include_frontend_state:
             # The open browser's full state (clusters, panels, colors...) when
             # it has reported one; otherwise the Python-synced settings.
@@ -989,8 +1109,40 @@ class BrowserClient:
                 live = {}
             data['frontend_state'] = live.get('frontend_state') or self.get_browser_settings()
         result = self._post("/api/session/export", data)
-        with open(filepath, 'w') as f:
-            json.dump(result, f, indent=2)
+        if not isinstance(result, dict) or result.get("success") is False or (
+            "version" not in result and "viewport" not in result and "active" not in result
+        ):
+            err_msg = (
+                result.get("detail") or result.get("message") or result.get("error")
+                if isinstance(result, dict) else "Invalid session export payload"
+            )
+            raise RuntimeError(f"Session export failed: {err_msg}")
+        if include_checkpoints:
+            serialized = json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        else:
+            serialized = json.dumps(result, indent=2, ensure_ascii=False).encode("utf-8")
+        if len(serialized) > 200 * 1024 * 1024:
+            raise RuntimeError(
+                f"Exported session JSON ({len(serialized)} bytes) exceeds the 200 MiB session file limit; "
+                "delete unused checkpoints or call save_session(..., include_checkpoints=False)."
+            )
+        target = os.path.abspath(filepath)
+        parent = os.path.dirname(target) or "."
+        os.makedirs(parent, exist_ok=True)
+        import tempfile
+        fd, tmp_path = tempfile.mkstemp(prefix=".tmp-session-", dir=parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(serialized)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, target)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
         return result
 
     def check_session_files(self, filepath: str, search_root: str = None,
@@ -1010,29 +1162,1022 @@ class BrowserClient:
             body['mapping'] = mapping
         return self._post("/api/session/check_files", body)
 
+    def _record_project_id(self, payload: Any) -> Optional[str]:
+        """Track the active checkpoint project_id reported by server responses."""
+        if not isinstance(payload, dict):
+            return getattr(self, "_project_id", None)
+        pid = payload.get("project_id")
+        if not pid and isinstance(payload.get("checkpoint"), dict):
+            pid = payload["checkpoint"].get("project_id")
+        if not pid and isinstance(payload.get("results"), dict):
+            pid = payload["results"].get("project_id")
+        if isinstance(pid, str) and pid.strip():
+            self._project_id = pid.strip()
+        return getattr(self, "_project_id", None)
+
+    def _project_headers(self, expected_project_id: Optional[str] = None) -> Optional[dict]:
+        pid = expected_project_id if expected_project_id is not None else getattr(self, "_project_id", None)
+        if isinstance(pid, str) and pid.strip():
+            return {"X-FiberBrowser-Project-Id": pid.strip()}
+        return None
+
+    def _workspace_has_work(self) -> bool:
+        """Return True if the workspace has datasets OR dataset-free work (gallery, catalog, tracks, annotations, reference).
+
+        Fails closed (returns True) on ANY non-dict, error, or malformed response across every
+        provider so unknown work status NEVER bypasses automatic safety checkpoints (R8-M10, R9-M06).
+        """
+        def _is_error_body(body: Any) -> bool:
+            return not isinstance(body, dict) or bool(body.get("error")) or body.get("success") is False
+
+        try:
+            ds_raw = self._get("/api/datasets")
+            if isinstance(ds_raw, list):
+                if len(ds_raw) > 0:
+                    return True
+            elif isinstance(ds_raw, dict):
+                if ds_raw.get("error") or ds_raw.get("success") is False:
+                    return True
+                ds_list = ds_raw.get("datasets")
+                if not isinstance(ds_list, list):
+                    return True
+                if len(ds_list) > 0:
+                    return True
+            else:
+                return True
+        except Exception:
+            return True
+        try:
+            tr = self._get("/api/tracks")
+            if isinstance(tr, list):
+                if len(tr) > 0:
+                    return True
+            elif isinstance(tr, dict):
+                if tr.get("error") or tr.get("success") is False:
+                    return True
+                tracks = tr.get("tracks")
+                if not isinstance(tracks, list):
+                    return True
+                if len(tracks) > 0:
+                    return True
+            else:
+                return True
+        except Exception:
+            return True
+        try:
+            ann = self._get("/api/annotations/files")
+            if isinstance(ann, list):
+                if len(ann) > 0:
+                    return True
+            elif isinstance(ann, dict):
+                if ann.get("error") or ann.get("success") is False:
+                    return True
+                ann_files = ann.get("files")
+                if not isinstance(ann_files, list):
+                    return True
+                if len(ann_files) > 0:
+                    return True
+            else:
+                return True
+        except Exception:
+            return True
+        try:
+            cm = self._get("/api/dafc/status")
+            if _is_error_body(cm):
+                return True
+            # Fail closed on missing or non-boolean `loaded` field (R11-H12).
+            if "loaded" not in cm or not isinstance(cm["loaded"], bool):
+                return True
+            if "cool_file" in cm and cm["cool_file"] is not None and not isinstance(cm["cool_file"], str):
+                return True
+            if "file" in cm and cm["file"] is not None and not isinstance(cm["file"], str):
+                return True
+            if cm["loaded"] or cm.get("cool_file") or cm.get("file"):
+                return True
+        except Exception as exc:
+            resp = getattr(exc, "response", None)
+            status_code = getattr(resp, "status_code", None) or getattr(exc, "code", None)
+            if status_code not in (404, 405, 501):
+                return True
+        try:
+            st = self._get("/api/status")
+            if _is_error_body(st):
+                return True
+            # Fail closed on missing/negative/malformed consumed schema fields in /api/status (R10-M06, R11-H12).
+            if "datasets" not in st and "dataset_count" not in st:
+                return True
+            if "datasets" in st:
+                raw_ds = st["datasets"]
+                if raw_ds is None or isinstance(raw_ds, bool) or not isinstance(raw_ds, (int, float, list)):
+                    return True
+                if isinstance(raw_ds, (int, float)) and (not math.isfinite(raw_ds) or raw_ds < 0):
+                    return True
+            if "dataset_count" in st and st["dataset_count"] is not None:
+                raw_dc = st["dataset_count"]
+                if isinstance(raw_dc, bool) or not isinstance(raw_dc, (int, float)) or not math.isfinite(raw_dc) or raw_dc < 0:
+                    return True
+            for bool_k in ("has_fasta", "fasta_loaded", "has_gtf", "gtf_loaded", "has_fire"):
+                if bool_k in st and st[bool_k] is not None and not isinstance(st[bool_k], bool):
+                    return True
+            for count_k in ("gene_count", "track_count"):
+                if count_k in st and st[count_k] is not None:
+                    cv = st[count_k]
+                    if isinstance(cv, bool) or not isinstance(cv, (int, float)) or not math.isfinite(cv) or cv < 0:
+                        return True
+            if "overlays" in st and st["overlays"] is not None:
+                ov_v = st["overlays"]
+                if isinstance(ov_v, bool) or not isinstance(ov_v, (int, float, list, dict)):
+                    return True
+                if isinstance(ov_v, (int, float)) and (not math.isfinite(ov_v) or ov_v < 0):
+                    return True
+            if "current_genome" in st and st["current_genome"] is not None and not isinstance(st["current_genome"], str):
+                return True
+            if "reference" in st and st["reference"] is not None and not isinstance(st["reference"], dict):
+                return True
+            ds_raw_val = st.get("datasets", st.get("dataset_count", 0))
+            ds_count = len(ds_raw_val) if isinstance(ds_raw_val, list) else (ds_raw_val or 0)
+            ov_val = st.get("overlays")
+            has_overlays = (ov_val > 0) if isinstance(ov_val, (int, float)) and not isinstance(ov_val, bool) else bool(ov_val)
+            ref_obj = st.get("reference") if isinstance(st.get("reference"), dict) else {}
+            if (
+                st.get("has_fasta")
+                or st.get("fasta_loaded")
+                or bool(st.get("fasta_path"))
+                or bool(st.get("current_genome"))
+                or bool(ref_obj.get("assembly"))
+                or bool(ref_obj.get("fasta"))
+                or st.get("has_gtf")
+                or st.get("gtf_loaded")
+                or (isinstance(st.get("gene_count"), (int, float)) and st["gene_count"] > 0)
+                or (isinstance(st.get("track_count"), (int, float)) and st["track_count"] > 0)
+                or has_overlays
+                or bool(st.get("annotations"))
+                or bool(st.get("plasmids"))
+                or bool(st.get("has_fire"))
+                or (isinstance(ds_count, (int, float)) and ds_count > 0)
+            ):
+                return True
+        except Exception:
+            return True
+        try:
+            # Must pass full=true so /api/render/live_state returns the live frontend_state object.
+            live = self._get("/api/render/live_state", params={"full": "true"})
+            if _is_error_body(live):
+                return True
+            avail = live.get("available")
+            if "available" in live and not isinstance(avail, bool):
+                return True
+            if avail is False and "frontend_state" not in live:
+                fe = None
+            elif "frontend_state" not in live:
+                return True
+            else:
+                fe = live.get("frontend_state")
+            if fe is not None and not isinstance(fe, dict):
+                return True
+            if isinstance(fe, dict):
+                # Validate consumed nested types — ANY malformed nested field fails closed (True) (R11-H12).
+                for list_k in (
+                    "gallery", "catalog", "savedTracks", "captureRegions", "selectedPeaks",
+                    "footprintGroups", "panels", "selectedFeatures", "pinnedReadIds",
+                    "savedClusters", "compositeTracks", "highlights", "cooccClusterSelections",
+                    "peakRules",
+                ):
+                    if list_k in fe and fe[list_k] is not None and not isinstance(fe[list_k], list):
+                        return True
+                for dict_k in (
+                    "plotsWorkspace", "plotsGallery", "featureHub",
+                    "excludedReadIds", "filteredReadIds", "clusterAssignments", "readFilterSources",
+                ):
+                    if dict_k in fe and fe[dict_k] is not None and not isinstance(fe[dict_k], dict):
+                        return True
+                pw = fe.get("plotsWorkspace") or {}
+                for pwk in ("items", "panels", "plots", "specs"):
+                    if pwk in pw and pw[pwk] is not None and not isinstance(pw[pwk], list):
+                        return True
+                pw_items = pw.get("items") or pw.get("panels") or pw.get("plots") or pw.get("specs") or []
+                plots_gallery = fe.get("plotsGallery") or {}
+                if "entries" in plots_gallery and plots_gallery["entries"] is not None and not isinstance(plots_gallery["entries"], list):
+                    return True
+                if "items" in plots_gallery and plots_gallery["items"] is not None and not isinstance(plots_gallery["items"], list):
+                    return True
+                if "states" in plots_gallery and plots_gallery["states"] is not None and not isinstance(plots_gallery["states"], dict):
+                    return True
+                plots_gallery_entries = plots_gallery.get("entries") or []
+                plots_gallery_items = plots_gallery.get("items") or []
+                plots_gallery_states = plots_gallery.get("states") or {}
+                gallery = fe.get("gallery") or []
+                hub = fe.get("featureHub") or {}
+                for hk in ("scans", "anchors", "selected", "assocRuns"):
+                    if hk in hub and hub[hk] is not None and not isinstance(hub[hk], list):
+                        return True
+                if "pinned" in hub and hub["pinned"] is not None and not isinstance(hub["pinned"], (list, dict)):
+                    return True
+                for hk in ("overlay", "find"):
+                    if hk in hub and hub[hk] is not None and not isinstance(hub[hk], dict):
+                        return True
+                hub_scans = hub.get("scans") or []
+                hub_anchors = hub.get("anchors") or []
+                hub_selected = hub.get("selected") or []
+                hub_assoc = hub.get("assocRuns") or []
+                hub_pinned = hub.get("pinned") or []
+                hub_overlay = hub.get("overlay") if hub.get("overlay") else None
+                hub_find = hub.get("find") if hub.get("find") else None
+                selected_features = fe.get("selectedFeatures") or []
+                pinned_reads = fe.get("pinnedReadIds") or []
+                excluded_reads = fe.get("excludedReadIds") or {}
+                has_excluded = any((isinstance(v, list) and len(v) > 0) or (v is not None and not isinstance(v, list)) for v in excluded_reads.values())
+                filtered_reads = fe.get("filteredReadIds") or {}
+                has_filtered = any((isinstance(v, list) and len(v) > 0) or (v is not None and not isinstance(v, list)) for v in filtered_reads.values())
+                cluster_assigns = fe.get("clusterAssignments") or {}
+                has_clusters = any((isinstance(v, dict) and len(v) > 0) or (v is not None and not isinstance(v, dict)) for v in cluster_assigns.values())
+                composites = [
+                    c for c in (fe.get("compositeTracks") or [])
+                    if isinstance(c, dict) and c.get("id") != "__default_metaprofile__" and not c.get("isDefault")
+                ]
+                custom_peak_rules = [
+                    r for r in (fe.get("peakRules") or [])
+                    if isinstance(r, dict) and r.get("id") not in ("default-accessibility", "default-custom")
+                ]
+                if (
+                    len(plots_gallery_entries) > 0
+                    or len(plots_gallery_items) > 0
+                    or len(plots_gallery_states) > 0
+                    or len(gallery) > 0
+                    or len(pw_items) > 0
+                    or len(fe.get("catalog") or []) > 0
+                    or len(fe.get("savedTracks") or []) > 0
+                    or len(fe.get("captureRegions") or []) > 0
+                    or len(fe.get("selectedPeaks") or []) > 0
+                    or len(fe.get("footprintGroups") or []) > 0
+                    or len(fe.get("savedClusters") or []) > 0
+                    or len(custom_peak_rules) > 0
+                    or len(fe.get("highlights") or []) > 0
+                    or len(fe.get("cooccClusterSelections") or []) > 0
+                    or len(fe.get("panels") or []) > 0
+                    or len(fe.get("readFilterSources") or {}) > 0
+                    or len(selected_features) > 0
+                    or len(pinned_reads) > 0
+                    or has_excluded
+                    or has_filtered
+                    or has_clusters
+                    or len(hub_scans) > 0
+                    or len(hub_anchors) > 0
+                    or len(hub_selected) > 0
+                    or len(hub_assoc) > 0
+                    or len(hub_pinned) > 0
+                    or hub_overlay is not None
+                    or hub_find is not None
+                    or len(composites) > 0
+                ):
+                    return True
+        except Exception:
+            return True
+        return False
+
     def load_session(self, filepath: str, path_mapping: dict = None,
-                     search_root: str = None) -> dict:
+                     search_root: str = None,
+                     import_checkpoints: bool = True,
+                     safety_checkpoint: bool = True,
+                     expected_generation: Optional[int] = None,
+                     expected_project_id: Optional[str] = None) -> dict:
         """
         Import a browser session from a JSON file.
 
         Args:
             filepath: Path to a session JSON file
             path_mapping: Saved path → path on this computer, for files that
-                moved (see :meth:`check_session_files`).
+                moved (see :meth:`check_session_files`). Relinks the active
+                session on import; historical checkpoints imported from a v3.0
+                file retain their original paths and can be relinked when
+                restoring via :meth:`check_checkpoint_files` and
+                :meth:`restore_checkpoint`.
             search_root: Find moved files under this folder automatically.
+            import_checkpoints: For v3.0 session files carrying project
+                checkpoints, import them into a fresh local project (default True).
+            safety_checkpoint: When True (default), captures a deduplicated automatic
+                safety checkpoint of the current populated workspace (including
+                dataset-free gallery/catalog/track work) before replacing it (waiting
+                for settled browser state when a tab is connected). Raises
+                :class:`CheckpointError` without mutating the workspace if capture
+                fails (e.g. quota, active job, or conflict); skips cleanly on empty
+                workspaces or when checkpoints are disabled in the current mode/policy.
+                Pass ``safety_checkpoint=False`` to opt out explicitly.
+            expected_generation: Optional workspace generation guard; when omitted
+                and ``safety_checkpoint=True``, binds automatically to the initiating
+                generation captured during safety preparation.
+            expected_project_id: Optional checkpoint project binding guard; when
+                omitted and ``safety_checkpoint=True``, propagates the project
+                identity bound during safety preparation into the import request.
 
         Returns:
             dict with import results
         """
-        with open(filepath) as f:
-            session = json.load(f)
-        if search_root:
-            checked = self.check_session_files(filepath, search_root=search_root, mapping=path_mapping)
-            path_mapping = checked.get('mapping') or path_mapping
-        body = {'session': session}
+        bound_gen = expected_generation
+        bound_pid = expected_project_id
+        prot_token: Optional[str] = None
+        backup: Optional[dict] = None
+        if safety_checkpoint:
+            backup = self._maybe_safety_checkpoint(
+                "Before loading session",
+                reason="before_session_replace",
+                expected_generation=bound_gen,
+                expected_project_id=bound_pid,
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
+            if isinstance(backup, dict):
+                if bound_gen is None and backup.get("workspace_generation") is not None:
+                    bound_gen = int(backup["workspace_generation"])
+                if bound_pid is None:
+                    b_cp = backup.get("checkpoint") if isinstance(backup.get("checkpoint"), dict) else {}
+                    b_pid = b_cp.get("project_id") or backup.get("project_id")
+                    if isinstance(b_pid, str) and b_pid.strip():
+                        bound_pid = b_pid.strip()
+                pt = backup.get("protection_token")
+                if isinstance(pt, str) and pt.strip():
+                    prot_token = pt.strip()
+            if bound_gen is None or bound_pid is None:
+                try:
+                    rev = self.workspace_revision()
+                    if bound_gen is None and rev.get("workspace_generation") is not None:
+                        bound_gen = int(rev["workspace_generation"])
+                    if bound_pid is None and isinstance(rev.get("project_id"), str) and rev["project_id"].strip():
+                        bound_pid = rev["project_id"].strip()
+                except Exception:
+                    pass
+        try:
+            with open(filepath) as f:
+                session = json.load(f)
+            if search_root:
+                checked = self.check_session_files(filepath, search_root=search_root, mapping=path_mapping)
+                path_mapping = checked.get('mapping') or path_mapping
+            body = {'session': session, 'import_checkpoints': bool(import_checkpoints)}
+            if path_mapping:
+                body['path_mapping'] = path_mapping
+            if prot_token:
+                body['protection_token'] = prot_token
+            headers: dict[str, str] = {}
+            if bound_gen is not None:
+                headers["X-FiberBrowser-Workspace-Generation"] = str(int(bound_gen))
+            if bound_pid:
+                headers["X-FiberBrowser-Project-Id"] = str(bound_pid)
+            res = self._post("/api/session/import", body, headers=headers or None)
+            self._record_project_id(res)
+            return res
+        except BaseException:
+            self._release_protection_best_effort(backup)
+            raise
+
+    def _maybe_safety_checkpoint(
+        self,
+        name: str,
+        *,
+        reason: str,
+        protect_checkpoint_id: Optional[str] = None,
+        expected_generation: Optional[int] = None,
+        expected_project_id: Optional[str] = None,
+        wait_for_browser: bool = True,
+        timeout: float = 30.0,
+        skip_if_empty: bool = False,
+    ) -> Optional[dict]:
+        if not hasattr(self, "_project_id") and getattr(self, "_session", None) is None:
+            return None
+        if skip_if_empty and not self._workspace_has_work():
+            return None
+        try:
+            return self.checkpoint(
+                name,
+                kind="automatic",
+                reason=reason,
+                deduplicate=True,
+                protect_checkpoint_id=protect_checkpoint_id,
+                expected_generation=expected_generation,
+                expected_project_id=expected_project_id,
+                wait_for_browser=wait_for_browser,
+                timeout=timeout,
+            )
+        except CheckpointError as exc:
+            if exc.code in ("auto_checkpoints_disabled", "checkpoints_unavailable_in_mode"):
+                return None
+            raise
+
+    # =========================================================================
+    # Checkpoints (whole-experiment snapshots & transactional restore)
+    # =========================================================================
+
+    def _checkpoint_request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        data: Optional[dict] = None,
+        params: Optional[dict] = None,
+        timeout: int = 60,
+        headers: Optional[dict] = None,
+    ) -> dict:
+        session = self._http_session()
+        if hasattr(session, "request"):
+            r = session.request(
+                method,
+                f"{self.url}{endpoint}",
+                json=data,
+                params=params,
+                timeout=timeout,
+                headers=headers,
+            )
+        else:
+            fn = getattr(session, method.lower())
+            call_kwargs: dict = {"params": params, "timeout": timeout}
+            if headers:
+                call_kwargs["headers"] = headers
+            if data is not None:
+                call_kwargs["json"] = data
+            r = fn(f"{self.url}{endpoint}", **call_kwargs)
+        if r.status_code >= 400:
+            body = None
+            try:
+                body = r.json()
+            except Exception:
+                body = None
+            if isinstance(body, dict):
+                nested = body.get("detail") if isinstance(body.get("detail"), dict) else {}
+                msg = str(
+                    body.get("message")
+                    or nested.get("message")
+                    or (body.get("detail") if isinstance(body.get("detail"), str) else None)
+                    or body.get("error")
+                    or f"HTTP {r.status_code}"
+                )
+                code = str(
+                    body.get("code")
+                    or nested.get("code")
+                    or body.get("error")
+                    or f"http_{r.status_code}"
+                )
+                raise CheckpointError(
+                    msg,
+                    code=code,
+                    status_code=r.status_code,
+                    remediation=str(body.get("remediation") or nested.get("remediation") or ""),
+                    details=body.get("details") if isinstance(body.get("details"), dict) else (
+                        nested.get("details") if isinstance(nested.get("details"), dict) else {}
+                    ),
+                    body=body,
+                )
+            r.raise_for_status()
+        return r.json()
+
+    def checkpoint(
+        self,
+        name: Optional[str] = None,
+        *,
+        description: Optional[str] = None,
+        kind: str = "manual",
+        reason: Optional[str] = None,
+        chrom: Optional[str] = None,
+        start: Optional[int] = None,
+        end: Optional[int] = None,
+        frontend_state: Optional[dict] = None,
+        panel_read_scopes: Optional[dict] = None,
+        deduplicate: bool = False,
+        protect_checkpoint_id: Optional[str] = None,
+        expected_generation: Optional[int] = None,
+        expected_project_id: Optional[str] = None,
+        require_displayed_scope: bool = False,
+        wait_for_browser: bool = True,
+        timeout: float = 30.0,
+        window_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> dict:
+        """Capture an immutable named checkpoint of the current workspace experiment.
+
+        Captures datasets, references, pop-out read pools, complete cluster fits
+        (including ``cluster_element_info``) and completed refill results, workspace
+        read settings, and displayed read scopes. Raises :class:`CheckpointError`
+        when the workspace contains running jobs or features that cannot yet be
+        restored identically.
+        """
+        body: Dict[str, Any] = {
+            "name": name,
+            "description": description,
+            "kind": kind,
+            "deduplicate": bool(deduplicate),
+            "require_displayed_scope": bool(require_displayed_scope),
+            "wait_for_browser": bool(wait_for_browser),
+            "browser_timeout": float(timeout),
+        }
+        if reason is not None:
+            body["reason"] = str(reason)
+        if protect_checkpoint_id is not None:
+            body["protect_checkpoint_id"] = str(protect_checkpoint_id)
+        if chrom is not None:
+            body["chrom"] = chrom
+        if start is not None:
+            body["start"] = int(start)
+        if end is not None:
+            body["end"] = int(end)
+        if frontend_state is not None:
+            body["frontend_state"] = frontend_state
+        if panel_read_scopes is not None:
+            body["panel_read_scopes"] = panel_read_scopes
+        if expected_generation is not None:
+            body["expected_generation"] = int(expected_generation)
+        if window_id is not None:
+            body["window_id"] = str(window_id)
+        if idempotency_key is not None:
+            body["idempotency_key"] = str(idempotency_key)
+        res = self._checkpoint_request(
+            "POST",
+            "/api/checkpoints",
+            data=body,
+            timeout=max(60, int(timeout) + 15),
+            headers=self._project_headers(expected_project_id),
+        )
+        self._record_project_id(res)
+        record = dict(res.get("checkpoint") or {})
+        record["workspace_generation"] = res.get("workspace_generation")
+        record["checkpoint_revision"] = res.get("checkpoint_revision")
+        if res.get("protection_token"):
+            record["protection_token"] = res.get("protection_token")
+        return record
+
+    def checkpoints(self) -> list[dict]:
+        """List saved checkpoints in this workspace's project (metadata only)."""
+        res = self._checkpoint_request("GET", "/api/checkpoints")
+        self._record_project_id(res)
+        return list(res.get("checkpoints") or [])
+
+    def get_checkpoint(self, checkpoint_id: str, *, expected_project_id: Optional[str] = None) -> dict:
+        """Inspect a checkpoint's metadata, dependencies, read settings, and panel scopes."""
+        res = self._checkpoint_request(
+            "GET",
+            f"/api/checkpoints/{checkpoint_id}",
+            headers=self._project_headers(expected_project_id),
+        )
+        self._record_project_id(res)
+        return res
+
+    def check_checkpoint_files(
+        self,
+        checkpoint_id: str,
+        *,
+        search_root: Optional[str] = None,
+        mapping: Optional[dict] = None,
+        expected_project_id: Optional[str] = None,
+    ) -> dict:
+        """Check whether every file dependency of a checkpoint exists and matches its fingerprint."""
+        body: Dict[str, Any] = {}
+        if search_root is not None:
+            body["search_root"] = search_root
+        if mapping is not None:
+            body["mapping"] = mapping
+        return self._checkpoint_request(
+            "POST",
+            f"/api/checkpoints/{checkpoint_id}/check_files",
+            data=body,
+            headers=self._project_headers(expected_project_id),
+        )
+
+    def get_checkpoint_read_scope(
+        self,
+        checkpoint_id: str,
+        panel_id: Optional[str] = None,
+        *,
+        expected_project_id: Optional[str] = None,
+    ) -> dict:
+        """Return the saved displayed-read scope(s) captured for a checkpoint."""
+        params = {"panel_id": panel_id} if panel_id is not None else None
+        return self._checkpoint_request(
+            "GET",
+            f"/api/checkpoints/{checkpoint_id}/read_scope",
+            params=params,
+            headers=self._project_headers(expected_project_id),
+        )
+
+    def prepare_checkpoint_restore(
+        self,
+        checkpoint_id: str,
+        *,
+        path_mapping: Optional[dict] = None,
+        expected_generation: Optional[int] = None,
+        expected_project_id: Optional[str] = None,
+        protection_token: Optional[str] = None,
+    ) -> dict:
+        """Run preflight and isolated candidate staging for a checkpoint without mutating active state."""
+        body: Dict[str, Any] = {}
         if path_mapping:
-            body['path_mapping'] = path_mapping
-        return self._post("/api/session/import", body)
+            body["path_mapping"] = path_mapping
+        if expected_generation is not None:
+            body["expected_generation"] = int(expected_generation)
+        if protection_token is not None:
+            body["protection_token"] = str(protection_token)
+        res = self._checkpoint_request(
+            "POST",
+            f"/api/checkpoints/{checkpoint_id}/prepare",
+            data=body,
+            timeout=120,
+            headers=self._project_headers(expected_project_id),
+        )
+        self._record_project_id(res)
+        return res
+
+    def restore_checkpoint(
+        self,
+        checkpoint_id: str,
+        *,
+        path_mapping: Optional[dict] = None,
+        search_root: Optional[str] = None,
+        expected_generation: Optional[int] = None,
+        expected_project_id: Optional[str] = None,
+        prepare_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        safety_checkpoint: bool = True,
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> dict:
+        """Transactionally restore a checkpoint (preflight, isolated staging, atomic commit).
+
+        When ``safety_checkpoint=True`` (default), captures a deduplicated automatic
+        safety checkpoint protecting ``checkpoint_id`` from eviction before restoring
+        (waiting for settled browser state when ``wait=True`` and a tab is connected),
+        and carries the safety capture's workspace generation and project identity into
+        the restore request. Raises :class:`CheckpointError` without mutating active
+        state if safety backup fails (pass ``safety_checkpoint=False`` to opt out).
+        """
+        bound_gen = expected_generation
+        bound_pid = expected_project_id
+        prot_tok: Optional[str] = None
+        safety_receipt: Optional[dict] = None
+        if safety_checkpoint:
+            backup = self._maybe_safety_checkpoint(
+                f"Before restoring {checkpoint_id}",
+                reason="before_restore",
+                protect_checkpoint_id=checkpoint_id,
+                expected_generation=bound_gen,
+                expected_project_id=bound_pid,
+                wait_for_browser=bool(wait),
+                timeout=min(float(timeout), 30.0),
+                skip_if_empty=False,
+            )
+            if isinstance(backup, dict):
+                safety_receipt = backup
+                if bound_gen is None and backup.get("workspace_generation") is not None:
+                    bound_gen = int(backup["workspace_generation"])
+                if bound_pid is None and backup.get("project_id"):
+                    bound_pid = str(backup["project_id"])
+                if isinstance(backup.get("protection_token"), str) and backup["protection_token"]:
+                    prot_tok = backup["protection_token"]
+            elif bound_gen is None or bound_pid is None:
+                try:
+                    rev = self.workspace_revision()
+                    if bound_gen is None and rev.get("workspace_generation") is not None:
+                        bound_gen = int(rev["workspace_generation"])
+                    if bound_pid is None and rev.get("project_id"):
+                        bound_pid = str(rev["project_id"])
+                except Exception:
+                    pass
+        completed = False
+        try:
+            if search_root:
+                checked = self.check_checkpoint_files(
+                    checkpoint_id,
+                    search_root=search_root,
+                    mapping=path_mapping,
+                    expected_project_id=bound_pid,
+                )
+                path_mapping = checked.get("mapping") or path_mapping
+            body: Dict[str, Any] = {
+                "wait_for_browser": bool(wait),
+                "browser_timeout": float(timeout),
+            }
+            if path_mapping:
+                body["path_mapping"] = path_mapping
+            if bound_gen is not None:
+                body["expected_generation"] = int(bound_gen)
+            if prepare_id is not None:
+                body["prepare_id"] = str(prepare_id)
+            if prot_tok is not None:
+                body["protection_token"] = prot_tok
+            if idempotency_key is not None:
+                body["idempotency_key"] = str(idempotency_key)
+            res = self._checkpoint_request(
+                "POST",
+                f"/api/checkpoints/{checkpoint_id}/restore",
+                data=body,
+                timeout=max(120, int(timeout) + 30),
+                headers=self._project_headers(bound_pid),
+            )
+            completed = True
+            self._record_project_id(res)
+            return res
+        finally:
+            if not completed and safety_receipt is not None:
+                self._release_protection_best_effort(safety_receipt)
+
+    def delete_checkpoint(self, checkpoint_id: str, *, expected_project_id: Optional[str] = None) -> dict:
+        """Delete a saved checkpoint and reclaim only unreferenced deduplicated objects."""
+        return self._checkpoint_request(
+            "DELETE",
+            f"/api/checkpoints/{checkpoint_id}",
+            headers=self._project_headers(expected_project_id),
+        )
+
+    def rename_checkpoint(
+        self,
+        checkpoint_id: str,
+        name: str,
+        *,
+        description: Optional[str] = None,
+        expected_project_id: Optional[str] = None,
+    ) -> dict:
+        """Rename a checkpoint (and optionally update its description) without mutating stored objects."""
+        body: Dict[str, Any] = {"name": str(name)}
+        if description is not None:
+            body["description"] = description
+        res = self._checkpoint_request(
+            "PATCH",
+            f"/api/checkpoints/{checkpoint_id}",
+            data=body,
+            headers=self._project_headers(expected_project_id),
+        )
+        self._record_project_id(res)
+        return res
+
+    def pin_checkpoint(
+        self,
+        checkpoint_id: str,
+        pinned: bool = True,
+        *,
+        expected_project_id: Optional[str] = None,
+    ) -> dict:
+        """Pin or unpin a checkpoint (pinned automatic checkpoints are never evicted by retention cleanup)."""
+        res = self._checkpoint_request(
+            "PATCH",
+            f"/api/checkpoints/{checkpoint_id}",
+            data={"pinned": bool(pinned)},
+            headers=self._project_headers(expected_project_id),
+        )
+        self._record_project_id(res)
+        return res
+
+    def branch_checkpoint(
+        self,
+        checkpoint_id: str,
+        name: Optional[str] = None,
+        *,
+        description: Optional[str] = None,
+        path_mapping: Optional[dict] = None,
+        expected_generation: Optional[int] = None,
+        expected_project_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        safety_checkpoint: bool = True,
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> dict:
+        """Create a named child checkpoint initialized from ``checkpoint_id`` and activate it.
+
+        When ``safety_checkpoint=True`` (default), captures a deduplicated automatic
+        safety checkpoint protecting ``checkpoint_id`` from eviction before branching
+        (waiting for settled browser state when ``wait=True`` and a tab is connected),
+        and carries the safety capture's workspace generation and project identity into
+        the branch request. Raises :class:`CheckpointError` without mutating active
+        state if safety backup fails (pass ``safety_checkpoint=False`` to opt out).
+        """
+        bound_gen = expected_generation
+        bound_pid = expected_project_id
+        prot_tok: Optional[str] = None
+        safety_receipt: Optional[dict] = None
+        if safety_checkpoint:
+            backup = self._maybe_safety_checkpoint(
+                f"Before branching {checkpoint_id}",
+                reason="before_branch",
+                protect_checkpoint_id=checkpoint_id,
+                expected_generation=bound_gen,
+                expected_project_id=bound_pid,
+                wait_for_browser=bool(wait),
+                timeout=min(float(timeout), 30.0),
+                skip_if_empty=False,
+            )
+            if isinstance(backup, dict):
+                safety_receipt = backup
+                if bound_gen is None and backup.get("workspace_generation") is not None:
+                    bound_gen = int(backup["workspace_generation"])
+                if bound_pid is None and backup.get("project_id"):
+                    bound_pid = str(backup["project_id"])
+                if isinstance(backup.get("protection_token"), str) and backup["protection_token"]:
+                    prot_tok = backup["protection_token"]
+            elif bound_gen is None or bound_pid is None:
+                try:
+                    rev = self.workspace_revision()
+                    if bound_gen is None and rev.get("workspace_generation") is not None:
+                        bound_gen = int(rev["workspace_generation"])
+                    if bound_pid is None and rev.get("project_id"):
+                        bound_pid = str(rev["project_id"])
+                except Exception:
+                    pass
+        completed = False
+        try:
+            body: Dict[str, Any] = {
+                "wait_for_browser": bool(wait),
+                "browser_timeout": float(timeout),
+            }
+            if name is not None:
+                body["name"] = str(name)
+            if description is not None:
+                body["description"] = description
+            if prot_tok is not None:
+                body["protection_token"] = prot_tok
+            if path_mapping:
+                body["path_mapping"] = path_mapping
+            if bound_gen is not None:
+                body["expected_generation"] = int(bound_gen)
+            if idempotency_key is not None:
+                body["idempotency_key"] = str(idempotency_key)
+            res = self._checkpoint_request(
+                "POST",
+                f"/api/checkpoints/{checkpoint_id}/branch",
+                data=body,
+                timeout=max(120, int(timeout) + 30),
+                headers=self._project_headers(bound_pid),
+            )
+            completed = True
+            self._record_project_id(res)
+            return res
+        finally:
+            if not completed and safety_receipt is not None:
+                self._release_protection_best_effort(safety_receipt)
+
+    def compare_checkpoints(
+        self,
+        left_id: str,
+        right_id: str,
+        *,
+        expected_project_id: Optional[str] = None,
+    ) -> dict:
+        """Compare two checkpoints and return a lightweight structured diff table."""
+        return self._checkpoint_request(
+            "GET",
+            "/api/checkpoints/compare",
+            params={"left": str(left_id), "right": str(right_id)},
+            headers=self._project_headers(expected_project_id),
+        )
+
+    def checkpoint_settings(self) -> dict:
+        """Return the current project's checkpoint retention and storage limits."""
+        res = self._checkpoint_request("GET", "/api/checkpoints/settings")
+        self._record_project_id(res)
+        return res
+
+    def set_checkpoint_settings(
+        self,
+        *,
+        max_manual_checkpoints: Optional[int] = None,
+        max_auto_checkpoints: Optional[int] = None,
+        auto_retention_days: Optional[int] = None,
+        max_project_bytes: Optional[int] = None,
+        expected_project_id: Optional[str] = None,
+    ) -> dict:
+        """Update the current project's checkpoint retention and storage limits."""
+        body: Dict[str, Any] = {}
+        if max_manual_checkpoints is not None:
+            body["max_manual_checkpoints"] = int(max_manual_checkpoints)
+        if max_auto_checkpoints is not None:
+            body["max_auto_checkpoints"] = int(max_auto_checkpoints)
+        if auto_retention_days is not None:
+            body["auto_retention_days"] = int(auto_retention_days)
+        if max_project_bytes is not None:
+            body["max_project_bytes"] = int(max_project_bytes)
+        res = self._checkpoint_request(
+            "PATCH",
+            "/api/checkpoints/settings",
+            data=body,
+            headers=self._project_headers(expected_project_id),
+        )
+        self._record_project_id(res)
+        return res
+
+    def checkpoint_recovery(self) -> dict:
+        """Inspect available durable crash-recovery state and persisted checkpoint projects on disk."""
+        res = self._checkpoint_request("GET", "/api/checkpoints/recovery")
+        self._record_project_id(res)
+        return res
+
+    def restore_recovery(
+        self,
+        *,
+        project_id: Optional[str] = None,
+        expected_project_id: Optional[str] = None,
+        path_mapping: Optional[dict] = None,
+        expected_generation: Optional[int] = None,
+        expected_digest: Optional[str] = None,
+        expected_updated_at: Optional[str] = None,
+        require_empty_workspace: bool = False,
+        auto_checkpoint: bool = True,
+        wait: bool = True,
+        timeout: float = 60.0,
+    ) -> dict:
+        """Transactionally restore the durable working-state recovery snapshot on disk.
+
+        Saves an automatic safety checkpoint first when ``auto_checkpoint=True`` (default),
+        ``require_empty_workspace`` is False, and live work is present (R9-H07).
+        """
+        effective_expected_gen = expected_generation
+        effective_expected_pid = expected_project_id
+        prot_token: Optional[str] = None
+        safety_receipt: Optional[dict] = None
+        if auto_checkpoint and not require_empty_workspace:
+            backup = self._maybe_safety_checkpoint(
+                "Before restoring recovery",
+                reason="before_recovery_restore",
+                expected_generation=effective_expected_gen,
+                expected_project_id=effective_expected_pid,
+                wait_for_browser=bool(wait),
+                timeout=min(30.0, float(timeout)),
+                skip_if_empty=True,
+            )
+            if isinstance(backup, dict):
+                safety_receipt = backup
+                if effective_expected_gen is None:
+                    bgen = backup.get("workspace_generation")
+                    if isinstance(bgen, int) and not isinstance(bgen, bool):
+                        effective_expected_gen = bgen
+                if effective_expected_pid is None:
+                    bpid = (backup.get("checkpoint") or {}).get("project_id") or backup.get("project_id")
+                    if isinstance(bpid, str) and bpid.strip():
+                        effective_expected_pid = bpid.strip()
+                pt = backup.get("protection_token")
+                if isinstance(pt, str) and pt.strip():
+                    prot_token = pt.strip()
+        completed = False
+        try:
+            body: Dict[str, Any] = {
+                "wait_for_browser": bool(wait),
+                "browser_timeout": float(timeout),
+                "require_empty_workspace": bool(require_empty_workspace),
+            }
+            if project_id is not None:
+                body["project_id"] = str(project_id)
+            if effective_expected_pid is not None:
+                body["expected_project_id"] = str(effective_expected_pid)
+            if path_mapping:
+                body["path_mapping"] = path_mapping
+            if effective_expected_gen is not None:
+                body["expected_generation"] = int(effective_expected_gen)
+            if expected_digest is not None:
+                body["expected_digest"] = str(expected_digest)
+            if expected_updated_at is not None:
+                body["expected_updated_at"] = str(expected_updated_at)
+            if prot_token is not None:
+                body["protection_token"] = prot_token
+            res = self._checkpoint_request(
+                "POST",
+                "/api/checkpoints/recovery/restore",
+                data=body,
+                timeout=max(120, int(timeout) + 30),
+                headers=self._project_headers(effective_expected_pid) if effective_expected_pid is not None else None,
+            )
+            completed = True
+            self._record_project_id(res)
+            return res
+        finally:
+            if not completed and safety_receipt is not None:
+                self._release_protection_best_effort(safety_receipt)
+
+    def clear_recovery(
+        self,
+        *,
+        project_id: Optional[str] = None,
+        expected_digest: Optional[str] = None,
+        expected_updated_at: Optional[str] = None,
+    ) -> dict:
+        """Clear the project's durable recovery snapshot while keeping all saved checkpoints intact."""
+        params: Dict[str, str] = {}
+        if project_id is not None:
+            params["project_id"] = str(project_id)
+        if expected_digest is not None:
+            params["expected_digest"] = str(expected_digest)
+        if expected_updated_at is not None:
+            params["expected_updated_at"] = str(expected_updated_at)
+        return self._checkpoint_request("DELETE", "/api/checkpoints/recovery", params=params or None)
+
+    def checkpoint_projects(self) -> list[dict]:
+        """List persisted checkpoint projects stored on disk."""
+        res = self._checkpoint_request("GET", "/api/checkpoints/projects")
+        return list(res.get("projects") or [])
+
+    def open_checkpoint_project(self, project_id: str) -> dict:
+        """Attach the current workspace to a persisted checkpoint project on disk."""
+        res = self._checkpoint_request("POST", f"/api/checkpoints/projects/{project_id}/open")
+        self._record_project_id(res)
+        return res
+
+    def workspace_revision(self) -> dict:
+        """Return the current workspace generation, read-settings revision, and active checkpoint."""
+        res = self._checkpoint_request("GET", "/api/workspace/revision")
+        self._record_project_id(res)
+        return res
 
     def get_status(self) -> dict:
         """Get browser status info."""
@@ -1773,6 +2918,30 @@ class BrowserClient:
             }
         ], label=label)
 
+    def get_performance_mode(self) -> dict:
+        """Return the active performance mode preset, effective budgets, and custom settings."""
+        return self._get("/api/app/performance")
+
+    def set_performance_mode(
+        self,
+        mode: str = "auto",
+        *,
+        browser_tier: Optional[str] = None,
+        custom: Optional[dict] = None,
+        persist: bool = True,
+    ) -> dict:
+        """Switch the server performance mode ('auto', 'low', 'standard', 'high', or 'custom')."""
+        body: dict = {"mode": mode, "persist": bool(persist)}
+        if browser_tier is not None:
+            body["browser_tier"] = browser_tier
+        if custom is not None:
+            body["custom"] = dict(custom)
+        return self._post("/api/app/performance", body)
+
+    def release_caches(self) -> dict:
+        """Release read/profile caches on the running server to free memory immediately."""
+        return self._post("/api/app/performance/release_caches", {})
+
     # =========================================================================
     # Copilot / Natural Language Methods
     # =========================================================================
@@ -1783,14 +2952,22 @@ class BrowserClient:
 
     def plan_natural_language_command(self, text: str, context: dict = None,
                                       model: str = None,
+                                      mode: str = None,
                                       previous_turns: Sequence[dict] = None) -> dict:
-        """Plan a browser workflow from natural language without executing it."""
-        return self._post("/api/nl/plan", {
+        """Plan a browser workflow from natural language without executing it.
+
+        ``mode``: ``"teach"`` (default — guided walkthroughs) or ``"act"``
+        (validated executable browser actions).
+        """
+        body = {
             "text": text,
             "context": context,
             "model": model,
             "previous_turns": list(previous_turns) if previous_turns is not None else None,
-        })
+        }
+        if mode is not None:
+            body["mode"] = mode
+        return self._post("/api/nl/plan", body)
 
     def plan_copilot_command(self, *args, **kwargs) -> dict:
         """Alias for ``plan_natural_language_command``."""
@@ -1798,6 +2975,7 @@ class BrowserClient:
 
     def stream_natural_language_command(self, text: str, context: dict = None,
                                         model: str = None,
+                                        mode: str = None,
                                         previous_turns: Sequence[dict] = None,
                                         timeout: int = 120):
         """Yield NDJSON Copilot planning events from ``/api/nl/stream``."""
@@ -1807,6 +2985,8 @@ class BrowserClient:
             "model": model,
             "previous_turns": list(previous_turns) if previous_turns is not None else None,
         }
+        if mode is not None:
+            body["mode"] = mode
         response = self._http_session().post(
             f"{self.url}/api/nl/stream",
             json=body,
@@ -2511,6 +3691,8 @@ class BrowserClient:
             "min_fp_quality",
             "show_duplicate_reads",
             "show_qc_fail_reads",
+            "show_diagnostic_layers",
+            "minimized_bar_position",
             "metaprofile_follow_active_layers",
             "layer_color_overrides",
             "replace_layer_color_overrides",
@@ -2518,6 +3700,8 @@ class BrowserClient:
             "window_quant",
             "plot",
             "workspace",
+            "hub_tab",
+            "feature_selection",
         } | set(self.PARITY_SETTING_KEYS)
         if any(key in kwargs for key in raw_keys):
             kwargs = dict(kwargs)
@@ -2870,7 +4054,13 @@ class BrowserClient:
         }
 
     def open_panel(self, panel_type: str) -> dict:
-        """Open an analysis panel in the live browser from Python/Jupyter."""
+        """Open an analysis panel in the live browser from Python/Jupyter.
+
+        In FiberBrowser 3.2 (the hub workspace on, the default), ``'footprint-analysis'``, ``'accessibility'`` and
+        ``'nucleosomes'`` (and their aliases) open the docked Feature hub at its Find tab (Footprint classes, NFR
+        families, Nucleosomes) instead of a panel. ``'transcription-state'`` (``'transcription'``): the Transcription
+        panel was removed in 3.2, so it opens Find › State rules (``set_hub_tab('state-rules')`` does the same). A
+        browser that turned the hub workspace off (``?hub_workspace=0``, 3.2.x only) opens the panels as in 3.1."""
         return self._post("/api/jupyter/settings", {"open_panel": self.normalize_panel_type(panel_type)})
 
     def close_panel(self, panel_type: str) -> dict:
@@ -3024,9 +4214,9 @@ class BrowserClient:
         return filepath
 
     PARITY_SETTING_KEYS = frozenset({
-        "min_footprints", "min_fp_quality", "show_duplicate_reads", "show_qc_fail_reads",
-        "metaprofile_follow_active_layers", "layer_color_overrides", "replace_layer_color_overrides",
-        "user_layer_colors", "window_quant", "plot", "workspace", "reversed",
+        "min_footprints", "min_fp_quality", "show_duplicate_reads", "show_qc_fail_reads", "show_diagnostic_layers",
+        "minimized_bar_position", "metaprofile_follow_active_layers", "layer_color_overrides", "replace_layer_color_overrides",
+        "user_layer_colors", "window_quant", "plot", "workspace", "reversed", "hub_tab", "feature_selection",
     })
 
     def apply_browser_settings(self, settings: dict, apply_peak_rules: bool = True,
@@ -3087,6 +4277,8 @@ class BrowserClient:
                 "min_fp_quality",
                 "show_duplicate_reads",
                 "show_qc_fail_reads",
+                "show_diagnostic_layers",
+                "minimized_bar_position",
                 "metaprofile_follow_active_layers",
                 "layer_color_overrides",
                 "replace_layer_color_overrides",
@@ -3094,6 +4286,8 @@ class BrowserClient:
                 "plot",
                 "workspace",
                 "reversed",
+                "hub_tab",
+                "feature_selection",
             )
             # A None among the 3.1 keys is "not reported" (no default metaprofile yet, ...), not a value.
             if key in settings and (settings[key] is not None or key not in self.PARITY_SETTING_KEYS)
@@ -3103,6 +4297,14 @@ class BrowserClient:
         # computer, not a snapshot: they are never replayed (set_default_layer_colors sets them).
         if isinstance(settings.get("layer_color_overrides"), dict) and "replace_layer_color_overrides" not in settings:
             update["replace_layer_color_overrides"] = True
+        # The hub's tab as the snapshot reported it (get_hub_state()["tab"]).
+        hub = settings.get("hub")
+        if "hub_tab" not in update and isinstance(hub, dict) and isinstance(hub.get("tab"), str) and hub.get("tab"):
+            update["hub_tab"] = self._hub_tab_id(hub["tab"])
+        # The class / hit selection as the snapshot reported it (get_feature_selection()["refs"]).
+        sel = hub.get("selection") if isinstance(hub, dict) else None
+        if "feature_selection" not in update and isinstance(sel, dict) and isinstance(sel.get("refs"), list):
+            update["feature_selection"] = {"mode": "replace", "refs": [dict(r) for r in sel["refs"] if isinstance(r, dict)]}
         builder = settings.get("plots_workspace")
         if "plot" not in update and isinstance(builder, dict) and isinstance(builder.get("current"), dict):
             update["plot"] = builder["current"]
@@ -3721,7 +4923,7 @@ class BrowserClient:
         result = self._get("/api/genomes")
         return result.get('genomes', [])
 
-    def load_genome(self, genome_id: str, confirm_large: bool = False) -> dict:
+    def load_genome(self, genome_id: str, confirm_large: bool = False, progress=None, *, safety_checkpoint: bool = True) -> dict:
         """
         Load an online genome (remote FASTA + cached GTF).
 
@@ -3729,7 +4931,14 @@ class BrowserClient:
             genome_id: Genome identifier (e.g. 'dm6', 'hg38')
             confirm_large: Go ahead with a download over the warning size. Without
                 it such a load answers ``needs_confirmation`` with ``download``
-                (url, bytes) and changes nothing.
+                (url, bytes): when the FASTA is the oversized download, nothing changes;
+                when only the annotation is (``fasta_loaded`` True), the genome's
+                sequence is loaded and its annotation waits for the confirmed retry
+                (the genome is open without genes until then).
+            progress: Optional ``progress(status)``, called while the genome downloads with
+                :meth:`genome_download_progress`'s answer (stage, item, bytes, total, rate).
+                Returning ``False`` cancels the download (the answer then has ``cancelled``).
+                Default None: no progress, and the call waits as before.
 
         Returns:
             dict with success status and details. A loaded genome is added to the
@@ -3738,19 +4947,144 @@ class BrowserClient:
         params = {'genome_id': genome_id}
         if confirm_large:
             params['confirm_large'] = 'true'
-        return self._post("/api/load_genome", params=params)
+        receipt = None
+        if safety_checkpoint:
+            receipt = self._maybe_safety_checkpoint(
+                f"Before loading reference {genome_id}",
+                reason="before_reference_change",
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
+        hdrs = self._safety_mutation_headers(receipt)
+        try:
+            if progress is None:
+                if hdrs:
+                    return self._post("/api/load_genome", params=params, headers=hdrs)
+                return self._post("/api/load_genome", params=params)
+            return self._with_download_progress(
+                genome_id, progress,
+                lambda token: self._post_response(
+                    "/api/load_genome",
+                    params={**params, "download_token": token},
+                    timeout=4 * 3600,
+                    **({"headers": hdrs} if hdrs else {}),
+                ).json())
+        finally:
+            self._release_protection_best_effort(receipt)
 
-    def load_fasta(self, path: str) -> dict:
+    def genome_download_progress(self, genome_id: str, token: Optional[str] = None) -> dict:
+        """A registry genome's download while a load, an annotation reset, a recent genome's open or a panel
+        genome's attachment of it runs: ``state`` (``idle``, ``running``, ``cancelling``, ``finished``), ``stage``
+        (``downloading``, ``decompressing``, ``indexing``), ``item`` (``sequence`` / ``genes``), ``bytes``,
+        ``total`` (None when the server does not say) and ``rate`` (bytes/s). ``token``: the download of the request
+        sent with that ``download_token`` (``idle`` until it starts), never a later one."""
+        params = {"genome_id": genome_id}
+        if token is not None:
+            if not str(token).strip():
+                # Omitted, an empty token would name every run of the genome (audit 63 o1): refused.
+                raise ValueError("token must be a download_token, not empty")
+            params["token"] = str(token)
+        return self._get("/api/genome/download_progress", params=params)
+
+    def cancel_genome_download(self, genome_id: str, run: Optional[int] = None, token: Optional[str] = None) -> dict:
+        """Stop the genome's running download: the partial file is removed and the pending load or reset answers
+        ``cancelled``; the loaded reference and annotation stay. Nothing running: nothing happens. ``run`` (the
+        ``run`` of :meth:`genome_download_progress`): only that download, never a later one. Local work only."""
+        params: Dict[str, Any] = {"genome_id": genome_id}
+        if run is not None:
+            params["run"] = int(run)
+        if token is not None:
+            if not str(token).strip():
+                # Omitted, an empty token would name every run of the genome (audit 63 o1): refused.
+                raise ValueError("token must be a download_token, not empty")
+            params["token"] = str(token)   # the request sent with that download_token: its run, even before it starts
+        return self._post("/api/genome/download_cancel", params=params)
+
+    def _with_download_progress(self, genome_id: str, progress, call, poll: float = 0.5):
+        """Run the blocking ``call(token)`` in a thread and report the genome's download to ``progress`` until it
+        returns (a ``False`` from ``progress`` cancels it). ``token``: this request's ``download_token``; status and
+        Cancel name it, so they follow this request's run and never a later run of the genome (audit 63 C-22)."""
+        import threading
+        import uuid
+        box: dict = {}
+        token = f"py-{uuid.uuid4().hex[:16]}"
+
+        def run():
+            try:
+                box["result"] = call(token)
+            except BaseException as exc:   # noqa: BLE001 - raised again in the caller's thread
+                box["error"] = exc
+
+        worker = threading.Thread(target=run, name=f"fiberbrowser-load-{genome_id}", daemon=True)
+        worker.start()
+        last = None
+        cancelled = False
+
+        def stop():
+            # Best effort: a failed Cancel request leaves the server's own timeouts to end the download.
+            try:
+                self.cancel_genome_download(genome_id, token=token)
+            except Exception:   # noqa: BLE001
+                pass
+
+        try:
+            while True:
+                worker.join(poll)
+                alive = worker.is_alive()
+                try:
+                    status = self.genome_download_progress(genome_id, token=token)
+                except Exception:   # noqa: BLE001 - progress is optional information
+                    status = None
+                if alive and status and status.get("state") in ("running", "cancelling") and status != last:
+                    last = status
+                    if progress(status) is False and not cancelled:
+                        cancelled = True
+                        self.cancel_genome_download(genome_id, token=token)
+                if not alive:
+                    break
+        except Exception:
+            # The callback (or the Cancel request) failed: the load is cancelled and has ended before the error is
+            # raised, so it never publishes a reference behind the caller's back.
+            stop()
+            worker.join()
+            raise
+        except BaseException:
+            # Ctrl-C: ask the server to stop, and give the interrupt back at once.
+            stop()
+            raise
+        if "error" in box:
+            raise box["error"]
+        return box.get("result")
+
+    def load_fasta(self, path: str, *, safety_checkpoint: bool = True) -> dict:
         """
         Load a reference FASTA file at runtime.
 
         Args:
             path: Path to FASTA file (must have .fai index)
+            safety_checkpoint: When True (default), saves an automatic safety
+                checkpoint before replacing the reference (R11-H12).
 
         Returns:
             dict with success status, path, and number of sequences
         """
-        return self._post("/api/load_fasta", params={'path': path})
+        receipt = None
+        if safety_checkpoint:
+            receipt = self._maybe_safety_checkpoint(
+                "Before changing reference FASTA",
+                reason="before_reference_change",
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
+        hdrs = self._safety_mutation_headers(receipt)
+        try:
+            if hdrs:
+                return self._post("/api/load_fasta", params={'path': path}, headers=hdrs)
+            return self._post("/api/load_fasta", params={'path': path})
+        finally:
+            self._release_protection_best_effort(receipt)
 
     def load_plasmid(self, path: str) -> dict:
         """
@@ -4279,7 +5613,8 @@ class BrowserClient:
                 filter_mode: str = "either",
                 min_footprints: Optional[int] = None,
                 sample_seed: str = None,
-                hide_uncalled: Optional[bool] = None) -> dict:
+                hide_uncalled: Optional[bool] = None,
+                safety_checkpoint: bool = True) -> dict:
         """
         Cluster reads for a single dataset using k-means.
 
@@ -4297,6 +5632,8 @@ class BrowserClient:
                 called read; -1: all reads, including uncalled)
             hide_uncalled: False keeps reads without footprint calls (default:
                 the client's read policy)
+            safety_checkpoint: If True (default), create an automatic safety checkpoint
+                before replacing clustering state on a populated workspace (R12-H11).
 
         Returns:
             dict with 'assignments', 'cluster_counts', 'filtered_read_ids'
@@ -4315,15 +5652,33 @@ class BrowserClient:
             params['dataset_id'] = dataset_id
         if sample_seed:
             params['sample_seed'] = str(sample_seed)
-        return self._post("/api/cluster",
-                          data={'peak_indices': peak_indices, 'k': k, 'filter_mode': filter_mode},
-                          params=params)
+        receipt = (
+            self._maybe_safety_checkpoint(
+                f"Before clustering {dataset_id or 'dataset'}",
+                reason="before_cluster",
+                skip_if_empty=True,
+            )
+            if safety_checkpoint
+            else None
+        )
+        try:
+            hdrs = self._safety_mutation_headers(receipt)
+            post_kw: dict = {
+                'data': {'peak_indices': peak_indices, 'k': k, 'filter_mode': filter_mode},
+                'params': params,
+            }
+            if hdrs:
+                post_kw['headers'] = hdrs
+            return self._post("/api/cluster", **post_kw)
+        finally:
+            self._release_protection_best_effort(receipt)
 
     def cluster_reads(self, chrom: str, start: int, end: int,
                       peak_indices: List[int], k: int,
                       filter_mode: str = "either", spanning: Optional[bool] = None,
                       dataset_id: str = None,
-                      sample_seed: str = None) -> dict:
+                      sample_seed: str = None,
+                      safety_checkpoint: bool = True) -> dict:
         """Alias matching the frontend `clusterReads` helper."""
         return self.cluster(
             peak_indices=peak_indices,
@@ -4335,6 +5690,7 @@ class BrowserClient:
             dataset_id=dataset_id,
             filter_mode=filter_mode,
             sample_seed=sample_seed,
+            safety_checkpoint=safety_checkpoint,
         )
 
     @staticmethod
@@ -4503,7 +5859,23 @@ class BrowserClient:
             if rules:
                 data['cluster_feature_rules'] = rules
         data.update(kwargs)
-        return self._post("/api/cluster_all", data=data, params=params)
+        safety_checkpoint = bool(data.pop("safety_checkpoint", True))
+        receipt = None
+        if safety_checkpoint:
+            receipt = self._maybe_safety_checkpoint(
+                "Before replacing clustering",
+                reason="before_cluster",
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
+        hdrs = self._safety_mutation_headers(receipt)
+        try:
+            if hdrs:
+                return self._post("/api/cluster_all", data=data, params=params, headers=hdrs)
+            return self._post("/api/cluster_all", data=data, params=params)
+        finally:
+            self._release_protection_best_effort(receipt)
 
     def cluster_all_reads(self, chrom: str, start: int, end: int,
                           peak_regions: List[dict], k: int, spanning: bool,
@@ -5877,12 +7249,14 @@ class BrowserClient:
     # Peak and Sequence Methods
     # =========================================================================
 
-    def set_fasta(self, fasta_path: str) -> bool:
+    def set_fasta(self, fasta_path: str, *, safety_checkpoint: bool = True) -> bool:
         """
         Set reference genome FASTA file for sequence extraction.
 
         Args:
             fasta_path: Path to reference genome FASTA file
+            safety_checkpoint: When True (default), saves an automatic safety
+                checkpoint before replacing the reference (R11-H12).
 
         Returns:
             True if successful
@@ -5890,11 +7264,25 @@ class BrowserClient:
         Example:
             client.set_fasta("/path/to/genome.fa")
         """
-        result = self._post_response(
-            "/api/load_fasta",
-            params={'path': fasta_path},
-            timeout=300,
-        ).json()
+        receipt = None
+        if safety_checkpoint:
+            receipt = self._maybe_safety_checkpoint(
+                "Before changing reference FASTA",
+                reason="before_reference_change",
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
+        hdrs = self._safety_mutation_headers(receipt)
+        try:
+            result = self._post_response(
+                "/api/load_fasta",
+                params={'path': fasta_path},
+                timeout=300,
+                headers=hdrs or None,
+            ).json()
+        finally:
+            self._release_protection_best_effort(receipt)
         if not result.get('success'):
             raise ValueError(result.get('error') or result.get('message') or 'Failed to load FASTA')
         return True
@@ -7719,11 +9107,13 @@ class BrowserClient:
                      bins: int = 500,
                      include_duplicates: Optional[bool] = None,
                      include_qcfail: Optional[bool] = None,
-                     hide_uncalled: Optional[bool] = None) -> list:
+                     hide_uncalled: Optional[bool] = None,
+                     strand: Optional[str] = None) -> list:
         """Get per-bin read coverage for a region.
 
         ``include_duplicates`` / ``include_qcfail`` / ``hide_uncalled`` are the
-        read track's toggles (default: the client's read policy).
+        read track's toggles (default: the client's read policy). ``strand``:
+        a DAF panel's strand ('CT' / 'GA'): only that strand's reads count.
 
         Returns list of coverage values.
         """
@@ -7736,6 +9126,8 @@ class BrowserClient:
             params['dataset_id'] = dataset_id
         self._add_read_policy_params(params, include_quality=False, include_duplicates=include_duplicates,
                                      include_qcfail=include_qcfail, hide_uncalled=hide_uncalled)
+        if strand:
+            params['strand'] = str(strand).upper()
         resp = self._get('/api/coverage', params=params)
         return resp.get('coverage', [])
 
@@ -8113,7 +9505,8 @@ class BrowserClient:
                             sample_seed: str = None,
                             include_duplicates: Optional[bool] = None,
                             include_qcfail: Optional[bool] = None,
-                            hide_uncalled: Optional[bool] = None) -> Tuple[dict, Optional[str]]:
+                            hide_uncalled: Optional[bool] = None,
+                            strand: Optional[str] = None) -> Tuple[dict, Optional[str]]:
         """Build `/api/reads/compact_all` params plus the resolved dataset ID."""
         if chrom is None:
             region = self.get_region()
@@ -8148,6 +9541,9 @@ class BrowserClient:
             params['infer_legacy_layers'] = str(bool(infer_legacy_layers)).lower()
         if legacy_nuc_min_size is not None:
             params['legacy_nuc_min_size'] = int(legacy_nuc_min_size)
+        if strand:
+            # A DAF panel's strand ('CT' / 'GA'): that strand's reads only, as the panel's read track.
+            params['strand'] = str(strand).upper()
         return params, target_id
 
     def get_all_reads_response(self, chrom: str = None, start: int = None,
@@ -8166,7 +9562,8 @@ class BrowserClient:
                                sample_seed: str = None,
                                include_duplicates: Optional[bool] = None,
                                include_qcfail: Optional[bool] = None,
-                               hide_uncalled: Optional[bool] = None) -> dict:
+                               hide_uncalled: Optional[bool] = None,
+                               strand: Optional[str] = None) -> dict:
         """Get the raw compact-all response, including per-dataset count metadata.
 
         The response shape mirrors the browser API:
@@ -8194,7 +9591,7 @@ class BrowserClient:
             sample_seed=sample_seed,
             include_duplicates=include_duplicates,
             include_qcfail=include_qcfail,
-            hide_uncalled=hide_uncalled,
+            hide_uncalled=hide_uncalled, strand=strand,
         )
         return self._get('/api/reads/compact_all', params=params)
 
@@ -8214,7 +9611,8 @@ class BrowserClient:
                       sample_seed: str = None,
                       include_duplicates: Optional[bool] = None,
                       include_qcfail: Optional[bool] = None,
-                      hide_uncalled: Optional[bool] = None) -> list:
+                      hide_uncalled: Optional[bool] = None,
+                      strand: Optional[str] = None) -> list:
         """Get all compact reads for one dataset.
 
         By default this disables the `/api/reads/compact_all` display cap
@@ -8242,7 +9640,7 @@ class BrowserClient:
             sample_seed=sample_seed,
             include_duplicates=include_duplicates,
             include_qcfail=include_qcfail,
-            hide_uncalled=hide_uncalled,
+            hide_uncalled=hide_uncalled, strand=strand,
         )
         response = self._get('/api/reads/compact_all', params=params)
         datasets = response.get('datasets', {})
@@ -8538,6 +9936,517 @@ class BrowserClient:
             counts[int(c)] = counts.get(int(c), 0) + 1
         return {'assignments': final, 'added': {r: c for r, c in returned.items() if r not in fitted},
                 'counts': counts, 'working_count': int(result.get('working_count', len(returned)))}
+
+    def get_dataset_panels(self) -> List[Dict[str, Any]]:
+        """Return open dataset panels with their dataset IDs, state keys, loci, link groups,
+        minimized state, and cluster pop-out provenance.
+
+        When a live browser tab is connected, returns its synced panel layout enriched with
+        server dataset metadata. In headless mode, synthesizes one panel entry per loaded dataset.
+        """
+        datasets = self.get_datasets()
+        by_id = {str(d.get("id")): d for d in datasets if isinstance(d, dict) and d.get("id")}
+        raw_dataset_panels = None
+        raw_panels = None
+        settings: Dict[str, Any] = {}
+        try:
+            synced = self.get_browser_settings()
+            if isinstance(synced, dict):
+                settings = synced.get("settings") if isinstance(synced.get("settings"), dict) else synced
+                if isinstance(settings.get("dataset_panels"), list) and settings["dataset_panels"]:
+                    raw_dataset_panels = settings["dataset_panels"]
+                elif isinstance(settings.get("panels"), list) and settings["panels"]:
+                    raw_panels = settings["panels"]
+        except Exception:
+            raw_dataset_panels = None
+            raw_panels = None
+
+        out: List[Dict[str, Any]] = []
+        if raw_dataset_panels:
+            for p in raw_dataset_panels:
+                if not isinstance(p, dict) or not p.get("dataset_id"):
+                    continue
+                did = str(p["dataset_id"])
+                ds = by_id.get(did, {})
+                pool = ds.get("read_pool")
+                out.append({
+                    "panel_id": str(p.get("panel_id") or did),
+                    "dataset_id": did,
+                    "state_key": str(p.get("state_key") or did),
+                    "label": ds.get("label") or did,
+                    "color": ds.get("color"),
+                    "collapsed": bool(p.get("collapsed", False)),
+                    "link_group": p.get("link_group"),
+                    "label_space": p.get("label_space"),
+                    "pop_out_of": p.get("pop_out_of") or (pool.get("source_dataset_id") if isinstance(pool, dict) else None),
+                    "locus": p.get("locus"),
+                    "strand": p.get("strand"),
+                    "read_ids": list(p["read_ids"]) if isinstance(p.get("read_ids"), list) else None,
+                    "exclude_read_ids": list(p["exclude_read_ids"]) if isinstance(p.get("exclude_read_ids"), list) else None,
+                    "read_pool": pool,
+                })
+            if out:
+                return out
+
+        if raw_panels:
+            label_spaces = settings.get("clusterLabelSpace") if isinstance(settings.get("clusterLabelSpace"), dict) else {}
+            for p in raw_panels:
+                if not isinstance(p, dict) or p.get("contentType") != "dataset" or not p.get("datasetId"):
+                    continue
+                did = str(p["datasetId"])
+                skey = str(p.get("stateKey") or did)
+                ds = by_id.get(did, {})
+                pool = ds.get("read_pool")
+                out.append({
+                    "panel_id": str(p.get("id") or did),
+                    "dataset_id": did,
+                    "state_key": skey,
+                    "label": ds.get("label") or did,
+                    "color": ds.get("color"),
+                    "collapsed": bool(p.get("collapsed", False)),
+                    "link_group": p.get("linkGroup"),
+                    "label_space": label_spaces.get(skey),
+                    "pop_out_of": p.get("popOutOf") or (pool.get("source_dataset_id") if isinstance(pool, dict) else None),
+                    "locus": p.get("viewportOverride"),
+                    "strand": p.get("strand"),
+                    "read_ids": None,
+                    "exclude_read_ids": None,
+                    "read_pool": pool,
+                })
+            if out:
+                return out
+
+        for ds in datasets:
+            if not isinstance(ds, dict) or not ds.get("id"):
+                continue
+            did = str(ds["id"])
+            pool = ds.get("read_pool")
+            out.append({
+                "panel_id": did,
+                "dataset_id": did,
+                "state_key": did,
+                "label": ds.get("label") or did,
+                "color": ds.get("color"),
+                "collapsed": False,
+                "link_group": None,
+                "pop_out_of": pool.get("source_dataset_id") if isinstance(pool, dict) else None,
+                "locus": pool.get("origin") if isinstance(pool, dict) else None,
+                "read_pool": pool,
+            })
+        return out
+
+    def pop_out_clusters(
+        self,
+        cluster_ids: Optional[Sequence[int]] = None,
+        *,
+        source_dataset: Optional[str] = None,
+        source_panel: Optional[str] = None,
+        sources: Optional[Sequence[Dict[str, Any]]] = None,
+        combine: str = "union",
+        mode: str = "follow",
+        membership: str = "current",
+        minimize_source: bool = True,
+        fit: Optional[Dict[str, Any]] = None,
+        chrom: Optional[str] = None,
+        start: Optional[int] = None,
+        end: Optional[int] = None,
+        read_ids: Optional[Sequence[str]] = None,
+        exclude_read_ids: Optional[Sequence[str]] = None,
+        labels: Optional[Sequence[str]] = None,
+        colors: Optional[Sequence[str]] = None,
+        include_unassigned: bool = False,
+        max_created: int = 8,
+        max_members: int = 500_000,
+        min_footprints: Optional[int] = None,
+        max_terminal_gap: Optional[int] = None,
+        min_fp_quality: Optional[int] = None,
+        spanning: Optional[bool] = None,
+        include_duplicates: Optional[bool] = None,
+        include_qcfail: Optional[bool] = None,
+        hide_uncalled: Optional[bool] = None,
+        sync_ui: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Pop one or more clusters out as first-class read-restricted native BAM datasets.
+
+        Each created dataset owns a private indexed BAM holding exactly its eligible molecules,
+        with identical membership (verified by SHA-256 ``membership_digest``) to the browser UI.
+
+        Args:
+            cluster_ids: Cluster integer IDs to pop out (ignored when ``sources`` is passed).
+            source_dataset: Source dataset ID (default: first loaded dataset).
+            source_panel: Source panel ID; when linked with other panels in one label space,
+                pops the selected clusters out of each linked dataset separately (never pooled).
+            sources: Explicit list of per-source spec dicts for multi-panel batch creation.
+            combine: ``"union"`` (combine selected clusters per source panel) or ``"separate"``
+                (one dataset per cluster per source panel).
+            mode: ``"follow"`` (default: keep starting reads and take in refilled reads on
+                pan/zoom-out) or ``"freeze"`` (alias ``"snapshot"``: exact starting molecules).
+            membership: ``"current"`` (default: include refilled reads) or ``"fit"`` (fit-only).
+            minimize_source: Minimize source panel(s) in a live browser tab (default True).
+            fit: Optional ``cluster_all`` response dict for headless workflows.
+            chrom, start, end: Origin genomic window (defaults to current browser/fit region).
+            read_ids, exclude_read_ids: Optional panel-level read inclusion/exclusion scope.
+            labels, colors: Optional explicit labels/colors for the created datasets.
+            include_unassigned: Whether unassigned reads (-1) may be included explicitly.
+            max_created: Maximum datasets per batch (default 8).
+            max_members: Maximum reads per dataset (default 500,000).
+            sync_ui: Queue a UI panel-sync action for any live browser tab (default True).
+
+        Returns:
+            List of pool descriptors with ``dataset_id``, ``label``, ``color``, ``count``,
+            ``fit_count``, ``refill_count``, ``membership_digest``, ``read_pool``, and ``dataset``.
+        """
+        origin_default = None
+        if chrom is not None and start is not None and end is not None:
+            origin_default = {"chrom": str(chrom), "start": int(start), "end": int(end)}
+        else:
+            try:
+                reg = self.get_region()
+                if reg and reg.get("chrom") and reg.get("end") is not None and int(reg["end"]) > int(reg.get("start", 0)):
+                    origin_default = {
+                        "chrom": str(reg["chrom"]),
+                        "start": int(reg.get("start", 0)),
+                        "end": int(reg["end"]),
+                    }
+            except Exception:
+                origin_default = None
+
+        def _fit_model_from(fit_dict: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            if not isinstance(fit_dict, dict):
+                return None
+            model: Dict[str, Any] = {}
+            if fit_dict.get("cluster_patterns"):
+                model["patterns"] = fit_dict["cluster_patterns"]
+            if fit_dict.get("cluster_centroids"):
+                model["centroids"] = fit_dict["cluster_centroids"]
+            if fit_dict.get("cluster_peak_widths") is not None:
+                model["peak_widths"] = fit_dict["cluster_peak_widths"]
+            if fit_dict.get("peak_regions"):
+                model["peak_regions"] = fit_dict["peak_regions"]
+            if fit_dict.get("subnucleosomal_threshold") is not None:
+                model["subnucleosomal_threshold"] = fit_dict["subnucleosomal_threshold"]
+            if fit_dict.get("accessibility_threshold") is not None:
+                model["accessibility_threshold"] = fit_dict["accessibility_threshold"]
+            if fit_dict.get("cluster_metric_cohort"):
+                model["metric_cohort"] = fit_dict["cluster_metric_cohort"]
+            return model or None
+
+        spec_list: List[Dict[str, Any]] = []
+        if sources is not None:
+            for item in sources:
+                entry = dict(item)
+                if "source_dataset" in entry and "source_dataset_id" not in entry:
+                    entry["source_dataset_id"] = entry.pop("source_dataset")
+                if "origin" not in entry and origin_default is not None:
+                    entry["origin"] = dict(origin_default)
+                entry.setdefault("combine", combine)
+                entry.setdefault("mode", mode)
+                entry.setdefault("membership", membership)
+                entry.setdefault("include_unassigned", include_unassigned)
+                spec_list.append(entry)
+        else:
+            if not cluster_ids:
+                raise ValueError("cluster_ids must contain at least one cluster id")
+            cids = [int(c) for c in cluster_ids]
+            resolved_sources: List[Dict[str, Any]] = []
+            if source_panel is not None:
+                panels = self.get_dataset_panels()
+                hit = next((p for p in panels if p["panel_id"] == source_panel), None)
+                if hit is None:
+                    # Never silently fall back to the first dataset when an explicit panel ID was requested (H6).
+                    raise ValueError(f"Dataset panel not found: {source_panel!r}")
+                if hit.get("link_group"):
+                    hit_space = hit.get("label_space")
+                    linked = [
+                        p for p in panels
+                        if p.get("link_group") == hit["link_group"]
+                        and (hit_space is None or p.get("label_space") in (None, hit_space))
+                    ]
+                    seen_ds = set()
+                    for lp in linked:
+                        if lp["dataset_id"] not in seen_ds:
+                            seen_ds.add(lp["dataset_id"])
+                            resolved_sources.append(lp)
+                else:
+                    resolved_sources.append(hit)
+            else:
+                did = self.resolve_dataset_id(source_dataset)
+                if not did:
+                    raise ValueError("No loaded dataset available to pop clusters out of")
+                resolved_sources.append({"dataset_id": did, "panel_id": None, "locus": None})
+
+            fit_model = _fit_model_from(fit)
+            for src_panel in resolved_sources:
+                ds_id = src_panel["dataset_id"]
+                panel_id = src_panel.get("panel_id")
+                panel_locus = src_panel.get("locus")
+                entry: Dict[str, Any] = {
+                    "source_dataset_id": ds_id,
+                    "cluster_ids": cids,
+                    "combine": combine,
+                    "mode": mode,
+                    "membership": membership,
+                    "include_unassigned": include_unassigned,
+                }
+                if panel_id:
+                    entry["source_panel_id"] = panel_id
+                if src_panel.get("strand"):
+                    entry["strand"] = src_panel["strand"]
+                if src_panel.get("label_space"):
+                    entry["label_space"] = src_panel["label_space"]
+                eff_origin = panel_locus or origin_default
+                if eff_origin is not None:
+                    entry["origin"] = dict(eff_origin)
+                # Merge panel-level read filter and excluded reads with any explicit caller scope (H6).
+                eff_read_ids = list(read_ids) if read_ids is not None else None
+                panel_rf = src_panel.get("read_ids")
+                if panel_rf:
+                    if eff_read_ids is None:
+                        eff_read_ids = list(panel_rf)
+                    else:
+                        pf_set = set(panel_rf)
+                        eff_read_ids = [r for r in eff_read_ids if r in pf_set]
+                if eff_read_ids is not None:
+                    entry["read_ids"] = [str(r) for r in eff_read_ids]
+                merged_excl = set(str(r) for r in (exclude_read_ids or []))
+                if src_panel.get("exclude_read_ids"):
+                    merged_excl.update(str(r) for r in src_panel["exclude_read_ids"])
+                if merged_excl:
+                    entry["exclude_read_ids"] = sorted(merged_excl)
+                if labels is not None:
+                    entry["labels"] = list(labels)
+                if colors is not None:
+                    entry["colors"] = list(colors)
+                if isinstance(fit, dict):
+                    fit_res = (fit.get("results") or {}).get(ds_id) or {}
+                    if isinstance(fit_res.get("assignments"), dict):
+                        entry["assignments"] = {str(k): int(v) for k, v in fit_res["assignments"].items()}
+                        entry["fit_assignments"] = dict(entry["assignments"])
+                if fit_model is not None:
+                    entry["fit_model"] = fit_model
+                spec_list.append(entry)
+
+        query_params: Dict[str, Any] = {}
+        for k, v in (
+            ("min_footprints", min_footprints),
+            ("max_terminal_gap", max_terminal_gap),
+            ("min_fp_quality", min_fp_quality),
+        ):
+            if v is not None:
+                query_params[k] = int(v)
+        for k, v in (
+            ("spanning", spanning),
+            ("include_duplicates", include_duplicates),
+            ("include_qcfail", include_qcfail),
+            ("hide_uncalled", hide_uncalled),
+        ):
+            if v is not None:
+                query_params[k] = "true" if v else "false"
+
+        res = self._post(
+            "/api/datasets/pop_out_clusters",
+            {
+                "sources": spec_list,
+                "max_created": int(max_created),
+                "max_members": int(max_members),
+            },
+            params=query_params or None,
+        )
+        datasets_by_id = {
+            str(d.get("id")): d for d in (res.get("datasets") or []) if isinstance(d, dict) and d.get("id")
+        }
+        pools = []
+        for p in res.get("pools") or []:
+            did = str(p["dataset_id"])
+            pools.append({**p, "dataset": datasets_by_id.get(did)})
+
+        if sync_ui and pools:
+            try:
+                self.queue_browser_actions(
+                    [
+                        {
+                            "type": "sync_popout_panels",
+                            "datasets": res.get("datasets") or [],
+                            "minimize_source": bool(minimize_source),
+                        }
+                    ],
+                    label="Pop out clusters",
+                )
+            except Exception:
+                pass
+        return pools
+
+    def get_read_pool(self, dataset_id: str, *, include_members: bool = False) -> Dict[str, Any]:
+        """Return metadata, provenance, counts, and optional canonical members for a pop-out dataset."""
+        params = {"include_members": "true"} if include_members else {}
+        return self._get(f"/api/datasets/{dataset_id}/read_pool", params=params)
+
+    def freeze_read_pool(self, dataset_id: str) -> Dict[str, Any]:
+        """Freeze a Follow-mode cluster pop-out dataset to its current molecules."""
+        return self._post(f"/api/datasets/{dataset_id}/read_pool/freeze", {})
+
+    def refresh_read_pool(
+        self,
+        dataset_id: str,
+        *,
+        chrom: Optional[str] = None,
+        start: Optional[int] = None,
+        end: Optional[int] = None,
+        read_ids: Optional[Sequence[str]] = None,
+        exclude_read_ids: Optional[Sequence[str]] = None,
+        reconnect: bool = False,
+        min_footprints: Optional[int] = None,
+        max_terminal_gap: Optional[int] = None,
+        min_fp_quality: Optional[int] = None,
+        spanning: Optional[bool] = None,
+        include_duplicates: Optional[bool] = None,
+        include_qcfail: Optional[bool] = None,
+        hide_uncalled: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Explicitly refresh a Follow-mode cluster pop-out dataset in a new/widened view."""
+        body: Dict[str, Any] = {"reconnect": bool(reconnect)}
+        if chrom is not None and start is not None and end is not None:
+            body.update(chrom=str(chrom), start=int(start), end=int(end))
+        if read_ids is not None:
+            body["read_ids"] = [str(r) for r in read_ids]
+        if exclude_read_ids is not None:
+            body["exclude_read_ids"] = [str(r) for r in exclude_read_ids]
+        query_params: Dict[str, Any] = {}
+        for k, v in (
+            ("min_footprints", min_footprints),
+            ("max_terminal_gap", max_terminal_gap),
+            ("min_fp_quality", min_fp_quality),
+        ):
+            if v is not None:
+                query_params[k] = int(v)
+        for k, v in (
+            ("spanning", spanning),
+            ("include_duplicates", include_duplicates),
+            ("include_qcfail", include_qcfail),
+            ("hide_uncalled", hide_uncalled),
+        ):
+            if v is not None:
+                query_params[k] = "true" if v else "false"
+        return self._post(
+            f"/api/datasets/{dataset_id}/read_pool/refresh",
+            body,
+            params=query_params or None,
+        )
+
+    def popout_tree(self, *, include_members: bool = False) -> Dict[str, Any]:
+        """Return the pop-out lineage tree (sources, pop-outs, nested pop-outs, twins, folders, cache sizes).
+
+        Args:
+            include_members: If True, include authoritative canonical read-ID lists on each pop-out node.
+
+        Returns:
+            Dict with ``nodes``, ``node_order``, ``folders``, ``window_names``, ``total_cache_bytes``,
+            ``can_undo``, and ``can_redo``.
+        """
+        params = {"include_members": "true"} if include_members else {}
+        return self._get("/api/popout_tree", params=params)
+
+    def save_tree(
+        self,
+        path: Optional[Union[str, Path]] = None,
+        *,
+        branch_node_id: Optional[str] = None,
+        include_twins: bool = True,
+    ) -> Dict[str, Any]:
+        """Export the pop-out lineage tree (whole tree or one branch) as portable JSON.
+
+        Saves authoritative read-ID lists and clustering provenance only (no BAMs, no scratch paths).
+
+        Args:
+            path: Optional local file path to write the tree JSON to.
+            branch_node_id: If given, export only that node's branch (descendants + ancestor root).
+            include_twins: Include linked twins belonging to the exported branch (default True).
+
+        Returns:
+            Portable pop-out tree dict (schema ``fiberbrowser.popout_tree/1``).
+        """
+        import os
+
+        body: Dict[str, Any] = {"include_twins": bool(include_twins)}
+        if branch_node_id is not None:
+            body["branch_node_id"] = str(branch_node_id)
+        exported = self._post("/api/popout_tree/export", body)
+        if path is not None:
+            out_path = os.path.abspath(os.path.expanduser(os.fspath(path)))
+            parent = os.path.dirname(out_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp_path = f"{out_path}.tmp.{os.getpid()}"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                json.dump(exported, fh, indent=2)
+            os.replace(tmp_path, out_path)
+        return exported
+
+    def load_tree(
+        self,
+        source: Union[str, Path, Dict[str, Any]],
+        *,
+        path_mapping: Optional[Dict[str, str]] = None,
+        merge: bool = True,
+        check_only: bool = False,
+        open_active: bool = False,
+        open_nodes: Optional[Sequence[str]] = None,
+        sync_ui: bool = True,
+    ) -> Dict[str, Any]:
+        """Load a saved pop-out tree file or dict, checking source BAMs for missing saved read IDs.
+
+        Membership is restored strictly from the saved read-ID lists (never re-clustering); private
+        BAM caches are built lazily on demand when a node is opened.
+
+        Args:
+            source: Path to a saved tree JSON file or an already-parsed tree dict.
+            path_mapping: Optional mapping from saved source BAM paths to local paths.
+            merge: Merge into the current tree (True, default) or replace it (False).
+            check_only: If True, only inspect source BAMs and report missing read IDs without loading.
+            open_active: If True, lazily open nodes that were open when the tree was saved.
+            open_nodes: Optional explicit list of node IDs to lazily open immediately.
+            sync_ui: Queue a UI refresh action for any live browser tab (default True).
+
+        Returns:
+            Dict with ``nodes_loaded``, ``warnings``, ``missing_reads_by_node``,
+            ``total_missing_reads``, ``source_changed_nodes``, ``opened_datasets``, and ``tree``.
+        """
+        import os
+
+        if isinstance(source, dict):
+            tree_payload = source
+        else:
+            in_path = os.path.abspath(os.path.expanduser(os.fspath(source)))
+            with open(in_path, "r", encoding="utf-8") as fh:
+                tree_payload = json.load(fh)
+        body: Dict[str, Any] = {
+            "tree": tree_payload,
+            "merge": bool(merge),
+            "check_only": bool(check_only),
+            "open_active": bool(open_active),
+        }
+        if path_mapping:
+            body["path_mapping"] = {str(k): str(v) for k, v in path_mapping.items()}
+        if open_nodes is not None:
+            body["open_nodes"] = [str(n) for n in open_nodes]
+        res = self._post("/api/popout_tree/import", body)
+        if sync_ui and not check_only:
+            try:
+                self.queue_browser_actions(
+                    [
+                        {
+                            "type": "sync_popout_tree",
+                            "opened_datasets": res.get("opened_datasets") or [],
+                            "warnings": res.get("warnings") or [],
+                            "missing_reads_by_node": res.get("missing_reads_by_node") or {},
+                            "total_missing_reads": int(res.get("total_missing_reads") or 0),
+                        }
+                    ],
+                    label="Load pop-out tree",
+                )
+            except Exception:
+                pass
+        return res
 
     def expand_cluster(self, cluster_ids: List[int], chrom: str = None,
                        start: int = None, end: int = None,
@@ -9234,20 +11143,53 @@ class BrowserClient:
     # =========================================================================
 
     def merge_datasets(self, dataset_ids: List[str],
-                       merged_label: str = None) -> dict:
+                       merged_label: str = None,
+                       *, safety_checkpoint: bool = True) -> dict:
         """Merge multiple datasets into one combined view."""
+        receipt = None
+        if safety_checkpoint:
+            receipt = self._maybe_safety_checkpoint(
+                "Before merging datasets",
+                reason="before_merge",
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
         body = {'dataset_ids': dataset_ids}
         if merged_label:
             body['label'] = merged_label
-        return self._post('/api/datasets/merge', body)
+        hdrs = self._safety_mutation_headers(receipt)
+        try:
+            if hdrs:
+                return self._post('/api/datasets/merge', body, headers=hdrs)
+            return self._post('/api/datasets/merge', body)
+        except BaseException:
+            self._release_protection_best_effort(receipt)
+            raise
 
-    def unmerge_datasets(self, dataset_id: str) -> dict:
+    def unmerge_datasets(self, dataset_id: str, *, safety_checkpoint: bool = True) -> dict:
         """Unmerge a previously merged dataset."""
-        return self._post('/api/datasets/unmerge', {'dataset_id': dataset_id})
+        receipt = None
+        if safety_checkpoint:
+            receipt = self._maybe_safety_checkpoint(
+                f"Before unmerging dataset {dataset_id}",
+                reason="before_merge",
+                wait_for_browser=True,
+                timeout=30.0,
+                skip_if_empty=True,
+            )
+        hdrs = self._safety_mutation_headers(receipt)
+        try:
+            if hdrs:
+                return self._post('/api/datasets/unmerge', {'dataset_id': dataset_id}, headers=hdrs)
+            return self._post('/api/datasets/unmerge', {'dataset_id': dataset_id})
+        except BaseException:
+            self._release_protection_best_effort(receipt)
+            raise
 
-    def unmerge_dataset(self, dataset_id: str) -> dict:
+    def unmerge_dataset(self, dataset_id: str, *, safety_checkpoint: bool = True) -> dict:
         """Alias matching the frontend API name for unmerging one dataset."""
-        return self.unmerge_datasets(dataset_id)
+        return self.unmerge_datasets(dataset_id, safety_checkpoint=safety_checkpoint)
 
     # =========================================================================
     # Dataset Catalog / Remote Sources
@@ -9567,6 +11509,7 @@ class BrowserClient:
                pdf_fonts: Optional[str] = None,
                return_manifest: bool = False, manifest_read_ids: bool = False,
                meta_locus: Optional[Union[dict, str]] = None,
+               tracks: Optional[Union[str, Sequence[str]]] = None,
                metaprofile_axis: Optional[dict] = None) -> bytes:
         """Render a figure of the browser's view (Export button equivalent).
 
@@ -9610,6 +11553,9 @@ class BrowserClient:
                 "SV · in loaded reads" strip, ``"coverage"``, ``"axis"``,
                 ``"gene"``, ``"header"``; ``"sv_marks"`` also turns off the
                 per-read SV marks (the browser's SV display switch).
+            tracks: Only these rows (headless engine), e.g. ``["axis", "genes", "reads"]``. Charts the browser
+                draws itself (``"plots"``, ``"gallery"``, ``"quantify"``, ``"panels"``, ``"hub"``) are refused
+                with a message saying where to export them and which methods give their numbers.
             annotations: BED overlay, opening-width classes and side statistics
                 (see docs/jupyter-api.md, "Scripted figures (headless)").
             page_size, page_fit: Physical page size (``"180x120mm"``, ``"7x5in"``,
@@ -9669,6 +11615,8 @@ class BrowserClient:
                         'manifest': True if return_manifest else None,
                         'manifest_read_ids': True if (return_manifest and manifest_read_ids) else None,
                         'meta_locus': self._meta_locus_param(meta_locus),
+                        'tracks': ([t for t in tracks.replace(',', ' ').split() if t] if isinstance(tracks, str)
+                                   else list(tracks)) if tracks is not None else None,
                         'metaprofile_axis': dict(metaprofile_axis) if metaprofile_axis is not None else None}
             body.update({k: v for k, v in optional.items() if v is not None})
             if session is not None:
@@ -9695,6 +11643,7 @@ class BrowserClient:
         if engine != 'browser':
             raise ValueError("engine must be 'headless' or 'browser'")
         headless_only = {'meta_locus': meta_locus, 'spanning_only': spanning_only, 'sample_seed': sample_seed, 'hide_tracks': hide_tracks,
+                         'tracks': tracks,
                          'annotations': annotations, 'page_size': page_size, 'page_fit': page_fit,
                          'min_font_pt': min_font_pt, 'raster_dpi': raster_dpi, 'pdf_fonts': pdf_fonts,
                          'return_manifest': return_manifest or None, 'metaprofile_axis': metaprofile_axis}
@@ -9986,7 +11935,7 @@ class BrowserClient:
 
     def set_read_filters(self, min_footprints: Optional[int] = None, min_fp_quality: Optional[int] = None,
                          show_duplicates: Optional[bool] = None, show_qc_fail: Optional[bool] = None,
-                         all_reads: Optional[bool] = None) -> dict:
+                         all_reads: Optional[bool] = None, auto_relax: Optional[bool] = None) -> dict:
         """Set the browser's read filters, as the Reads toolbar does.
 
         Args:
@@ -9995,6 +11944,8 @@ class BrowserClient:
             show_duplicates, show_qc_fail: The duplicate (0x400) and QC-fail (0x200) toggles.
             all_reads: True: "All reads, including uncalled" (min_footprints -1). False: back to a threshold
                 (``min_footprints``, default 5, the browser's default).
+            auto_relax: Min footprints' auto-relax (on by default): an untouched default that would hide every read
+                of a dataset in view is lowered to 0, and the toolbar says so.
 
         With no browser tab, figures from the defaults use them too (:meth:`figure`). Pair with
         :meth:`set_read_policy` for this client's own read requests.
@@ -10002,7 +11953,7 @@ class BrowserClient:
         if all_reads is True:
             min_footprints = -1
         elif all_reads is False and (min_footprints is None or int(min_footprints) < 0):
-            min_footprints = 5
+            min_footprints = DEFAULT_MIN_FOOTPRINTS
         data: Dict[str, Any] = {}
         if min_footprints is not None:
             if int(min_footprints) < -1:
@@ -10016,15 +11967,110 @@ class BrowserClient:
             data["show_duplicate_reads"] = bool(show_duplicates)
         if show_qc_fail is not None:
             data["show_qc_fail_reads"] = bool(show_qc_fail)
+        if auto_relax is not None:
+            data["min_footprints_auto_relax"] = bool(auto_relax)
         if not data:
             raise ValueError("Give at least one read filter")
         return self._post("/api/jupyter/settings", data)
 
+    def set_show_diagnostic_layers(self, show: bool = True) -> dict:
+        """List diagnostic layers in the open browser's layer list ("Show diagnostic layers"; off by default).
+
+        Diagnostic layers are intermediate layers kept for checking an analysis, such as the BAM's TF calls
+        (``tf_bam_original``) next to the re-called ones (``tf_native_replay``). This only changes which layers the
+        list shows: figures and sessions that name a diagnostic layer render it either way. It is a per-viewer
+        setting, the same as the browser's switch at the foot of Advanced layers; the same key,
+        ``show_diagnostic_layers``, works in :meth:`set_display_settings` and :meth:`apply_browser_settings`.
+        """
+        return self._post("/api/jupyter/settings", {"show_diagnostic_layers": bool(show)})
+
+    MINIMIZED_BAR_POSITIONS: Tuple[str, ...] = ("below-datasets", "above-datasets")
+
+    def set_minimized_bar_position(self, position: str = "below-datasets") -> dict:
+        """Where the open browser's minimized-panels bar sits: ``'below-datasets'`` (the default: directly below the
+        dataset panels, above the analysis panels) or ``'above-datasets'`` (between the main controls and the datasets).
+
+        The bar lists minimized dataset panels (click restores, drag onto the panels restores there, right-click for
+        Restore / Close / Restore all) and shows only while a panel is minimized. A per-viewer setting, the same as
+        Settings > Reads & Display > Minimized panels; ``get_browser_settings()["minimized_bar_position"]`` reads it
+        back, and the same key works in :meth:`set_browser_settings` and :meth:`apply_browser_settings`. Figures draw
+        no bar (minimized panels are left out of them, as in the browser's exports).
+        """
+        value = str(position).strip().lower().replace("_", "-").replace(" ", "-")
+        aliases = {"below": "below-datasets", "above": "above-datasets", "top": "above-datasets", "default": "below-datasets"}
+        value = aliases.get(value, value)
+        if value not in self.MINIMIZED_BAR_POSITIONS:
+            raise ValueError(f"position must be one of {', '.join(self.MINIMIZED_BAR_POSITIONS)}: {position!r}")
+        return self._post("/api/jupyter/settings", {"minimized_bar_position": value})
+
     def get_read_filters(self) -> dict:
         """The open browser's read filters: ``min_footprints`` (-1: all reads, including uncalled),
-        ``min_fp_quality``, ``show_duplicate_reads``, ``show_qc_fail_reads`` (None: no browser has synced)."""
+        ``min_fp_quality``, ``show_duplicate_reads``, ``show_qc_fail_reads`` (None: no browser has synced).
+
+        Min footprints as the toolbar's Filter group shows it (3.2): ``default_min_footprints`` (5),
+        ``min_footprints_is_default``, ``min_footprints_auto_relax``, ``min_footprints_relaxed`` (auto-relax lowered
+        the default to 0: ``{"from", "label", "hidden"}``, else None), ``reads_hidden_by_min_footprints`` (over the
+        read panels in view: ``reads``, ``hidden``, ``uncalled_hidden``, ``few_footprints_hidden``, ``datasets``;
+        as of the tab's last settings sync, None until counted; :meth:`get_hidden_reads` counts now) and ``summary``, one plain sentence. With no browser synced, ``min_footprints`` is None
+        and the summary describes the default, which figures drawn with no tab use. :meth:`get_hidden_reads` counts
+        any region from Python.
+        """
         s = self._settings_snapshot()
-        return {k: s.get(k) for k in ("min_footprints", "min_fp_quality", "show_duplicate_reads", "show_qc_fail_reads")}
+        out = {k: s.get(k) for k in ("min_footprints", "min_fp_quality", "show_duplicate_reads", "show_qc_fail_reads")}
+        value = out["min_footprints"]
+        effective = DEFAULT_MIN_FOOTPRINTS if value is None else int(value)
+        out.update(
+            default_min_footprints=DEFAULT_MIN_FOOTPRINTS,
+            min_footprints_is_default=effective == DEFAULT_MIN_FOOTPRINTS,
+            min_footprints_auto_relax=s.get("min_footprints_auto_relax"),
+            min_footprints_relaxed=s.get("min_footprints_relaxed"),
+            reads_hidden_by_min_footprints=s.get("reads_hidden_by_min_footprints"),
+            summary=min_footprints_sentence(effective)
+            + (" (Auto-relaxed from the default.)" if s.get("min_footprints_relaxed") and effective == 0 else ""),
+        )
+        return out
+
+    def get_hidden_reads(self, chrom: Optional[str] = None, start: Optional[int] = None, end: Optional[int] = None,
+                         dataset_ids: Optional[Sequence[str]] = None, min_footprints: Optional[int] = None,
+                         include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
+                         spanning: Optional[bool] = None) -> dict:
+        """What Min footprints hides in a region: the count beside the toolbar's control ("Min footprints 5
+        (default) · 29 of 3,202 hidden"), per dataset and in all.
+
+        Args:
+            chrom, start, end: The region (default: the browser's view).
+            dataset_ids: Datasets to count (default: every loaded dataset).
+            min_footprints: The threshold (-1: all reads, including uncalled). Default: the open browser's
+                setting, else the browser's default (5); ``min_footprints_source`` says which.
+            include_duplicates, include_qcfail, spanning: The read track's other filters (default: the open
+                browser's duplicate and QC-fail toggles and Span, as its count uses; with no browser, off).
+
+        Returns:
+            ``min_footprints``, ``default_min_footprints`` (5), ``is_default``, ``hides_uncalled``, ``reads`` (the
+            reads the filter applies to), ``hidden_reads`` = ``uncalled_hidden`` + ``few_footprints_hidden``,
+            ``datasets`` (the same per dataset; ``counted: False`` where the data type has no per-read counts),
+            ``summary`` (one sentence).
+        """
+        if chrom is None:
+            region = self.get_region()
+            chrom, start, end = region['chrom'], region['start'], region['end']
+        params: Dict[str, Any] = {'chrom': chrom, 'start': int(start), 'end': int(end)}
+        for key, value in (('include_duplicates', include_duplicates), ('include_qcfail', include_qcfail),
+                           ('spanning', spanning)):
+            if value is not None:
+                params[key] = str(bool(value)).lower()
+        if dataset_ids:
+            params['dataset_ids'] = ",".join(dataset_ids)
+        if min_footprints is not None:
+            if int(min_footprints) < -1:
+                raise ValueError("min_footprints must be -1 (all reads, including uncalled) or more")
+            params['min_footprints'] = int(min_footprints)
+        result = self._get("/api/reads/min_footprints_hidden", params=params)
+        if isinstance(result, dict) and "min_footprints" in result:
+            hidden, reads = result.get("hidden_reads", 0), result.get("reads", 0)
+            result["summary"] = (min_footprints_sentence(result["min_footprints"])
+                                 + f" In view: {hidden:,} of {reads:,} reads hidden.")
+        return result
 
     def set_reverse_view(self, reversed: bool = True) -> dict:
         """Reverse the view (the browser's Reverse; "Flip to gene direction" turns it on for a minus-strand
@@ -10127,8 +12173,8 @@ class BrowserClient:
             window: ``{"chrom", "from", "to", "relative"}`` (bp; ``relative``: from/to are distances from the
                 axis anchor), or None to clear it. Left out: unchanged.
             spec: Fields of the quantification to change: ``measures`` (ids; empty: the active layers),
-                ``bounds`` (window | region | sites), ``comparison`` (clusters | datasets | clusters-datasets |
-                pools), ``value`` (raw | enrichment), ``baseline``, ``stat`` (mean | area), ``compare``
+                ``bounds`` (window | region | sites | hits: the selected hits, with ``hit_union`` and ``hit_cap``),
+                ``comparison`` (clusters | datasets | clusters-datasets | pools | selection, with ``selection_group_by``), ``value`` (raw | enrichment), ``baseline``, ``stat`` (mean | area), ``compare``
                 (off | diff | log2ratio), ``ci``, ``resamples``, ``seed``, ``min_reads``, ``read_cap``,
                 ``layer_units`` (curve | exact), ``read_source`` (panel | fetch), ``size_from`` / ``size_to``, ...
                 snake_case or the browser's camelCase.
@@ -10170,7 +12216,29 @@ class BrowserClient:
         return self.set_window_quant(window={"chrom": chrom, "from": int(start), "to": int(end), "relative": bool(relative)})
 
     def set_quant_spec(self, **spec) -> dict:
-        """Change the quantification's measures, bounds, comparison and statistics (see :meth:`set_window_quant`)."""
+        """Change the quantification's measures, bounds, comparison and statistics (see :meth:`set_window_quant`).
+
+        ``comparison`` is ``clusters``, ``datasets``, ``clusters-datasets``, ``pools`` or ``selection`` (Quantify by
+        selection: groups are the combinations of the selected classes; ``selection_group_by`` lists the class
+        keys or short names to group by, default the first selected class, carriers against non-carriers; ``["*"]``:
+        every combination), computed by the hub's Quantify tab (:meth:`quantify` computes the same table here). A
+        browser before 3.2 falls back to its default comparison (clusters), as it does for any comparison it doesn't
+        know.
+
+        ``bounds`` is ``window``, ``region``, ``sites`` (meta-locus) or ``hits``: the selected hits (the one selection's
+        features with a span, read when the card computes), each read-hit pair one unit; ``hit_union=True`` counts each
+        read once over the hits it covers, ``hit_cap`` limits the hits (default 200). :meth:`quantify` with ``hits=``
+        computes the same table here."""
+        comparison = spec.get("comparison")
+        if comparison is not None and comparison not in self.QUANT_COMPARISONS:
+            raise ValueError(f"comparison must be one of {', '.join(self.QUANT_COMPARISONS)}")
+        bounds = spec.get("bounds")
+        if bounds is not None and bounds not in self.QUANT_BOUNDS:
+            raise ValueError(f"bounds must be one of {', '.join(self.QUANT_BOUNDS)}")
+        for key in ("selection_group_by", "selectionGroupBy"):
+            if key in spec and spec[key] is not None:
+                value = spec[key]
+                spec[key] = [value] if isinstance(value, str) else [str(v) for v in value]
         return self.set_window_quant(spec=spec)
 
     def set_metaprofile_axis(self, mode: str = "relative", anchor: str = "tss", gene: str = None,
@@ -10209,8 +12277,9 @@ class BrowserClient:
     def set_workspace(self, view: str = "browser") -> dict:
         """Which workspace covers the reads: ``"browser"``, ``"plots"`` or ``"hub"`` (the feature hub).
 
-        The hub workspace is experimental: with Settings › Read Display › Experimental (hub workspace) off, the
-        default, ``"hub"`` leaves the browser showing. ``get_plots_state()["workspace"]`` says what is shown."""
+        The hub workspace is on in 3.2. Only when that browser has turned it off (the 3.2.x escape hatch:
+        ``?hub_workspace=0`` or Settings › Read Display › Feature hub workspace) does ``"hub"`` leave the browser
+        showing, with a message there. ``get_plots_state()["workspace"]`` says what is shown."""
         if view not in WORKSPACES:
             raise ValueError(f"workspace must be one of {', '.join(WORKSPACES)}")
         return self._post("/api/jupyter/settings", {"workspace": view})
@@ -10220,7 +12289,7 @@ class BrowserClient:
 
         ``spec`` is a PlotSpec as Plots saves it (a Gallery entry's ``plot``, a session's
         ``plotsWorkspace.current``); ``fields`` override it (snake_case or camelCase): ``type`` (metaprofile,
-        heatmap, size-enrichment, v-plot, histogram, differential, co-accessibility, ...), ``source`` or
+        heatmap, size-enrichment, v-plot, histogram, co-accessibility, ...; differential opens the hub's Compare › Differential, with a ``note``), ``source`` or
         ``sources`` (several layers in one plot), ``where`` (view | bed | features | random), ``group_by``
         (dataset | cluster | ...), ``compare``, ``summary``, ``sampling``, ``axis`` and each type's settings.
         Fields left out take the browser's defaults (the browser normalises the spec, so an unknown value
@@ -10230,7 +12299,16 @@ class BrowserClient:
         Use :meth:`keep_plot` to keep the result in the Gallery and Save in Plots to export it.
         """
         plot = {**(spec or {}), **self._camel_keys(fields)}
-        return self._post("/api/jupyter/settings", {"plot": plot})
+        reply = self._post("/api/jupyter/settings", {"plot": plot})
+        if plot.get("type") == "differential":
+            # 3.2: Differential features left the Plots builder for the Feature hub (Compare › Differential).
+            reply = {**(reply if isinstance(reply, dict) else {}), "note": self.DIFFERENTIAL_MOVED_NOTE}
+        return reply
+
+    DIFFERENTIAL_MOVED_NOTE = (
+        "Differential features is in the Feature hub since 3.2 (Compare › Differential): the browser opened that tab with "
+        "these settings (with the hub workspace off it keeps them and says how to turn the hub on). run_differential(a, b, "
+        "features=...) computes the same table here.")
 
     def close_plots(self) -> dict:
         """Back to the browser from Plots or the hub."""
@@ -10258,6 +12336,144 @@ class BrowserClient:
         """Read a BED file as Plots does for Where = BED region sets: its regions (chrom, start, end, name,
         strand), skipped lines and name. The server reads the path (a lab server: inside its data roots)."""
         return self._post("/api/plots/bed_regions", {"path": str(path)})
+
+    # ---------- Feature hub ----------
+
+    #: Hit-list filters of the hub's All feature sets tab (snake_case here, as the browser sends them in camelCase).
+    HUB_FILTER_KEYS = frozenset({"type_filter", "min_prevalence", "min_strength", "max_q", "score_filters",
+                                 "hidden_sets", "shared_only", "compare"})
+    _HUB_TAB_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+
+    @staticmethod
+    def _hub_tab_id(tab: str) -> str:
+        t = str(tab or "").strip().lower()
+        t = {"hits": "sets"}.get(t, t)  # 3.1.1's Hits tab is All feature sets
+        if t != "overview" and not BrowserClient._HUB_TAB_RE.match(t):
+            raise ValueError(f"not a hub tab id: {tab!r} (get_hub_state()['tabs'] lists them)")
+        return t
+
+    def set_hub_tab(self, tab: str) -> dict:
+        """Show a tab of the open browser's Feature hub: ``"overview"``, ``"sets"`` (All feature sets; 3.1.1's
+        ``"hits"``), ``"combos"``, ``"assoc"``, ``"differential"``, ``"quantify"``, ``"overlay"``, or any tab a later build or pack registers
+        (``get_hub_state()["tabs"]``). The tab is kept with the session. An id the browser doesn't know shows the
+        Overview (hub workspace on) or the hit list (off), as a session with that id does."""
+        return self._post("/api/jupyter/settings", {"hub_tab": self._hub_tab_id(tab)})
+
+    def get_hub_state(self) -> dict:
+        """The open browser's Feature hub: ``tab`` (as stored in the session), ``active`` (the tab shown),
+        ``workspace_flag`` (the 3.2 hub shell is on), ``full_window``, ``on_meta_locus``, ``tabs`` (each registered
+        tab's id, section, label and ``meta_locus``: ``"ok"`` or the reason it is disabled there), ``selected_hits``,
+        ``selected_classes``, ``selection`` (as :meth:`get_feature_selection` returns it) and ``sets`` (the feature sets it lists: id, type, label, hits on the page, producer)."""
+        return dict(self._settings_snapshot().get("hub") or {})
+
+    def get_feature_sets(self) -> List[dict]:
+        """Every feature set the hub can list: the open scans' sets (from the server, ``source: "scan"``) and the
+        browser's own sets in view (Find classes runs, NFR runs, SVs, peaks, Differences; ``source: "browser"``,
+        as the open tab last reported them). Each: ``set_id``, ``type_id``, ``label``, ``source``, ``scan_id``,
+        ``count`` (hits in the set, when known)."""
+        out: List[dict] = []
+        seen = set()
+        for scan in (self._get("/api/scan/list") or {}).get("scans") or []:
+            for info in scan.get("sets") or []:
+                sid = info.get("setId")
+                if not sid or sid in seen:
+                    continue
+                seen.add(sid)
+                t = info.get("type") or {}
+                out.append({"set_id": sid, "type_id": info.get("typeId") or t.get("typeId"),
+                            "label": t.get("plural") or t.get("label") or sid, "source": "scan",
+                            "scan_id": scan.get("scanId"), "scan_label": scan.get("label"), "count": info.get("count")})
+        for info in self.get_hub_state().get("sets") or []:
+            sid = info.get("set_id")
+            if not sid or sid in seen or info.get("producer") != "browser":
+                continue
+            seen.add(sid)
+            out.append({"set_id": sid, "type_id": info.get("type_id"), "label": info.get("label") or sid,
+                        "source": "browser", "scan_id": None, "count": info.get("count")})
+        return out
+
+    def query_hits(self, scope: Union[str, dict, Sequence[Any]] = "view", filters: Optional[dict] = None,
+                   sort: Union[str, dict, None] = None, offset: int = 0, limit: int = 100,
+                   providers: Optional[List[dict]] = None) -> dict:
+        """One page of hits, as the hub's All feature sets tab asks for it (``/api/hub/hits/query``).
+
+        ``scope``: ``"view"`` (the browser's current view), ``"genome"`` or ``"scan"`` (the scan files),
+        ``(chrom, start, end)``, or a scope dict as the hub sends it (``{"kind": "bed", "bed": path}``,
+        ``{"kind": "genes", "genes": [...]}``, ``{"kind": "regions", "regions": [[chrom, start, end], ...]}``,
+        ``{"kind": "anchors", "anchors": [[chrom, pos], ...]}``). ``filters`` (snake_case or camelCase):
+        ``type_filter``, ``min_prevalence``, ``min_strength``, ``max_q``, ``score_filters`` (``[{"name", "op",
+        "value"}]``), ``hidden_sets``, ``shared_only``, ``compare`` (two column keys for Δ). ``sort``: ``"locus"``,
+        ``"prevalence"``, ``"strength"``, ``"q"``, ``"label"``, ``"delta"``, or ``{"key", "dir"}``. Scan sets are
+        indexed on the server; the browser's own sets (Find classes, NFRs, peaks) live in the tab, so pass them as
+        ``providers`` (FeatureSet dicts) to include them. Returns ``rows`` (``source``, ``setId``, ``hit``),
+        ``total``, ``offset``, ``limit`` and ``hasMore``."""
+        if isinstance(scope, str):
+            kind = scope.strip().lower()
+            if kind == "view":
+                r = self.get_region()
+                scope = {"kind": "view", "chrom": r["chrom"], "start": int(r["start"]), "end": int(r["end"])}
+            elif kind in ("genome", "scan"):
+                scope = {"kind": kind}
+            else:
+                raise ValueError("scope must be 'view', 'genome', 'scan', (chrom, start, end) or a scope dict")
+        elif isinstance(scope, (list, tuple)):
+            if len(scope) != 3:
+                raise ValueError("a region scope is (chrom, start, end)")
+            scope = {"kind": "view", "chrom": str(scope[0]), "start": int(scope[1]), "end": int(scope[2])}
+        elif not isinstance(scope, dict):
+            raise ValueError("scope must be 'view', 'genome', 'scan', (chrom, start, end) or a scope dict")
+        f = dict(filters or {})
+        unknown = [k for k in f if k not in self.HUB_FILTER_KEYS and k not in self._camel_keys(dict.fromkeys(self.HUB_FILTER_KEYS))]
+        if unknown:
+            raise ValueError(f"unknown hub filters: {', '.join(map(str, unknown))} (one of {', '.join(sorted(self.HUB_FILTER_KEYS))})")
+        if isinstance(sort, str):
+            sort = {"key": sort, "dir": "desc" if sort in ("prevalence", "strength", "delta") else "asc"}
+        body = {"scope": scope, "providers": list(providers or []), "hiddenSets": [], "typeFilter": "", "minPrevalence": None,
+                "sort": sort or {"key": "locus", "dir": "asc"}, "compare": None, **self._camel_keys(f),
+                "offset": max(0, int(offset)), "limit": max(1, min(500, int(limit)))}
+        return self._post("/api/hub/hits/query", body)
+
+    def run_overlay(self, loci: Sequence[dict], observations: Optional[List[dict]] = None, layer: str = "regular",
+                    align: str = "left", flank: int = 1000, bin_bp: Optional[int] = None, pile_max: int = 400,
+                    seed: Optional[str] = None, include_duplicates: Optional[bool] = None,
+                    include_qcfail: Optional[bool] = None, min_footprints: Optional[int] = None,
+                    hide_uncalled: Optional[bool] = None, min_fp_quality: Optional[int] = None) -> dict:
+        """The hub's Overlay (``/api/hub/overlay``): the loci's patches aligned and pooled, per observation, with
+        denominators (molecules measured at each position) and a pile sample.
+
+        ``loci``: dicts with ``chrom``, ``start``, ``end``, ``anchor`` (and ``strand``, ``label``), e.g. the rows of
+        :meth:`query_hits` (their ``hit``). ``observations``: as the browser sends them; by default each open
+        dataset at the current view (``obsId`` = dataset id). ``layer``: ``regular``, ``disordered``,
+        ``undetermined``, ``low_information``, ``undersized``, ``missing``, ``nucleosome``, ``tf`` or
+        ``"layer:<name>"``; ``align``: ``anchor``, ``left``, ``right`` or ``scaled``.
+
+        Read filters, as the browser's Overlay sends them (each None: the client's read policy, :meth:`set_read_policy`,
+        else the browser's defaults): ``include_duplicates`` / ``include_qcfail`` (the toolbar's toggles),
+        ``min_footprints`` (-1: all reads, including uncalled; it decides the uncalled rule), ``hide_uncalled``,
+        ``min_fp_quality``."""
+        locs = [dict(l) for l in loci or [] if isinstance(l, dict)]
+        if not locs:
+            raise ValueError("run_overlay needs loci (dicts with chrom, start, end, anchor)")
+        if observations is None:
+            r = self.get_region()
+            observations = [{"obsId": d["id"], "datasetId": d["id"], "label": d.get("label") or d["id"], "kind": "linear",
+                             "chrom": r["chrom"], "start": int(r["start"]), "end": int(r["end"])}
+                            for d in self.get_datasets() if d.get("id")]
+        policy = self._read_policy_values(include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                                          hide_uncalled=hide_uncalled, min_fp_quality=min_fp_quality)
+        body = {"loci": locs, "observations": list(observations), "layer": layer, "align": align, "flank": int(flank),
+                "pileMax": int(pile_max), "includeDuplicates": bool(policy.get("include_duplicates", False)),
+                "includeQcFail": bool(policy.get("include_qcfail", False))}
+        if bin_bp is not None:
+            body["binBp"] = int(bin_bp)
+        if seed is not None:
+            body["seed"] = str(seed)
+        # The read policy rides on the URL as every hub request's does (_hub_request); this call's values win, and
+        # the body's duplicate / QC-fail flags say the same.
+        params = self._explicit_read_params(min_footprints=min_footprints, hide_uncalled=hide_uncalled,
+                                            min_fp_quality=min_fp_quality, include_duplicates=body["includeDuplicates"],
+                                            include_qcfail=body["includeQcFail"])
+        return self._hub_request("post", "/api/hub/overlay", body, params=params or None)
 
     # ---------- Meta-locus (Preview) ----------
 
@@ -10522,6 +12738,7 @@ class BrowserClient:
     def quantify_window(self, bounds: Optional[dict] = None, measures: Optional[Sequence[str]] = None,
                         comparison: Optional[str] = None, seed: Optional[int] = None, *,
                         spec: Optional[dict] = None, out_tsv: Optional[str] = None, load_session: bool = False,
+                        windows: Optional[Sequence[dict]] = None, hits: Optional[Sequence[Any]] = None,
                         min_footprints: Optional[int] = None, **spec_fields) -> dict:
         """Quantify a window headlessly: the table the browser's Quantify card gives, computed on the server with the
         card's own engine (its Python twin), the same Wilson and bootstrap intervals and the same seeds.
@@ -10544,6 +12761,13 @@ class BrowserClient:
                 ``size_to``, ``bounds`` ("window" | "region" | "sites").
             out_tsv: Also write the card's TSV (with header lines saying what was measured) here.
             load_session: Load the session's datasets first (replaces what an open browser shows).
+            windows: Several named windows instead of one, "one for each feature": ``[{"name": "TATA",
+                "window": [-40, -20], "stat": "mean"}, {"name": "pause", "window": [20, 80], "stat": "max",
+                "measures": ["layer:tf"]}]``. Each takes ``window`` (bp from the anchor) or ``window_genomic``, an
+                optional ``measures`` list (default every measure) and ``stat`` ("mean", "sum" = value × bp summed
+                over the window, or "max" = the curve's peak, layers in curve units). The result has one entry per
+                window × measure; the TSV starts with window, window_span and stat columns.
+            hits: Quantify over these hits (``bounds="hits"``; see :meth:`quantify`).
             min_footprints: Min footprints, as the read track's control: reads with fewer footprint calls are left
                 out, and reads without calls too unless -1 ("All reads, including uncalled"); 0 keeps every called
                 read. Default: the session's setting, else 5 (the browser's default). The other read filters
@@ -10555,7 +12779,14 @@ class BrowserClient:
         """
         bounds = dict(bounds or {})
         q = dict(spec or {})
-        q.update(spec_fields)
+        min_footprints = self._quant_min_footprints(q, self._quant_min_footprints(dict(spec_fields), min_footprints))
+        q.update({k: v for k, v in spec_fields.items() if k not in ("min_footprints", "minFootprints")})
+        if "graph" in bounds:
+            # Quantify on graph bounds (3.2): a graph insertion's interior, site, junction or flanks.
+            return self._quantify_graph(bounds, measures, comparison, seed, q, out_tsv, min_footprints)
+        if comparison == "selection" or q.get("comparison") == "selection":
+            # A view's clusters are not the selection's groups: quantify(comparison='selection') computes it.
+            raise NotImplementedError(self.QUANT_SELECTION_MESSAGE)
         if measures is not None:
             q['measures'] = [measures] if isinstance(measures, str) else list(measures)
         if comparison is not None:   # unset: the session's saved comparison stands (else the card's default)
@@ -10574,6 +12805,10 @@ class BrowserClient:
             raise ValueError("Unknown bounds field(s): " + ", ".join(sorted(bounds))
                              + " (use meta_locus, session, window, window_genomic, region, seed, count)")
         body['spec'] = q
+        if windows:
+            body['windows'] = [dict(w) for w in windows]
+        if hits is not None:
+            body['hits'] = self._quant_hits(hits)
         if min_footprints is not None:
             body['min_footprints'] = int(min_footprints)
         reply = self._post_json_or_raise("/api/meta_locus/quantify", body)
@@ -10581,6 +12816,319 @@ class BrowserClient:
             with open(out_tsv, 'w', encoding='utf-8') as handle:
                 handle.write(reply['tsv'] + "\n")
         return reply
+
+    # ---------- Graph carriers and Quantify on graph bounds (3.2 graph-panel interactions) ----------
+
+    GRAPH_CARRIER_OPTIONS = ("part", "flank", "junction", "margin", "spanning", "opening_bp", "min_allele_fraction",
+                             "native_window", "native_non_carriers", "native_partial_bp", "axis", "interior_bins", "flank_bins",
+                             "size_from", "size_to")
+    GRAPH_FIGURE_MESSAGE = (
+        "Graph panels, and the carriers / graph Quantify charts drawn on them, are drawn by the browser, not by figure "
+        "engines: export them from the open browser (a panel's figure export captures the graph canvas). Their numbers "
+        "are in Python: graph_features(), carrier_status() and quantify_window(bounds={'graph': ...}) (its 'result', "
+        "'tsv' and the 'profile' along the feature).")
+
+    def _graph_post(self, path: str, body: dict, min_footprints: Optional[int] = None) -> dict:
+        """A graph request with the client's read policy (uncalled reads, duplicate / QC-fail toggles, footprint
+        quality) on the URL,
+        as the browser sends graph reads, so both judge the same rows. ``min_footprints``: this call's Min footprints
+        (None: the server's default, the browser's 5; -1: all reads, including uncalled)."""
+        from urllib.parse import urlencode
+        params = self._add_read_policy_params({}, min_footprints=min_footprints)
+        if min_footprints is not None:
+            # An explicit Min footprints decides the uncalled rule too (-1: All reads, including uncalled; >= 0: called
+            # reads only), over the client's hide_uncalled, so native and lifted carriers read one population (C-14).
+            params["min_footprints"] = int(min_footprints)
+            params["hide_uncalled"] = "false" if int(min_footprints) < 0 else "true"
+        return self._post_json_or_raise(f"{path}?{urlencode(params)}" if params else path, body)
+
+    def _graph_registration(self, registration: Optional[str] = None, contig: Optional[str] = None,
+                            target: Optional[str] = None) -> tuple:
+        """The registered graph package (by id; else the one comparing a path with ``target`` or with a target on
+        ``contig``) and its target binding."""
+        regs = (self._get("/api/graph/registrations") or {}).get("registrations") or []
+        if registration:
+            regs = [r for r in regs if r.get("id") == registration]
+        for reg in regs:
+            targets = {m.get("target") for m in reg.get("maps") or []}
+            for b in reg.get("bindings") or []:
+                if b.get("key") not in targets:
+                    continue
+                if target and b.get("key") != target:
+                    continue
+                if contig and not target and (b.get("path") or {}).get("contig") != contig:
+                    continue
+                return reg, b["key"]
+        raise ValueError("No registered graph package compares a path with "
+                         + (f"the target {target!r}" if target else f"a target on {contig!r}" if contig else "a target")
+                         + (f" (registration {registration!r})" if registration else ""))
+
+    def _graph_body(self, feature, registration: Optional[str] = None) -> dict:
+        """The registration, revisions and feature fields of a carriers / quantify request."""
+        if isinstance(feature, dict) and feature.get("id") and str(feature["id"]).startswith("ins:"):
+            feature = feature["id"]
+        if isinstance(feature, str):
+            target = feature.split(":")[1] if feature.count(":") >= 2 else None
+            reg, _t = self._graph_registration(registration, target=target)
+        elif isinstance(feature, dict):
+            reg, t = self._graph_registration(registration, contig=feature.get("contig"), target=feature.get("target"))
+            feature = {**{k: v for k, v in feature.items() if k != "contig"}, "target": feature.get("target") or t}
+        else:
+            raise ValueError("feature: an insertion id from graph_features(), or {'contig' or 'target', 'position'}")
+        return {"registration_id": reg["id"], "revisions": reg["revisions"], "feature": feature}
+
+    def _graph_options(self, options: dict) -> dict:
+        unknown = sorted(set(options) - set(self.GRAPH_CARRIER_OPTIONS))
+        if unknown:
+            raise ValueError("Unknown graph option(s): " + ", ".join(unknown)
+                             + " (options: " + ", ".join(self.GRAPH_CARRIER_OPTIONS) + ")")
+        out = {k: v for k, v in options.items() if v is not None}
+        if "spanning" not in out and self.get_read_policy().get("spanning") is not None:
+            # The client's read policy (set_read_policy(spanning=...)) over the browser's checkbox (merge audit 63
+            # Codex r1 #6): the call's own, then the client's, then the browser's.
+            out["spanning"] = bool(self.get_read_policy()["spanning"])
+        if "spanning" not in out:
+            # The toolbar's "spanning reads" checkbox, as the browser's card reads it (False without a browser).
+            try:
+                out["spanning"] = bool((self.get_browser_settings() or {}).get("spanning_only", False))
+            except Exception:
+                out["spanning"] = False
+        return out
+
+    def graph_features(self, region=None, min_bp: int = 0, *, target: Optional[str] = None,
+                       registration: Optional[str] = None) -> list:
+        """Insertions in a target window (at most 50 kb) on any path of the registered graph, as the graph panel
+        draws them: each with its ``id`` (for carrier_status / quantify_window / select_carriers), ``bp`` (the
+        longest carrier allele), ``position`` (the boundary on the target), ``carrier_paths``, ``non_carrier_paths``,
+        ``zygosity`` (heterozygous / homozygous) and each path's carriage (``paths``: interior or junction in its own
+        coordinates).
+
+        Args:
+            region: ``"chr3:128,630,000-128,680,000"``, ``(chrom, start, end)``, or None for the browser's view.
+            min_bp: Only insertions with a carrier allele at least this long.
+            target / registration: Which graph target binding / registered package (default: the one on the contig).
+        """
+        if region is None:
+            r = self.get_region()
+            chrom, start, end = r["chrom"], int(r["start"]), int(r["end"])
+        elif isinstance(region, str):
+            chrom, rest = region.replace(",", "").split(":", 1)
+            a, b = rest.split("-", 1)
+            chrom, start, end = chrom, int(a), int(b)
+        else:
+            chrom, start, end = region[0], int(region[1]), int(region[2])
+        reg, t = self._graph_registration(registration, contig=chrom, target=target)
+        reply = self._graph_post("/api/graph/features", {
+            "registration_id": reg["id"], "revisions": reg["revisions"], "target": t, "start": start, "end": end,
+            "min_bp": int(min_bp)})
+        return reply.get("features") or []
+
+    def carrier_status(self, feature, datasets: Optional[Sequence[str]] = None, *, registration: Optional[str] = None,
+                       as_dataframe: bool = False, min_footprints: Optional[int] = None,
+                       read_ids: Optional[dict] = None, hidden_reads: Optional[dict] = None, **options):
+        """Every read's carrier status for one graph insertion: ``carrier``, ``non-carrier`` or ``not covering``.
+
+        Graph rows of a lifted dataset are judged by their path (a carrier path's reads that cover the interior; a
+        path with no inserted sequence there: non-carriers at the junction); native reads on the target by CIGAR or
+        clip evidence of an insertion of at least ``min_allele_fraction`` of the allele within ``native_window`` bp
+        of the boundary (a non-carrier must align across it).
+
+        Args:
+            feature: An id from graph_features(), its dict, or ``{"contig": "chr3", "position": <boundary>}``.
+            datasets: Dataset ids (default every dataset bound to the graph).
+            as_dataframe: Return the per-read table as a pandas DataFrame (else the server's dict).
+            min_footprints: Min footprints, as the read track's control (None: the server's default, the browser's 5;
+                -1: all reads, including uncalled). Only reads it keeps are counted or give evidence.
+            read_ids: {dataset: [read names]}: only these reads (a panel's subset; [] none). Default: all.
+            hidden_reads: {dataset: [read names]} never counted. Default: the reads hidden with Hide read in the
+                open browser (the graph card reads the displayed cohort; merge audit 63 Codex r2 #6).
+            options: ``part`` ("interior", "site", "junction", "flanks"), ``flank`` (500), ``junction`` (150),
+                ``spanning`` (default: the browser's "spanning reads" checkbox, else False), ``margin`` (50),
+                ``min_allele_fraction`` (0.5), ``native_window`` (50), ``native_non_carriers`` (True).
+
+        Returns ``{"feature", "observations", "reads": [{dataset, id, aid, path, hap, status, evidence}], "counts",
+        "notes"}`` (or the reads as a DataFrame).
+        """
+        body = self._graph_body(feature, registration)
+        body["options"] = self._graph_options(options)
+        if datasets is not None:
+            body["datasets"] = list(datasets)
+        body.update(self._graph_cohort(feature, read_ids, hidden_reads))
+        reply = self._graph_post("/api/graph/carriers", body, min_footprints)
+        if as_dataframe:
+            return _ensure_pandas().DataFrame(reply.get("reads") or [], columns=["dataset", "id", "aid", "path", "hap", "status", "evidence"])
+        return reply
+
+    def _quantify_graph(self, bounds: dict, measures, comparison, seed, q: dict, out_tsv,
+                        min_footprints: Optional[int] = None) -> dict:
+        g = bounds.pop("graph")
+        if bounds:
+            raise ValueError("Graph bounds take only 'graph': {'feature', 'part', ...}; got also " + ", ".join(sorted(bounds)))
+        if not isinstance(g, dict) or "feature" not in g:
+            raise ValueError("bounds={'graph': {'feature': <id>, 'part': 'interior' | 'site' | 'junction' | 'flanks', ...}}")
+        g = dict(g)
+        feature, registration, datasets = g.pop("feature"), g.pop("registration", None), g.pop("datasets", None)
+        cohort = self._graph_cohort(feature, g.pop("read_ids", None), g.pop("hidden_reads", None))
+        body = self._graph_body(feature, registration)
+        body["options"] = self._graph_options(g)
+        if datasets is not None:
+            body["datasets"] = list(datasets)
+        if measures is not None:
+            body["measures"] = [measures] if isinstance(measures, str) else list(measures)
+        comp = comparison or q.pop("comparison", None) or "carriers-datasets"
+        if comp == "carriers-dataset":
+            comp = "carriers-datasets"
+        body["comparison"] = comp
+        q.pop("bounds", None)
+        if seed is not None:
+            q["seed"] = int(seed)
+        body["spec"] = q
+        body["compute"] = True
+        body.update(cohort)
+        reply = self._graph_post("/api/graph/quantify", body, min_footprints)
+        if out_tsv:
+            with open(out_tsv, 'w', encoding='utf-8') as handle:
+                handle.write(reply['tsv'] + "\n")
+        return reply
+
+    def _graph_cohort(self, feature, read_ids: Optional[dict], hidden_reads: Optional[dict]) -> dict:
+        """graphCohort (graphPanel/carriers/api.ts): the reads a graph quantification or carrier call reads without
+        (merge audit 63 Codex r2 #6). Explicit ``read_ids`` / ``hidden_reads`` as given; else the open browser's Hide
+        read reads."""
+        out: Dict[str, Any] = {}
+        if read_ids is not None:
+            out["read_ids"] = {str(k): [str(x) for x in v] for k, v in dict(read_ids).items()}
+        if hidden_reads is not None:
+            out["hidden_reads"] = {str(k): [str(x) for x in v] for k, v in dict(hidden_reads).items()}
+        else:
+            try:
+                sel = self.get_feature_selection() or {}
+            except Exception:  # noqa: BLE001 - no browser: nothing hidden
+                sel = {}
+            hidden = sel.get("hidden_reads") if isinstance(sel.get("hidden_reads"), dict) else {}
+            got = {ds: sorted(map(str, v)) for ds, v in hidden.items() if v}
+            if got:
+                out["hidden_reads"] = got
+        return out
+
+    def _graph_carriers_op(self, payload: dict) -> dict:
+        return self._post("/api/jupyter/settings", {"graph_carriers": payload})
+
+    def _carrier_reads(self, feature, which, datasets, registration, options) -> tuple:
+        whiches = [which] if isinstance(which, str) else list(which)
+        allowed = ("carrier", "non-carrier", "not covering")
+        whiches = [w[:-1] if w.endswith("s") and w[:-1] in allowed else w for w in whiches]
+        bad = [w for w in whiches if w not in allowed]
+        if bad:
+            raise ValueError(f"which: carriers, non-carriers or not covering (got {', '.join(bad)})")
+        status = self.carrier_status(feature, datasets, registration=registration, **options)
+        # Every evaluated dataset (its observations, even with no rows), empty when none match.
+        reads: Dict[str, Dict[str, List[str]]] = {ob["dataset"]: {} for ob in status.get("observations") or []}
+        for r in status.get("reads") or []:
+            ds = reads.setdefault(r["dataset"], {})
+            if r["status"] in whiches:
+                ds.setdefault(r.get("hap") or "", []).append(r["id"])
+        return status, whiches, reads
+
+    def select_carriers(self, feature, which="carriers", *, mode: str = "replace",
+                        datasets: Optional[Sequence[str]] = None, registration: Optional[str] = None, **options) -> dict:
+        """Select a graph insertion's carriers (or ``which="non-carriers"`` / ``"not covering"``, or a list) in
+        the open browser: every panel of each dataset (graph host, members and pop-outs) selects its reads, as the
+        insertion menu's "Select carriers" does. ``mode``: "replace" or "add" (Shift in the menu). Options as
+        carrier_status(). Returns the carrier status the selection came from."""
+        if mode not in ("replace", "add"):
+            raise ValueError("mode must be 'replace' or 'add'")
+        status, whiches, reads = self._carrier_reads(feature, which, datasets, registration, options)
+        self._graph_carriers_op({"op": "select", "which": whiches, "mode": mode, "reads": reads,
+                                 "feature": status["feature"]["id"]})
+        return status
+
+    def filter_carriers(self, feature, which="carriers", *, datasets: Optional[Sequence[str]] = None,
+                        registration: Optional[str] = None, **options) -> dict:
+        """Show only a graph insertion's carriers (or non-carriers / not covering) in every panel of each dataset
+        (the read filter "Keep only carriers" sets; clear_carrier_filter() puts the panels' filters back)."""
+        status, whiches, reads = self._carrier_reads(feature, which, datasets, registration, options)
+        self._graph_carriers_op({"op": "filter", "which": whiches, "reads": reads, "feature": status["feature"]["id"]})
+        return status
+
+    def clear_carrier_filter(self) -> dict:
+        """Clear a filter set by filter_carriers() or the insertion menu (other filters stay)."""
+        return self._graph_carriers_op({"op": "clear"})
+
+    def split_by_carrier(self, feature, groups=("carriers", "non-carriers"), *, datasets: Optional[Sequence[str]] = None,
+                         registration: Optional[str] = None, **options) -> dict:
+        """Split each dataset's panel into peer panels by carrier status ("Split by carrier": carriers,
+        non-carriers and optionally "not covering"), as ordinary split panels with the same tools and linking."""
+        status, whiches, reads = self._carrier_reads(feature, groups, datasets, registration, options)
+        by_status: Dict[str, Dict[str, Dict[str, List[str]]]] = {}
+        for r in status.get("reads") or []:
+            if r["status"] in whiches:
+                by_status.setdefault(r["status"], {}).setdefault(r["dataset"], {}).setdefault(r.get("hap") or "", []).append(r["id"])
+        self._graph_carriers_op({"op": "split", "which": whiches, "reads": reads, "by_status": by_status,
+                                 "feature": status["feature"]["id"], "label": f"{status['feature']['bp']:,} bp insertion"})
+        return status
+
+    def set_graph_quant(self, *, axis: Optional[str] = None, part: Optional[str] = None,
+                        comparison: Optional[str] = None, measures: Optional[Sequence[str]] = None,
+                        feature=None, open: Optional[bool] = None, registration: Optional[str] = None, **options) -> dict:
+        """The graph Quantify card's settings in the open browser (saved with the session): ``axis`` ("scaled"
+        interior 0-1 or "bp" from the left breakpoint, for the profile along the feature), ``part``, ``comparison``
+        ("carriers-datasets", "carriers", "haplotype-datasets", "datasets"), ``measures`` and any carrier option
+        (flank, junction, margin, opening_bp, ...). ``feature`` with ``open=True`` opens the card on it; ``open=False``
+        closes it."""
+        settings: Dict[str, Any] = {}
+        for k, v in (("axis", axis), ("part", part), ("comparison", comparison)):
+            if v is not None:
+                settings[k] = v
+        if axis is not None and axis not in ("scaled", "bp"):
+            raise ValueError("axis must be 'scaled' or 'bp'")
+        if measures is not None:
+            settings["measures"] = [measures] if isinstance(measures, str) else list(measures)
+        unknown = sorted(set(options) - set(self.GRAPH_CARRIER_OPTIONS))
+        if unknown:
+            raise ValueError("Unknown graph option(s): " + ", ".join(unknown))
+        settings.update({k: v for k, v in options.items() if v is not None})
+        payload: Dict[str, Any] = {"op": "settings", "settings": settings}
+        if feature is not None:
+            # Resolved on the server first, so the card opens on the id (a missing insertion is refused here).
+            status = self.carrier_status(feature, registration=registration)
+            body = self._graph_body(status["feature"]["id"], registration)
+            payload.update(feature=status["feature"]["id"], registration_id=body["registration_id"],
+                           revisions=body["revisions"], contig=status["feature"].get("contig"),
+                           bp=status["feature"].get("bp"))
+        if open is not None:
+            payload["open"] = bool(open)
+        return self._graph_carriers_op(payload)
+
+    def get_graph_quant(self) -> dict:
+        """The graph Quantify card's saved settings and open feature, as the browser reports them."""
+        return (self.get_browser_settings() or {}).get("graph_quant") or {}
+
+    def graph_figure(self, *args, **kwargs):
+        """Refused: graph panels are drawn by the browser (GRAPH_FIGURE_MESSAGE says where their numbers are)."""
+        raise NotImplementedError(self.GRAPH_FIGURE_MESSAGE)
+
+    # ---------- end of the graph carriers (3.2) section ----------
+
+    @staticmethod
+    def _quant_hits(hits) -> list:
+        """Hits as the server takes them: dicts with chrom, start, end (from / to accepted), id and label; a
+        query_hits() row's ``hit`` is unwrapped; a DataFrame's rows are taken."""
+        if hasattr(hits, "to_dict"):
+            hits = hits.to_dict("records")
+        out = []
+        for h in hits:
+            if not isinstance(h, dict):
+                raise ValueError("Each hit is a dict with chrom, start and end (and optionally id, label)")
+            h = dict(h.get("hit")) if isinstance(h.get("hit"), dict) else dict(h)
+            if "from" in h and "start" not in h:
+                h["start"] = h.pop("from")
+            if "to" in h and "end" not in h:
+                h["end"] = h.pop("to")
+            if h.get("hit_id") and not h.get("id"):
+                h["id"] = h["hit_id"]
+            out.append(h)
+        return out
 
     def _post_json_or_raise(self, path: str, body: dict, timeout: float = 1800) -> dict:
         """POST and return the JSON answer; the server's own message on an error."""
@@ -10671,11 +13219,20 @@ class BrowserClient:
         """Forget the recent genomes (pinned ones stay)."""
         return self._post("/api/recent_genomes/clear", {})
 
-    def open_recent_genome(self, key: str, confirm_large: bool = False) -> dict:
+    def open_recent_genome(self, key: str, confirm_large: bool = False, progress=None) -> dict:
         """Load a pinned or recent genome in one step (a registry genome with its annotation, or a local FASTA
-        with its paired annotation). What is loaded already is kept; a missing file is reported."""
-        return self._post_response("/api/recent_genomes/open", data={"key": key, "confirm_large": bool(confirm_large)},
-                                   timeout=1800).json()
+        with its paired annotation). What is loaded already is kept; a missing file is reported.
+        ``progress(status)`` (optional, default None) hears of a registry genome's download as
+        :meth:`load_genome` does (returning ``False`` cancels it); a local FASTA does not download, so it is never
+        called for one."""
+        body = {"key": key, "confirm_large": bool(confirm_large)}
+        genome_id = key[len("registry:"):] if isinstance(key, str) and key.startswith("registry:") else None
+        if progress is None or not genome_id:
+            return self._post_response("/api/recent_genomes/open", data=body, timeout=1800).json()
+        return self._with_download_progress(
+            genome_id, progress,
+            lambda token: self._post_response("/api/recent_genomes/open", data=body, params={"download_token": token},
+                                              timeout=4 * 3600).json())
 
     def get_annotation_status(self) -> dict:
         """Whether the loaded reference has a gene annotation, and the one that can be loaded for it (as the
@@ -10703,28 +13260,42 @@ class BrowserClient:
                                    and check.get("can_load_genomes", True)),
         }
 
-    def reset_annotation(self, genome_id: str, confirm_large: bool = False) -> dict:
+    def reset_annotation(self, genome_id: str, confirm_large: bool = False, progress=None) -> dict:
         """Use the registry genome's own annotation in place of the loaded one ("Reset to <genome> genes"); the
-        FASTA stays. Local work only."""
+        FASTA stays. Local work only. ``progress(status)`` (optional, default None) is called while the
+        annotation downloads and is indexed (:meth:`genome_download_progress`); returning ``False`` cancels it:
+        the answer has ``cancelled`` and the loaded annotation stays."""
         params = {"genome_id": genome_id}
         if confirm_large:
             params["confirm_large"] = "true"
-        return self._post_response("/api/genome/reset_annotation", params=params, timeout=1800).json()
+        if progress is None:
+            return self._post_response("/api/genome/reset_annotation", params=params, timeout=1800).json()
+        return self._with_download_progress(
+            genome_id, progress,
+            lambda token: self._post_response("/api/genome/reset_annotation", params={**params, "download_token": token},
+                                              timeout=4 * 3600).json())
 
     def attach_panel_genome(self, dataset_ids, genome_id: str | None = None, fasta_path: str | None = None,
                             gtf_path: str | None = None, contigs: bool = False, span: int = 10_000,
-                            confirm_large: bool = False) -> dict:
+                            confirm_large: bool = False, progress=None) -> dict:
         """Give datasets a reference of their own (a registry genome, a FASTA and annotation, or their own
         contigs) beside the main genome. A registry download over the warning size answers
         ``needs_confirmation`` with ``download`` (url, bytes, threshold): its FASTA, nothing is attached; its
         annotation, the sequence is attached without genes. Call again with ``confirm_large=True`` to download it.
-        Local work only."""
+        Local work only. ``progress(status)`` (optional, default None) hears of a registry genome's download as
+        :meth:`load_genome` does (returning ``False`` cancels it); local files do not download, so it is never
+        called for them."""
         ids = [dataset_ids] if isinstance(dataset_ids, str) else list(dataset_ids)
         body = {"dataset_ids": ids, "contigs": bool(contigs), "span": int(span), "confirm_large": bool(confirm_large)}
         for name, value in (("genome_id", genome_id), ("fasta_path", fasta_path), ("gtf_path", gtf_path)):
             if value:
                 body[name] = value
-        return self._post_response("/api/panel_genomes/attach", data=body, timeout=1800).json()
+        if progress is None or not genome_id:
+            return self._post_response("/api/panel_genomes/attach", data=body, timeout=1800).json()
+        return self._with_download_progress(
+            genome_id, progress,
+            lambda token: self._post_response("/api/panel_genomes/attach", data=body, params={"download_token": token},
+                                              timeout=4 * 3600).json())
 
     def detach_panel_genome(self, dataset_ids) -> dict:
         """These datasets use the main genome again (a reference no dataset uses is closed)."""
@@ -10733,13 +13304,32 @@ class BrowserClient:
 
     # ---------- FiberHMM runs (this computer) ----------
 
+    # DddA CpG mask values: a policy (fiberhmm-call --cpg-mask-policy; consensus input.ddda_cpg_mask_policy) or "off"
+    # (fiberhmm-call --no-use-m5c; consensus input.ddda_m5c_correction=False), for organisms without CpG methylation
+    # such as Drosophila. None everywhere: FiberHMM's default (unmethylated-only), nothing is sent.
+    DDDA_CPG_MASKS = ("unmethylated-only", "methylated-only", "off")
+
+    @classmethod
+    def _cpg_mask(cls, value) -> Optional[str]:
+        if value is None:
+            return None
+        if value not in cls.DDDA_CPG_MASKS:
+            raise ValueError(f"ddda_cpg_mask must be one of {', '.join(cls.DDDA_CPG_MASKS)} (or None: FiberHMM's "
+                             "default)")
+        return str(value)
+
     def _run_body(self, samples, reference, enzyme, output_root, regions, cores, options, min_mapq,
-                  input_kind, basecall, nuc_recall_policy=None) -> dict:
+                  input_kind, basecall, nuc_recall_policy=None, ddda_cpg_mask=None) -> dict:
         opts = dict(options or {})
         if min_mapq is not None:
             opts["min_mapq"] = int(min_mapq)
         if nuc_recall_policy is not None:
             opts["nuc_recall_policy"] = str(nuc_recall_policy)
+        cpg = self._cpg_mask(ddda_cpg_mask)
+        if cpg is not None:
+            if str(enzyme).lower() != "ddda":
+                raise ValueError("ddda_cpg_mask is a DddA setting (enzyme='ddda')")
+            opts["cpg_mask_policy"] = cpg
         body: Dict[str, Any] = {
             "samples": [dict(s) for s in samples], "reference": dict(reference or {}), "enzyme": enzyme,
             "output_root": str(output_root or ""), "regions": list(regions or []), "cores": int(cores or 0),
@@ -10752,27 +13342,38 @@ class BrowserClient:
     def validate_fiberhmm_run(self, samples: Sequence[dict], reference: dict, enzyme: str = "dddb",
                               output_root: str = "", regions: Sequence[str] = None, cores: int = 0,
                               options: dict = None, min_mapq: int = None, input_kind: str = "reads",
-                              basecall: dict = None, nuc_recall_policy: str = None) -> dict:
+                              basecall: dict = None, nuc_recall_policy: str = None,
+                              ddda_cpg_mask: str = None) -> dict:
         """Check a FiberHMM run as the Run wizard does (no job starts): errors, warnings and each job's command.
 
         ``samples``: ``[{"name": ..., "files": [{"path": ...}, ...]}]`` (see :meth:`scan_run_inputs`).
         ``min_mapq``: the alignment MAPQ filter; every new run passes ``--min-mapq`` explicitly (default 0).
         ``nuc_recall_policy``: ``"conservative"`` (default) or ``"topology"`` (Hia5 and DddB only; it keeps
         fragment structure in nucleosome recall and works well on some ONT Hia5 data).
+        ``ddda_cpg_mask`` (DddA only): the CpG mask, ``"unmethylated-only"`` (FiberHMM's default),
+        ``"methylated-only"`` or ``"off"`` (``--no-use-m5c``: organisms without CpG methylation, such as
+        Drosophila; refused with the reason by a pipeline without it). None: FiberHMM's default, nothing is passed.
         """
         return self._post("/api/pipeline/validate", self._run_body(samples, reference, enzyme, output_root, regions,
                                                                   cores, options, min_mapq, input_kind, basecall,
-                                                                  nuc_recall_policy))
+                                                                  nuc_recall_policy, ddda_cpg_mask))
 
     def run_fiberhmm(self, samples: Sequence[dict], reference: dict, enzyme: str = "dddb", output_root: str = "",
                      regions: Sequence[str] = None, cores: int = 0, options: dict = None, min_mapq: int = None,
-                     input_kind: str = "reads", basecall: dict = None, nuc_recall_policy: str = None) -> dict:
+                     input_kind: str = "reads", basecall: dict = None, nuc_recall_policy: str = None,
+                     ddda_cpg_mask: str = None) -> dict:
         """Start FiberHMM runs (one job per sample) as the Run wizard does; returns the jobs. ``min_mapq`` is
-        passed explicitly (``--min-mapq``). ``nuc_recall_policy``: as :meth:`validate_fiberhmm_run`. Local servers
-        only; on a lab server, members' runs follow its rules."""
+        passed explicitly (``--min-mapq``). ``nuc_recall_policy`` and ``ddda_cpg_mask``: as
+        :meth:`validate_fiberhmm_run`. Local servers only; on a lab server, members' runs follow its rules."""
         return self._post("/api/pipeline/jobs", self._run_body(samples, reference, enzyme, output_root, regions,
                                                               cores, options, min_mapq, input_kind, basecall,
-                                                              nuc_recall_policy))
+                                                              nuc_recall_policy, ddda_cpg_mask))
+
+    def get_pipeline_status(self) -> dict:
+        """What the Run wizard offers on this server: whether fiberhmm-pipeline is installed, the chemistries,
+        references, default options, and ``cpg_mask_policies`` (the DddA CpG mask values this FiberHMM takes: its
+        --cpg-mask-policy choices, and ``"off"`` when it has --no-use-m5c; None when they cannot be read)."""
+        return self._get("/api/pipeline/status")
 
     def scan_run_inputs(self, paths: Sequence[str], input_kind: str = "reads") -> dict:
         """Read files, folders and zips as the Run wizard does: the samples found (for :meth:`run_fiberhmm`)."""
@@ -10794,69 +13395,16 @@ class BrowserClient:
         """Cancel a run job."""
         return self._post(f"/api/pipeline/jobs/{job_id}/cancel", {})
 
-    # ---------- Feature hub live scans (the same engine as fiberhmm-scan) ----------
-
-    def _scan_request(self, datasets: Sequence[str], modules: Sequence[str], chrom: str = None, start: int = None,
-                      end: int = None, scope: str = "view", parameters: dict = None, **extra):
-        """(body, query): read-policy arguments (``max_terminal_gap``, ``min_footprints``, ``spanning``, ...) for this
-        call go to the query, where the server reads every request's read filters; the rest to the body."""
-        body: Dict[str, Any] = {"datasets": list(datasets), "modules": list(modules), "scope": scope,
-                                "parameters": dict(parameters or {})}
-        if scope == "view":
-            body.update(chrom=chrom, start=int(start), end=int(end))
-        policy = {k: extra.pop(k) for k in list(extra) if k in self.READ_POLICY_KEYS}
-        body.update({k: v for k, v in extra.items() if v is not None})
-        params = {}
-        if policy:
-            # The client's own spelling of each filter as the server reads it (set_read_policy's rules).
-            saved = getattr(self, "_read_policy", None)
-            try:
-                self._read_policy = dict(saved or {})
-                self.set_read_policy(**{k: v for k, v in policy.items() if v is not None})
-                params = {k: v for k, v in self._policy_query().items()}
-            finally:
-                self._read_policy = saved
-            # A value the call gave explicitly is sent even when it is the off value _policy_query leaves out
-            # (min_fp_quality=0, no signal filters, hide_uncalled=True), so the client's own policy is not injected
-            # in its place (final audit #8).
-            for key, value in policy.items():
-                if value is None or key in params:
-                    continue
-                if key == "signal_filters":
-                    params[key] = json.dumps({k: True for k, v in (value or {}).items() if v}, sort_keys=True)
-                elif isinstance(value, bool):
-                    params[key] = str(value).lower()
-                else:
-                    params[key] = str(int(value))
-        return body, params
-
-    def plan_scan(self, datasets: Sequence[str], modules: Sequence[str], chrom: str = None, start: int = None,
-                  end: int = None, scope: str = "view", parameters: dict = None, **extra) -> dict:
-        """What a live scan of these datasets would compute, as the Scan dialog shows it: its units, the command
-        line, and per module what open scans already cover (``coverage[module]``: ``precomputed``, ``toCompute``,
-        ``reuse`` (why an opened scan made without Max gap is reused: no read it kept has a terminal gap above
-        Max gap here) and ``notReused`` (why a scan that differs only in Max gap or read policy is not)). It
-        reads with the client's read policy (:meth:`set_read_policy`, Max gap included). ``extra``: the dialog's
-        other request keys (``workers``, ``caps``, ``bed``, ``genes``, ``regions``, the opt-ins)."""
-        body, params = self._scan_request(datasets, modules, chrom, start, end, scope, parameters, **extra)
-        return self._post("/api/scan/plan", body, params=params)
-
-    def start_scan(self, datasets: Sequence[str], modules: Sequence[str], chrom: str = None, start: int = None,
-                   end: int = None, scope: str = "view", parameters: dict = None, **extra) -> dict:
-        """Start the live scan :meth:`plan_scan` describes; returns the job (its ``coverage`` carries the same
-        ``reuse`` / ``notReused`` reasons). Follow it with :meth:`get_scan_job`."""
-        body, params = self._scan_request(datasets, modules, chrom, start, end, scope, parameters, **extra)
-        return self._post("/api/scan/jobs", body, params=params)
-
-    def get_scan_job(self, job_id: str) -> dict:
-        """One live scan job: status, progress, coverage and the scans it opened."""
-        return self._get(f"/api/scan/jobs/{job_id}")
-
     def recall_library_entry(self, entry_id: str, dry_run: bool = True, plan_id: str = None, cores: int = None,
-                             outdir: str = None, input: str = None, keep_old: Sequence[str] = None) -> dict:
+                             outdir: str = None, input: str = None, keep_old: Sequence[str] = None,
+                             ddda_cpg_mask: str = None) -> dict:
         """Re-call a library dataset with the current FiberHMM, keeping its run's settings (the recorded MAPQ
         included). ``dry_run`` returns the plan with its ``plan_id``; start it with ``dry_run=False`` and that
-        ``plan_id`` (exactly that plan runs). ``keep_old``: default changes to undo."""
+        ``plan_id`` (exactly that plan runs). ``keep_old``: default changes to undo. ``ddda_cpg_mask`` (DddA
+        datasets): the CpG mask for the re-call in place of the original's (values as
+        :meth:`validate_fiberhmm_run`; give it again when starting the plan). The plan's ``settings.cpg_mask``
+        (``header.cpg_mask`` for a header re-call) lists the recorded and chosen masks and this FiberHMM's choices;
+        an answer with ``success`` false says why a mask cannot be used."""
         body: Dict[str, Any] = {"dry_run": bool(dry_run)}
         if plan_id:
             body["plan_id"] = plan_id
@@ -10868,7 +13416,1588 @@ class BrowserClient:
             body["input"] = str(input)
         if keep_old:
             body["keep_old"] = list(keep_old)
+        cpg = self._cpg_mask(ddda_cpg_mask)
+        if cpg is not None:
+            body["cpg_mask_policy"] = cpg
         return self._post(f"/api/library/entries/{entry_id}/recall", body)
+
+    # =========================================================================
+    # Feature hub (3.2): Find, Compare and Quantify from Python
+    # =========================================================================
+    # Every hub feature has a method here, a Python twin, or a refusal that says what to use instead
+    # (docs/jupyter-api.md, "Feature hub"). Find tabs wrap the panels' own endpoints (/api/footprint/consensus/*,
+    # /api/accessibility/*, /api/nuc/*); Compare wraps /api/hub/assoc/jobs and /api/plots/differential; Combinations
+    # runs the browser engine's Python twin (browser/services/class_combinations.py) on /api/features/states.
+
+    HUB_CLASS_ENGINES = ("lattice_recaller", "staged_native_families")
+    HUB_SCOPES = ("view", "region", "peaks")
+    QUANT_COMPARISONS = ("clusters", "datasets", "clusters-datasets", "pools", "selection")
+    QUANT_COMPUTED_COMPARISONS = ("clusters", "datasets", "clusters-datasets", "pools")
+    QUANT_BOUNDS = ("window", "region", "sites", "hits")
+    HUB_FEATURE_STATE_BATCH = 16      # services/feature_states.py MAX_FEATURES
+    NUC_PATCH_KEYS = ("window", "chromosomes", "params", "nMolecules", "nPatches", "kinds", "nPatchesByKind",
+                      "patchStats", "stack", "assignments", "references", "referenceSources", "shareDefinitions", "errors")
+    NFR_PACK_MESSAGE = ("NFR families need the NFR analysis pack (browser/lab, 'Analysis features'), which this "
+                        "FiberBrowser server doesn't have: /api/accessibility is not served. Use a FiberBrowser release "
+                        "build (every release includes it), or run fiberhmm's accessibility workflow directly.")
+    QUANT_SELECTION_MESSAGE = (
+        "Quantify by selection (comparison='selection') groups reads by the selected classes' states, not a view's "
+        "clusters: use quantify(comparison='selection', classes=...) (the hub Quantify tab's Python twin), or set it up "
+        "in the open browser with set_quant_spec(comparison='selection', selection_group_by=[...]).")
+    QUANT_SELECTION_HITS_MESSAGE = (
+        "Quantify by selection with selected hits (comparison='selection' with bounds='hits' or hits=) is computed "
+        "by the browser's hub Quantify tab only: here the selection's measures are the classes' per-read shares, which "
+        "no bounds change. Quantify by selection without hits, or the hits by 'datasets' / 'clusters'.")
+    QUANT_HITS_WITH_WINDOWS_MESSAGE = (
+        "Give windows or hits, not both: selected hits are bounds of their own (each read-hit pair one unit). "
+        "Quantify the hits with quantify(spec, hits=[...]) and the windows with quantify(spec, windows=[...]).")
+    QUANT_FIGURE_MESSAGE = (
+        "A Quantify table has no headless figure: its bars are drawn by the browser's Quantify card "
+        "(figure(tracks=['quantify']) is refused for the same reason). Use the table here (result['tsv'], "
+        "result['result']['cells']) to plot it, or set_quant_spec(...) and open_quantify() and export the card.")
+
+    @staticmethod
+    def _hub_twin(name: str):
+        """A browser engine's Python twin (browser/services/<name>.py), loaded by path: it sits next to this file in
+        a source checkout and in the installed package, and needs only the standard library."""
+        import importlib.util
+        import os
+        import sys
+        key = f"fiberbrowser_hub_twin_{name}"
+        if key in sys.modules:
+            return sys.modules[key]
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser", "services", f"{name}.py")
+        spec = importlib.util.spec_from_file_location(key, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[key] = module
+        spec.loader.exec_module(module)
+        return module
+
+    def _hub_request(self, method: str, path: str, body: Optional[dict] = None, params: Optional[dict] = None,
+                     timeout: float = 120) -> Any:
+        """One hub request: the JSON answer, or HubRequestError with the server's own message and status. The
+        client's read policy (set_read_policy: uncalled reads, duplicates / QC-fail, footprint quality) rides on the
+        URL, as the browser sends its read filters with every analysis request; a call's own params win."""
+        kwargs: Dict[str, Any] = {"timeout": timeout}
+        # The call's own Min footprints decides the uncalled rule as elsewhere (-1: All reads, so hide_uncalled false).
+        params = {**self._add_read_policy_params({}, min_footprints=(params or {}).get("min_footprints")), **(params or {})}
+        if params:
+            kwargs["params"] = params
+        if method == "post":
+            kwargs["json"] = body if body is not None else {}
+        r = getattr(self._http_session(), method)(f"{self.url}{path}", **kwargs)
+        try:
+            reply = r.json()
+        except Exception:  # noqa: BLE001 - a non-JSON answer (an error page)
+            reply = None
+        if r.status_code >= 400:
+            detail = reply.get("detail") or reply.get("error") if isinstance(reply, dict) else None
+            raise HubRequestError(r.status_code, str(detail or (getattr(r, "text", "") or "")[:300] or f"{path} failed"), path)
+        return reply
+
+    # ------------------------------------------------------------------ live scans (fiberhmm-scan in the browser)
+
+    SCAN_DEFAULT_MODULES = ("fp", "nfr")   # the Scan dialog's (hub/ScanDialog.tsx DEFAULT_MODULES), where available
+
+    def _scan_request(self, datasets, modules, *, scope: str = "view", region=None, bed: Optional[str] = None,
+                      genes: Optional[Sequence[str]] = None, flank: Optional[int] = None, regions=None,
+                      parameters: Optional[dict] = None, caps: Optional[dict] = None,
+                      include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
+                      workers: Optional[int] = None, min_footprints: Optional[int] = None,
+                      hide_uncalled: Optional[bool] = None, min_fp_quality: Optional[int] = None,
+                      signal_filters=None, spanning: Optional[bool] = None, max_terminal_gap: Optional[int] = None,
+                      **extra) -> tuple:
+        """(body, params) as the browser's Scan dialog sends them (hub/api.ts ScanRequest; the read filters on the URL,
+        as every hub request's). ``datasets``: None, the BAM datasets (the dialog's scannable ones). ``modules``:
+        None, the dialog's default (fp and nfr, those this FiberHMM has). ``scope``: ``view`` (``region`` or the
+        browser's view), ``bed``, ``genes`` or ``regions`` ([(chrom, start, end), ...]). Read filters (None: the
+        client's read policy, else the server's defaults): ``min_footprints`` (-1: all reads, including uncalled),
+        ``hide_uncalled``, ``min_fp_quality``, ``signal_filters`` (as for :meth:`label_states`), ``include_duplicates``,
+        ``include_qcfail``; a scan applies those this FiberHMM supports (the plan's ``note`` names any it cannot).
+        ``max_terminal_gap`` (Max gap, bp; 0: off): this call's, else the client's (3.1.4: a scan applies Max gap, and an
+        opened scan made without it is reused when no read it kept has a terminal gap above it; the plan's
+        ``coverage[module]['reuse']`` / ``['notReused']`` say why). Spanning reads only is not a scan filter (refused).
+        ``extra``: any other request field the server accepts
+        (e.g. its opt-in read-policy switches), sent as given."""
+        if spanning:
+            raise ValueError("Scans read every read over their regions: Spanning reads only is not a scan filter")
+        if modules is None:
+            have = {m.get("name") for m in (self.scan_available() or {}).get("modules") or []}
+            modules = [m for m in self.SCAN_DEFAULT_MODULES if m in have]
+        if isinstance(modules, str):
+            modules = [modules]
+        if not modules:
+            raise ValueError("Name the scan modules (see scan_available()['modules'])")
+        if scope not in ("view", "bed", "genes", "regions"):
+            raise ValueError("scope must be 'view', 'bed', 'genes' or 'regions'")
+        if datasets is None:
+            datasets = [str(d["id"]) for d in self.get_datasets() if d.get("data_type") in ("bam", "bam_livelift")]
+            if not datasets:
+                raise ValueError("No BAM dataset to scan")
+        body: Dict[str, Any] = {"datasets": self._hub_datasets(datasets), "modules": [str(m) for m in modules], "scope": scope}
+        if scope == "view":
+            if region is None:
+                r = self.get_region() or {}
+                chrom, start, end = r.get("chrom"), r.get("start"), r.get("end")
+            elif isinstance(region, str):
+                chrom, _, span = region.replace(",", "").rpartition(":")
+                start, _, end = span.partition("-")
+            else:
+                chrom, start, end = region
+            if not chrom or start in (None, "") or end in (None, "") or int(end) <= int(start):
+                raise ValueError("region is 'chr:start-end' or (chrom, start, end) with start < end")
+            body.update(chrom=str(chrom), start=int(start), end=int(end))
+        elif scope == "bed":
+            if not bed:
+                raise ValueError("scope='bed' needs bed=<path>")
+            body["bed"] = str(bed)
+        elif scope == "genes":
+            if not genes:
+                raise ValueError("scope='genes' needs genes=[...]")
+            body["genes"] = [str(g) for g in genes]
+            if flank is not None:
+                body["flank"] = int(flank)
+        else:
+            if not regions:
+                raise ValueError("scope='regions' needs regions=[(chrom, start, end), ...]")
+            body["regions"] = [[str(c), int(a), int(b)] for c, a, b in regions]
+        if parameters:
+            body["parameters"] = dict(parameters)
+        if caps:
+            body["caps"] = dict(caps)
+        policy = self._read_policy_values(include_duplicates=include_duplicates, include_qcfail=include_qcfail)
+        body["include_duplicates"] = bool(policy.get("include_duplicates", False))
+        body["include_qcfail"] = bool(policy.get("include_qcfail", False))
+        if workers is not None:
+            body["workers"] = int(workers)
+        body.update(extra)
+        params = self._explicit_read_params(min_footprints=min_footprints, hide_uncalled=hide_uncalled,
+                                            min_fp_quality=min_fp_quality, include_duplicates=body["include_duplicates"],
+                                            include_qcfail=body["include_qcfail"])
+        if signal_filters is not None:
+            params["signal_filters"] = json.dumps(self._signal_filter_dict(signal_filters), sort_keys=True)
+        if spanning is not None:
+            # (an explicit spanning=False is sent, so a client policy with Spanning on is not put in its place; 3.1.4
+            # merge Codex #2)
+            params["spanning"] = "false"
+        if max_terminal_gap is not None:
+            if int(max_terminal_gap) < 0:
+                raise ValueError("max_terminal_gap is a length in bp >= 0 (0: Hide terminal gaps off)")
+            params["max_terminal_gap"] = int(max_terminal_gap)
+        return body, params
+
+    @staticmethod
+    def _explicit_read_params(*, min_footprints=None, hide_uncalled=None, min_fp_quality=None, include_duplicates=None,
+                              include_qcfail=None) -> dict:
+        """A call's explicit read filters as URL params (they win over the client's read policy in _hub_request). An
+        explicit Min footprints decides the uncalled rule (-1: shown; >= 0: hidden); a contradicting hide_uncalled is
+        refused, as the browser can't ask for it."""
+        params: Dict[str, Any] = {}
+        if min_footprints is not None:
+            mf = int(min_footprints)
+            if mf < -1:
+                raise ValueError("min_footprints is an integer >= -1 (-1: all reads, including uncalled)")
+            if hide_uncalled is not None and bool(hide_uncalled) != (mf >= 0):
+                raise ValueError("min_footprints=-1 shows uncalled reads and a threshold >= 0 hides them: "
+                                 "give min_footprints alone (hide_uncalled follows it)")
+            params["min_footprints"] = mf
+            params["hide_uncalled"] = "true" if mf >= 0 else "false"
+        elif hide_uncalled is not None:
+            params["hide_uncalled"] = str(bool(hide_uncalled)).lower()
+        if min_fp_quality is not None:
+            params["min_fp_quality"] = int(min_fp_quality)
+        if include_duplicates is not None:
+            params["include_duplicates"] = str(bool(include_duplicates)).lower()
+        if include_qcfail is not None:
+            params["include_qcfail"] = str(bool(include_qcfail)).lower()
+        return params
+
+    def scan_available(self) -> dict:
+        """Whether live scans can run here (FiberHMM with fiberhmm.scan) and which modules exist."""
+        return self._hub_request("get", "/api/scan/available")
+
+    @staticmethod
+    def _scan_call_args(args: tuple, request: dict) -> dict:
+        """FiberBrowser 3.1.4's published scan signature, ``(datasets, modules, chrom, start, end, scope='view',
+        parameters=None)`` positional or by name, mapped onto this API's ``region`` / ``scope`` / ``parameters``."""
+        names = ("chrom", "start", "end", "scope", "parameters")
+        if len(args) > len(names):
+            raise TypeError(f"at most {2 + len(names)} positional arguments (datasets, modules, chrom, start, end, "
+                            "scope, parameters)")
+        given = dict(zip(names, args))
+        for k in names:
+            if k in given and k in request:
+                raise TypeError(f"{k} given twice")
+        req = dict(request)
+        req.update({k: v for k, v in given.items() if k in ("scope", "parameters")})
+        loc = {k: given.get(k, req.pop(k, None)) for k in ("chrom", "start", "end")}
+        if any(v is not None for v in loc.values()):
+            if req.get("region") is not None:
+                raise TypeError("give region= or chrom/start/end, not both")
+            if any(v is None for v in loc.values()):
+                raise TypeError("chrom, start and end go together")
+            req["region"] = (loc["chrom"], loc["start"], loc["end"])
+        return req
+
+    def plan_scan(self, datasets=None, modules=None, *args, **request) -> dict:
+        """What a live scan would compute (the Scan dialog's plan): units, what open scans already cover, the read
+        policy (``readPolicy``), any read filter this FiberHMM cannot apply (``note``) and the equivalent
+        ``fiberhmm-scan`` command line. Arguments as :meth:`run_scan`; nothing runs."""
+        body, params = self._scan_request(datasets, modules, **self._scan_call_args(args, request))
+        return self._hub_request("post", "/api/scan/plan", body, params=params or None)
+
+    def start_scan(self, datasets=None, modules=None, *args, **request) -> dict:
+        """Start the live scan :meth:`plan_scan` describes and return the queued job (its ``coverage`` carries the same
+        ``reuse`` / ``notReused`` reasons); follow it with :meth:`get_scan_job`. As ``run_scan(..., wait=False)``
+        (FiberBrowser 3.1.4's name)."""
+        return self.run_scan(datasets, modules, wait=False, **self._scan_call_args(args, request))
+
+    def run_scan(self, datasets=None, modules=None, *, wait: bool = True, timeout: float = 3600,
+                 poll_interval: float = 2.0, **request) -> dict:
+        """Start a live scan (the same engine as ``fiberhmm-scan``) into the browser's scan cache, as the Scan dialog
+        does. Arguments and read filters as :meth:`_scan_request` (check :meth:`plan_scan`'s ``note`` first: a filter
+        this FiberHMM cannot apply is named there). ``wait``: poll until it finishes and return the final job
+        (``status``: ``complete``, ``cancelled`` or ``error``; its ``scans`` are open in the server session:
+        :meth:`list_scans`, :meth:`get_feature_sets`); else the queued job. One scan runs per session; on a timeout
+        the scan goes on (:meth:`cancel_scan` stops it)."""
+        body, params = self._scan_request(datasets, modules, **self._scan_call_args((), request))
+        job = self._hub_request("post", "/api/scan/jobs", body, params=params or None)
+        if not wait:
+            return job
+        return self._hub_wait(f"/api/scan/jobs/{job['job_id']}", job, timeout=timeout, poll_interval=poll_interval,
+                              what="Scan")
+
+    def get_scan_jobs(self) -> List[dict]:
+        """This session's live scan jobs (newest kept)."""
+        return list((self._hub_request("get", "/api/scan/jobs") or {}).get("jobs") or [])
+
+    def get_scan_job(self, job_id: str) -> dict:
+        return self._hub_request("get", f"/api/scan/jobs/{job_id}")
+
+    def cancel_scan(self, job_id: str) -> dict:
+        """Cancel a live scan (units already written stay in the cache)."""
+        return self._hub_request("delete", f"/api/scan/jobs/{job_id}")
+
+    def list_scans(self) -> List[dict]:
+        """The scans open in this session (opened directories and the browser's own scan cache)."""
+        return list((self._hub_request("get", "/api/scan/list") or {}).get("scans") or [])
+
+    def open_scan(self, path: str) -> dict:
+        """Open a ``fiberhmm-scan`` output directory: its manifest, dataset bindings and hub feature sets."""
+        return self._hub_request("post", "/api/scan/open", {"path": str(path)})
+
+    def close_scan(self, scan_id: str) -> bool:
+        return bool((self._hub_request("delete", f"/api/scan/{scan_id}") or {}).get("closed"))
+
+    def _hub_wait(self, path: str, job: dict, *, timeout: float, poll_interval: float, what: str,
+                  running=("queued", "running", "cancelling", "pending")) -> dict:
+        """Poll ``path`` until the job leaves the running states."""
+        import time
+        deadline = time.monotonic() + float(timeout)
+        while job.get("status") in running:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"{what} {job.get('job_id')} still running after {timeout} s")
+            time.sleep(max(0.0, min(float(poll_interval), left)))
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"{what} {job.get('job_id')} still running after {timeout} s")
+            # The poll itself never outlasts the deadline (a slow answer past it is a timeout, not a late success).
+            try:
+                job = self._hub_request("get", path, timeout=left)
+            except Exception as error:   # noqa: BLE001 - the transport's own timeout type varies
+                if deadline - time.monotonic() <= 0:
+                    raise TimeoutError(f"{what} {job.get('job_id')} still running after {timeout} s") from error
+                raise
+            if time.monotonic() > deadline:
+                # An answer that arrived after the wait ended is a timeout, whatever it says (audit 63 e1).
+                raise TimeoutError(f"{what} {job.get('job_id')} not finished within {timeout} s")
+        return job
+
+    def _hub_datasets(self, datasets) -> List[str]:
+        if datasets is None:
+            ids = [str(d.get("id")) for d in self.get_datasets() if d.get("id")]
+        elif isinstance(datasets, str):
+            ids = [datasets]
+        else:
+            ids = [str(d) for d in datasets]
+        if not ids:
+            raise ValueError("Open a dataset first (no datasets to analyse)")
+        return ids
+
+    def _hub_region(self, scope: str, chrom=None, start=None, end=None, region: str = None) -> dict:
+        """The region a Find run analyses, as the panels choose it: this view, typed coordinates or the selected
+        peaks; with ``region_source`` / ``region_label`` recorded with the run."""
+        if scope == "matched":
+            raise ValueError("Matched windows (the selected-region analysis over a BED's windows) run in the browser's "
+                             "Footprints tab; from Python give scope='view', 'region' (with chrom, start, end) or 'peaks'.")
+        if scope not in self.HUB_SCOPES:
+            raise ValueError(f"scope must be one of {', '.join(self.HUB_SCOPES)}")
+        if region:
+            # The last colon: a contig name may hold one (a meta-locus is 'meta:<pool>').
+            chrom, _, span = str(region).replace(",", "").rpartition(":")
+            start, _, end = span.partition("-")
+            if not chrom or not start or not end:
+                raise ValueError("region is 'chr:start-end'")
+        if chrom is not None or start is not None or end is not None:
+            if chrom is None or start is None or end is None or int(end) <= int(start):
+                raise ValueError("Give chrom, start and end (start < end), or region='chr:start-end'")
+            return dict(chrom=str(chrom), start=int(start), end=int(end), region_source="custom",
+                        region_label="the typed region")
+        if scope == "region":
+            raise ValueError("scope='region' needs chrom, start and end (or region='chr:start-end')")
+        if scope == "peaks":
+            peaks = self.get_peaks(selected_only=True, as_dataframe=False) or []
+            chroms = {p.get("chrom") for p in peaks}
+            if not peaks:
+                raise ValueError("No peak is selected in the browser (select one, or use scope='view')")
+            if len(chroms) != 1:
+                raise ValueError("The selected peaks are on different chromosomes")
+            return dict(chrom=str(chroms.pop()), start=int(min(p["start"] for p in peaks)), end=int(max(p["end"] for p in peaks)),
+                        region_source="peaks", region_label="the selected peak" if len(peaks) == 1 else "the selected peaks")
+        view = self.get_region() or {}
+        if not view.get("chrom") or view.get("start") is None or view.get("end") is None:
+            raise ValueError("The browser has no view yet: go to a region first, or give chrom, start and end")
+        return dict(chrom=str(view["chrom"]), start=int(view["start"]), end=int(view["end"]), region_source="view",
+                    region_label="this view")
+
+    # ---------- Find classes (footprint classes) ----------
+
+    def find_classes(self, scope: str = "view", stringency: Optional[float] = None, engine: str = "lattice_recaller", *,
+                     datasets: Union[str, Sequence[str], None] = None, chrom: str = None, start: int = None,
+                     end: int = None, region: str = None, parameters: Optional[dict] = None, wait: bool = True,
+                     timeout: float = 3600, poll_interval: float = 1.0, ddda_cpg_mask: Optional[str] = None) -> dict:
+        """Find footprint classes (the hub's Find › Footprints tab, the Footprints panel's Find classes).
+
+        Args:
+            scope: ``"view"`` (the browser's view, default), ``"peaks"`` (the selected peaks' span) or ``"region"``
+                (with ``chrom``/``start``/``end`` or ``region="chr:start-end"``; giving coordinates implies it).
+                Matched windows (a BED's windows) run in the browser and are refused here.
+            stringency: The lattice recaller's class-discovery stringency (k-means prediction strength, 0.5 to
+                0.95; lower finds more, finer classes). None: FiberHMM's default (0.90).
+            engine: ``"lattice_recaller"`` (default) or the deprecated ``"staged_native_families"``.
+            datasets: Dataset ids (default: every open dataset).
+            parameters: Other FiberHMM consensus parameters by group (``{"compute": {"cores": 4}}``; the groups
+                and names of ``/api/footprint/consensus/schema``); the panel's fixed settings for the engine still apply.
+            wait: Return the finished run (polling); otherwise the queued run. A run that ends in an error is
+                returned too: check ``job["status"]`` (``get_classes()`` would otherwise read an older run).
+            ddda_cpg_mask: The DddA CpG mask: ``"off"`` (consensus ``input.ddda_m5c_correction=False``, as
+                fiberhmm-call --no-use-m5c; for organisms without CpG methylation, such as Drosophila), or a policy,
+                ``"unmethylated-only"`` / ``"methylated-only"`` (``input.ddda_cpg_mask_policy`` with
+                ``input.use_m5c="on"``, FiberHMM 3.3 or newer; refused by FiberHMM 3.2.2 with that reason, as
+                HubRequestError). None: FiberHMM's default (3.3: off for BAMs called with --no-use-m5c).
+
+        Returns the run (``job_id``, ``status``, ``summary`` per dataset). Read its classes with :meth:`get_classes`.
+        One run at a time per session, as in the browser.
+        """
+        if engine not in self.HUB_CLASS_ENGINES:
+            raise ValueError(f"engine must be one of {', '.join(self.HUB_CLASS_ENGINES)}")
+        ids = self._hub_datasets(datasets)
+        where = self._hub_region(scope, chrom, start, end, region)
+        given = {str(g): dict(v) for g, v in (parameters or {}).items() if isinstance(v, dict)}
+        cpg = self._cpg_mask(ddda_cpg_mask)
+        if cpg == "off":  # every FiberHMM's consensus: DddA CpG-aware scoring off (as fiberhmm-call --no-use-m5c)
+            given["input"] = {**given.get("input", {}), "ddda_m5c_correction": False}
+        elif cpg is not None:
+            # use_m5c on: a policy is explicit, never the 'off' inherited from BAMs called with --no-use-m5c.
+            given["input"] = {**given.get("input", {}), "ddda_cpg_mask_policy": cpg, "use_m5c": "on"}
+        explicit = [f"{g}.{n}" for g, v in given.items() for n in v] + ["cr.engine"]
+        params = {g: dict(v) for g, v in given.items()}
+        # The panel's preset for the engine (FamilyStages.tsx recallerPreset / stagedPreset): the engine on, native
+        # replay kept as set (default on), NFR-length 0, rescue / split / comparability off. The server fills the rest
+        # (FiberHMM's automatic_parameters: SR and XCR follow the data, compute follows the machine).
+        params["cr"] = {**params.get("cr", {}), "engine": engine, "enabled": True}
+        params["input"] = {**params.get("input", {}), "correct_native": params.get("input", {}).get("correct_native", True),
+                           "minimum_nfr_length": 0}
+        for group in ("rescue", "split", "comparability"):
+            params[group] = {**params.get(group, {}), "enabled": False}
+        if stringency is not None:
+            if engine != "lattice_recaller":
+                raise ValueError("stringency is the lattice recaller's; the staged engine's assignment stringency is a "
+                                 "display setting of a finished run")
+            s = float(stringency)
+            if not 0 < s < 1:
+                raise ValueError("stringency is between 0 and 1 (the browser offers 0.50 to 0.95)")
+            params["recaller"] = {**params.get("recaller", {}), "stringency": s}
+            explicit.append("recaller.stringency")
+        if engine == "staged_native_families":
+            params["families"] = {**params.get("families", {})}
+            params["families"].setdefault("stop_after", "resolved")
+        body = dict(dataset_ids=ids, chrom=where["chrom"], start=where["start"], end=where["end"], parameters=params,
+                    explicit_parameters=sorted(set(explicit)), region_source=where["region_source"],
+                    region_label=where["region_label"])
+        job = self._hub_request("post", "/api/footprint/consensus/jobs", body)
+        self._hub_class_job = job.get("job_id")
+        if not wait:
+            return job
+        return self._hub_wait(f"/api/footprint/consensus/jobs/{job['job_id']}", job, timeout=timeout,
+                              poll_interval=poll_interval, what="Find classes run")
+
+    def list_class_runs(self) -> dict:
+        """The session's Find classes runs: ``{"active_job", "jobs": [...]}`` (newest last)."""
+        return self._hub_request("get", "/api/footprint/consensus/jobs")
+
+    def _class_job_id(self, job_id: Optional[str]) -> str:
+        if job_id:
+            return str(job_id)
+        listing = self.list_class_runs() or {}
+        if listing.get("active_job"):
+            return str(listing["active_job"])
+        done = [j for j in listing.get("jobs") or [] if j.get("status") == "complete"]
+        if not done:
+            raise ValueError("No finished Find classes run in this session: run find_classes() first")
+        return str(max(done, key=lambda j: j.get("created_at") or 0)["job_id"])
+
+    def get_classes(self, job_id: Optional[str] = None) -> List[dict]:
+        """The classes of a Find classes run (default: the run the browser shows, else the newest finished one).
+
+        A lattice-recaller run gives the Footprints class table's rows (``browser/services/class_table.py``, the
+        browser's own table ported): per class its ``name`` ("Class 025"), ``family`` (the class id), ``start`` /
+        ``end`` / ``bp``, ``datasets``, ``channels`` (per dataset × strand: prevalence tiers, support, resolution,
+        molecules), ``pooled`` prevalence per dataset (Wilson lower bound), discrepancy ``flags`` and ``refs``: the
+        feature refs (one per dataset) that :meth:`get_combinations` and :meth:`run_differential` take. A staged
+        run gives each class's id, span, datasets and refs.
+        """
+        jid = self._class_job_id(job_id)
+        catalog = self._hub_request("get", f"/api/footprint/consensus/jobs/{jid}/catalog")
+        table = self._hub_twin("class_table")
+        labels = {str(d.get("id")): str(d.get("label") or d.get("id")) for d in self.get_datasets()}
+        if table.is_recaller_catalog(catalog):
+            return table.class_table(catalog, labels, jid)["rows"]
+        chrom = (catalog.get("region") or {}).get("chrom")
+        rows: Dict[str, dict] = {}
+        for ds, entry in (catalog.get("datasets") or {}).items():
+            for fam in entry.get("catalog") or []:
+                fid = str(fam.get("family"))
+                row = rows.setdefault(fid, dict(family=fid, name=table.class_label(fid), start=fam.get("consensus_start"),
+                                                end=fam.get("consensus_end"), datasets=[], refs=[]))
+                row["datasets"].append(ds)
+                row["refs"].append(dict(kind="fp-class", source=jid, id=fid, dataset_id=ds, label=row["name"], chrom=chrom,
+                                        start=row["start"], end=row["end"]))
+        return sorted(rows.values(), key=lambda r: (r["start"] if r["start"] is not None else 0, r["family"]))
+
+    def export_classes_tsv(self, path: str, job_id: Optional[str] = None) -> str:
+        """Write a Find classes run's class table as TSV (the Footprints panel's Export TSV: one row per class and
+        channel, the three prevalence tiers, support, resolution and flags; ``# analysed: …`` header lines). A
+        staged run writes class, class_id, dataset, start, end, bp. Returns ``path``."""
+        jid = self._class_job_id(job_id)
+        catalog = self._hub_request("get", f"/api/footprint/consensus/jobs/{jid}/catalog")
+        table = self._hub_twin("class_table")
+        labels = {str(d.get("id")): str(d.get("label") or d.get("id")) for d in self.get_datasets()}
+        region = catalog.get("region") or {}
+        notes = [f"analysed: {region.get('chrom')}:{int(region.get('start') or 0):,}-{int(region.get('end') or 0):,}",
+                 f"run: {jid}"]
+        if table.is_recaller_catalog(catalog):
+            channels = table.recaller_channels(catalog, labels)
+            rows = table.recaller_class_rows(catalog)
+            text = table.format_recaller_table_tsv(rows, channels, None, notes)
+        else:
+            lines = [f"# {n}" for n in notes] + ["\t".join(("class", "class_id", "dataset", "start", "end", "bp"))]
+            for row in self.get_classes(jid):
+                for ds in row["datasets"]:
+                    s, e = row.get("start"), row.get("end")
+                    bp = table.js_round(e - s) if s is not None and e is not None else ""
+                    lines.append("\t".join(table.js_string(v) for v in (row["name"], row["family"], ds, s, e, bp)))
+            text = "\n".join(lines) + "\n"
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def get_class_reads(self, class_id: str, dataset_id: str, job_id: Optional[str] = None, strand: str = None,
+                        tier: str = None) -> dict:
+        """The reads of one class in one dataset (``read_ids``), as the class's Filter keeps them. ``tier``: what
+        counts as the class (``"core"`` strict, ``"core+edge"``, ``"core+edge+loose"``); ``strand``: ``"CT"`` or
+        ``"GA"`` for a DAF dataset."""
+        params = {"dataset_id": str(dataset_id), "family_id": str(class_id)}
+        if strand:
+            params["strand"] = strand
+        if tier:
+            params["tier"] = tier
+        return self._hub_request("get", f"/api/footprint/consensus/jobs/{self._class_job_id(job_id)}/state-reads", params=params)
+
+    def cancel_class_run(self, job_id: Optional[str] = None) -> dict:
+        """Cancel a Find classes run (default: the one this client started last)."""
+        jid = job_id or getattr(self, "_hub_class_job", None)
+        if not jid:
+            raise ValueError("Give the run's job_id")
+        return self._hub_request("delete", f"/api/footprint/consensus/jobs/{jid}")
+
+    # ---------- Find NFR families (the NFR analysis pack) ----------
+
+    def _require_nfr_pack(self) -> None:
+        """Refuse with NfrPackUnavailable when the server has no NFR pack (its routes answer 404)."""
+        if getattr(self, "_hub_nfr_pack", False):
+            return
+        try:
+            self._hub_request("get", "/api/accessibility/schema")
+        except HubRequestError as error:
+            if error.status == 404:
+                raise NfrPackUnavailable(self.NFR_PACK_MESSAGE) from None
+            raise
+        self._hub_nfr_pack = True
+
+    def find_nfrs(self, scope: str = "view", *, datasets: Union[str, Sequence[str], None] = None, chrom: str = None,
+                  start: int = None, end: int = None, region: str = None, nfr_regions: Optional[Sequence[Sequence[int]]] = None,
+                  parameters: Optional[dict] = None, wait: bool = True, timeout: float = 3600,
+                  poll_interval: float = 1.0) -> dict:
+        """Find NFR families (the hub's Find › NFRs tab, the NFR panel's Find): NFRs, their variants and the
+        co-accessibility of NFRs and classes, through FiberHMM's accessibility workflow.
+
+        ``scope`` / coordinates as in :meth:`find_classes`. ``nfr_regions``: ``[[start, end], ...]`` to analyse
+        given NFRs instead of detecting them. ``parameters``: the workflow's settings (``/api/accessibility/schema``
+        defaults: ``stringency``, ``bootstrap``, ``min_fraction``, ...). BAM datasets with their assay set.
+
+        Raises NfrPackUnavailable (a RuntimeError) when the server has no NFR pack.
+        """
+        self._require_nfr_pack()
+        ids = self._hub_datasets(datasets)
+        where = self._hub_region(scope, chrom, start, end, region)
+        params = dict(parameters or {})
+        if nfr_regions is not None:
+            params["nfr_regions"] = [[int(a), int(b)] for a, b in nfr_regions]
+        body = dict(dataset_ids=ids, chrom=where["chrom"], start=where["start"], end=where["end"], parameters=params,
+                    region_source=where["region_source"], region_label=where["region_label"])
+        job = self._hub_request("post", "/api/accessibility/jobs", body)
+        self._hub_nfr_job = job.get("job_id")
+        if not wait:
+            return job
+        return self._hub_wait(f"/api/accessibility/jobs/{job['job_id']}", job, timeout=timeout,
+                              poll_interval=poll_interval, what="NFR run")
+
+    def list_nfr_runs(self) -> List[dict]:
+        """The session's NFR runs (without their results), oldest first."""
+        self._require_nfr_pack()
+        return list((self._hub_request("get", "/api/accessibility/jobs") or {}).get("jobs") or [])
+
+    def _nfr_job(self, job_id: Optional[str]) -> dict:
+        self._require_nfr_pack()
+        if not job_id:
+            done = [j for j in self.list_nfr_runs() if j.get("status") == "complete"]
+            if not done:
+                raise ValueError("No finished NFR run in this session: run find_nfrs() first")
+            job_id = max(done, key=lambda j: j.get("created_at") or 0)["job_id"]
+        job = self._hub_request("get", f"/api/accessibility/jobs/{job_id}")
+        if job.get("status") != "complete" or not isinstance(job.get("result"), dict):
+            raise ValueError(f"NFR run {job_id} is {job.get('status')}: {job.get('message') or 'no result'}")
+        return job
+
+    def get_nfrs(self, job_id: Optional[str] = None) -> List[dict]:
+        """The NFRs of an NFR run (default: the newest finished one): each with its id, span, detection and
+        ``variants`` (the families' widths, prevalence per dataset)."""
+        return list(self._nfr_job(job_id)["result"].get("nfrs") or [])
+
+    def get_nfr_pairs(self, job_id: Optional[str] = None) -> List[dict]:
+        """The co-accessibility pairs of an NFR run: element ``a`` and ``b`` (NFR variants and, when joined, footprint
+        classes), their kinds and the per-dataset association, as the NFR pair arcs draw them."""
+        return list(self._nfr_job(job_id)["result"].get("pairs") or [])
+
+    # ---------- Nucleosomes (regularity, geometries, patches) ----------
+
+    def _nuc_read_policy(self) -> dict:
+        policy = self.get_read_policy()
+        return dict(include_duplicates=bool(policy.get("include_duplicates")), include_qcfail=bool(policy.get("include_qcfail")))
+
+    def analyse_nucleosomes(self, analysis: Optional[str] = None, *, datasets: Union[str, Sequence[str], None] = None,
+                            scope: str = "view", chrom: str = None, start: int = None, end: int = None, region: str = None,
+                            parameters: Optional[dict] = None, workers: int = None, wait: bool = True,
+                            timeout: float = 3600, poll_interval: float = 1.0) -> dict:
+        """Analyse nucleosomes (the hub's Find › Nucleosomes tab, the panel's Analyse): calibrate once per dataset and
+        decode the view's molecules, then read the results with :meth:`get_regularity`, :meth:`get_geometries` and
+        :meth:`get_patches`.
+
+        ``analysis`` names the analysis (default ``"current"``); several names keep several scopes, as the hub's
+        Analysis picker does. ``parameters``: the nucleosome engine's settings (FiberHMM's defaults when None).
+        Returns the job; :meth:`list_nuc_analyses` lists the analyses.
+        """
+        ids = self._hub_datasets(datasets)
+        where = self._hub_region(scope, chrom, start, end, region)
+        body: Dict[str, Any] = dict(datasets=ids, chrom=where["chrom"], start=where["start"], end=where["end"],
+                                    **self._nuc_read_policy())
+        if parameters:
+            body["parameters"] = dict(parameters)
+        if workers is not None:
+            body["workers"] = int(workers)
+        job = self._hub_request("post", "/api/nuc/jobs", body)
+        name = str(analysis or "current")
+        analyses = self.__dict__.setdefault("_hub_nuc_analyses", {})
+        analyses[name] = dict(id=name, label=name if analysis else "Current analysis", job_id=job.get("job_id"),
+                              config=dict(datasets=ids, chrom=where["chrom"], start=where["start"], end=where["end"],
+                                          parameters=dict(parameters or {})))
+        self._hub_nuc_active = name
+        if not wait:
+            return job
+        return self._hub_wait(f"/api/nuc/jobs/{job['job_id']}", job, timeout=timeout, poll_interval=poll_interval,
+                              what="Nucleosome analysis")
+
+    def list_nuc_analyses(self) -> dict:
+        """The nucleosome analyses: ``{"active", "analyses": [{"id", "label", "config", "job_id", "status"}]}``.
+
+        Analyses this client started are listed first, by name, then the open browser's hub Nucleosomes tab analyses
+        (its Analysis picker, 3.2: ``source: "browser"``, each with its ``set_id`` ``browser:nuc-geometry:<id>``, its
+        ``settings`` and, for one migrated from a 3.1 panel, ``legacy_panel_id``; ``config`` is the view it
+        analyses). Without either, the session's current analysis (its newest nucleosome job, whoever started it) is
+        the one entry, ``id`` ``"current"``."""
+        jobs = {j.get("job_id"): j for j in (self._hub_request("get", "/api/nuc/jobs") or {}).get("jobs") or []}
+        local = getattr(self, "_hub_nuc_analyses", None) or {}
+        mine = [dict(a, status=(jobs.get(a["job_id"]) or {}).get("status")) for a in local.values()]
+        browser = (self._settings_snapshot().get("hub") or {}).get("nuc_analyses") or {}
+        if browser.get("analyses"):
+            live = [j for j in jobs.values() if j.get("status") not in ("cancelled", "cancelling", "error")]
+            newest = max(live, key=lambda j: j.get("created_at") or 0) if live else None
+            view = browser.get("view") or {}
+            out = []
+            for a in browser["analyses"]:
+                settings = a.get("settings") or {}
+                out.append(dict(id=a.get("id"), label=a.get("label") or a.get("id"), source="browser", set_id=a.get("set_id"),
+                                settings=settings, **({"legacy_panel_id": a["legacy_panel_id"]} if a.get("legacy_panel_id") else {}),
+                                job_id=(newest or {}).get("job_id"), status=(newest or {}).get("status"),
+                                config=dict(datasets=list(browser.get("datasets") or []), chrom=view.get("chrom"),
+                                            start=view.get("start"), end=view.get("end"),
+                                            parameters=dict(settings.get("parameters") or {}))))
+            # This client's own analyses come first (by name); the browser's follow (an id this client also used is
+            # this client's).
+            names = {a["id"] for a in mine}
+            return dict(active=getattr(self, "_hub_nuc_active", None) if mine else browser.get("active"),
+                        analyses=mine + [a for a in out if a["id"] not in names])
+        if mine:
+            return dict(active=getattr(self, "_hub_nuc_active", None), analyses=mine)
+        if not jobs:
+            return dict(active=None, analyses=[])
+        live = [j for j in jobs.values() if j.get("status") not in ("cancelled", "cancelling", "error")] or list(jobs.values())
+        job = max(live, key=lambda j: j.get("created_at") or 0)
+        view = job.get("view") or {}
+        entry = dict(id="current", label="Current analysis", job_id=job.get("job_id"), status=job.get("status"),
+                     config=dict(datasets=[d.get("datasetId") for d in job.get("datasets") or []], chrom=view.get("chrom"),
+                                 start=view.get("start"), end=view.get("end"), parameters={}))
+        return dict(active="current", analyses=[entry])
+
+    def _nuc_observations(self, analysis: Optional[str]) -> List[dict]:
+        listing = self.list_nuc_analyses()
+        name = analysis or listing.get("active")
+        entry = next((a for a in listing.get("analyses") or [] if a["id"] == name), None)
+        if entry is None:
+            raise ValueError("No nucleosome analysis" + (f" named {name!r}" if name else "")
+                             + ": run analyse_nucleosomes() first")
+        cfg = entry["config"]
+        labels = {str(d.get("id")): str(d.get("label") or d.get("id")) for d in self.get_datasets()}
+        return [dict(obsId=f"py:{entry['id']}:{ds}", label=labels.get(ds, ds), datasetId=ds, kind="linear",
+                     chrom=cfg["chrom"], start=int(cfg["start"]), end=int(cfg["end"])) for ds in cfg["datasets"]]
+
+    def get_regularity(self, analysis: Optional[str] = None, *, parameters: Optional[dict] = None,
+                       cohort: str = "overlapping", per_molecule: bool = False, adopt: bool = False) -> dict:
+        """The Regularity view per dataset: the score distribution against the random-packing reference, the mean
+        score along the region, local repeat length, score against m6A density, the m6A autocorrelation and a summary.
+
+        ``parameters``: the regularity settings (None: the datasets' current ones). ``cohort``: ``"overlapping"``
+        (default) or ``"spanning"`` molecules. ``adopt``: let these settings become the open browser's lane settings
+        (default False: a script never changes what the browser draws). A 409 "Replaced by a newer analysis" means
+        an Analyse of these datasets started meanwhile: ask again when it ends."""
+        body: Dict[str, Any] = dict(observations=self._nuc_observations(analysis), cohort=cohort,
+                                    spanning=cohort == "spanning", **self._nuc_read_policy())
+        if parameters:
+            body["parameters"] = dict(parameters)
+        if per_molecule:
+            body["per_molecule"] = True
+        if not adopt:
+            body["adopt"] = False
+        return self._hub_request("post", "/api/nuc/regularity", body, timeout=1800)
+
+    def _nuc_geometry_body(self, analysis, patch_params, regularity, reference, cohort, site, site_state, show, adopt) -> dict:
+        if site_state not in ("nfr", "tf"):
+            raise ValueError("site_state must be 'nfr' or 'tf'")
+        if show not in ("patch", "low", "score"):
+            raise ValueError("show must be 'patch', 'low' or 'score'")
+        body: Dict[str, Any] = dict(observations=self._nuc_observations(analysis), patches=dict(patch_params or {}),
+                                    cohort=cohort, spanning=cohort == "spanning", site_state=site_state, show=show,
+                                    **self._nuc_read_policy())
+        if regularity:
+            body["regularity"] = dict(regularity)
+        if reference:
+            body["reference"] = dict(reference)
+        if site is not None:
+            body["site"] = int(site)
+        if not adopt:
+            body["adopt"] = False
+        return body
+
+    def get_geometries(self, analysis: Optional[str] = None, *, patch_params: Optional[dict] = None,
+                       regularity: Optional[dict] = None, reference: Optional[dict] = None, cohort: str = "overlapping",
+                       site: Optional[int] = None, site_state: str = "nfr", show: str = "patch", adopt: bool = False) -> dict:
+        """Shared regularity-patch geometries (the Nucleosomes tab's geometries): ``geometries`` with per-dataset
+        full / partial carrier shares, ``nested`` pairs, member ``stack``, carrier ``profiles``, read ``assignments``
+        and, with ``site``, the association of carriage with the site's NFR or TF state (``site_state``).
+
+        ``patch_params`` / ``regularity``: the patch and regularity settings; ``reference``: per dataset, a median
+        or ``"scan:<scanId>"``. ``adopt`` as in :meth:`get_regularity`."""
+        body = self._nuc_geometry_body(analysis, patch_params, regularity, reference, cohort, site, site_state, show, adopt)
+        return self._hub_request("post", "/api/nuc/geometries", body, timeout=1800)
+
+    def get_patches(self, analysis: Optional[str] = None, *, score: Optional[Sequence[dict]] = None, fdr: float = 0.05,
+                    patch_params: Optional[dict] = None, regularity: Optional[dict] = None, cohort: str = "overlapping",
+                    adopt: bool = False) -> dict:
+        """Per-molecule regularity patches (the Nucleosomes tab's Patches view): ``nMolecules``, ``nPatches`` (and by
+        kind), ``patchStats`` per dataset, the patch ``stack`` and, per dataset, each read's geometry group and the
+        geometries it carries (``assignments``), from the same computation as :meth:`get_geometries`.
+
+        ``score``: instead, score these patches (``[{key, type, chrom, start, end}]``, at most 500) in each dataset:
+        fraction, the shift-within-read recurrence test and BH q-values at ``fdr`` (``/api/nuc/patches``)."""
+        if score is not None:
+            body = dict(observations=self._nuc_observations(analysis), patches=[dict(p) for p in score], fdr=float(fdr),
+                        **self._nuc_read_policy())
+            return self._hub_request("post", "/api/nuc/patches", body, timeout=1800)
+        geo = self.get_geometries(analysis, patch_params=patch_params, regularity=regularity, cohort=cohort, adopt=adopt)
+        return {k: geo[k] for k in self.NUC_PATCH_KEYS if k in geo}
+
+    def get_spacing(self, analysis: Optional[str] = None) -> dict:
+        """Per-dataset summaries of the analysis's stored outputs (``/api/nuc/summary``): nucleosome sizes, spacing
+        (the repeat-length distribution, ``spacing.nrl``), segments and window metrics."""
+        body = dict(observations=self._nuc_observations(analysis), **self._nuc_read_policy())
+        return self._hub_request("post", "/api/nuc/summary", body, timeout=1800)
+
+    # ---------- Compare: Combinations, Associate, Differential ----------
+
+    @staticmethod
+    def _hub_refs(classes) -> List[dict]:
+        """Feature refs from classes: refs, :meth:`get_classes` rows (their ``refs``) or features with ``refs``."""
+        if isinstance(classes, dict):
+            classes = [classes]
+        refs: List[dict] = []
+        for c in classes or []:
+            if not isinstance(c, dict):
+                raise ValueError("Each class is a feature ref (kind, source, id, dataset_id) or a get_classes() row")
+            if isinstance(c.get("refs"), list):
+                refs.extend(dict(r) for r in c["refs"])
+            else:
+                refs.append(dict(c))
+        for r in refs:
+            if not r.get("kind") or not r.get("source") or not r.get("id"):
+                raise ValueError(f"A feature ref needs kind, source and id: {r!r}")
+            if "datasetId" in r and "dataset_id" not in r:
+                r["dataset_id"] = r["datasetId"]
+        return refs
+
+    @staticmethod
+    def _state_ref(r: dict) -> dict:
+        """A ref as the states providers take it (frontend api/features.ts stateRefBody)."""
+        out = dict(kind=r["kind"], source=r["source"], id=r["id"])
+        hit = r.get("hub_hit") or r.get("hubHit")
+        if isinstance(hit, dict) and hit.get("stateSpec"):   # as stateRefBody: scan hits are read by their ids
+            out["hub_hit"] = hit
+        ds = r.get("dataset_id") or r.get("datasetId")
+        if ds and (r["kind"] in ("fp-class", "sv") or str(r["source"]).startswith("hub:")):
+            out["dataset_id"] = ds
+        return out
+
+    def _spanning_view_body(self, params: Optional[dict] = None, view: Optional[dict] = None) -> dict:
+        """``{"view": {chrom, start, end}}`` when Spanning reads only is on (``params["spanning"]``, else the client's
+        read policy): the given view, else the client's region; ``{}`` otherwise. Hub requests whose class states keep
+        the reads spanning the view (feature states, Differential, association) send it."""
+        spanning = (params or {}).get("spanning")
+        spanning = str(spanning).lower() == "true" if spanning is not None else bool(self.get_read_policy().get("spanning"))
+        if not spanning:
+            return {}
+        if view is None:
+            try:
+                reg = self.get_region()
+                view = {"chrom": reg["chrom"], "start": int(reg["start"]), "end": int(reg["end"])}
+            except Exception:  # noqa: BLE001 - no region: no view (the run's region, as before)
+                return {}
+        return {"view": {"chrom": str(view["chrom"]), "start": int(view["start"]), "end": int(view["end"])}}
+
+    def get_feature_states(self, classes, *, params: Optional[dict] = None, view: Optional[dict] = None) -> dict:
+        """Per-read states of features (``/api/features/states``, batched): ``{features, by_dataset}`` with one
+        character per ref and read, '1' has it, '0' spans it without it, '.' not callable. ``params``: query
+        parameters sent with each request (the browser's read settings: ``signal_filters``, ``hide_uncalled``, as
+        ``get_feature_selection()["states_query"]`` gives them). ``view``: ``{chrom, start, end}``, the view Spanning
+        reads only spans (``get_feature_selection()["states_view"]``; else the client's region when its read policy
+        has Spanning on)."""
+        refs = self._hub_refs(classes)
+        extra = self._spanning_view_body(params, view)
+        n = len(refs)
+        features: List[dict] = []
+        by_dataset: Dict[str, Dict[str, List[str]]] = {}
+        step = self.HUB_FEATURE_STATE_BATCH
+        for i in range(0, n, step):
+            part = self._hub_request("post", "/api/features/states",
+                                     {"features": [self._state_ref(r) for r in refs[i:i + step]], **extra},
+                                     **({"params": dict(params)} if params else {}), timeout=600)
+            features.extend(part.get("features") or [])
+            for ds, reads in (part.get("by_dataset") or {}).items():
+                dst = by_dataset.setdefault(ds, {})
+                for read, chars in reads.items():
+                    row = dst.setdefault(read, ["."] * n)
+                    for k, ch in enumerate(chars):
+                        row[i + k] = ch
+        return dict(features=features, by_dataset={ds: {r: "".join(c) for r, c in reads.items()} for ds, reads in by_dataset.items()})
+
+    def _hidden_reads_arg(self, hidden_reads) -> dict:
+        """``hidden_reads``: {dataset: [read ids]}, ``'browser'`` (the browser's Hide read,
+        ``get_feature_selection()['hidden_reads']``) or None (none)."""
+        if hidden_reads is None:
+            return {}
+        if isinstance(hidden_reads, str):
+            if hidden_reads != "browser":
+                raise ValueError("hidden_reads is {dataset: [read ids]} or 'browser'")
+            hidden_reads = self.get_feature_selection().get("hidden_reads") or {}
+        if not isinstance(hidden_reads, dict):
+            raise ValueError("hidden_reads is {dataset: [read ids]} or 'browser'")
+        return {str(k): [str(x) for x in v] for k, v in hidden_reads.items() if v}
+
+    def get_combinations(self, classes, *, datasets: Union[str, Sequence[str], None] = None, states: Optional[dict] = None,
+                         density: Optional[dict] = None, max_k: int = 6, not_covered: str = "separate",
+                         density_match: str = "regularity", density_bins: int = 5, density_min_per_bin: int = 5,
+                         hidden_reads=None) -> dict:
+        """The hub's Combinations for these classes, computed by the Python twin of the browser engine
+        (``browser/services/class_combinations.py``, pinned to it by a shared golden).
+
+        Args:
+            classes: Feature refs (``{kind, source, id, dataset_id}``) or :meth:`get_classes` rows; a footprint
+                class in several datasets of one run is one class. (The browser's live selection is not read: pass
+                the classes.)
+            datasets: Dataset order (default: the browser's).
+            states: The per-read states to use (default: fetched with :meth:`get_feature_states`, as the tab does).
+            density: dataset -> read -> m6A per kb (default: fetched from ``/api/cluster_molecules`` over the
+                classes' span when the shares are density matched; ``{}`` when that fails, as in the browser).
+            max_k: Most classes (k classes make up to 2^k combinations; at most 8). More raises ValueError.
+            not_covered: ``"separate"`` adds Cluster's "Not covered" group (``notCoveredGroup``) or ``"exclude"``.
+            density_match: ``"regularity"`` (when a regularity geometry is among the classes), ``"always"`` or
+                ``"off"``; ``density_bins`` / ``density_min_per_bin``: FiberHMM's density-matched share rule.
+            hidden_reads: {dataset: [read ids]} left out, as Hide read leaves them out of the tab, or ``'browser'``
+                (the browser's, ``get_feature_selection()['hidden_reads']``); default none.
+
+        Returns ``{columns, datasets, rows: [{key, label, perDataset: {ds: {count, fraction, matched?}}, total}],
+        byDataset: {ds: {reads, callable, notCovered, uncalled, available, prevalence}}, matched, matchNote?,
+        keyOf, classes, notCoveredGroup?}``.
+        """
+        twin = self._hub_twin("class_combinations")
+        refs = self._hub_refs(classes)
+        columns = twin.class_columns(refs)
+        cap = twin.k_cap_message(len(columns), max(1, min(twin.MAX_K_LIMIT, int(max_k))))
+        if cap:
+            raise ValueError(cap)
+        if states is None:
+            states = self.get_feature_states(refs)
+        hidden = self._hidden_reads_arg(hidden_reads)
+        if hidden:
+            states = self._hub_twin("class_combinations").without_hidden_reads(states, hidden)
+        order = self._hub_datasets(datasets) if datasets is not None else [str(d.get("id")) for d in self.get_datasets()]
+        present = [d for d in order if d in (states.get("by_dataset") or {})] + \
+            [d for d in (states.get("by_dataset") or {}) if d not in order]
+        if density is None and twin.wants_density_match(columns, density_match, len(present)) and len(present) > 1:
+            density = self._combination_densities(refs, states, present)
+        out = twin.combinations(refs, states, density, datasets=order, max_k=max_k, not_covered=not_covered,
+                                density_match=density_match, density_bins=density_bins,
+                                density_min_per_bin=density_min_per_bin)
+        if twin.wants_density_match(columns, density_match, len(present)) and len(present) > 1 and not out.get("matched"):
+            out["densityNote"] = "Density matching: no m6A densities for these reads."   # the tab's note
+        return out
+
+    def _combination_densities(self, refs: List[dict], states: dict, datasets: List[str]) -> dict:
+        """m6A per kb of each read inside the classes' span (classSelect/pairwise.ts classWindow, 500 bp pad), from the
+        cluster map's molecule summaries; {} when unavailable, as the tab does."""
+        spans = [r for r in refs if r.get("start") is not None and r.get("end") is not None]
+        chrom = next((r.get("chrom") for r in refs if r.get("chrom")), None) or (self.get_region() or {}).get("chrom")
+        if not spans or not chrom:
+            return {}
+        lo = max(0, min(int(math.floor(r["start"])) for r in spans) - 500)
+        hi = int(math.ceil(max(r["end"] for r in spans))) + 500
+        assignments = {ds: {name: 0 for name in (states.get("by_dataset") or {}).get(ds, {})} for ds in datasets}
+        try:
+            res = self._hub_request("post", "/api/cluster_molecules",
+                                    {"dataset_ids": datasets, "sample_seed": None, "cluster_assignments": assignments},
+                                    params={"chrom": chrom, "start": lo, "end": hi, "spanning": "false"}, timeout=600)
+        except Exception:  # noqa: BLE001 - the tab shows "no m6A densities" rather than failing
+            return {}
+        molecules = (res or {}).get("molecules") or {}
+        return {ds: {r: (m or {}).get("m6a_per_kb") for r, m in (molecules.get(ds) or {}).items()} for ds in datasets}
+
+    def get_association_modes(self) -> dict:
+        """The association modes (M1 same molecules, M2 state-conditioned measure, M3 within-molecule rate, M4 overlap
+        and distance), their questions, units and defaults."""
+        return self._hub_request("get", "/api/hub/assoc/modes")
+
+    def run_association(self, pairs, mode: str = "M1", *, response: Optional[dict] = None, group: Optional[dict] = None,
+                        scope: Optional[dict] = None, datasets: Union[str, Sequence[str], None] = None,
+                        options: Optional[dict] = None, label: str = None, wait: bool = True, timeout: float = 3600,
+                        poll_interval: float = 1.0, hidden_reads=None) -> Union[dict, List[dict]]:
+        """Run the hub's Associate (FiberHMM's assoc) on pairs of feature sets.
+
+        Args:
+            pairs: One pair ``(a, b)`` or ``{"a": ..., "b": ...}``, or a list of them; ``a`` alone (a set ref, or
+                ``(a,)``) for M2. A set ref is ``{"kind": "scan", "setId": ...}`` (a scan's set) or an inline set
+                ``{"kind": "inline", "setId", "typeId", "label", "hits": [...], "coverage": [[chrom, start, end]]}``.
+            mode: ``"M1"`` (default) … ``"M4"`` (:meth:`get_association_modes`).
+            response: M2's response (``{"kind": "phasing"}`` or ``{"kind": "scalar", ...}``).
+            group: ``{"kind": "dataset" | "haplotype" | "cluster"}`` for the interaction test.
+            scope: Where (default ``{"kind": "view"}``); datasets: dataset ids (default: the browser's).
+            options: ``maxDistance``, ``test``, ``nPerm``, ``nBoot``, ``seed``, ... (FiberHMM's defaults).
+            wait: Wait for each run. The server runs one association at a time, so several pairs need ``wait``.
+            hidden_reads: {dataset: [read ids]} no molecule of which is read, as Hide read leaves them out of the tab,
+                or ``'browser'`` (the browser's, ``get_feature_selection()['hidden_reads']``, what the tab's
+                Associate sends); default none.
+
+        Returns the finished run (or the queued one), or a list of them for a list of pairs.
+        """
+        if mode not in ("M1", "M2", "M3", "M4"):
+            raise ValueError("mode must be one of M1, M2, M3, M4")
+
+        def norm(p):
+            if isinstance(p, dict) and "a" in p:
+                return p["a"], p.get("b")
+            if isinstance(p, dict):
+                return p, None
+            if isinstance(p, (tuple, list)) and 1 <= len(p) <= 2 and all(isinstance(x, dict) or x is None for x in p):
+                return p[0], (p[1] if len(p) > 1 else None)
+            raise ValueError("A pair is (a, b), {'a': ..., 'b': ...} or a single set ref")
+        single = isinstance(pairs, (dict, tuple))
+        plan = [norm(pairs)] if single else [norm(p) for p in pairs]
+        if not plan:
+            raise ValueError("Give at least one pair")
+        if len(plan) > 1 and not wait:
+            raise ValueError("The server runs one association at a time: several pairs need wait=True")
+        ids = self._hub_datasets(datasets) if datasets is not None else None
+        hidden = self._hidden_reads_arg(hidden_reads)
+        out = []
+        for a, b in plan:
+            if mode in ("M1", "M4") and b is None:
+                raise ValueError(f"{mode} needs feature B for every pair")
+            body: Dict[str, Any] = {"mode": mode, "a": dict(a)}
+            for key, value in (("b", b), ("response", response), ("group", group), ("scope", scope), ("options", options)):
+                if value is not None:
+                    body[key] = dict(value)
+            if ids is not None:
+                body["datasets"] = ids
+            if label:
+                body["label"] = str(label)
+            body.update(self._spanning_view_body())     # (Spanning reads only: the view its class states keep)
+            if hidden:
+                body["hidden_reads"] = hidden           # (no molecule of a hidden read: merge audit 63 Codex r2 #5)
+            job = self._hub_request("post", "/api/hub/assoc/jobs", body)
+            if wait:
+                job = self._hub_wait(f"/api/hub/assoc/jobs/{job['job_id']}", job, timeout=timeout,
+                                     poll_interval=poll_interval, what="Association run")
+            out.append(job)
+        return out[0] if single else out
+
+    def get_association_runs(self) -> List[dict]:
+        """The session's association runs (definition, status and, when done, the result), oldest first."""
+        return list((self._hub_request("get", "/api/hub/assoc/jobs") or {}).get("jobs") or [])
+
+    def get_association_run(self, job_id: str) -> dict:
+        """One association run with its result."""
+        return self._hub_request("get", f"/api/hub/assoc/jobs/{job_id}")
+
+    def cancel_association(self, job_id: str) -> dict:
+        """Cancel an association run."""
+        return self._hub_request("delete", f"/api/hub/assoc/jobs/{job_id}")
+
+    def run_differential(self, a, b, features, *, test: str = "fisher", density_match: bool = False,
+                         density_bins: int = 5, replicate_aware: bool = False, min_reads: int = 5,
+                         hidden_reads=None) -> dict:
+        """Differential features between two groups of reads (the hub's Differential): per feature a per-read test of
+        A against B (Fisher or chi-squared, or CMH over m6A-density bins and replicates), effect sizes with 95%
+        intervals and BH q-values.
+
+        Args:
+            a, b: A dataset id, a list of dataset ids, or ``{"label", "datasets", "reads": {ds: [read names]}}``
+                (reads: those reads only, e.g. a cluster).
+            features: :meth:`get_classes` rows, feature refs (a footprint class's refs in several datasets are one
+                feature) or ready features ``{key, label, chrom, start, end, refs}``.
+            test: ``"fisher"`` (default) or ``"chi2"``; ``density_match`` / ``density_bins``: stratify by m6A per kb;
+                ``replicate_aware``: pair A's i-th dataset with B's i-th; ``min_reads``: per side.
+            hidden_reads: {dataset: [read ids]} left out of both groups, or ``'browser'`` (the browser's Hide read, as
+                its Differential sends them); default none.
+
+        Returns ``{rows, groups, test, density, ...}`` as the browser's Differential gets it.
+        """
+        if test not in ("fisher", "chi2"):
+            raise ValueError("test must be 'fisher' or 'chi2'")
+
+        def side(x, name):
+            if isinstance(x, str):
+                return {"label": x, "datasets": [x]}
+            if isinstance(x, dict):
+                if not x.get("datasets"):
+                    raise ValueError(f"Group {name} needs datasets")
+                return {**x, "datasets": [str(d) for d in x["datasets"]], "label": x.get("label") or name}
+            ds = [str(d) for d in x]
+            if not ds:
+                raise ValueError(f"Group {name} needs datasets")
+            return {"label": " + ".join(ds), "datasets": ds}
+        twin = self._hub_twin("class_combinations")
+        feats: List[dict] = []
+        bare: List[dict] = []
+        for f in ([features] if isinstance(features, dict) else list(features or [])):
+            if isinstance(f, dict) and isinstance(f.get("refs"), list) and f.get("refs"):
+                refs = self._hub_refs([f])
+                feats.append(dict(key=f.get("key") or twin.class_key(refs[0]), label=f.get("label") or f.get("name") or refs[0]["id"],
+                                  chrom=f.get("chrom", refs[0].get("chrom")), start=f.get("start", refs[0].get("start")),
+                                  end=f.get("end", refs[0].get("end")), refs=[self._state_ref(r) for r in refs]))
+            else:
+                bare.extend(self._hub_refs([f]))
+        for col in twin.class_columns(bare):
+            r0 = col["refs"][0]
+            feats.append(dict(key=col["key"], label=col["label"], chrom=r0.get("chrom"), start=r0.get("start"),
+                              end=r0.get("end"), refs=[self._state_ref(r) for r in col["refs"]]))
+        if not feats:
+            raise ValueError("Give features: get_classes() rows or feature refs")
+        body = {"features": feats, "groups": {"A": side(a, "A"), "B": side(b, "B")}, "test": test,
+                "density_match": bool(density_match), "density_bins": int(density_bins),
+                "replicate_aware": bool(replicate_aware), "min_reads": int(min_reads)}
+        hidden = self._hidden_reads_arg(hidden_reads)
+        if hidden:
+            body["hidden_reads"] = hidden
+        body.update(self._spanning_view_body())     # (Spanning reads only: the view its class states keep)
+        return self._hub_request("post", "/api/plots/differential", body, timeout=3600)
+
+    # ---------- Selection (one selection: the class tracks, the toolbar, the tray and the hub share it) ----------
+
+    @staticmethod
+    def _selection_items(refs) -> List[dict]:
+        """Feature refs or hub hits as the browser takes them (snake_case keys; camelCase accepted)."""
+        if isinstance(refs, dict):
+            refs = [refs]
+        out: List[dict] = []
+        for r in refs or []:
+            if not isinstance(r, dict):
+                raise ValueError("Each item is a feature ref (kind, source, id), a get_classes() row or a hub hit (set_id, hit_id)")
+            if isinstance(r.get("refs"), list):          # a get_classes() row
+                out.extend(BrowserClient._selection_items(r["refs"]))
+                continue
+            if isinstance(r.get("hit"), dict) and (r.get("setId") or r.get("set_id")):   # a query_hits() row
+                hit = dict(r["hit"])
+                out.append({**hit, "set_id": r.get("set_id") or r.get("setId"), "hit_id": hit.get("hitId") or hit.get("hit_id")})
+                continue
+            item = dict(r)
+            for camel, snake in (("datasetId", "dataset_id"), ("hubHit", "hub_hit"), ("setId", "set_id"), ("hitId", "hit_id")):
+                if camel in item and snake not in item:
+                    item[snake] = item.pop(camel)
+            if item.get("set_id") and item.get("hit_id"):
+                out.append(item)
+            elif item.get("kind") and item.get("source") and item.get("id"):
+                out.append(item)
+            else:
+                raise ValueError(f"A feature ref needs kind, source and id; a hub hit needs set_id and hit_id: {r!r}")
+        if len(out) > 500:
+            raise ValueError("Select at most 500 refs at a time")
+        return out
+
+    def select_classes(self, refs, *, mode: str = "replace") -> dict:
+        """Select classes and hits in the open browser: the one selection the class tracks, the toolbar's Cluster,
+        Sort and Filter, the selection tray and the Feature hub share (kept with the session).
+
+        ``refs``: feature refs (``{kind, source, id, dataset_id}``, e.g. :meth:`get_feature_selection` ``refs`` or
+        :meth:`get_classes` rows), or hub hits: :meth:`query_hits` rows or dicts with ``set_id`` and ``hit_id``. The
+        browser finds a hub hit among the sets it lists (Find classes, NFRs, peaks, scans, ...); one it does not
+        list is counted in ``get_feature_selection()["unresolved"]``. ``mode``: ``"replace"`` (default), ``"add"``
+        or ``"remove"``. Hits without per-read states are selected but not combinable (left out of Cluster, Sort,
+        Filter and Combinations, as the tray says)."""
+        if mode not in ("replace", "add", "remove"):
+            raise ValueError("mode is 'replace', 'add' or 'remove'")
+        return self._post("/api/jupyter/settings", {"feature_selection": {"mode": mode, "refs": self._selection_items(refs)}})
+
+    def get_feature_selection(self) -> dict:
+        """The open browser's class / hit selection (the read selection is :meth:`get_selection`).
+
+        Returns ``refs`` (feature refs; a hub hit's carries ``hub_hit``: pass them back to :meth:`select_classes`),
+        ``classes`` (the combinable classes in view: ``short``, ``label``, ``kind``, ``type_id``, ``refs``: their
+        refs, so ``get_combinations(sel["classes"])`` counts what the browser's Combinations does),
+        ``hits`` (the hub's view: ``set_id``, ``hit_id``, ``type_id``, ``label``, ``chrom``, ``start``, ``end``,
+        ``has_states``), ``not_here``, ``not_combinable``, ``peaks`` (selected peaks, kept apart),
+        ``unresolved`` (hub hits the last :meth:`select_classes` could not find), ``params`` (the class selection's
+        ``max_k`` and ``not_covered``) and ``states_query`` (the read settings the browser's states requests carry);
+        ``quantify(comparison="selection")`` without classes uses both, so it computes what the browser does."""
+        sel = (self._settings_snapshot().get("hub") or {}).get("selection")
+        empty = {"refs": [], "classes": [], "hits": [], "not_here": 0, "not_combinable": 0, "peaks": 0, "unresolved": 0}
+        return {**empty, **dict(sel)} if isinstance(sel, dict) else empty
+
+    def clear_feature_selection(self) -> dict:
+        """Clear the open browser's class / hit selection (selected peaks are kept; they are a selection of their
+        own)."""
+        return self._post("/api/jupyter/settings", {"feature_selection": {"mode": "replace", "refs": []}})
+
+    # ---------- Quantify ----------
+
+    def _quant_refusals(self, spec: dict, hits=None, windows=None) -> None:
+        comparison = spec.get("comparison")
+        if (spec.get("bounds") == "hits" or hits is not None) and windows:
+            raise ValueError(self.QUANT_HITS_WITH_WINDOWS_MESSAGE)
+        if spec.get("bounds") is not None and spec.get("bounds") not in self.QUANT_BOUNDS:
+            raise ValueError(f"bounds must be one of {', '.join(self.QUANT_BOUNDS)}")
+        if comparison is not None and comparison not in self.QUANT_COMPUTED_COMPARISONS:
+            raise ValueError(f"comparison must be one of {', '.join(self.QUANT_COMPUTED_COMPARISONS)}")
+
+    def quantify(self, spec: Optional[dict] = None, *, bounds: Optional[dict] = None, windows: Optional[Sequence[dict]] = None,
+                 hits: Optional[Sequence[dict]] = None, out_tsv: Optional[str] = None, load_session: bool = False,
+                 min_footprints: Optional[int] = None, **fields) -> dict:
+        """Quantify: the table the Quantify card or hub tab gives for a spec, computed with the card's engine's Python
+        twin (``services/window_quant.py``) — the entry point for :meth:`quantify_window`.
+
+        ``spec``: a QuantSpec (``get_window_quant()["spec"]``, a session's ``frontend.windowQuant.spec``) with
+        ``fields`` over it (snake_case or camelCase): ``measures``, ``comparison`` (``clusters``, ``datasets``,
+        ``clusters-datasets``, ``pools``, ``selection``), ``bounds``, ``value``, ``stat``, ``seed``, ... ``bounds``,
+        ``windows``, ``out_tsv``, ``load_session``: as in :meth:`quantify_window`.
+
+        ``hits``: quantify over these hits instead of a window (``bounds="hits"``): ``[{"chrom", "start", "end",
+        "id"?, "label"?}, ...]``, :meth:`get_feature_selection` ``refs`` or :meth:`query_hits` rows. Each read-hit pair
+        is one unit (``hit_union=True``: each read once over the hits it covers); hits in the view read the panels'
+        own reads, and when any hit is outside the view every hit reads a fresh seeded sample of its own locus (exact
+        bp). One hit gives exactly that window's table. ``bounds="hits"`` without ``hits`` uses the view's selection.
+        Not on a meta-locus (its read-site pairs are already units: quantify the sites).
+
+        The reply is a dict (``result``, ``tsv``, ``header``, ...); its ``figure()`` raises NotImplementedError: the
+        bars are drawn by the browser's card, so plot the table or export the card.
+
+        ``comparison="selection"`` (Quantify by selection, the hub's Quantify tab): groups are the combinations of the
+        selected classes over the reads callable for every one of them (the Combinations denominator), per dataset;
+        computed by the tab engine's twin (``services/window_quant_selection.py``) from :meth:`get_feature_states`.
+        Extra fields: ``classes`` (default: the browser's selection, ``get_feature_selection()["classes"]``),
+        ``selection_group_by`` (default: the first class, carriers vs non-carriers; ``["*"]``: every combination;
+        class short names or keys), ``not_covered`` (``"separate"`` | ``"exclude"``), ``max_k`` (6), ``states``,
+        ``datasets``; with the browser's selection, ``not_covered``, ``max_k`` and the states request's read settings
+        default to the browser's (``get_feature_selection()["params"]``, ``["states_query"]``). Measures are the selected classes' shares (short names or ``sel:<class key>``; default the
+        classes not grouped on); layer measures by selection are refused with a message (the browser computes them).
+        Returns ``{result, tsv, header, groups, counts, measures, plan, comparison}``.
+
+        ``min_footprints``: Min footprints, as in :meth:`quantify_window` (-1: "All reads, including uncalled"); for
+        ``comparison="selection"`` it rides on the states request. Also read from ``spec`` / ``fields``
+        (``min_footprints`` or ``minFootprints``), never dropped.
+
+        Refused with ``NotImplementedError``, saying what works instead: ``comparison="selection"`` together with
+        selected hits (the browser's hub Quantify tab computes that).
+        """
+        q = dict(spec or {})
+        # Min footprints from the spec and from the keywords, each read before they merge (an alias in one never hides
+        # a different value in the other).
+        min_footprints = self._quant_min_footprints(q, self._quant_min_footprints(dict(fields), min_footprints))
+        q.update({k: v for k, v in fields.items() if k not in ("min_footprints", "minFootprints")})
+        if q.get("comparison") == "selection":
+            if q.get("bounds") == "hits" or hits is not None:
+                raise NotImplementedError(self.QUANT_SELECTION_HITS_MESSAGE)
+            if windows:
+                raise ValueError("Quantify by selection has no windows here: the classes' shares are per read.")
+            reply = self._quantify_selection(q, out_tsv=out_tsv, min_footprints=min_footprints)
+            return QuantifyResult(reply, self.QUANT_FIGURE_MESSAGE)
+        self._quant_refusals(q, hits, windows)
+        reply = self.quantify_window(bounds=bounds, spec=q, out_tsv=out_tsv, load_session=load_session, windows=windows,
+                                     **({"hits": hits} if hits is not None else {}),
+                                     **({"min_footprints": min_footprints} if min_footprints is not None else {}))
+        return QuantifyResult(reply, self.QUANT_FIGURE_MESSAGE) if isinstance(reply, dict) else reply
+
+    @staticmethod
+    def _quant_min_footprints(q: dict, min_footprints: Optional[int]) -> Optional[int]:
+        """Min footprints given in a QuantSpec dict (``min_footprints`` / ``minFootprints``) is a read filter, not a
+        QuantSpec field (the server would drop it): take it out of ``q``. An explicit argument wins; two different
+        values are refused rather than one silently used."""
+        found = [q.pop(k) for k in ("min_footprints", "minFootprints") if k in q]
+        values = {int(v) for v in found if v is not None}
+        if min_footprints is not None:
+            values.discard(int(min_footprints))
+            if values:
+                raise ValueError(f"min_footprints={int(min_footprints)} and the spec's {sorted(values)[0]} differ: give one")
+            return int(min_footprints)
+        if len(values) > 1:
+            raise ValueError(f"The spec gives two Min footprints ({', '.join(map(str, sorted(values)))}): give one")
+        return values.pop() if values else None
+
+    def _quantify_selection(self, q: dict, out_tsv: Optional[str] = None, min_footprints: Optional[int] = None) -> dict:
+        """quantify(comparison='selection'): the hub Quantify tab's table for the selected classes, computed by the
+        twin of its engine (``browser/services/window_quant_selection.py``) on the classes' per-read states."""
+        import importlib
+        import os
+        import sys
+        browser_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser")
+        if browser_dir not in sys.path:
+            sys.path.append(browser_dir)   # the twin is services.window_quant_selection (numpy, the window-quant twin)
+        ws = importlib.import_module("services.window_quant_selection")
+        wq = importlib.import_module("services.window_quant")
+        q = {self.SNAKE_QUANT.get(k, k): v for k, v in q.items()}
+        classes = q.pop("classes", None)
+        states = q.pop("states", None)
+        order = q.pop("datasets", None)
+        max_k = q.pop("maxK", None)
+        not_covered = q.pop("notCovered", None)
+        measures = q.get("measures")
+        if isinstance(measures, str):
+            q["measures"] = [measures]
+        query = None
+        hidden = None
+        view = None
+        if classes is None:
+            # The browser's selection, with the browser's inputs: its class-selection parameters (k cap, Not covered;
+            # a value given here wins) and the read settings its states request carries.
+            sel = self.get_feature_selection()
+            classes = sel.get("classes") or []
+            if not classes:
+                raise ValueError("Quantify by selection: no classes selected in the browser. Select some "
+                                 "(select_classes) or pass classes=[...] (get_classes() rows or feature refs).")
+            params = sel.get("params") if isinstance(sel.get("params"), dict) else {}
+            max_k = params.get("max_k") if max_k is None else max_k
+            not_covered = params.get("not_covered") if not_covered is None else not_covered
+            query = sel.get("states_query") if isinstance(sel.get("states_query"), dict) else None
+            hidden = sel.get("hidden_reads") if isinstance(sel.get("hidden_reads"), dict) else None
+            view = sel.get("states_view") if isinstance(sel.get("states_view"), dict) else None
+        max_k = int(max_k if max_k is not None else 6)
+        not_covered = not_covered if not_covered is not None else "separate"
+        if not_covered not in ("separate", "exclude"):
+            raise ValueError("not_covered is 'separate' or 'exclude'")
+        refs = self._hub_refs(classes)
+        if states is not None and min_footprints is not None:
+            raise ValueError("quantify(comparison='selection'): give states or min_footprints, not both (supplied states "
+                             "were read under their own read filters, which Min footprints cannot change)")
+        if states is None:
+            if min_footprints is not None:
+                # The call's Min footprints decides the uncalled rule too (-1: All reads, including uncalled), over the
+                # browser's states request and the client's read policy (the call's params win in _hub_request).
+                query = {**(query or {}), "min_footprints": int(min_footprints),
+                         "hide_uncalled": "false" if int(min_footprints) < 0 else "true"}
+            states = self.get_feature_states(refs, params=query, **({"view": view} if view else {}))
+            # The reads hidden with Hide read in the browser's panels are left out, as its Quantify does.
+            states = ws.without_hidden_reads(states, hidden)
+        names = {str(d.get("id")): d.get("label") or str(d.get("id")) for d in self.get_datasets()}
+        ids = self._hub_datasets(order) if order is not None else list(names)
+        ids += [d for d in (states.get("by_dataset") or {}) if d not in ids]
+        datasets = [{"id": d, "label": names.get(d, d)} for d in ids]
+        out = ws.quantify_selection(refs, states, datasets, q, group_by=q.get("selectionGroupBy"), not_covered=not_covered,
+                                    max_k=max_k, measures=q.get("measures") or None)
+        header = [f"Quantify by selection: {', '.join(out['plan']['classes'])}; groups from "
+                  + ("every combination" if out["plan"]["mode"] == "every" else
+                     " · ".join(out["plan"]["classes"][i] for i in out["plan"]["groupIdx"]) + (" carriers vs non-carriers" if len(out["plan"]["groupIdx"]) == 1 else ""))
+                  + f"; not covered: {not_covered}"]
+        tsv = wq.quant_tsv(out["result"], header)
+        if out_tsv:
+            with open(out_tsv, "w", encoding="utf-8") as handle:
+                handle.write(tsv + "\n")
+        return {**out, "tsv": tsv, "header": header, "comparison": "selection"}
+
+    #: snake_case spellings quantify(comparison='selection') accepts.
+    SNAKE_QUANT = {"selection_group_by": "selectionGroupBy", "max_k": "maxK", "not_covered": "notCovered",
+                   "boot_seed": "bootSeed", "min_reads": "minReads"}
+
+    # ---------- Find > State rules (3.2, HUB_32 P5b) ----------
+
+    def _state_anchors(self, anchors, kinds=("tss",), region: Optional[dict] = None) -> List[dict]:
+        """Anchors for state rules: a list of anchor dicts ({chrom, pos, strand, kind, label}), ``"genes"`` / ``"tss"``
+        / ``"tes"`` / ``"tss+tes"`` (genes in the region from the loaded annotation), a list of gene names (those genes'
+        TSS, or ``kinds``), or a path to a BED file of sites or a TSS/TES table (read by the server)."""
+        sr = self._hub_twin("state_rules")  # the engine's anchor rules (anchors.ts twin)
+        if isinstance(anchors, str) and anchors in ("genes", "tss", "tes", "tss+tes"):
+            reg = region or self.get_region()
+            ks = {"genes": list(kinds), "tss": ["tss"], "tes": ["tes"], "tss+tes": ["tss", "tes"]}[anchors]
+            return sr.anchors_from_genes(self.get_genes(reg["chrom"], reg["start"], reg["end"]), ks)
+        if isinstance(anchors, str):
+            return self._hub_request("post", "/api/state_rules/anchors", {"path": anchors}).get("anchors") or []
+        if isinstance(anchors, (list, tuple)) and anchors and all(isinstance(a, str) for a in anchors):
+            reg = region or self.get_region()
+            want = {a.strip() for a in anchors}
+            genes = [g for g in self.get_genes(reg["chrom"], reg["start"], reg["end"]) if (g.get("name") or g.get("id")) in want]
+            return sr.anchors_from_genes(genes, list(kinds))
+        out = [sr.normalize_anchor(a) for a in (anchors or [])]
+        return [a for a in out if a]
+
+    def _state_rules_or_current(self, rules) -> dict:
+        if rules is None:
+            rules = (self.get_state_rules() or {}).get("rules")
+        if rules is None:
+            rules = self._hub_request("get", "/api/state_rules/default").get("rules")
+        if isinstance(rules, str):
+            rules = self._hub_request("post", "/api/state_rules/load", {"path": rules}).get("rules")
+        return rules
+
+    def get_state_rules(self) -> dict:
+        """The open browser's State rules tab: ``rules`` (the rule set), ``anchor_mode``, ``kinds``, ``picked_genes``,
+        ``bed_path``, ``table_path``, ``path`` (the rule-set file) and ``last_run`` (mode, anchors, datasets, when).
+        ``{}`` before a browser has synced."""
+        return dict((self.get_hub_state() or {}).get("state_rules") or {})
+
+    def set_state_rules(self, rules=None, *, anchors: Optional[str] = None, kinds: Optional[Sequence[str]] = None,
+                        genes: Optional[Sequence[str]] = None, bed: Optional[str] = None, table: Optional[str] = None,
+                        path: Optional[str] = None, run: bool = False, wait: bool = True, timeout: float = 600,
+                        poll_interval: float = 0.5) -> dict:
+        """Set the State rules tab of the open browser: a rule set (dict, or a ``*.staterules.json`` path read by the
+        server), the anchor mode (``"genes"`` in view, ``"picked"`` genes, ``"bed"`` sites, ``"table"`` a TSS/TES table),
+        ``kinds`` (``["tss"]``, ``["tes"]`` or both), picked ``genes``, a ``bed`` / ``table`` path, and ``run`` it.
+
+        ``run=True`` opens the tab and runs it under a request id; with ``wait`` (default) this returns only when the
+        browser says the run finished (``get_state_rules()``'s ``last_run``), and raises RuntimeError with the
+        browser's reason when it failed or was refused (the classic hub has no State rules tab), TimeoutError after
+        ``timeout`` seconds. ``wait=False`` returns the settings reply and the ``run_request`` id at once."""
+        update: Dict[str, Any] = {}
+        if rules is not None:
+            update["rules"] = self._state_rules_or_current(rules)
+            if isinstance(rules, str):
+                update["path"] = rules
+        if path is not None:
+            update["path"] = path
+        if anchors is not None:
+            if anchors not in ("genes", "picked", "bed", "table"):
+                raise ValueError("anchors must be 'genes', 'picked', 'bed' or 'table'")
+            update["anchorMode"] = anchors
+        if kinds is not None:
+            update["kinds"] = [k for k in kinds if k in ("tss", "tes")] or ["tss"]
+        if genes is not None:
+            update["pickedGenes"] = [str(g) for g in genes]
+        if bed is not None:
+            update["bedPath"] = bed
+        if table is not None:
+            update["tablePath"] = table
+        request = None
+        if run:
+            import uuid
+            request = f"py-{uuid.uuid4().hex[:12]}"
+            update["run"] = request
+        reply = self._post("/api/jupyter/settings", {"state_rules": update})
+        if request is None:
+            return reply
+        if not wait:
+            return {**(reply if isinstance(reply, dict) else {}), "run_request": request}
+        return self._wait_state_run(request, timeout=timeout, poll_interval=poll_interval)
+
+    def _wait_state_run(self, request: str, *, timeout: float, poll_interval: float) -> dict:
+        """Poll the browser's State rules snapshot until the run request ``request`` finished, failed or was refused."""
+        import time
+        deadline = time.monotonic() + float(timeout)
+        seen = False
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"State rules run {request} not finished after {timeout} s (is a browser connected, "
+                                   "with the hub open?)")
+            snap = self.get_state_rules() or {}
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"State rules run {request} not finished after {timeout} s (is a browser connected, "
+                                   "with the hub open?)")
+            req = snap.get("run_request") or {}
+            outcome = next((o for o in reversed(snap.get("request_outcomes") or []) if isinstance(o, dict)
+                            and o.get("id") == request), None)
+            if not snap or "run_request" not in snap:
+                pass   # no snapshot yet (or a failed read): nothing to judge
+            elif outcome is not None:
+                # The request's own recorded outcome, whoever owns the slot now (audit 63 e4: a run that failed and
+                # then lost the slot to a newer request is a failure, never reported as done).
+                if outcome.get("status") == "done":
+                    return snap
+                if outcome.get("status") == "replaced":
+                    raise RuntimeError(f"State rules run {request} was replaced by another run request "
+                                       f"({req.get('id')}): {outcome.get('message') or ''}".rstrip(": "))
+                if outcome.get("status") == "refused":
+                    raise RuntimeError(f"State rules run refused: {outcome.get('message') or 'no reason given'}")
+                raise RuntimeError(f"State rules run error: {outcome.get('message') or 'no reason given'}")
+            elif req.get("id") == request:
+                seen = True
+                if req.get("status") in ("error", "refused"):
+                    raise RuntimeError(f"State rules run {req['status']}: {req.get('message') or 'no reason given'}")
+                if req.get("status") == "done" and (snap.get("last_run") or {}).get("request") == request:
+                    return snap
+            elif request in (snap.get("replaced_requests") or []):
+                # A newer request replaced this one before it finished (audit 63 o1/e3: even with its table already
+                # shown, its server check had not answered).
+                raise RuntimeError(f"State rules run {request} was replaced by another run request ({req.get('id')})")
+            elif (snap.get("last_run") or {}).get("request") == request and "request_outcomes" not in snap:
+                # An older browser without per-request outcomes: this run finished and a later request owns the slot.
+                return snap
+            elif seen and (snap.get("last_run") or {}).get("request") != request:
+                # Another notebook's request replaced this one before it finished: never report another run as this.
+                raise RuntimeError(f"State rules run {request} was replaced by another run request ({req.get('id')})")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"State rules run {request} not finished after {timeout} s (is a browser connected, "
+                                   "with the hub open?)")
+            time.sleep(max(0.0, min(float(poll_interval), left)))
+
+    STATE_RULES_FILTER_DOC = (
+        "Read filters (each None: the client's read policy, else the server's defaults, as every analysis): "
+        "``min_footprints`` (-1: all reads, including uncalled; 0: every called read), ``spanning`` (Spanning reads "
+        "only: reads spanning ``view``, default the region or the browser's view), ``signal_filters`` (the toolbar's "
+        "signal filters: ``hide_background``, ``exclude_unscored``, ``require_detectable``, ``require_structure``, "
+        "as names or a dict, e.g. ``['hide_background']`` or ``{'hide_background': True}``; the browser's camelCase "
+        "names are accepted; unknown names are refused), ``min_fp_quality``, ``include_duplicates``, "
+        "``include_qcfail``; ``hidden_reads``: {dataset: [read ids]} left out as Hide read leaves them out "
+        "(``'browser'``: the browser's, ``get_feature_selection()['hidden_reads']``); ``read_ids``: {dataset: [read "
+        "ids]} the only reads of that dataset read (a panel's Keep only or focused cluster).")
+
+    SIGNAL_FILTER_NAMES = {"hide_background": "hideBackground", "exclude_unscored": "excludeUnscored",
+                           "require_detectable": "requireDetectable", "require_structure": "requireStructure"}
+
+    @classmethod
+    def _signal_filter_dict(cls, value) -> dict:
+        """The toolbar's signal filters as the server reads them ({camelCase name: bool}) from names (snake_case or
+        the browser's camelCase) or a dict of them; an unknown name is refused, never silently off."""
+        names = cls.SIGNAL_FILTER_NAMES
+        known = {**names, **{v: v for v in names.values()}}
+        if isinstance(value, str):
+            value = [value]
+        if isinstance(value, dict):
+            items = list(value.items())
+        elif isinstance(value, (list, tuple, set)):
+            items = [(k, True) for k in value]
+        else:
+            raise ValueError("signal_filters is a list of names or a dict, e.g. ['hide_background']")
+        out = {v: False for v in names.values()}
+        for k, on in items:
+            if str(k) not in known:
+                raise ValueError(f"Unknown signal filter {k!r}: use {', '.join(names)}")
+            out[known[str(k)]] = bool(on)
+        return out
+
+    def _state_rules_filters(self, body: dict, *, min_footprints=None, spanning=None, view=None, signal_filters=None,
+                             min_fp_quality=None, include_duplicates=None, include_qcfail=None, hidden_reads=None,
+                             region: Optional[dict] = None, read_ids=None) -> dict:
+        """A State rules request's read filters as the browser sends them (query params; ``view`` / ``hidden_reads``
+        in the body): the params for :meth:`_hub_request` (the call's values win over the client's read policy)."""
+        params: Dict[str, Any] = {}
+        if min_footprints is not None:
+            mf = int(min_footprints)
+            if mf < -1:
+                raise ValueError("min_footprints is an integer >= -1 (-1: all reads, including uncalled)")
+            params["min_footprints"] = mf
+            params["hide_uncalled"] = "false" if mf < 0 else "true"
+        if signal_filters is not None:
+            params["signal_filters"] = json.dumps(self._signal_filter_dict(signal_filters), sort_keys=True)
+        if min_fp_quality is not None:
+            params["min_fp_quality"] = int(min_fp_quality)
+        if include_duplicates is not None:
+            params["include_duplicates"] = str(bool(include_duplicates)).lower()
+        if include_qcfail is not None:
+            params["include_qcfail"] = str(bool(include_qcfail)).lower()
+        if spanning is not None:
+            params["spanning"] = str(bool(spanning)).lower()
+        # Spanning reads only: the call's, else the client's read policy (set_read_policy(spanning=True), which the
+        # session puts on the URL): the server applies it only over a view, so the view goes with it either way
+        # (merge audit 63 Codex r1 #6).
+        effective = spanning if spanning is not None else self.get_read_policy().get("spanning")
+        if effective:
+            if view is None:
+                reg = region or self.get_region()
+                view = (int(reg["start"]), int(reg["end"]))
+            body["view"] = [int(view[0]), int(view[1])]
+        elif view is not None:
+            body["view"] = [int(view[0]), int(view[1])]
+        if isinstance(hidden_reads, str):
+            if hidden_reads != "browser":
+                raise ValueError("hidden_reads is {dataset: [read ids]} or 'browser'")
+            sel = self.get_feature_selection() or {}
+            if "hidden_reads" not in sel:
+                raise RuntimeError("The browser has not reported its hidden reads (open it, or pass "
+                                   "hidden_reads={dataset: [read ids]})")
+            hidden_reads = sel.get("hidden_reads") or {}
+        if hidden_reads:
+            body["hidden_reads"] = {str(k): [str(x) for x in v] for k, v in dict(hidden_reads).items()}
+        if read_ids is not None:
+            # The reads a panel shows when it restricts them (Keep only, a focused cluster), as the browser's tab
+            # sends them (3.1.4 merge Codex #7); a dataset not named keeps every read.
+            if not isinstance(read_ids, dict):
+                raise ValueError("read_ids is {dataset: [read ids]}")
+            body["read_ids"] = {str(k): [str(x) for x in v] for k, v in read_ids.items()}
+        return params
+
+    def label_states(self, rules=None, anchors="tss", *, datasets: Union[str, Sequence[str], None] = None,
+                     region: Optional[dict] = None, layers: bool = True, joint: Optional[Sequence[str]] = None,
+                     max_reads: int = 20000, out_tsv: Optional[str] = None, min_footprints: Optional[int] = None,
+                     spanning: Optional[bool] = None, view: Optional[Sequence[int]] = None,
+                     signal_filters: Optional[dict] = None, min_fp_quality: Optional[int] = None,
+                     include_duplicates: Optional[bool] = None, include_qcfail: Optional[bool] = None,
+                     hidden_reads=None, read_ids=None) -> dict:
+        """Label reads at anchors with a rule set, with the Python twin of the browser's State rules engine
+        (``browser/services/state_rules.py``, pinned to it by a shared golden).
+
+        Args:
+            rules: A rule set (dict, schema ``fiberbrowser.state_rules.v1``), a ``*.staterules.json`` path, or None for
+                the browser's current one (else the built-in illustrative example, which is not tuned to any data).
+            anchors: Anchor dicts, ``"tss"`` / ``"tes"`` / ``"tss+tes"`` (genes in ``region`` or the view), gene names,
+                or a BED / TSS-TES table path.
+            datasets: Dataset ids (default: all). region: ``{chrom, start, end}`` for gene anchors (default: the view).
+            layers: Put the states on the reads as layers ``st_<state id>`` (colours, metaprofiles, filters, Plots,
+                Quantify and figures read them). A BAM that already carries the states (``@CO MA-TYPES``) is read
+                directly (``mode == "precomputed"``) and gets no new layers.
+            joint: Two anchor ids: also the joint states of reads evaluated at both.
+            out_tsv: Also write the table as TSV.
+            min_footprints, spanning, view, signal_filters, min_fp_quality, include_duplicates, include_qcfail,
+                hidden_reads, read_ids: the read filters (see ``STATE_RULES_FILTER_DOC``). Anchors on several chromosomes are
+                refused: label one chromosome per call.
+
+        Every call is read whole (its reference span, unclipped by the region). ``clipped`` counts per dataset the
+        reads whose source keeps no whole span for a call the region cut: they are evaluated on the clipped call, never
+        left out.
+
+        Returns ``{rules, table: [{anchor, state, dataset, k, n, share, lo, hi}], tsv, mode, precomputed, datasets,
+        anchors, region, layers, truncated, clipped, joint?}``.
+        """
+        rs = self._state_rules_or_current(rules)
+        body = {"rules": rs, "anchors": self._state_anchors(anchors, region=region), "layers": bool(layers),
+                "max_reads": int(max_reads)}
+        if datasets is not None:
+            body["dataset_ids"] = self._hub_datasets(datasets)
+        if joint:
+            body["joint"] = list(joint)[:2]
+        params = self._state_rules_filters(body, min_footprints=min_footprints, spanning=spanning, view=view,
+                                           signal_filters=signal_filters, min_fp_quality=min_fp_quality,
+                                           include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                                           hidden_reads=hidden_reads, region=region, read_ids=read_ids)
+        out = self._hub_request("post", "/api/state_rules/label", body, params=params or None, timeout=1800)
+        if out_tsv:
+            with open(out_tsv, "w", encoding="utf-8") as fh:
+                fh.write(out.get("tsv") or "")
+        return out
+
+    def get_read_states(self, rules=None, anchors="tss", *, datasets: Union[str, Sequence[str], None] = None,
+                        region: Optional[dict] = None, max_reads: int = 20000, **read_filters) -> List[dict]:
+        """Per read x anchor states: ``[{dataset, read, anchor, states: {state: '1'|'0'|'.'}, calls: {state: [[s, e]]}}]``
+        ('.' = not evaluable: the read does not cover what the state reads). No layers are attached. ``read_filters``:
+        as :meth:`label_states` (min_footprints, spanning, view, signal_filters, ..., hidden_reads)."""
+        rs = self._state_rules_or_current(rules)
+        body = {"rules": rs, "anchors": self._state_anchors(anchors, region=region), "layers": False, "rows": True,
+                "max_reads": int(max_reads)}
+        if datasets is not None:
+            body["dataset_ids"] = self._hub_datasets(datasets)
+        params = self._state_rules_filters(body, region=region, **read_filters)
+        return self._hub_request("post", "/api/state_rules/label", body, params=params or None, timeout=1800).get("rows") or []
+
+    def quantify_states(self, rules=None, anchors="tss", *, datasets: Union[str, Sequence[str], None] = None,
+                        region: Optional[dict] = None, joint: Optional[Sequence[str]] = None,
+                        out_tsv: Optional[str] = None, **read_filters) -> dict:
+        """The State rules table without attaching layers: share of reads in each state per anchor and dataset, with
+        Wilson 95% intervals (and the joint states at two anchors with ``joint``). Same return as :meth:`label_states`;
+        ``read_filters`` as there."""
+        return self.label_states(rules, anchors, datasets=datasets, region=region, layers=False, joint=joint,
+                                 out_tsv=out_tsv, **read_filters)
+
+    def write_state_bam(self, output: str, rules=None, anchors="tss", *, dataset: Optional[str] = None,
+                        region: Optional[dict] = None, **read_filters) -> dict:
+        """Write a BAM dataset's records over the anchors' windows with the state layers in their MA tags
+        (``st_<id>.:start-len``, molecular coordinates), ``XS:Z`` and ``@CO MA-TYPES``; FiberBrowser reads it back as
+        precomputed states. Only the reads the read track shows are written (the read filters; the client's read policy
+        rides on the request); with Min footprint quality set it is refused. Whole BAMs: the FiberHMM command
+        ``fiberhmm-label-states``. ``read_filters``: as :meth:`label_states` (min_footprints, spanning, view,
+        signal_filters, ..., hidden_reads)."""
+        rs = self._state_rules_or_current(rules)
+        body = {"output": output, "rules": rs, "anchors": self._state_anchors(anchors, region=region)}
+        if dataset is not None:
+            body["dataset_id"] = self.resolve_dataset_id(dataset)
+        params = self._state_rules_filters(body, region=region, **read_filters)
+        return self._hub_request("post", "/api/state_rules/write_bam", body, params=params or None, timeout=1800)
+
+    def figure_states(self, rules=None, anchors="tss", *, states: Optional[Sequence[str]] = None,
+                      datasets: Union[str, Sequence[str], None] = None, label_region: Optional[dict] = None,
+                      **figure_kwargs):
+        """A figure with the state layers drawn on the reads: :meth:`label_states` (layers on), the ``st_<id>`` layers
+        switched on in the browser's layer toggles (``states``: only these ids), then :meth:`figure` with
+        ``figure_kwargs`` (region, format, engine ...). The table is drawn by the browser's tab, not by figures
+        (``figure(tracks=['hub'])`` is refused); its numbers are :meth:`quantify_states`."""
+        out = self.label_states(rules, anchors, datasets=datasets, region=label_region, layers=True)
+        wanted = None if states is None else {str(s) for s in states}
+        names = sorted({n for ids in (out.get("layers") or {}).values() for n in ids
+                        if wanted is None or n[len("st_"):] in wanted})
+        if out.get("mode") == "precomputed":
+            names = sorted({n for m in (out.get("precomputed") or {}).values() for sid, n in m.items() if wanted is None or sid in wanted})
+        if names:
+            self.set_display_settings(enabled_mod_types={n: True for n in names})
+        return self.figure(**figure_kwargs)
+
+    def clear_state_layers(self) -> dict:
+        """Remove the ``st_<id>`` state layers from every dataset."""
+        return self._hub_request("post", "/api/state_rules/clear_layers", {})
+
+    # ---------- end of the feature hub (3.2) section ----------
 
     def __repr__(self):
         headless = getattr(self, '_headless_proc', None) is not None
@@ -10894,3 +15023,28 @@ def connect(url: str = "http://localhost:8000") -> BrowserClient:
         BrowserClient instance
     """
     return BrowserClient(url)
+
+
+class QuantifyResult(dict):
+    """BrowserClient.quantify's reply (a dict: result, tsv, header, ...). ``figure()`` is a refusal with a message: a
+    Quantify table's bars are drawn by the browser's card, not by the headless figure."""
+
+    def __init__(self, reply: dict, figure_message: str):
+        super().__init__(reply)
+        self._figure_message = figure_message
+
+    def figure(self, *args, **kwargs):
+        raise NotImplementedError(self._figure_message)
+
+
+class HubRequestError(RuntimeError):
+    """A feature-hub request the server refused: its HTTP ``status``, the server's message (``detail``) and the
+    ``path``."""
+
+    def __init__(self, status: int, detail: str, path: str = ""):
+        super().__init__(f"{detail} (HTTP {status}{', ' + path if path else ''})")
+        self.status, self.detail, self.path = int(status), detail, path
+
+
+class NfrPackUnavailable(RuntimeError):
+    """The server has no NFR analysis pack: NFR families (find_nfrs, get_nfrs, get_nfr_pairs) are not available."""

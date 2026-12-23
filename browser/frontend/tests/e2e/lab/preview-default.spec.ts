@@ -5,6 +5,7 @@
  */
 import { test, expect, panelButton } from '../fixtures/server';
 import type { Page } from '@playwright/test';
+import { hubFlagOn, openFindTool, showRailTile } from '../fixtures/panelActions';
 
 /** Settings → Show preview features as the command palette's toggle reports it ("now on" / "now off"). */
 async function previewSwitch(page: Page): Promise<string> {
@@ -44,6 +45,14 @@ test('release: Preview features are on for a fresh page, and off stays off once 
   await page.waitForLoadState('networkidle');
   expect(await previewSwitch(page)).toBe('off');
   await expect(panelButton(page, 'variants')).toBeVisible();
-  await expect(panelButton(page, 'accessibility')).toBeVisible();
-  await expect(panelButton(page, 'sync-regions')).toBeVisible();
+  await expect(await showRailTile(page, 'sync-regions')).toBeVisible();
+  // The NFR tool is supported too: its tile (flag off), or (flag on, 3.2) no tile and the docked hub's NFR families tab.
+  if (await hubFlagOn(page)) {
+    await expect(panelButton(page, 'accessibility')).toHaveCount(0);
+    await expect(await showRailTile(page, 'feature-hub')).toBeVisible();
+    await expect(await openFindTool(page, 'nfrs')).toBeVisible();
+    await expect(page.getByTestId('hub-tab-nfrs')).toBeVisible();
+  } else {
+    await expect(panelButton(page, 'accessibility')).toBeVisible();
+  }
 });

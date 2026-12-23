@@ -262,3 +262,37 @@ describe('the regions the tour saved', () => {
     expect(catalog.categories.map(c => c.id)).toEqual(expect.arrayContaining([made, sub]));
   });
 });
+
+// 3.2: the Feature hub steps are part of the tour; only the 3.2.x escape hatch (?hub_workspace=0) leaves them out.
+describe('the Feature hub steps', () => {
+  it('follow Plots in Other analyses by default (the Hub button, then the Find tabs); the escape hatch leaves them out', async () => {
+    const { setHubWorkspaceEnabled } = await import('../features/plots/hubWorkspaceFlag');
+    setHubWorkspaceEnabled(false, false);
+    const off = tourSteps(demo as never, false).map(s => s.id);
+    expect(off).not.toContain('feature-hub');
+    expect(off).not.toContain('hub-find');
+    setHubWorkspaceEnabled(true, false);
+    try {
+      const steps = tourSteps(demo as never, false);
+      const ids = steps.map(s => s.id);
+      const at = ids.indexOf('feature-hub');
+      expect(ids.slice(at - 1, at + 2)).toEqual(['plots', 'feature-hub', 'hub-find']);
+      expect(steps.slice(at, at + 2).map(s => s.section)).toEqual(['Other analyses', 'Other analyses']);
+      expect(ids.filter(id => !off.includes(id))).toEqual(['feature-hub', 'hub-find']);
+      expect(tourOutline().map(s => s.id)).toEqual(ids);
+      expect(steps[at].selector).toBe('[data-testid="workspace-hub"]');
+      // The Find step opens the full window itself and leaves it (the next steps are on the reads).
+      const find = steps[at + 1];
+      expect(find.selector).toBe('[data-testid="hub-nav-footprints"]');
+      expect(typeof find.before).toBe('function');
+      expect(typeof find.run).toBe('function');
+      for (const step of steps.slice(at, at + 2)) {
+        for (const [value, prefixOnly] of selectorValues(step)) expect(rendered(value, prefixOnly), `${step.id}: ${value}`).toBe(true);
+        expect(step.text.split(/(?<=[.!?])\s+(?=[A-Z0-9⌘])/).length).toBeLessThanOrEqual(2);
+        expect(step.text.length).toBeLessThanOrEqual(300);
+      }
+    } finally {
+      setHubWorkspaceEnabled(true, false);
+    }
+  });
+});

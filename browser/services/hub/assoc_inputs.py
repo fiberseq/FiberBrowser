@@ -23,10 +23,12 @@ insertion (no placement, only a junction) is left out of M4 and counted, and pai
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import os
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -34,6 +36,8 @@ import numpy as np
 
 STATE_PAD = 2_000
 MAX_HITS_PER_SET = 20_000
+# Records judged for Max gap together (bounded memory; the decision is per record).
+HAP_GAP_BATCH = 2048
 HAP_FETCH_PAD = 5_000
 
 
@@ -148,6 +152,32 @@ def _inside(regions, chrom: str, start: int, end: int) -> bool:
 
 
 # ------------------------------------------------------------------ molecules
+# The reads hidden with Hide read, {browser dataset: read ids}, of the association running in this context (the
+# browser's any-panel rule, hub/selectionParity.ts hiddenReadsByDataset; merge audit 63 Codex r2 #5): no hidden read is
+# admitted as a molecule, so it enters no state table, molecule table or phasing population.
+_HIDDEN_READS: contextvars.ContextVar = contextvars.ContextVar('hub_assoc_hidden_reads', default={})
+
+
+@contextmanager
+def hidden_reads_scope(hidden):
+    """Run an association with these reads hidden ({dataset: [read ids]}; None or {} hides none)."""
+    token = _HIDDEN_READS.set({str(d): {str(x) for x in v if x} for d, v in (hidden or {}).items() if v})
+    try:
+        yield
+    finally:
+        _HIDDEN_READS.reset(token)
+
+
+def read_hidden(dataset: str, *names) -> bool:
+    """Whether any of a read's names is hidden in ``dataset``, as the read track matches its exclusions (a name, or the
+    name without a segment suffix ``_<n>``; state_rules_runtime._row_hidden)."""
+    hidden = _HIDDEN_READS.get().get(str(dataset))
+    if not hidden:
+        return False
+    from services.figure.tracks.reads import strip_segment_suffix
+    return any(n and (str(n) in hidden or strip_segment_suffix(str(n)) in hidden) for n in names)
+
+
 class Molecules:
     """Physical molecules of an analysis: (browser dataset, mol:v1) -> index, with read names, haplotype and channel."""
 
@@ -379,6 +409,9 @@ def scan_set_states(state, table: HitTable, set_id: str, mols: Molecules, datase
                                                     max(src['end'], src['start'] + 1) + STATE_PAD)
                     if hidden[bid] is not None and r.get('qname', '') in hidden[bid]:
                         continue
+                    if read_hidden(bid, r.get('qname', '')):
+                        table.bump('hidden')
+                        continue
                     m = mols.add(bid, molecule_token(r.get('qname', ''), r.get('molecule') or ''), r.get('qname', ''))
                     table.rows.append((i, m, 1 if st == '1' else 0))
                     if r.get('channel'):
@@ -404,6 +437,9 @@ def scan_set_states(state, table: HitTable, set_id: str, mols: Molecules, datase
                 table.bump('not_evaluated')
                 continue
             q = qname_of_key(key)
+            if read_hidden(bid, q, key):
+                table.bump('hidden')
+                continue
             m = mols.add(bid, molecule_token(q), q)
             table.rows.append((i, m, 1 if st == '1' else 0))
             if h.get('hap'):
@@ -526,6 +562,9 @@ def sv_states(state, table: HitTable, mols: Molecules, datasets: Sequence[str], 
                 if allele == 2:
                     table.bump('not_informative')
                     continue
+                if read_hidden(ds, qname):
+                    table.bump('hidden')
+                    continue
                 m = mols.add(ds, molecule_token(qname), qname)
                 table.rows.append((i, m, 1 if allele == 0 else 0))
 
@@ -622,19 +661,37 @@ def native_haplotypes(state, mols: Molecules, regions, tag: str = 'HP') -> int:
                     its.append(bam.fetch(until_eof=True))
                 from .assoc import check_cancel
                 from services.bam_tags import record_passes_call_rule, record_passes_read_policy
-                for it in its:
-                    for n, r in enumerate(it):
-                        if not n & 8191:
-                            check_cancel()
-                        # The records the read track shows: a hidden (duplicate, QC-fail, secondary, under-called)
-                        # record of a chosen molecule never sets its haplotype.
-                        if r.query_name not in wanted or r.is_secondary or r.is_unmapped \
-                                or not record_passes_read_policy(r) or not record_passes_call_rule(r) \
-                                or not record_keeps_signal(r, provenance):
+                from services.compact_read_loader import gap_record_key
+                from services.signal_bam_input import records_gap_rejected
+                from services.signal_evidence import given_max_terminal_gap
+                gap_on = int(given_max_terminal_gap() or 0) > 0
+                batch = []
+
+                def note(records):
+                    # Max gap per record (the loader's own decision), over bounded batches: records are never all held.
+                    gone = records_gap_rejected(path, records) if gap_on else frozenset()
+                    for r in records:
+                        if gone and gap_record_key(r) in gone:
                             continue
                         for i in wanted.get(r.query_name, ()):
                             v = r.get_tag(tag) if r.has_tag(tag) else None
                             mols.note_hap(i, f'HP{v}' if v not in (None, 0, '0') else None)
+
+                for it in its:
+                    for n, r in enumerate(it):
+                        if not n & 8191:
+                            check_cancel()
+                        # The records the read track shows: a hidden (duplicate, QC-fail, secondary, under-called,
+                        # Max gap) record of a chosen molecule never sets its haplotype.
+                        if r.query_name not in wanted or r.is_secondary or r.is_unmapped \
+                                or not record_passes_read_policy(r) or not record_passes_call_rule(r) \
+                                or not record_keeps_signal(r, provenance):
+                            continue
+                        batch.append(r)
+                        if len(batch) >= HAP_GAP_BATCH:
+                            note(batch)
+                            batch = []
+                note(batch)
     for i in range(mols.n):
         if mols.hap_of(i) is not None:
             phased += 1
@@ -853,8 +910,10 @@ def rate_data(state, a_type: str, b_kind: str, regions, datasets: Optional[Seque
         keep, ds_out = [], []
         for k in range(d.n):
             # every browser dataset bound to the scan dataset has its own molecules (HUB 3.4)
+            qk = d.labels['qname'][k]
+            qk = (qk,) if isinstance(qk, str) else tuple(qk)
             for b in binds.get(d.labels['dataset'][k], ()):
-                if not b.startswith('scan:'):
+                if not b.startswith('scan:') and not read_hidden(b, *qk):
                     keep.append(k)
                     ds_out.append(b)
         if not keep:
@@ -899,6 +958,11 @@ def decoded_molecules(state, datasets: Sequence[str], regions, *, max_records: i
     import pysam
     policy = browser_read_policy(state, include_duplicates=include_duplicates, include_qcfail=include_qcfail)
     params = nuc_params(resolve_settings(None)[0])
+    # With Spanning reads only and the browser's view given (the run's states_view), a record must span the view, as
+    # the read track's and the state paths' (provider_states; merge audit 63 Codex 32 r3 #5).
+    from services.signal_evidence import request_spanning
+    from services.feature_states import _VIEW, _same_chrom
+    view = _VIEW.get() if request_spanning() else None
     out: Dict[str, Tuple[list, object]] = {}
     for ds in datasets:
         if cancel is not None and cancel():
@@ -930,11 +994,16 @@ def decoded_molecules(state, datasets: Sequence[str], regions, *, max_records: i
                     name = bam_chrom(refs, c)
                     if name is None:
                         continue
+                    span = (int(view['start']), int(view['end'])) if view and _same_chrom(view.get('chrom'), c) else None
                     for read, _sha, _occ in iter_records(bam, name, int(a), int(b), policy['filters']):
                         if cancel is not None and cancel():
                             from .assoc import Cancelled
                             raise Cancelled()
                         if read.is_supplementary or read.is_secondary:
+                            continue
+                        if read_hidden(ds, read.query_name):
+                            continue
+                        if span is not None and not (read.reference_start <= span[0] and read.reference_end >= span[1]):
                             continue
                         m, _reason = decode_record(read, ctx)
                         if m is None:
@@ -1033,6 +1102,9 @@ def _browser_set_states(state, table, mols, datasets, check_cancel):
                     continue
                 parts = json.loads(key[len('lift-record:v1 '):]) if key.startswith('lift-record:v1 ') else None
                 q = qname_of_key(key)
+                if read_hidden(ds, q, key):
+                    table.bump('hidden')
+                    continue
                 token = parts[0] if parts else molecule_token(q)
                 m = mols.add(ds, token, q)
                 table.rows.append((i, m, int(next(iter(called)))))

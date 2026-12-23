@@ -2,15 +2,16 @@ import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { useBrowserStore } from '../stores/browserStore';
 import { adoptIntoStore, checkServerReadSettings, explicitWrites, joinReadSetting, onServerReadSettings, READ_SETTINGS_POLL_MS,
-  serialWrites, settingsWrite, useExplicitWrites } from './readSettingsJoin';
+  readSettingsRestoreEpoch, serialWrites, settingsWrite, useExplicitWrites } from './readSettingsJoin';
+import { getWorkspaceGeneration } from '../features/checkpoints/workspaceGeneration';
 
 /** The workspace read settings the server confirmed it composes reads with: legacy-layer inference (``legacy``:
  *  JSON [enabled, nuc_min_size]) and the read-end footprint cutoff (``readEnd``: hide_short). ``revision`` counts the
  *  confirmations that changed the server's settings. Reads keyed on these settings (the graph panel) reload on the
  *  confirmed values and revision, not on the local edit: a load sent before the settings POST applied would answer
  *  with the old rows and be cached as current (same mechanism as useConfirmedQualityFilters). */
-export const useConfirmedReadSettings = create<{ legacy: string | null; readEnd: boolean | null; revision: number }>(
-  () => ({ legacy: null, readEnd: null, revision: 0 }));
+export const useConfirmedReadSettings = create<{ legacy: string | null; readEnd: boolean | null; revision: number; pending: number }>(
+  () => ({ legacy: null, readEnd: null, revision: 0, pending: 0 }));
 
 // Writes of each setting go to the server in the order made (Codex r5: true -> false -> true could settle as false).
 const legacyWrites = serialWrites();
@@ -30,7 +31,8 @@ export function useLegacyLayerInferenceSync(enabled: boolean, nucMinSize: number
   const sentWrites = useRef(0);
   useEffect(() => onServerReadSettings((server, invalidate) => {
     const v = server.legacy_layer_inference;
-    if (!v || typeof v.enabled !== 'boolean' || typeof v.nuc_min_size !== 'number' || joined.current !== 'yes') return false;
+    if (!v || typeof v.enabled !== 'boolean' || typeof v.nuc_min_size !== 'number' || (!server._restored && joined.current !== 'yes')) return false;
+    if (server._restored) joined.current = 'yes';
     const applied = JSON.stringify([v.enabled, v.nuc_min_size]);
     const changed = applied !== sent.current;
     if (!changed && !invalidate) return false;
@@ -47,12 +49,20 @@ export function useLegacyLayerInferenceSync(enabled: boolean, nucMinSize: number
     if (!active) return;
     const send = (on: boolean, size: number) => {
       const key = JSON.stringify([on, size]);
+      const originEpoch = readSettingsRestoreEpoch();
+      const originGen = getWorkspaceGeneration();
       sent.current = key;
       sentWrites.current = explicitWrites('legacy_layer_inference');
-      legacyWrites(() => settingsWrite('/api/legacy_layer_inference', { enabled: on, nuc_min_size: size })).then(res => {
+      useConfirmedReadSettings.setState(s => ({ pending: s.pending + 1 }));
+      legacyWrites(() => settingsWrite('/api/legacy_layer_inference', { enabled: on, nuc_min_size: size }, {
+        restoreEpoch: originEpoch,
+        workspaceGeneration: originGen,
+      })).then(res => {
+        if (res.status === 409 || readSettingsRestoreEpoch() !== originEpoch) return null;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
-      }).then((body: { changed?: boolean; enabled?: boolean; nuc_min_size?: number }) => {
+      }).then((body: { changed?: boolean; enabled?: boolean; nuc_min_size?: number } | null) => {
+        if (!body || readSettingsRestoreEpoch() !== originEpoch) return;
         // An answer for a superseded edit: the later POST's answer confirms (and counts) the server's change.
         if (sent.current !== key) return;
         const legacy = typeof body?.enabled === 'boolean' && typeof body?.nuc_min_size === 'number'
@@ -61,7 +71,12 @@ export function useLegacyLayerInferenceSync(enabled: boolean, nucMinSize: number
           const changed = typeof body?.changed === 'boolean' ? body.changed : s.legacy !== legacy;
           return { legacy, revision: s.revision + (changed ? 1 : 0) };
         });
-      }).catch(err => console.error('Failed to sync legacy layer inference settings:', err));
+      }).catch(err => {
+        if (readSettingsRestoreEpoch() !== originEpoch) return;
+        console.error('Failed to sync legacy layer inference settings:', err);
+      }).finally(() => {
+        useConfirmedReadSettings.setState(s => ({ pending: Math.max(0, s.pending - 1) }));
+      });
     };
     if (joined.current === 'joining') return;
     if (joined.current === 'no') {
@@ -119,7 +134,8 @@ export function useReadEndFootprintsSync(hideShort: boolean, active: boolean): v
   const sentWrites = useRef(0);
   useEffect(() => onServerReadSettings((server, invalidate) => {
     const hide = server.read_end_footprints?.hide_short;
-    if (typeof hide !== 'boolean' || joined.current !== 'yes') return false;
+    if (typeof hide !== 'boolean' || (!server._restored && joined.current !== 'yes')) return false;
+    if (server._restored) joined.current = 'yes';
     const changed = hide !== sent.current;
     if (!changed && !invalidate) return false;
     sent.current = hide;
@@ -133,12 +149,20 @@ export function useReadEndFootprintsSync(hideShort: boolean, active: boolean): v
   useEffect(() => {
     if (!active) return;
     const send = (hide: boolean) => {
+      const originEpoch = readSettingsRestoreEpoch();
+      const originGen = getWorkspaceGeneration();
       sent.current = hide;
       sentWrites.current = explicitWrites('read_end_footprints');
-      readEndWrites(() => settingsWrite('/api/read_end_footprints', { hide_short: hide })).then(res => {
+      useConfirmedReadSettings.setState(s => ({ pending: s.pending + 1 }));
+      readEndWrites(() => settingsWrite('/api/read_end_footprints', { hide_short: hide }, {
+        restoreEpoch: originEpoch,
+        workspaceGeneration: originGen,
+      })).then(res => {
+        if (res.status === 409 || readSettingsRestoreEpoch() !== originEpoch) return null;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
-      }).then((body: { changed?: boolean; hide_short?: boolean }) => {
+      }).then((body: { changed?: boolean; hide_short?: boolean } | null) => {
+        if (!body || readSettingsRestoreEpoch() !== originEpoch) return;
         // An answer for a superseded edit: the later POST's answer applies and confirms (writes land in order).
         if (sent.current !== hide) return;
         const store = useBrowserStore.getState();
@@ -150,7 +174,12 @@ export function useReadEndFootprintsSync(hideShort: boolean, active: boolean): v
           const changed = typeof body?.changed === 'boolean' ? body.changed : s.readEnd !== readEnd;
           return { readEnd, revision: s.revision + (changed ? 1 : 0) };
         });
-      }).catch(err => console.error('Failed to sync the read-end footprint setting:', err));
+      }).catch(err => {
+        if (readSettingsRestoreEpoch() !== originEpoch) return;
+        console.error('Failed to sync the read-end footprint setting:', err);
+      }).finally(() => {
+        useConfirmedReadSettings.setState(s => ({ pending: Math.max(0, s.pending - 1) }));
+      });
     };
     if (joined.current === 'joining') return;
     if (joined.current === 'no') {

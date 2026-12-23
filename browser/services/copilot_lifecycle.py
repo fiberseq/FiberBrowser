@@ -266,7 +266,13 @@ def _registered_ollama_model() -> Optional[str]:
 
 # Module-level handle to the managed child process; atexit clean-up reads it.
 _managed_proc: Optional[subprocess.Popen] = None
+_active_model_id: Optional[str] = None
 _backend_lock = threading.Lock()
+
+
+def active_model_id() -> Optional[str]:
+    """Registry id of the MLX Copilot model currently managed/adopted, if known."""
+    return _active_model_id
 
 
 def _http_ok(url: str, timeout: float = 1.0) -> bool:
@@ -354,14 +360,13 @@ def _ranked_models(*, ram_gb: Optional[float] = None) -> list[dict]:
             fit_score = 1  # minimum
         else:
             fit_score = -1  # insufficient
-        # Sort key: (fit, version, size). Newer version always beats older
-        # within the same fit tier, then larger model wins as the tiebreaker.
-        # Without `version` in the key, an old non-quantized v1 would beat a
-        # newer non-quantized v4 of the same tier just because they're equal
-        # on (fit, size).
-        candidates.append((fit_score, version, size, m))
-    candidates.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
-    return [c[3] for c in candidates if c[0] >= 0]
+        # Sort key: (fit, version, size, quantized). Newer version always beats older
+        # within the same fit tier, larger tier wins as tiebreaker, and 4-bit (q4)
+        # beats fp16 within the same tier/version (~4x smaller download, ~3.5x faster
+        # inference on Apple Silicon, with fp16 still available as an opt-in).
+        candidates.append((fit_score, version, size, 1 if m.get("quantized") else 0, m))
+    candidates.sort(key=lambda t: (t[0], t[1], t[2], t[3]), reverse=True)
+    return [c[4] for c in candidates if c[0] >= 0]
 
 
 def _local_model_path(entry: dict) -> Path:
@@ -371,29 +376,9 @@ def _local_model_path(entry: dict) -> Path:
     return COPILOT_HOME / repo_dir
 
 
-def _is_model_cached(entry: dict) -> bool:
-    """True when the model's weights are fully present on disk (no download needed).
-
-    A complete cache must have config.json AND at least one .safetensors weight
-    shard. Checking config.json alone produces silent failures when
-    huggingface_hub's snapshot_download was interrupted mid-pull — the small
-    files commit first, the multi-GB shards download last. A truncated cache
-    leaves config.json + model.safetensors.index.json but zero weight shards,
-    which makes mlx_lm.server crash with `FileNotFoundError: No safetensors
-    found` on every chat request. Local-only entries (no hf_repo) count as
-    cached when their fused_path directory exists.
-    """
-    hf_repo = entry.get("hf_repo")
-    if not hf_repo:
-        if not entry.get("fused_path"):
-            return False
-        local = Path(__file__).resolve().parents[2] / entry["fused_path"]
-        return local.is_dir()
-    target = _local_model_path(entry)
+def _has_complete_weights(target: Path) -> bool:
     if not (target / "config.json").exists():
         return False
-    # A sharded model lists its shards in the index: all of them must be here
-    # (an interrupted pull can leave the first shard but not the rest).
     index = target / "model.safetensors.index.json"
     if index.exists():
         import json
@@ -405,6 +390,25 @@ def _is_model_cached(entry: dict) -> bool:
     return any(target.glob("*.safetensors"))
 
 
+def _is_model_cached(entry: dict) -> bool:
+    """True when the model's weights are fully present on disk (no download needed).
+
+    A complete cache must have config.json AND at least one .safetensors weight
+    shard. Local-only entries (no hf_repo) count as cached when either their
+    COPILOT_HOME directory has complete weights OR their fused_path exists.
+    """
+    target = _local_model_path(entry)
+    hf_repo = entry.get("hf_repo")
+    if not hf_repo:
+        if _has_complete_weights(target):
+            return True
+        if not entry.get("fused_path"):
+            return False
+        local = Path(__file__).resolve().parents[2] / entry["fused_path"]
+        return local.is_dir()
+    return _has_complete_weights(target)
+
+
 def _download_model(entry: dict, *, download: bool = True) -> Optional[Path]:
     """Resolve the fused model path, pulling from HF Hub if needed.
 
@@ -414,12 +418,15 @@ def _download_model(entry: dict, *, download: bool = True) -> Optional[Path]:
     in-app download flow.
     """
     hf_repo = entry.get("hf_repo")
+    target = _local_model_path(entry)
     if not hf_repo:
+        if _has_complete_weights(target):
+            return target
         # No HF repo registered yet; fall back to local fused_path if it exists.
+        if not entry.get("fused_path"):
+            return None
         local = Path(__file__).resolve().parents[2] / entry.get("fused_path", "")
         return local if local.is_dir() else None
-
-    target = _local_model_path(entry)
     if _is_model_cached(entry):
         return target  # already cached and weights present
     if not download:
@@ -570,11 +577,12 @@ def _start_mlx_server(model_path: Path, *, host: str, port: int, log_path: Path,
 
 def _shutdown_managed():
     """atexit hook: SIGTERM the managed child if any, escalate to SIGKILL."""
-    global _managed_proc
+    global _managed_proc, _active_model_id
     if _managed_proc is None:
         return
     if _managed_proc.poll() is not None:
         _managed_proc = None
+        _active_model_id = None
         return
     try:
         if os.name == "nt":  # no process groups on Windows
@@ -587,6 +595,7 @@ def _shutdown_managed():
         time.sleep(0.1)
         if _managed_proc.poll() is not None:
             _managed_proc = None
+            _active_model_id = None
             return
     try:
         if os.name == "nt":
@@ -596,6 +605,7 @@ def _shutdown_managed():
     except (ProcessLookupError, PermissionError, OSError):
         pass
     _managed_proc = None
+    _active_model_id = None
 
 
 def _served_model_ids(url: str, timeout: float = 0.8) -> Optional[list[str]]:
@@ -629,6 +639,9 @@ def _adopt_existing_server(host: str, port: int, entry: Optional[dict] = None) -
     # still loading, or one with no model: not the one asked for).
     if entry is not None and not _serves(model_ids, entry):
         return False
+    global _active_model_id
+    if entry is not None and entry.get("id"):
+        _active_model_id = str(entry["id"])
     _set_active_backend("mlx", mlx_base_url=url)
     print(f"  [copilot] adopting mlx_lm.server already running on {host}:{port}")
     return True
@@ -664,7 +677,9 @@ def _spawn_mlx(args, entry: dict, *, allow_download: bool = True) -> bool:
     if proc is None:
         return False
 
+    global _active_model_id
     _manage(proc)
+    _active_model_id = str(entry.get("id") or model_path.name)
     _set_active_backend("mlx", mlx_base_url=f"http://{host}:{port}")
     print(f"  [copilot] ready: {entry['label']} ({model_path.name}) on {host}:{port}")
     return True
@@ -957,31 +972,33 @@ def _dir_bytes(path: Path) -> int:
 
 
 def _run_download(args, entry: dict) -> None:
-    """Background worker: pull weights, then adopt or spawn the server."""
+    """Background worker: pull weights if not cached, then adopt or spawn the server."""
     try:
-        if entry.get("hf_repo") and not _is_model_cached(entry):
-            offline = hub_offline_problem()
-            if offline:
-                _record_error(offline)
-                with _download_lock:
-                    _download_status.update(state="error", error="offline", message=offline, log_tail=None)
-                return
-        # The exact size needs the Hub (can be slow): here, not in the request.
-        total = _remote_total_bytes(entry)
-        with _download_lock:
-            _download_status["bytes_total"] = total
-            _download_status["message"] = "Downloading model weights…"
-        path = _download_model(entry, download=True)
-        if path is None:
-            err = last_setup_error()
+        already_cached = _is_model_cached(entry)
+        if not already_cached:
+            if entry.get("hf_repo"):
+                offline = hub_offline_problem()
+                if offline:
+                    _record_error(offline)
+                    with _download_lock:
+                        _download_status.update(state="error", error="offline", message=offline, log_tail=None)
+                    return
+            # The exact size needs the Hub (can be slow): here, not in the request.
+            total = _remote_total_bytes(entry)
             with _download_lock:
-                _download_status.update(state="error", error="download failed",
-                                        message=err.get("message") or "Could not download the model files.",
-                                        log_tail=err.get("log_tail"))
-            return
+                _download_status["bytes_total"] = total
+                _download_status["message"] = "Downloading model weights…"
+            path = _download_model(entry, download=True)
+            if path is None:
+                err = last_setup_error()
+                with _download_lock:
+                    _download_status.update(state="error", error="download failed",
+                                            message=err.get("message") or "Could not download the model files.",
+                                            log_tail=err.get("log_tail"))
+                return
         with _download_lock:
             _download_status.update(state="spawning",
-                                    message="Starting the model server (loading the weights into memory)…")
+                                    message="Starting the model server (loading weights into memory)…")
         # A server already serving this model is used as is; our own serving
         # another model is replaced (the port would otherwise be taken).
         port = int(getattr(args, "copilot_port", 8080) or 8080)
@@ -1062,4 +1079,91 @@ def get_download_status() -> dict:
     status["bytes_done"] = bytes_done
     status["pct"] = pct
     return status
+
+
+# ---------------------------------------------------------------------------
+# In-app MLX runtime installation (one-click `pip install mlx-lm huggingface_hub`
+# on Apple Silicon Macs so users don't have to leave the browser for a terminal).
+# ---------------------------------------------------------------------------
+
+_runtime_install_lock = threading.Lock()
+_runtime_install_status: dict = {
+    "state": "idle",   # idle | installing | ready | error
+    "message": "",
+    "output_tail": "",
+}
+
+
+def _run_runtime_install() -> None:
+    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "mlx-lm>=0.24", "huggingface_hub"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        tail = "\n".join(((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-20:])
+        if proc.returncode != 0:
+            with _runtime_install_lock:
+                _runtime_install_status.update(
+                    state="error",
+                    message=f"pip exited with code {proc.returncode}.",
+                    output_tail=tail,
+                )
+            return
+        import importlib
+        importlib.invalidate_caches()
+        prob = mlx_import_problem()
+        if prob is not None:
+            with _runtime_install_lock:
+                _runtime_install_status.update(
+                    state="error",
+                    message=prob,
+                    output_tail=tail,
+                )
+            return
+        with _runtime_install_lock:
+            _runtime_install_status.update(
+                state="ready",
+                message="MLX runtime installed. You can now download and start Copilot.",
+                output_tail=tail,
+            )
+    except Exception as exc:
+        with _runtime_install_lock:
+            _runtime_install_status.update(
+                state="error",
+                message=f"Install failed ({type(exc).__name__}: {exc}).",
+                output_tail="",
+            )
+
+
+def start_runtime_install() -> dict:
+    """Install mlx-lm + huggingface_hub into the active arm64 Python in the background."""
+    with _runtime_install_lock:
+        if _runtime_install_status["state"] == "installing":
+            return dict(_runtime_install_status)
+    host_prob = mlx_host_problem()
+    if host_prob:
+        with _runtime_install_lock:
+            _runtime_install_status.update(state="error", message=host_prob, output_tail="")
+            return dict(_runtime_install_status)
+    if mlx_import_problem() is None:
+        with _runtime_install_lock:
+            _runtime_install_status.update(state="ready", message="MLX runtime is already installed.", output_tail="")
+            return dict(_runtime_install_status)
+    with _runtime_install_lock:
+        _runtime_install_status.update(
+            state="installing",
+            message="Installing mlx-lm and huggingface_hub…",
+            output_tail="",
+        )
+    t = threading.Thread(target=_run_runtime_install, daemon=True)
+    t.start()
+    return dict(_runtime_install_status)
+
+
+def get_runtime_install_status() -> dict:
+    with _runtime_install_lock:
+        return dict(_runtime_install_status)
 

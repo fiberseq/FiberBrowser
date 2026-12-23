@@ -7,6 +7,7 @@
  */
 import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
+import { hubFlagOn } from './fixtures/panelActions';
 import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -119,7 +120,13 @@ test('the top bar button and the shortcuts dialog open it; actions show their ke
   await paletteInput(page).fill('footprints panel');
   await expect(option(page, 'panel:footprint-analysis')).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Enter');
-  await expect.poll(() => store(page, s => s.panels.some((p: any) => p.contentType === 'footprint-analysis' && !p.collapsed))).toBe(true);
+  if (await hubFlagOn(page)) {
+    // 3.2: Footprints is the hub's Footprint classes tab: the docked hub opens at it.
+    await expect.poll(() => store(page, s => s.panels.some((p: any) => p.contentType === 'feature-hub' && !p.collapsed) && s.featureHub.ui.tab === 'footprints')).toBe(true);
+    await expect(page.getByTestId('hub-tab-footprints')).toBeVisible();
+  } else {
+    await expect.poll(() => store(page, s => s.panels.some((p: any) => p.contentType === 'footprint-analysis' && !p.collapsed))).toBe(true);
+  }
 });
 
 test.describe('genes', () => {
@@ -164,7 +171,8 @@ test.describe('genes', () => {
 
 test('the settings search filters the sidebar live and falls back to the palette', async ({ server, page }) => {
   await open(page, server.baseUrl);
-  await page.getByTestId('settings-rail-file').click();
+  await page.getByTestId('settings-rail-toggle').click();
+  await page.getByTestId('settings-tab-file').click();
   const sidebar = page.getByTestId('settings-sidebar');
   await expect(sidebar).toBeVisible();
   const field = page.getByTestId('settings-search-input');

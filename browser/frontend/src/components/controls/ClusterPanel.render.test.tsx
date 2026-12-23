@@ -201,8 +201,11 @@ describe('ClusterPanel toolbar groups', () => {
       expect(toggle.textContent).toBe('');
       expect(toggle.getAttribute('aria-label')).toMatch(/options$/);
       expect(toggle.getAttribute('data-tour')).toBe(`${id}-controls-expand`);
-      expect(byId(`toolbar-group-${id}`)!.firstElementChild!.textContent).toBe(id === 'cluster' ? 'ClusterPanels: all▾' : name);
+      expect(byId(`toolbar-group-${id}`)!.firstElementChild!.textContent).toBe(id === 'cluster' ? 'ClusterPanels: all▾'
+        : id === 'filter' ? 'FilterMin footprints 5(default)' : name);
     }
+    // Min footprints is part of the Filter group's head, folded or open (3.2).
+    expect(byId('toolbar-group-filter')!.firstElementChild!.querySelector('[data-toolbar-head-extra] [data-testid="min-footprints-chip"]')).not.toBeNull();
     expect(byId('toolbar-group-toggle-reads')!.textContent).toBe('Reads');
   });
 

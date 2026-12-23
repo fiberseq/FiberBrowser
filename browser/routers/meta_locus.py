@@ -240,7 +240,9 @@ async def _numbers_route(fn, body, state):
 async def meta_locus_quantify(body: dict = Body(default={}), state=Depends(get_state)):
     """Quantify a window headlessly (services/meta_locus_numbers.quantify): the browser's Quantify card table for a
     meta-locus (meta_locus spec or pool id) or a session's view. Body: meta_locus | session, window ([from, to] bp from
-    the anchor) or window_genomic, spec (QuantSpec: measures, bounds, comparison, value, baseline, ...)."""
+    the anchor) or window_genomic, spec (QuantSpec: measures, bounds, comparison, value, baseline, ...), or hits
+    ([{chrom, start, end, id?, label?}]: quantify over those hits, each read-hit pair a unit; spec bounds 'hits' without
+    hits reads the view's selection)."""
     from services.meta_locus_numbers import quantify
     return await _numbers_route(quantify, body, state)
 

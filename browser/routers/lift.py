@@ -255,6 +255,9 @@ async def lift_difference_reads(dataset_id: str, chrom: str, pos: int = Query(..
                                 end: Optional[int] = Query(None, ge=0), lift_hap: Optional[str] = None,
                                 item_id: Optional[str] = None,
                                 include_sequence: bool = False,
+                                hidden_reads: Optional[str] = Query(None, description="JSON list of read ids hidden in this dataset (Hide read)"),
+                                view_start: Optional[int] = Query(None, ge=0, description="The panel's view, for Spanning reads only"),
+                                view_end: Optional[int] = Query(None, ge=0),
                                 state=Depends(get_state)):
     """Inspect lifted read alleles and chromatin; end defaults to pos+1.
     Explicit end=pos inspects a map insertion. At most 500 source records;
@@ -266,7 +269,19 @@ async def lift_difference_reads(dataset_id: str, chrom: str, pos: int = Query(..
     end = pos + 1 if end is None else end
     if end < pos or end - pos > 50_000:
         raise HTTPException(422, "Inspection requires pos <= end <= pos+50000")
-    return await asyncio.to_thread(difference_reads, state, dataset, chrom, pos, end, lift_hap=lift_hap, item_id=item_id, include_sequence=include_sequence)
+    hidden = None
+    if hidden_reads:
+        import json
+        try:
+            hidden = json.loads(hidden_reads)
+        except ValueError:
+            raise HTTPException(422, "hidden_reads is a JSON list of read ids") from None
+        if not isinstance(hidden, list):
+            raise HTTPException(422, "hidden_reads is a JSON list of read ids")
+    return await asyncio.to_thread(difference_reads, state, dataset, chrom, pos, end, lift_hap=lift_hap, item_id=item_id,
+                                   include_sequence=include_sequence, hidden_reads=hidden,
+                                   view=(view_start, view_end) if view_start is not None and view_end is not None
+                                   and view_end > view_start else None)
 
 
 class MoleculeProvenanceRequest(BaseModel):
@@ -286,6 +301,7 @@ class DifferenceAnalysisRequest(BaseModel):
     include_qcfail: bool = False
     projection_policy: Optional[dict] = None
     contexts: Optional[dict] = None
+    view: Optional[list[int]] = Field(None, min_length=2, max_length=2)   # Spanning reads only (Codex 32 r3 #12)
 
 
 async def _projected_analysis(req, feature, request, state):
@@ -319,7 +335,8 @@ async def _projected_analysis(req, feature, request, state):
         return await run_background(request, key, projected_analysis, state, dataset,
             chrom=req.chrom, start=req.start, end=req.end, feature=feature, target=req.target,
             policy=policy, include_duplicates=req.include_duplicates, include_qcfail=req.include_qcfail, contexts=req.contexts,
-            native_dataset_id=req.native_dataset_id, analysis_scope=req.analysis_scope)
+            native_dataset_id=req.native_dataset_id, analysis_scope=req.analysis_scope,
+            view=tuple(req.view) if req.view and 0 <= req.view[0] < req.view[1] else None)
     except (ValueError, TypeError) as exc:
         raise HTTPException(422, str(exc)) from exc
     except ResourceResult as exc:

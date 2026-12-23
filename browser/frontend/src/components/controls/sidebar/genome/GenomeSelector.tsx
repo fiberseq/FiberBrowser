@@ -9,6 +9,8 @@ import { keptFastaPath } from '../../../../utils/registryGenomeLoad';
 import { GenomeSuggestionHint } from './GenomeSuggestionHint';
 import { CheckCircle, Circle, X } from '../../../ui/Icons';
 import { markReferenceChosen } from '../../../../stores/referenceNoticeStore';
+import { guardDestructiveActionWithContext } from '../../../../features/checkpoints/autoCheckpoint';
+import { releaseProtectionToken } from '../../../../api/checkpoints';
 
 /** Compact genome list with load indicators. */
 export function GenomeSelector() {
@@ -27,10 +29,29 @@ export function GenomeSelector() {
   }, []);
 
   const handleLoad = async (genome: GenomeInfo) => {
+    const hasExistingRef = Boolean((currentGenome && currentGenome !== genome.id) || (useBrowserStore.getState().hasFasta && !currentGenome));
+    let protToken: string | null = null;
+    let protProjectId: string | null = null;
+    let protGen: number | null = null;
+    if (hasExistingRef) {
+      const guard = await guardDestructiveActionWithContext({
+        reason: 'before_reference_change',
+        name: `Before switching reference to ${genome.name || genome.id}`,
+        actionLabel: `change the reference to ${genome.name || genome.id}`,
+      });
+      if (!guard.proceed) return;
+      protToken = guard.protectionToken;
+      protProjectId = guard.projectId;
+      protGen = guard.workspaceGeneration;
+    }
     setLoading(genome.id);
     setError(null);
     try {
-      const res = await loadGenome(genome.id);
+      const res = await loadGenome(genome.id, {
+        ...(protToken ? { protectionToken: protToken } : {}),
+        ...(protProjectId ? { expectedProjectId: protProjectId } : {}),
+        ...(protGen !== null ? { expectedGeneration: protGen } : {}),
+      });
       if (res.success) {
         markReferenceChosen();
         setHasFasta(genomeLoadHasFasta(res));
@@ -64,11 +85,14 @@ export function GenomeSelector() {
         }).catch(() => {});
         setTimeout(() => { void autoSaveNow(); }, 500);
       } else {
+        // A failure after the server committed a sequence: the reference contract refuses the first request that
+        // reads the page's reference (utils/referenceContract, audit 63 e8).
         setError(res.fasta_error || res.gtf_error || 'Failed to load genome');
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load genome');
     } finally {
+      if (protToken) void releaseProtectionToken(protToken, protProjectId);
       setLoading(null);
     }
   };

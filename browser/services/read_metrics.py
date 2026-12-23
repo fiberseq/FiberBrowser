@@ -340,11 +340,63 @@ def nuc_layer_duplicates_primary(read: dict) -> bool:
     cached = read.get("_fiberbrowser_nuc_duplicates_primary")
     if cached is not None:
         return bool(cached)
+    from services.read_columns import IntColumn
     layer = (read.get("layers") or {}).get("nuc") or {}
     layer_intervals = layer.get("intervals") or []
+    raw_primary = read.get("intervals") or []
+    layer_is_col = (
+        type(layer_intervals) is IntColumn
+        and layer_intervals.width is not None
+        and layer_intervals.width >= 3
+    )
+    primary_is_col = (
+        type(raw_primary) is IntColumn
+        and raw_primary.width is not None
+        and raw_primary.width >= 3
+    )
+    if layer_is_col and primary_is_col:
+        pa = raw_primary.array
+        la = layer_intervals.array
+        pos_mask = pa[:, 2] > 0
+        n_pos = int(pos_mask.sum())
+        if la.shape[0] != n_pos:
+            return False
+        if n_pos == 0:
+            return True
+        if n_pos == pa.shape[0]:
+            return bool(np.array_equal(pa[:, :3], la[:, :3]))
+        return bool(np.array_equal(pa[pos_mask, :3], la[:, :3]))
+    if primary_is_col:
+        pa = raw_primary.array
+        pos_mask = pa[:, 2] > 0
+        n_pos = int(pos_mask.sum())
+        if len(layer_intervals) != n_pos:
+            return False
+        if n_pos == 0:
+            return True
+        pos_rows = (pa[:, :3] if n_pos == pa.shape[0] else pa[pos_mask, :3]).tolist()
+        for layer_iv, primary_iv in zip(layer_intervals, pos_rows):
+            if len(layer_iv) < 3 or layer_iv[0] != primary_iv[0] or layer_iv[1] != primary_iv[1] or layer_iv[2] != primary_iv[2]:
+                return False
+        return True
+    if layer_is_col:
+        la = layer_intervals.array
+        primary_intervals = [
+            interval
+            for interval in raw_primary
+            if len(interval) >= 3 and interval[2] > 0
+        ]
+        if la.shape[0] != len(primary_intervals):
+            return False
+        if la.shape[0] == 0:
+            return True
+        for layer_iv, primary_iv in zip(la[:, :3].tolist(), primary_intervals):
+            if layer_iv[0] != primary_iv[0] or layer_iv[1] != primary_iv[1] or layer_iv[2] != primary_iv[2]:
+                return False
+        return True
     primary_intervals = [
         interval
-        for interval in (read.get("intervals") or [])
+        for interval in raw_primary
         if len(interval) >= 3 and interval[2] > 0
     ]
     if len(layer_intervals) != len(primary_intervals):

@@ -5,6 +5,7 @@
  * import from the history slice (no store/API cycle at module load).
  */
 import { addDataset, getDatasets, removeDataset } from '../api/datasets';
+import { restoreReadPoolApi } from '../api/clusterPopout';
 import { activateConsensus } from '../api/consensusWorkflow';
 import { loadDerivedLayers } from '../api/footprints';
 import { useBrowserStore } from '../stores/browserStore';
@@ -190,12 +191,22 @@ export async function reconcileClosedDatasets(
     const ds = pending.shift()!;
     if (isOpen(ds.id)) continue;
     try {
-      const res = ds.live_lift
-        // A live-lift dataset comes back through its own route (its map and settings), never as a plain BAM.
-        ? await (await import('../features/liveLift/api')).addLiveLiftDataset({
-          paths: ds.paths, manifest: ds.live_lift.manifest, haplotypes: ds.live_lift.haplotypes,
-          settings: ds.live_lift.settings, label: ds.label })
-        : await addDataset(ds.paths.length > 1 ? ds.paths : ds.paths[0], ds.label);
+      const res: { success: boolean; dataset?: any; error?: string } = ds.read_pool && ds.read_pool_payload
+        // A cluster pop-out dataset rebuilds from its saved membership payload & source BAMs (never scratch paths).
+        ? await restoreReadPoolApi({
+          id: ds.id,
+          label: ds.label,
+          color: ds.color,
+          read_pool: ds.read_pool,
+          read_pool_payload: ds.read_pool_payload,
+          verify_fingerprints: Boolean(ds.read_pool_payload.source_fingerprints?.length),
+        })
+        : ds.live_lift
+          // A live-lift dataset comes back through its own route (its map and settings), never as a plain BAM.
+          ? await (await import('../features/liveLift/api')).addLiveLiftDataset({
+            paths: ds.paths, manifest: ds.live_lift.manifest, haplotypes: ds.live_lift.haplotypes,
+            settings: ds.live_lift.settings, label: ds.label })
+          : await addDataset(ds.paths.length > 1 ? ds.paths : ds.paths[0], ds.label);
       if (res.success && res.dataset) {
         let opened = res.dataset;
         try {

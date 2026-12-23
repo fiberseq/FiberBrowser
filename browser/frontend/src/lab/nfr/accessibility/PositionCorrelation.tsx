@@ -74,12 +74,15 @@ export function PositionCorrelation({ isFullView = false, locus, regionsDiffer =
       </div>
       {view === 'matrix' ? (
         <CoaccMatrixView genome={genome} reversed={reversed} chrom={chrom} start={start} end={end} datasets={datasets} datasetIds={ids} perDataset={perDataset && ids.length > 1}
-          settings={settings} readIds={scope.effectiveReadIdsByDataset ? undefined : scope.effectiveReadIds} readIdsByDataset={scope.effectiveReadIdsByDataset}
-          readIdsForDataset={scope.readIdsForDataset} singleMaxSize={size} multiMaxSize={size} genes={genes}
+          settings={settings} readIds={(scope.effectiveReadIdsByDataset || scope.effectiveReadScopesByDataset) ? undefined : scope.effectiveReadIds}
+          readIdsByDataset={scope.effectiveReadIdsByDataset}
+          readScopesByDataset={scope.effectiveReadScopesByDataset}
+          readIdsForDataset={scope.readIdsForDataset} readScopeForDataset={scope.readScopeForDataset}
+          singleMaxSize={size} multiMaxSize={size} genes={genes}
           metadata={metadata} onMetadata={setMetadata} />
       ) : (
         <CoaccDifferenceView reversed={reversed} datasets={diffDatasets} chrom={chrom} start={start} end={end} settings={settings}
-          readIdsForDataset={scope.readIdsForDataset} sampleSeed={sampleSeed} size={Math.min(size, 560)} />
+          readIdsForDataset={scope.readIdsForDataset} readScopeForDataset={scope.readScopeForDataset} sampleSeed={sampleSeed} size={Math.min(size, 560)} />
       )}
     </div>
   );

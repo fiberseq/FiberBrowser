@@ -41,6 +41,12 @@ import type {
 import { analysisFilterLabel, analysisRuleTermProblem, filterRuleRequestFields, intersectWithCurrentFilter, normalizeAnalysisRuleScope, normalizeTranscriptionStateRuleKind, resolveClusterRuleRegions, sortRuleRequestFields } from '../utils/analysisRules';
 import { highlightForAction, COPILOT_ANCHORS, type HighlightOptions } from '../utils/copilotAnchors';
 import { isStrandedDafDataset } from '../utils/datasetChemistry';
+import { executeClusterPopout, syncPopoutPanelsFromServer } from '../features/clusterPopout/popOutAction';
+import { refreshPopoutTree } from '../features/popoutTree/popoutTreeActions';
+import { usePopoutTreeStore } from '../features/popoutTree/popoutTreeStore';
+import type { MissingNodeSummary } from '../features/popoutTree/types';
+import { useClusterPopoutStore } from '../features/clusterPopout/popOutStore';
+import type { Dataset } from '../types/dataset';
 import { findTopLocus, isTopLocusStep } from '../utils/topLoci';
 import { runUiCluster, runUiScan } from '../utils/clusterRunner';
 import { invalidateFilterRequests, isCurrentFilterRequest, nextFilterRequest } from '../utils/filterRequests';
@@ -1003,6 +1009,7 @@ async function clusterPeakRegions(
           fingerprint: `displayed:${sk}:${assignedCount}`,
           fit_cohort_key: fitCohortKeysAtStart[dsId],
           fitted_read_ids: Object.keys(assignments),
+          filtered_at_fit: Boolean(currentStoreAtStart.filteredReadIds?.[sk] || currentStoreAtStart.jupyterReadFilter?.[dsId]),
         };
       }
       else if (readIdsMap[dsId] && preparationSamples[sk] && preparationSamples[sk].method !== 'displayed_only_v1') {
@@ -1433,7 +1440,13 @@ async function clusterPeakRegions(
     + (performanceNotes.size ? ` ${[...performanceNotes].join(' ')}` : '');
 }
 
-async function selectPeakAt(chrom: string, position: number, tolerance: number, label = 'nearest peak'): Promise<FirePeak | null> {
+async function selectPeakAt(
+  chrom: string,
+  position: number,
+  tolerance: number,
+  _label = 'nearest peak',
+  additive = false,
+): Promise<FirePeak | null> {
   let nearest = findNearestPeak(chrom, position, tolerance);
   if (!nearest) {
     const store = useBrowserStore.getState();
@@ -1445,8 +1458,42 @@ async function selectPeakAt(chrom: string, position: number, tolerance: number, 
     nearest = findNearestPeak(chrom, position, tolerance);
   }
   if (!nearest) return null;
-  useBrowserStore.getState().replacePeakSelection([nearest.peak.index]);
+  const st = useBrowserStore.getState();
+  if (additive) {
+    const next = Array.from(new Set([...Array.from(st.selectedPeaks), nearest.peak.index]));
+    st.replacePeakSelection(next);
+  } else {
+    st.replacePeakSelection([nearest.peak.index]);
+  }
   return nearest.peak;
+}
+
+async function visiblePeaksSorted(targetChrom: string): Promise<FirePeak[]> {
+  const collect = () => {
+    const s = useBrowserStore.getState();
+    const c = targetChrom || s.chrom;
+    const all = s.getAllPeaks();
+    const inView = all
+      .filter(p => (!p.chrom || sameChrom(p.chrom, c)) && p.end >= s.start && p.start <= s.end)
+      .sort((a, b) => (a.start - b.start) || (a.end - b.end));
+    const seen = new Set<number>();
+    return inView.filter(p => {
+      if (seen.has(p.index)) return false;
+      seen.add(p.index);
+      return true;
+    });
+  };
+  let peaks = collect();
+  if (peaks.length === 0) {
+    const store = useBrowserStore.getState();
+    store.setPeaksLocked(false);
+    if (!(await runUiScan())) {
+      window.dispatchEvent(new CustomEvent('fiberhmm:rescan-rule'));
+      await waitFor(() => collect().length > 0, 9000, 150);
+    }
+    peaks = collect();
+  }
+  return peaks;
 }
 
 export async function executeBrowserAction(
@@ -1573,11 +1620,74 @@ export async function executeBrowserAction(
 
   if (type === 'select_peak_at') {
     const targetChrom = valueAsString(action.chrom, chrom);
+    const additive = Boolean(action.additive);
+    const applySelection = (chosen: FirePeak[]) => {
+      const st = useBrowserStore.getState();
+      const ids = chosen.map(p => p.index);
+      const next = additive ? Array.from(new Set([...Array.from(st.selectedPeaks), ...ids])) : ids;
+      st.replacePeakSelection(next);
+    };
+
+    // 1. Multiple 1-based ordinals: peak_indices: [1, 2]
+    if (Array.isArray(action.peak_indices) && action.peak_indices.length > 0) {
+      const peaks = await visiblePeaksSorted(targetChrom);
+      if (peaks.length === 0) return 'No peaks detected in the current view.';
+      const chosen: FirePeak[] = [];
+      for (const raw of action.peak_indices) {
+        const ord = Number(raw);
+        if (!Number.isFinite(ord) || ord === 0) continue;
+        const idx = ord < 0 ? peaks.length + ord : ord - 1;
+        if (idx >= 0 && idx < peaks.length) chosen.push(peaks[idx]);
+      }
+      if (chosen.length === 0) {
+        return `Requested peak indices out of range (${peaks.length} peaks in view).`;
+      }
+      applySelection(chosen);
+      return `Selected ${chosen.length} peak(s): ${chosen.map(p => `${p.start.toLocaleString()}-${p.end.toLocaleString()}`).join(', ')}.`;
+    }
+
+    // 2. Single 1-based ordinal: peak_index: 2 (or -1 for last)
+    if (action.peak_index !== undefined && action.peak_index !== null) {
+      const ord = Number(action.peak_index);
+      const peaks = await visiblePeaksSorted(targetChrom);
+      if (peaks.length === 0) return 'No peaks detected in the current view.';
+      const idx = ord < 0 ? peaks.length + ord : ord - 1;
+      if (idx < 0 || idx >= peaks.length) {
+        return `Peak #${ord} is out of range (only ${peaks.length} peak${peaks.length === 1 ? '' : 's'} detected in view).`;
+      }
+      const chosen = peaks[idx];
+      applySelection([chosen]);
+      return `Selected peak #${idx + 1} (${chosen.start.toLocaleString()}-${chosen.end.toLocaleString()}).`;
+    }
+
+    // 3. Named selector: which = 'all' | 'strongest' | 'first' | 'last'
+    const which = valueAsString(action.which).toLowerCase();
+    if (which === 'all' || which === 'strongest' || which === 'first' || which === 'last') {
+      const peaks = await visiblePeaksSorted(targetChrom);
+      if (peaks.length === 0) return 'No peaks detected in the current view.';
+      let chosen: FirePeak[];
+      if (which === 'all') chosen = peaks;
+      else if (which === 'first') chosen = [peaks[0]];
+      else if (which === 'last') chosen = [peaks[peaks.length - 1]];
+      else {
+        const best = peaks.reduce((a, b) => ((b.score ?? 0) > (a.score ?? 0) ? b : a), peaks[0]);
+        chosen = [best];
+      }
+      applySelection(chosen);
+      return chosen.length === 1
+        ? `Selected ${which} peak (${chosen[0].start.toLocaleString()}-${chosen[0].end.toLocaleString()}).`
+        : `Selected all ${chosen.length} peaks in view.`;
+    }
+
+    // 4. Genomic position / TSS-relative form
     const position = valueAsNumber(action.position, Math.round((start + end) / 2));
-    const tolerance = valueAsNumber(action.tolerance_bp, 500);
-    const peak = await selectPeakAt(targetChrom, position, tolerance, valueAsString(action.label, 'nearest peak'));
+    const tolerance = valueAsNumber(action.tolerance_bp, 1000);
+    let peak = await selectPeakAt(targetChrom, position, tolerance, valueAsString(action.label, 'nearest peak'), additive);
+    if (!peak && tolerance < 1500) {
+      peak = await selectPeakAt(targetChrom, position, 1500, valueAsString(action.label, 'nearest peak'), additive);
+    }
     if (!peak) {
-      return `No detected peak within ${tolerance} bp of ${targetChrom}:${position.toLocaleString()}.`;
+      return `No detected peak within ${Math.max(tolerance, 1500)} bp of ${targetChrom}:${position.toLocaleString()}.`;
     }
     return `Selected peak ${peak.index} (${peak.start.toLocaleString()}-${peak.end.toLocaleString()}).`;
   }
@@ -1651,8 +1761,9 @@ export async function executeBrowserAction(
     }
 
     const padding = valueAsNumber(action.padding_bp, 5000);
-    const regionStart = Math.max(0, gene ? gene.start - padding : tss - padding);
-    const regionEnd = gene ? gene.end + padding : tss + padding;
+    // Focus around the TSS itself (tss +/- padding) rather than zooming out across a giant gene body.
+    const regionStart = Math.max(0, Math.round(tss - padding));
+    const regionEnd = Math.round(tss + padding);
     const current = useBrowserStore.getState();
     if (!sameChrom(current.chrom, targetChrom) || tss < current.start || tss > current.end) {
       current.pushViewportHistory({ chrom: current.chrom, start: current.start, end: current.end });
@@ -1672,9 +1783,12 @@ export async function executeBrowserAction(
       await waitFor(() => Object.values(useBrowserStore.getState().activeReadIds).some(ids => ids.length > 0), 10000, 150);
     }
 
-    const peak = await selectPeakAt(targetChrom, tss, tolerance, `${gene?.name || targetChrom} TSS peak`);
+    let peak = await selectPeakAt(targetChrom, tss, tolerance, `${gene?.name || targetChrom} TSS peak`);
+    if (!peak && tolerance < 1500) {
+      peak = await selectPeakAt(targetChrom, tss, 1500, `${gene?.name || targetChrom} TSS peak`);
+    }
     if (!peak) {
-      throw new Error(`No detected peak within ${tolerance} bp of ${targetChrom}:${Math.round(tss).toLocaleString()}.`);
+      throw new Error(`No detected peak within ${Math.max(tolerance, 1500)} bp of ${targetChrom}:${Math.round(tss).toLocaleString()}.`);
     }
     // selectPeakAt selected it: cluster as the button would.
     const viaButton = await clusterSelectedLikeButton(`${gene?.name || targetChrom} TSS peak`);
@@ -2780,6 +2894,56 @@ export async function executeBrowserAction(
     const merged = store.mergeSelectedClusters(keys);
     if (!merged) return 'merge_clusters: nothing merged (select at least two clusters in a panel first).';
     return `Merged the selected clusters in ${merged} panel${merged === 1 ? '' : 's'}.`;
+  }
+
+  // ── Cluster pop-outs (3.2) ─────────────────────────────────────────
+  if (type === 'pop_out_clusters') {
+    const rawIds = Array.isArray(action.cluster_ids)
+      ? action.cluster_ids.map(Number).filter(Number.isFinite)
+      : [];
+    if (!rawIds.length) {
+      useClusterPopoutStore.getState().openPicker({
+        invokedPanelId: typeof action.source_panel === 'string' ? action.source_panel : null,
+      });
+      return 'Opened the cluster pop-out picker.';
+    }
+    const modeRaw = valueAsString(action.mode, 'follow').toLowerCase();
+    const mode = modeRaw === 'freeze' || modeRaw === 'snapshot' ? 'freeze' : 'follow';
+    const combine = valueAsString(action.combine, 'union').toLowerCase() === 'separate' ? 'separate' : 'union';
+    const membership = valueAsString(action.membership, 'current').toLowerCase() === 'fit' ? 'fit' : 'current';
+    const minimizeSource = action.minimize_source === undefined ? true : Boolean(action.minimize_source);
+    const res = await executeClusterPopout({
+      invokedPanelId: typeof action.source_panel === 'string' ? action.source_panel : null,
+      clusterIds: rawIds,
+      combine,
+      mode,
+      membership,
+      minimizeSource,
+    });
+    return `Popped out ${res.datasets.length} dataset${res.datasets.length === 1 ? '' : 's'}: ${res.datasets.map(d => d.label).join(', ')}.`;
+  }
+
+  if (type === 'sync_popout_panels') {
+    const datasets = Array.isArray(action.datasets) ? (action.datasets as Dataset[]) : [];
+    const minimizeSource = action.minimize_source === undefined ? true : Boolean(action.minimize_source);
+    syncPopoutPanelsFromServer(datasets, minimizeSource);
+    return `Synced ${datasets.length} pop-out dataset${datasets.length === 1 ? '' : 's'}.`;
+  }
+
+  if (type === 'sync_popout_tree') {
+    const opened = Array.isArray(action.opened_datasets) ? (action.opened_datasets as Dataset[]) : [];
+    if (opened.length > 0) syncPopoutPanelsFromServer(opened, false);
+    const warns = Array.isArray(action.warnings) ? action.warnings.map(String) : [];
+    const totalMissing = typeof action.total_missing_reads === 'number' ? action.total_missing_reads : 0;
+    if (warns.length > 0 || totalMissing > 0) {
+      usePopoutTreeStore.getState().setImportWarnings({
+        warnings: warns,
+        totalMissing,
+        missingByNode: (action.missing_reads_by_node ?? {}) as Record<string, MissingNodeSummary>,
+      });
+    }
+    void refreshPopoutTree({ quiet: true });
+    return 'Synced pop-out tree from server.';
   }
 
   // ── Panels: strands, copies at other loci, best-covered loci ───────

@@ -169,3 +169,154 @@ def test_named_gene_out_of_view_gets_navigation():
     assert nlc.ensure_named_gene_navigation(state, "how do I run clustering?", far, walk) == walk
     nav = {"actions": [{"type": "navigate_region", "chrom": "2R", "start": 1, "end": 2}]}
     assert nlc.ensure_named_gene_navigation(state, "zoom to eve", far, nav) == nav
+
+
+def test_stream_plan_act_mode_keeps_validated_operations(monkeypatch):
+    monkeypatch.setattr(nlc, "COPILOT_BACKEND", "ollama")
+    monkeypatch.setattr(nlc, "list_ollama_models", lambda timeout=1.0: ["qwen2.5:7b"])
+    monkeypatch.setattr(nlc, "resolve_ollama_model", lambda requested, available=None: ("qwen2.5:7b", None))
+    seen_system = []
+
+    def _fake_stream(messages, *, model, timeout):
+        seen_system.append(messages[0]["content"])
+        return iter(_stream_chunks(
+            '<think>act</think>{"summary":"cluster peaks","actions":['
+            '{"type":"set_cluster_method","method":"kmeans"},'
+            '{"type":"set_cluster_k","k":4},'
+            '{"type":"cluster_selected_peaks"}]}'
+        ))
+
+    monkeypatch.setattr(nlc, "_ollama_chat_stream", _fake_stream)
+    events = _collect_events(nlc.stream_natural_language_command(
+        _state(), "cluster with kmeans k=4", {"chrom": "2R", "start": 1, "end": 2},
+        app=_fake_app(), model="qwen2.5", mode="act",
+    ))
+    plan = next(e for e in events if e["event"] == "plan")
+    assert plan["mode"] == "act"
+    assert [a["type"] for a in plan["actions"]] == [
+        "set_cluster_method", "set_cluster_k", "cluster_selected_peaks",
+    ]
+    assert not any("Copilot teaches" in w for w in plan["warnings"])
+    assert seen_system and "Run actions" not in seen_system[0]
+    assert "cluster_selected_peaks" in seen_system[0]
+
+
+def test_mlx_stream_always_uses_served_default_model(monkeypatch):
+    monkeypatch.setattr(nlc, "COPILOT_BACKEND", "mlx")
+    monkeypatch.setattr(
+        nlc, "_cached_probe_mlx_server",
+        lambda timeout=4.0: {"reachable": True, "models": ["mlx-community/unrelated-hf-cache-model"]},
+    )
+    called_models = []
+
+    def _fake_mlx_stream(messages, *, model, timeout):
+        called_models.append(model)
+        return iter(_stream_chunks(
+            '<think>ok</think>{"summary":"scan","actions":[{"type":"scan_peaks"}]}'
+        ))
+
+    monkeypatch.setattr(nlc, "_mlx_chat_stream", _fake_mlx_stream)
+    events = _collect_events(nlc.stream_natural_language_command(
+        _state(), "scan peaks", {"chrom": "2R", "start": 1, "end": 2},
+        app=_fake_app(), model="mlx-community/unrelated-hf-cache-model", mode="act",
+    ))
+    assert called_models == [nlc.MLX_SERVED_MODEL]
+    plan = next(e for e in events if e["event"] == "plan")
+    assert [a["type"] for a in plan["actions"]] == ["scan_peaks"]
+
+
+def test_compact_act_prompt_stays_small_on_full_app():
+    from fastapi import FastAPI
+    from routers.registry import register_api_routers
+
+    app = FastAPI()
+    register_api_routers(app)
+    prompt = nlc.build_copilot_system_prompt(app, teach_only=False)
+    assert len(prompt) < 25_000, f"Action prompt regressed to {len(prompt)} chars"
+    assert "/api/checkpoints" in prompt
+    assert "/api/app/performance" in prompt
+
+
+def test_act_multistep_ordinal_peak_and_viewport_tss():
+    from data.copilot_dataset.mock_state import make_mock_state
+
+    state = make_mock_state()
+    ctx = {
+        "chrom": "2R",
+        "start": 9_972_000,
+        "end": 9_979_000,
+        "currentGenome": "dm6",
+        "peaks": [
+            {"ordinal": 1, "index": 0, "chrom": "2R", "start": 9_973_800, "end": 9_974_200, "center": 9_974_000, "selected": False},
+            {"ordinal": 2, "index": 1, "chrom": "2R", "start": 9_975_500, "end": 9_975_900, "center": 9_975_700, "selected": False},
+        ],
+    }
+
+    # 1. _user_message includes both Genes in view (eve TSS) and 1-based Detected peaks
+    msg = nlc._user_message(state, "cluster the 2nd peak", ctx)
+    assert "Genes in view:" in msg and "eve" in msg
+    assert "Detected peaks in view (2 total, 1-based left-to-right):" in msg
+    assert "#2 9,975,500-9,975,900" in msg
+
+    # 2. Implicit "cluster the tss" resolves to eve from viewport GTF without naming eve
+    tss_plan = nlc._validate_plan(state, {"summary": "Cluster TSS", "actions": [{"type": "cluster_peak_at_gene_tss"}]}, context=ctx)
+    assert len(tss_plan["actions"]) == 1
+    assert tss_plan["actions"][0]["type"] == "cluster_peak_at_gene_tss"
+    assert tss_plan["actions"][0]["gene_name"] == "eve"
+    assert tss_plan["actions"][0]["tss"] == 9_974_000
+
+    # 3. Direct select_peak_at with peak_index=2 + cluster_selected_peaks validates cleanly
+    p2 = nlc._validate_plan(state, {"summary": "Cluster peak #2", "actions": [
+        {"type": "select_peak_at", "peak_index": 2},
+        {"type": "cluster_selected_peaks"},
+    ]}, context=ctx)
+    assert p2["actions"][0]["peak_index"] == 2
+    assert p2["actions"][1]["type"] == "cluster_selected_peaks"
+
+    # 4. Guessed raw coordinates for "2nd peak" are refined to exact peak_index=2
+    guessed = nlc._validate_plan(state, {"summary": "Cluster 2nd peak", "actions": [
+        {"type": "scan_peaks"},
+        {"type": "select_peak_at", "chrom": "2R", "position": 9_975_000},
+        {"type": "cluster_selected_peaks"},
+    ]}, context=ctx)
+    refined = nlc.refine_act_peak_clustering_plan(state, "cluster the reads based on the 2nd peak", ctx, guessed)
+    assert refined["actions"][1]["peak_index"] == 2
+
+    # 5. Missing select_peak_at between navigate_gene(eve) + scan_peaks + cluster_selected_peaks on "cluster the eve tss"
+    #    inserts select_peak_at(eve TSS) and drops redundant zoom-out navigate_region because eve TSS is already in view!
+    nav_scan_cluster = nlc._validate_plan(state, {"summary": "Cluster eve TSS", "actions": [
+        {"type": "navigate_gene", "gene": "eve"},
+        {"type": "scan_peaks"},
+        {"type": "cluster_selected_peaks"},
+    ]}, context=ctx)
+    fixed_tss = nlc.refine_act_peak_clustering_plan(state, "cluster the eve tss", ctx, nav_scan_cluster)
+    assert [a["type"] for a in fixed_tss["actions"]] == ["scan_peaks", "select_peak_at", "cluster_selected_peaks"]
+    assert fixed_tss["actions"][1]["position"] == 9_974_000
+
+    # 6. Two chained select_peak_at calls automatically mark the 2nd additive=True
+    multi = nlc._validate_plan(state, {"summary": "Two peaks", "actions": [
+        {"type": "select_peak_at", "peak_index": 1},
+        {"type": "select_peak_at", "peak_index": 2},
+        {"type": "cluster_selected_peaks"},
+    ]}, context=ctx)
+    assert multi["actions"][0]["additive"] is False
+    assert multi["actions"][1]["additive"] is True
+
+    # 7. Hallucinated example gene ("FAKE_HALLUC") not in user's command falls back to viewport gene (eve)
+    halluc = nlc._validate_plan(
+        state,
+        {"summary": "Cluster TSS", "actions": [{"type": "cluster_peak_at_gene_tss", "gene": "FAKE_HALLUC"}]},
+        context=ctx,
+        command_text="cluster around the tss",
+    )
+    assert len(halluc["actions"]) == 1
+    assert halluc["actions"][0]["gene_name"] == "eve"
+    # While an explicitly requested unknown gene still reports an error cleanly
+    explicit_missing = nlc._validate_plan(
+        state,
+        {"summary": "Cluster TSS", "actions": [{"type": "cluster_peak_at_gene_tss", "gene": "FAKE_HALLUC"}]},
+        context=ctx,
+        command_text="cluster the FAKE_HALLUC tss",
+    )
+    assert explicit_missing["actions"] == []
+    assert any("FAKE_HALLUC" in w for w in explicit_missing["warnings"])

@@ -12,6 +12,7 @@ import { test, expect, panelButton } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import type { ServerFixture } from './fixtures/server';
+import { openHubTab, openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -63,7 +64,7 @@ async function findClasses(page: Page, server: ServerFixture) {
     body.parameters = { ...(body.parameters ?? {}), compute: { ...(body.parameters?.compute ?? {}), cores: CORES } };
     await route.continue({ postData: JSON.stringify(body) });
   });
-  await panelButton(page, 'footprint-analysis').click();
+  await openHubTab(page, 'footprint-analysis');
   const panel = page.getByTestId('consensus-tools');
   await expect(panel).toBeVisible();
   await panel.getByText('Advanced: edit classes, export, algorithm settings', { exact: true }).click();
@@ -120,7 +121,7 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   await cluster(page);
   await findClasses(page, server);
 
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.getByRole('button', { name: 'Charts', exact: true }).click();
   await panel.getByRole('group', { name: 'Chart', exact: true }).locator('[data-analysis-tab="profiles"]').click();
@@ -314,6 +315,26 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   await expect(card.getByTestId('quant-tests')).toContainText('Equal shares across groups');
   if (SHOTS) { await page.waitForTimeout(300); await card.screenshot({ path: `${SHOTS}/families_shares_bars.png` }); }
 
+  // Quantify by selection (3.2, comparison 'selection'): nothing selected says how; two classes right-clicked in the
+  // class track → the first one's carriers vs non-carriers, the other's share measured by default (as Combinations).
+  await card.getByTestId('quant-comparison').selectOption('selection');
+  await expect(card.getByTestId('quant-blocker')).toContainText('no classes selected');
+  const classGlyphs = page.locator('[data-testid^="consensus-family-track-"] g[data-family-id]');
+  await expect(classGlyphs.nth(1)).toBeVisible({ timeout: 30_000 });
+  for (const i of [0, 1]) { await classGlyphs.nth(i).click({ button: 'right' }); await page.keyboard.press('Escape'); }
+  await expect.poll(() => getState(page, s => s.selectedFeatures.filter((f: any) => f.kind === 'fp-class').length)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().updateQuantSpec({ measures: [] }));
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
+  await expect(card.getByTestId('quant-selection-group-by')).toBeVisible();
+  const selCells = JSON.parse((await card.getByTestId('quant-shown').getAttribute('data-cells'))!) as Array<{ measure: string; group: string }>;
+  expect(selCells.length).toBeGreaterThan(0);
+  expect(selCells.every(c => c.measure.startsWith('sel:') && /^sel:(1|0|na)\|/.test(c.group))).toBe(true);
+  expect(new Set(selCells.map(c => c.group.split('|')[0]))).toEqual(new Set(['sel:1', 'sel:0', ...(selCells.some(c => c.group.startsWith('sel:na')) ? ['sel:na'] : [])]));
+  if (SHOTS) { await page.waitForTimeout(300); await card.screenshot({ path: `${SHOTS}/selection_carriers.png` }); }
+  // Back to clusters and the families picked above.
+  await page.evaluate(ids => { const s = (window as any).__FIBERBROWSER_STORE__.getState(); s.updateQuantSpec({ comparison: 'clusters', measures: ids }); s.setSelectedFeatures([]); }, famIds);
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 60_000 });
+
   // Enrichment over the pooled share (log2), sorted by spread across clusters.
   await card.getByTestId('quant-value').selectOption('enrichment');
   await expect(card.getByTestId('quant-axis')).toContainText('log2 vs the groups shown, pooled');
@@ -328,7 +349,8 @@ test('quantify a window on the cluster profiles: layers and footprint families p
   await card.getByTestId('quant-tsv').click();
   const tsv = await (await download).path();
   const text = readFileSync(tsv!, 'utf8');
-  expect(text.split('\n').find(l => l.startsWith('measure\t'))).toContain('n_reads');
+  // Each footprint family has its own window (its family span): the TSV leads with the window columns.
+  expect(text.split('\n').find(l => l.startsWith('window\twindow_span\tstat\tmeasure\t'))).toContain('n_reads');
   expect(text.split('\n').filter(l => l && !l.startsWith('#')).length).toBe(1 + groups * famIds.length);
   if (SHOTS) await card.screenshot({ path: `${SHOTS}/families_table.png` });
 

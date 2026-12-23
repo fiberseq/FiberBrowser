@@ -9,6 +9,8 @@ from operator import add, itemgetter
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
+import numpy as np
+
 from models.domain import CigarCoordMapper
 from services.sv_events import (
     SV_MIN_LEN_DEFAULT,
@@ -24,7 +26,7 @@ from services.circular_genome import (
     wrap_passes,
 )
 from services.bam_tags import (footprint_call_summary, interval_tag_pair, legacy_msps_match_ma, ma_call_arrays,
-                               read_has_footprint_calls)
+                               parse_ma_context, read_has_footprint_calls)
 from services.diagnostics import env_flag_enabled, log_if_enabled
 from utils.validation import is_url
 
@@ -43,13 +45,13 @@ def _lift_columns(read_data):
     import numpy as np
     from services.read_columns import read_only, wrap
 
-    groups = [(read_data, key) for key in ('intervals', 'fire', 'methyl_m6a', 'methyl_m5c',
-                                          'possible_deam_ct', 'possible_deam_ga')]
+    groups = [(read_data, key) for key in ('intervals', 'fire', 'deam', 'methyl_m6a', 'methyl_m5c',
+                                          'methyl', 'possible_deam_ct', 'possible_deam_ga')]
     groups.extend((layer, 'intervals') for layer in (read_data.get('layers') or {}).values()
                   if isinstance(layer, dict))
     for group, key in groups:
         values = group.get(key)
-        if not isinstance(values, list) or len(values) < 16:
+        if not isinstance(values, list) or len(values) < 4:
             continue
         try:
             array = np.asarray(values)
@@ -200,43 +202,59 @@ def _extent_union(*extents):
 
 
 def ma_footprint_query_spans(ma_tags, *, read_length: int, is_reverse: bool,
-                             family_contracts=None) -> list:
+                             family_contracts=None, parsed_ma=None) -> list:
     """A read's MA footprint calls (nuc, tf, fp_v2) as SEQ-frame query
     ``(name, start, end)``, over the whole read, with the section and frame
     rules of ``parse_ma_aq_tags_into_layers``."""
-    from services.bam_tags import CONSENSUS_MOLECULAR_COORDINATES, ma_group_frame, ma_intervals, ma_tag_is_spec
-    if ma_tags is None or not ma_tags[0] or not isinstance(ma_tags[0], str) or not ma_tag_is_spec(ma_tags[0]):
+    from services.bam_tags import (
+        CONSENSUS_MOLECULAR_COORDINATES,
+        parse_ma_context,
+    )
+    if parsed_ma is None:
+        if ma_tags is None or not ma_tags[0] or not isinstance(ma_tags[0], str):
+            return []
+        parsed_ma = parse_ma_context(ma_tags[0], ma_tags[1], ma_tags[2], ma_tags[3])
+    if parsed_ma is None:
         return []
     spans = []
     spec_by_name: Dict[str, str] = {}
-    for part in ma_tags[0].split(";")[1:]:
-        type_sig, sep, body = part.partition(":")
-        if not sep:
-            continue
-        # The layer parser's strand split: the first of '+', '-', '.' found.
-        strand_idx = next((i for i in (type_sig.find(c) for c in "+-.") if i >= 0), -1)
-        if strand_idx <= 0:
-            continue
-        name, qualspec = type_sig[:strand_idx], type_sig[strand_idx + 1:]
-        if name not in _MA_FOOTPRINT_TYPES:
+    group_frame = parsed_ma.group_frame
+    contracts = family_contracts or {}
+    for section_index, name, strand_char, qualspec, body, is_plain in parsed_ma.sections:
+        if not name or name not in _MA_FOOTPRINT_TYPES:
             continue
         # A later same-name section with another quality spec is skipped there.
         if spec_by_name.setdefault(name, qualspec) != qualspec:
             continue
-        contract = (family_contracts or {}).get(name, {})
-        molecular = (ma_group_frame(ma_tags[3]).is_molecular(name, type_sig[strand_idx])
-                     or contract.get("coordinates") == CONSENSUS_MOLECULAR_COORDINATES)
+        molecular = (
+            group_frame.is_molecular(name, strand_char)
+            or contracts.get(name, {}).get("coordinates") == CONSENSUS_MOLECULAR_COORDINATES
+        )
         flip = bool(molecular and is_reverse and read_length)
-        for q_start, q_end, _length, _annotation in ma_intervals(body)[1]:
+        _ann, raw_starts, raw_ends, _raw_lengths, parsed_fallback = parsed_ma.section_arrays(
+            section_index, body, is_plain
+        )
+        if raw_starts is not None:
+            if len(raw_starts) == 0:
+                continue
             if flip:
-                q_start, q_end = read_length - q_end, read_length - q_start
-            spans.append((name, q_start, q_end))
+                s_list = (read_length - raw_ends).tolist()
+                e_list = (read_length - raw_starts).tolist()
+            else:
+                s_list = raw_starts.tolist()
+                e_list = raw_ends.tolist()
+            spans.extend((name, q_start, q_end) for q_start, q_end in zip(s_list, e_list))
+        else:
+            for q_start, q_end, _length, _annotation in parsed_fallback:
+                if flip:
+                    q_start, q_end = read_length - q_end, read_length - q_start
+                spans.append((name, q_start, q_end))
     return spans
 
 
 def ma_footprint_call_extent(ma_tags, coord_mapper, ref_start: int, ref_end: int, *,
                              read_length: int, is_reverse: bool, family_contracts=None,
-                             spans=None, skip=None):
+                             spans=None, skip=None, parsed_ma=None):
     """Absolute reference ``(start, end)`` of a read's MA footprint calls
     (nuc, tf, fp_v2) over its whole alignment, or None.
 
@@ -256,13 +274,82 @@ def ma_footprint_call_extent(ma_tags, coord_mapper, ref_start: int, ref_end: int
               or getattr(coord_mapper, "query_interval_to_ref", None))
     if not callable(to_ref):
         return None
+
+    # Fast O(N) extreme-endpoint check on already-parsed MA arrays (avoids building
+    # and sorting Python span tuples when the leftmost and rightmost calls map cleanly).
+    if parsed_ma is not None and spans is None and not skip and type(coord_mapper) is CigarCoordMapper:
+        from services.bam_tags import CONSENSUS_MOLECULAR_COORDINATES
+        group_frame = parsed_ma.group_frame
+        contracts = family_contracts or {}
+        spec_by_name: Dict[str, str] = {}
+        min_pair = None
+        max_pair = None
+        any_arrays = False
+        all_arrays = True
+        for section_index, name, strand_char, qualspec, body, is_plain in parsed_ma.sections:
+            if not name or name not in _MA_FOOTPRINT_TYPES:
+                continue
+            if spec_by_name.setdefault(name, qualspec) != qualspec:
+                continue
+            _ann, raw_starts, raw_ends, _raw_lengths, _parsed = parsed_ma.section_arrays(
+                section_index, body, is_plain
+            )
+            if raw_starts is None:
+                all_arrays = False
+                break
+            if len(raw_starts) == 0:
+                continue
+            any_arrays = True
+            molecular = (
+                group_frame.is_molecular(name, strand_char)
+                or contracts.get(name, {}).get("coordinates") == CONSENSUS_MOLECULAR_COORDINATES
+            )
+            if molecular and is_reverse and read_length:
+                s_arr = read_length - raw_ends
+                e_arr = read_length - raw_starts
+            else:
+                s_arr = raw_starts
+                e_arr = raw_ends
+            i_min = int(s_arr.argmin())
+            i_max = int(e_arr.argmax())
+            cand_min = (int(s_arr[i_min]), int(e_arr[i_min]))
+            cand_max = (int(s_arr[i_max]), int(e_arr[i_max]))
+            if min_pair is None or cand_min < min_pair:
+                min_pair = cand_min
+            if max_pair is None or cand_max[1] > max_pair[1]:
+                max_pair = cand_max
+        if all_arrays:
+            if not any_arrays:
+                return None
+            r0_s, r0_e = to_ref(min_pair[0], min_pair[1] - 1)
+            r1_s, r1_e = to_ref(max_pair[0], max_pair[1] - 1)
+            if (r0_s is not None and r0_e is not None and min(r0_e, ref_end) > max(r0_s, ref_start)
+                    and r1_s is not None and r1_e is not None and min(r1_e, ref_end) > max(r1_s, ref_start)):
+                lo = max(int(r0_s), ref_start)
+                hi = min(int(r1_e), ref_end)
+                return (lo, hi) if hi > lo else None
+
     if spans is None:
         spans = ma_footprint_query_spans(
-            ma_tags, read_length=read_length, is_reverse=is_reverse, family_contracts=family_contracts)
+            ma_tags, read_length=read_length, is_reverse=is_reverse,
+            family_contracts=family_contracts, parsed_ma=parsed_ma,
+        )
     spans = [(q_start, q_end) for _name, q_start, q_end in spans
              if not skip or (q_start, q_end) not in skip]
     if not spans:
         return None
+
+    # Try the minimum-start and maximum-end spans in O(N) before falling back to two O(N log N) sorts.
+    if type(coord_mapper) is CigarCoordMapper:
+        lo_span = min(spans)
+        hi_span = max(spans, key=itemgetter(1))
+        r0_s, r0_e = to_ref(lo_span[0], lo_span[1] - 1)
+        r1_s, r1_e = to_ref(hi_span[0], hi_span[1] - 1)
+        if (r0_s is not None and r0_e is not None and min(r0_e, ref_end) > max(r0_s, ref_start)
+                and r1_s is not None and r1_e is not None and min(r1_e, ref_end) > max(r1_s, ref_start)):
+            lo = max(int(r0_s), ref_start)
+            hi = min(int(r1_e), ref_end)
+            return (lo, hi) if hi > lo else None
 
     def first_mapped(ordered, pick):
         for q_start, q_end in ordered:
@@ -561,6 +648,59 @@ def map_tagged_footprints(
     query_to_ref_many = getattr(query_mapper, "query_to_ref_many", None)
     footprints = []
     if callable(query_interval_to_ref):
+        n = min(len(fp_starts_query), len(fp_lengths))
+        if (n >= 64 and type(query_mapper) is CigarCoordMapper
+                and getattr(query_interval_to_ref, "__func__", None) is CigarCoordMapper.footprint_to_ref):
+            try:
+                starts_arr = np.asarray(fp_starts_query[:n], dtype=np.int64)
+                lengths_arr = np.asarray(fp_lengths[:n], dtype=np.int64)
+                _safe = (
+                    int(starts_arr.min()) > -(10**17) and int(starts_arr.max()) < 10**17
+                    and int(lengths_arr.min()) > -(10**17) and int(lengths_arr.max()) < 10**17
+                )
+            except (OverflowError, ValueError, TypeError):
+                _safe = False
+            if _safe:
+                if min_fp_quality > 0 and fp_qualities is not None:
+                    n_q = len(fp_qualities)
+                    keep_indices = [
+                        i for i in range(n)
+                        if i >= n_q or fp_qualities[i] >= min_fp_quality
+                    ]
+                    if not keep_indices:
+                        return footprints
+                    idx_arr = np.asarray(keep_indices, dtype=np.int64)
+                    r_starts, r_ends = query_mapper.footprint_to_ref_batch(starts_arr[idx_arr], lengths_arr[idx_arr])
+                    for tag_index, fp_ref_start, fp_ref_end in zip(keep_indices, r_starts, r_ends):
+                        if fp_ref_start is None or fp_ref_end is None:
+                            continue
+                        fp_q = fp_qualities[tag_index] if tag_index < n_q else None
+                        footprints.append((fp_ref_start, fp_ref_end, fp_lengths[tag_index], fp_q, tag_index))
+                    return footprints
+                r_starts, r_ends = query_mapper.footprint_to_ref_batch(starts_arr, lengths_arr)
+                if fp_qualities is None:
+                    for tag_index, (fp_ref_start, fp_ref_end, fp_len) in enumerate(zip(r_starts, r_ends, fp_lengths)):
+                        if fp_ref_start is None or fp_ref_end is None:
+                            continue
+                        footprints.append((fp_ref_start, fp_ref_end, fp_len, None, tag_index))
+                elif len(fp_qualities) >= n:
+                    for tag_index, (fp_ref_start, fp_ref_end, fp_len, fp_q) in enumerate(
+                            zip(r_starts, r_ends, fp_lengths, fp_qualities)):
+                        if fp_ref_start is None or fp_ref_end is None:
+                            continue
+                        footprints.append((fp_ref_start, fp_ref_end, fp_len, fp_q, tag_index))
+                else:
+                    n_q = len(fp_qualities)
+                    for tag_index, (fp_ref_start, fp_ref_end, fp_len) in enumerate(zip(r_starts, r_ends, fp_lengths)):
+                        if fp_ref_start is None or fp_ref_end is None:
+                            continue
+                        footprints.append((
+                            fp_ref_start, fp_ref_end, fp_len,
+                            fp_qualities[tag_index] if tag_index < n_q else None,
+                            tag_index,
+                        ))
+                return footprints
+
         for tag_index, (fp_start, fp_len) in enumerate(zip(fp_starts_query, fp_lengths)):
             if min_fp_quality > 0 and fp_qualities is not None:
                 if tag_index < len(fp_qualities) and fp_qualities[tag_index] < min_fp_quality:
@@ -656,8 +796,8 @@ def walk_read_intervals(blocks, read_start: int, read_end: int, region_start: in
     prev = None if hide_terminal_gaps else int(read_start)
     if call_lo is not None and blocks and call_lo < int(blocks[0][0]):
         prev = call_lo
-    for i, (fp_start, fp_end, fp_size) in enumerate(blocks):
-        fp_start, fp_end = int(fp_start), int(fp_end)
+    for i, block in enumerate(blocks):
+        fp_start, fp_end, fp_size = int(block[0]), int(block[1]), int(block[2])
         if prev is not None and fp_start > prev:
             if i == 0 and not hide_terminal_gaps:
                 # Leading terminal gap (shown only when terminal gaps are): its
@@ -666,7 +806,7 @@ def walk_read_intervals(blocks, read_start: int, read_end: int, region_start: in
             else:
                 add_gap(prev, fp_start, -(fp_start - prev))
         if fp_end > region_start and fp_start < region_end:
-            out.append((max(fp_start, region_start), min(fp_end, region_end), int(fp_size), i))
+            out.append((max(fp_start, region_start), min(fp_end, region_end), fp_size, i))
         prev = fp_end if prev is None else max(prev, fp_end)
     if not hide_terminal_gaps and prev is not None and int(read_end) > prev:
         add_gap(prev, int(read_end), -(min(int(read_end), region_end) - max(prev, region_start)))
@@ -710,6 +850,23 @@ def terminal_gap_rejects(sorted_footprints, ref_start: int, ref_end: int,
     leading_gap = first_call - ref_start
     trailing_gap = ref_end - last_call
     return leading_gap > terminal_gap_threshold or trailing_gap > terminal_gap_threshold
+
+
+def _attach_legacy_sources(layers: dict, intervals, sources) -> None:
+    """Layers inferred from the primary calls (tf / nuc / msp from ns/nl) take those calls' whole spans
+    (``keep_source_spans``): each interval its primary interval's source, else none (the layer keeps no sources)."""
+    if not sources or len(sources) != len(intervals):
+        return
+    by_span = {}
+    for iv, src in zip(intervals, sources):
+        by_span.setdefault((int(iv[0]), int(iv[1])), list(src))
+    for layer in layers.values():
+        ivs = layer.get("intervals") if isinstance(layer, dict) else None
+        if not ivs:
+            continue
+        found = [by_span.get((int(iv[0]), int(iv[1]))) for iv in ivs]
+        if all(f is not None for f in found):
+            layer["source_intervals"] = found
 
 
 def _pre_admission_terminal_gap_rejects(
@@ -843,6 +1000,7 @@ def build_intervals_from_footprints(
     lq_qualities: Optional[list[int]] = None,
     rq_qualities: Optional[list[int]] = None,
     call_extent: Optional[tuple[int, int]] = None,
+    sources: Optional[list] = None,
     terminal_gap_rule: Optional[int] = None,
 ) -> tuple[list[list[int]], list[int], list[int], list[int], bool]:
     """Build compact intervals and quality arrays from mapped footprints.
@@ -851,11 +1009,17 @@ def build_intervals_from_footprints(
     calls (MA nuc/tf/fp_v2 over the whole read). With terminal gaps hidden
     they bound the read's body too, and the terminal-gap filter measures from
     the alignment ends to the nearest call of any kind.
+    ``sources``: a list that receives, parallel to the intervals, each one's
+    whole reference span (unclipped by the region; a gap: its clipped span).
     """
     if not footprints:
         return [], [], [], [], False
 
-    sorted_footprints = sorted(footprints, key=lambda item: item[0])
+    # Common case: footprints from ma_call_arrays are already ordered by reference start.
+    if len(footprints) > 1 and any(footprints[j][0] > footprints[j + 1][0] for j in range(len(footprints) - 1)):
+        sorted_footprints = sorted(footprints, key=itemgetter(0))
+    else:
+        sorted_footprints = footprints
     # ``terminal_gap_rule``: the read-membership threshold on its own (the request's Max gap), whatever geometry
     # ``hide_terminal_gaps`` draws; None: the geometry's (hidden gaps at ``terminal_gap_threshold``).
     rule = effective_terminal_gap_rule(hide_terminal_gaps, terminal_gap_threshold, terminal_gap_rule)
@@ -864,16 +1028,31 @@ def build_intervals_from_footprints(
     ):
         return [], [], [], [], True
 
+    if sources is not None:
+        from bisect import bisect_left, bisect_right
+        fp_starts = [fp[0] for fp in sorted_footprints]
+        fp_ends = sorted(fp[1] for fp in sorted_footprints)
     intervals: list[list[int]] = []
     fp_quality_list: list[int] = []
     lq_quality_list: list[int] = []
     rq_quality_list: list[int] = []
     for clip_start, clip_end, size, i in walk_read_intervals(
-        [(fp[0], fp[1], fp[2]) for fp in sorted_footprints],
+        sorted_footprints,
         ref_start, ref_end, region_start, region_end, hide_terminal_gaps,
         call_extent=call_extent,
     ):
         intervals.append([int(clip_start - region_start), int(clip_end - region_start), int(size)])
+        if sources is not None:
+            if i is not None:
+                sources.append([int(sorted_footprints[i][0] - region_start), int(sorted_footprints[i][1] - region_start),
+                                int(size)])
+            else:
+                # A gap: from the nearest call before it to the nearest after it (else the alignment's end).
+                b = bisect_right(fp_ends, clip_start)
+                a = bisect_left(fp_starts, clip_end)
+                gs = fp_ends[b - 1] if b else min(int(ref_start), int(clip_start))
+                ge = fp_starts[a] if a < len(fp_starts) else max(int(ref_end), int(clip_end))
+                sources.append([int(gs - region_start), int(ge - region_start), int(size)])
         if i is None:
             continue
         _, _, _, fp_q, tag_index = sorted_footprints[i]
@@ -1771,8 +1950,10 @@ def build_compact_reads_from_bam(
     load_budget=None,
     sample_bounds=None,
     sv_reference=None,
+    keep_source_spans=False,
     terminal_gap_rule=None,
     terminal_gap_rejected_out=None,
+    lift_columns=False,
 ):
     """Build compact interval reads from a BAM file.
 
@@ -1838,8 +2019,10 @@ def build_compact_reads_from_bam(
         load_budget=load_budget,
         sample_bounds=sample_bounds,
         sv_reference=sv_reference,
+        keep_source_spans=keep_source_spans,
         terminal_gap_rule=terminal_gap_rule,
         terminal_gap_rejected_out=terminal_gap_rejected_out,
+        lift_columns=lift_columns,
     )
     wrap_length = _bam_wrap_length_for(bam_path, chrom, bool(circular), bam_handle_getter, chrom_map, contig_links)
     if wrap_length and fetch_regions is not None:
@@ -2044,8 +2227,10 @@ def _build_compact_reads_from_bam_region(
     load_budget=None,
     sample_bounds=None,
     sv_reference=None,
+    keep_source_spans=False,
     terminal_gap_rule=None,
     terminal_gap_rejected_out=None,
+    lift_columns=False,
 ):
     """Compact reads of the records overlapping one linear BAM region.
 
@@ -2219,42 +2404,48 @@ def _build_compact_reads_from_bam_region(
             and sampler.conjunctive_groups is None
             and sampler.max_records is None
             and sampler.tier_cap is None
+            and sampler.pool_members is None
         ):
             sampler = None
         records_seen = 0
         from services.signal_windows import SignalWindow
         from services.read_sampling import named_decode
+        from zlib import crc32
         # A named-read load reads only the named records' tags (read_sampling.named_decode).
         named_only = bool(named_decode.get()) and sampler is not None and sampler.only_ids is not None
+        part_i = int(partition[0]) if partition is not None else 0
+        part_n = int(partition[1]) if partition is not None else 1
         # A lifted source load (supplementaries, budget stops) never feeds the
         # shared per-window signal counts; nor does a named-read load (it sees the named records only).
         from services.signal_windows import signal_window_sink, window_published
         # A region whose complete fetch was published already (this file version) is not rebuilt: its arrays hold
         # every record of the fetch, whatever the filters (a second analysis of the same view, a cluster fit after
         # the display load), and counting each record's footprint calls is most of a scan's cost.
-        # Partitioned worker decodes (parallel_bam_reads) record disjoint name-hash subsets into signal_window_sink
-        # and merge them in the parent process; standalone partition calls without a sink, named-record seeks, and
-        # max_records-capped scans never publish partial windows. Complete first-paint scans visit every record and
-        # may publish their window so attach_signal_counts does not rescan the BAM.
+        # Partitioned worker loads each build their 1/W share and parallel_reads merges all W shares once every
+        # worker completes; standalone partition calls without a sink, named-record seeks, pool-filtered scans,
+        # and max_records/tier_cap-capped scans never publish partial windows.
         capped_sampler = sampler is not None and (
             sampler.max_records is not None or getattr(sampler, "tier_cap", None) is not None
         )
-        part_index, part_total = (partition if partition is not None and partition[1] > 1 else (0, 1))
+        pool_filtered = sampler is not None and sampler.pool_members is not None
         can_record_signal = (
-            (part_total == 1 or signal_window_sink.get() is not None)
+            (part_n == 1 or signal_window_sink.get() is not None)
             and not (include_lift_meta or include_supplementary)
             and not named_only
             and not capped_sampler
+            and not pool_filtered
             and not window_published(bam_path, actual_chrom, region_start, region_end, fetch_regions)
         )
         signal_window = (
             SignalWindow(
                 bam_path, actual_chrom, region_start, region_end,
                 regions=fetch_regions, source={"header": signal_provenance, "references": tuple(references)},
+                partition=partition if part_n > 1 else None,
             )
             if can_record_signal else None
         )
-        from services.read_sampling import name_hash as _part_name_hash
+        from services.signal_evidence import active_signal_filters
+        has_signal_filters = any(active_signal_filters().values())
         from services.read_edge_cache import iter_edge_records
         # An unrepaired graph lift (ft pg-lift) turned supplementaries into
         # extra primaries: hide those that carry evidence of it
@@ -2262,12 +2453,25 @@ def _build_compact_reads_from_bam_region(
         from services.graph_lift import lift_hidden_predicate
         lift_hidden = lift_hidden_predicate(bam.header)
         from services.sv_molecules import molecule_alignments
+        record_scoped = include_lift_meta or include_supplementary
+        early_min_fp = (
+            min_footprints > 0 and min_fp_quality == 0 and sampler is None and not record_scoped
+            and not profile_bam and load_budget is None and terminal_gap_rejected_out is None
+        )
         spanning_bounds = getattr(sampler, "spanning_bounds", None) if sampler is not None else None
         required_strand = getattr(sampler, "required_strand", None) if sampler is not None else None
         cached_strands = getattr(sampler, "cached_strands", None) if sampler is not None else None
+        fetch_ordinal = 0
         def eligible_segment(record):
+            nonlocal fetch_ordinal
+            ordinal = fetch_ordinal
+            fetch_ordinal += 1
+            if part_n > 1 and crc32((record.query_name or "").encode("utf-8", "surrogateescape")) % part_n != part_i:
+                return None   # belongs to another decode worker partition: skip before tag parsing or bundling
             if named_only and not sampler.matches_name(record.query_name):
                 return None   # not named: passed over before its tags are read
+            if pool_filtered and record.query_name not in sampler.pool_members:
+                return None   # outside read pool: passed over before tags or skipped-extent counting
             if record.is_unmapped or record.is_secondary or (lift_hidden is not None and lift_hidden(record)):
                 return None
             # Reject wrong-strand primaries (including SA-tagged primaries: Round 32 M1) and
@@ -2275,55 +2479,63 @@ def _build_compact_reads_from_bam_region(
             # BEFORE sampler admission on capped Low-memory decodes so ineligible reads never
             # consume cap slots (Round 28 M6 / Round 29 M7 / Round 30 M12 / Round 31 M1 / Round 32 M1-M2).
             if capped_sampler and not record.is_supplementary:
-                in_part = (partition is None or _part_name_hash(record.query_name or "") % part_total == part_index)
                 if required_strand and sampler.matches_name(record.query_name or ""):
                     if _pre_admission_record_strand(
                         record, region_start, region_end, ml_threshold, cached_strands=cached_strands,
                     ) != required_strand:
-                        if in_part:
-                            sampler.skip(record.reference_start, record.reference_end)
+                        sampler.skip(record.reference_start, record.reference_end)
                         return None
                 if not record.has_tag("SA"):
                     if spanning_bounds is not None:
                         if record.reference_start > spanning_bounds[0] or record.reference_end < spanning_bounds[1]:
-                            if in_part:
-                                sampler.skip(record.reference_start, record.reference_end)
+                            sampler.skip(record.reference_start, record.reference_end)
                             return None
                     if min_footprints > 0:
                         _called_pre, _fp_pre = footprint_call_summary(record, legacy_frame)
                         if _fp_pre < min_footprints:
-                            if in_part:
-                                sampler.skip(record.reference_start, record.reference_end)
+                            sampler.skip(record.reference_start, record.reference_end)
                             return None
                     if gap_rule > 0 and sampler.matches_name(record.query_name or ""):
                         if _pre_admission_terminal_gap_rejects(
                             record, gap_rule, legacy_frame, ma_aq_tags_molecular,
                             family_contracts, min_fp_quality,
                         ):
-                            if in_part:
-                                sampler.skip(record.reference_start, record.reference_end)
+                            sampler.skip(record.reference_start, record.reference_end)
                             return None
             evidence = record_signal(record, signal_provenance)
+            is_qcfail = getattr(record, 'is_qcfail', False)
             # One uncalled-read rule (bam_tags.read_has_footprint_calls), decided on the primary: a molecule
             # whose primary the caller skipped is hidden whole (its supplementaries with it).
-            in_signal_partition = (part_total == 1 or _part_name_hash(record.query_name or "") % part_total == part_index)
-            if signal_window is not None and in_signal_partition and not record.is_supplementary:
+            fp_ok = True
+            if signal_window is not None and not record.is_supplementary:
                 # The hidden-read counts by reason (uncalled; fewer calls than Min footprints).
-                called, fp_calls = footprint_call_summary(record, legacy_frame)
-                signal_window.append(record, evidence, called=called, footprint_calls=fp_calls)
+                called, fp_calls = footprint_call_summary(
+                    record, legacy_frame,
+                    ma_frame=ma_aq_tags_molecular, family_contracts=family_contracts,
+                )
+                signal_window.append(record, evidence, called=called, footprint_calls=fp_calls,
+                                     order_index=ordinal if part_n > 1 else None)
+                # Only reject fp_calls > 0 here: wholly-accessible MA reads with 0 nuc/msp-complement calls
+                # fall through to the MA-only row path (which counts MA TF calls via ma_footprint_count).
+                if early_min_fp and not is_qcfail and 0 < fp_calls < min_footprints:
+                    fp_ok = False
+            elif early_min_fp and not record.is_supplementary and not is_qcfail:
+                called, fp_calls = footprint_call_summary(
+                    record, legacy_frame,
+                    ma_frame=ma_aq_tags_molecular, family_contracts=family_contracts,
+                )
+                if 0 < fp_calls < min_footprints:
+                    fp_ok = False
             else:
                 called = record.is_supplementary or (read_has_footprint_calls(record) if hide_uncalled else True)
             # A QC-fail read shown by choice (FiberHMM chimeras carry no calls by design) is kept.
-            return (signal_keeps(evidence) and (include_duplicates or not getattr(record, 'is_duplicate', False))
-                    and (include_qcfail or not getattr(record, 'is_qcfail', False))
-                    and (called or not hide_uncalled or getattr(record, 'is_qcfail', False)))
+            keeps_sig = signal_keeps(evidence) if has_signal_filters else True
+            return (fp_ok and keeps_sig and (include_duplicates or not getattr(record, 'is_duplicate', False))
+                    and (include_qcfail or not is_qcfail)
+                    and (called or not hide_uncalled or is_qcfail))
         selected_molecules = 0
         def keep_molecule(name):
             nonlocal selected_molecules
-            if partition is not None:
-                from services.read_sampling import name_hash
-                if name_hash(name) % partition[1] != partition[0]:
-                    return False
             if sampler is not None:
                 if not sampler.admit(name):
                     return False
@@ -2334,14 +2546,9 @@ def _build_compact_reads_from_bam_region(
         def skipped_molecule(name, start, end):
             if sampler is None:
                 return
-            if partition is not None:
-                from services.read_sampling import name_hash
-                if name_hash(name) % partition[1] != partition[0]:
-                    return  # each worker counts only its own sampling decisions
             sampler.skip(start, end)
         # Lift composition needs each source record's own calls and molecular
         # frame. Native SV loading instead collects the complete molecule bundle.
-        record_scoped = include_lift_meta or include_supplementary
         if named_only and fetch_regions is None and not record_scoped and not is_url(str(bam_path)):
             # A named load reads its named records by seeking to them once the region's record offsets are known
             # (services/record_offsets: the same records in the same order; the others are passed over on their
@@ -2355,7 +2562,8 @@ def _build_compact_reads_from_bam_region(
         records = (((record, None, ordinal) for ordinal, record in enumerate(records, 1))
                    if record_scoped else molecule_alignments(
                        records, eligible_segment, keep=keep_molecule,
-                       on_skipped=skipped_molecule, with_source_order=True))
+                       on_skipped=skipped_molecule, with_source_order=True,
+                       record_order=(part_n > 1)))
         open_iterators.append(records)
         supplementary_lookup = None
         from services.server_activity import current_activity as _current_activity
@@ -2398,8 +2606,7 @@ def _build_compact_reads_from_bam_region(
             if lift_hidden is not None and lift_hidden(read):
                 continue
             if record_scoped and partition is not None:
-                from services.read_sampling import name_hash
-                if name_hash(read.query_name) % partition[1] != partition[0]:
+                if crc32((read.query_name or "").encode("utf-8", "surrogateescape")) % part_n != part_i:
                     continue
             signal_evidence = record_signal(read, signal_provenance)
             if not signal_keeps(signal_evidence):
@@ -2422,6 +2629,8 @@ def _build_compact_reads_from_bam_region(
                            and (called or getattr(read, "is_qcfail", False)) and (not record_scoped or not read.is_supplementary))
                 extents = (sample_bounds(read.reference_start, read.reference_end) if sample_bounds is not None
                            else ((read.reference_start, read.reference_end),))
+                if record_scoped and pool_filtered and read.query_name not in sampler.pool_members:
+                    continue
                 if record_scoped and not (sampler.admit(read.query_name) if counted else sampler.matches_name(read.query_name)):
                     if counted:
                         for extent in extents:
@@ -2512,11 +2721,15 @@ def _build_compact_reads_from_bam_region(
             # without MA, or a legacy-tagged record given an MA TF group by a later tool).
             from_ma = False        # ns/nl (footprints) came from MA: already SEQ frame
             fire_from_ma = False   # as/al (accessible stretches) came from MA: already SEQ frame
-            _ma_early = _read_ma_tags(read, ma_aq_tags_molecular)
-            _ma_arrays = (ma_call_arrays(_ma_early[0], _ma_early[1], tags_are_molecular=_ma_early[3],
+            ma_tags = _read_ma_tags(read, ma_aq_tags_molecular)
+            parsed_ma = (
+                parse_ma_context(ma_tags[0], ma_tags[1], ma_tags[2], ma_tags[3])
+                if ma_tags is not None else None
+            )
+            _ma_arrays = (ma_call_arrays(ma_tags[0], ma_tags[1], tags_are_molecular=ma_tags[3],
                                          read_length=read.query_length or 0, is_reverse=read.is_reverse,
-                                         family_contracts=family_contracts)
-                          if _ma_early is not None else None) or {}
+                                         family_contracts=family_contracts, parsed_ma=parsed_ma)
+                          if parsed_ma is not None else None) or {}
             if "nuc" in _ma_arrays:
                 ns_tag, nl_tag, nq_tag, lq_tag, rq_tag = _ma_arrays["nuc"]
                 from_ma = True
@@ -2586,7 +2799,6 @@ def _build_compact_reads_from_bam_region(
                     pass
             _profile_add("tag_lookup", phase_t0)
 
-            ma_tags = _read_ma_tags(read, ma_aq_tags_molecular)
             if ns_tag is None:
                 # Footprints carried only in MA (current FiberHMM / fibertools)
                 # count toward the whole-fiber minimum like ns/nl ones.
@@ -2625,7 +2837,8 @@ def _build_compact_reads_from_bam_region(
                                     None, None,
                                     ma_footprint_query_spans(
                                         ma_tags, read_length=read.query_length or 0,
-                                        is_reverse=read.is_reverse, family_contracts=family_contracts),
+                                        is_reverse=read.is_reverse, family_contracts=family_contracts,
+                                        parsed_ma=parsed_ma),
                                     short_terminal_footprint_bp,
                                     read_length=read.query_length or 0,
                                 )
@@ -2647,6 +2860,8 @@ def _build_compact_reads_from_bam_region(
                                 skip_query_spans=terminal_drop or None,
                                 skip_span_layers=_MA_FOOTPRINT_TYPES,
                                 call_meta=lift_call_meta,
+                                keep_source=keep_source_spans,
+                                parsed_ma=parsed_ma,
                             )
                             if ma_layers:
                                 read_data["layers"] = ma_layers
@@ -2757,23 +2972,33 @@ def _build_compact_reads_from_bam_region(
                 log_bam_diagnostic(f"  Filtering by min_fp_quality={min_fp_quality}")
 
             phase_t0 = _profile_start()
-            try:
-                fp_starts_query = parse_int_tag_values(ns_tag)
-                fp_lengths = parse_int_tag_values(nl_tag)
-                if fp_starts_query is None or fp_lengths is None:
-                    raise ValueError("missing ns/nl tag values")
-            except Exception as exc:
-                if diagnose_bam:
-                    log_bam_diagnostic(f"  Warning: Failed to parse ns/nl tags for read {read.query_name}: {exc}")
-                continue
+            if from_ma:
+                fp_starts_query = ns_tag
+                fp_lengths = nl_tag
+                fp_qualities = nq_tag
+                lq_qualities = lq_tag
+                rq_qualities = rq_tag
+                if len(fp_starts_query) != len(fp_lengths):
+                    _profile_add("parse_fp_tags", phase_t0)
+                    continue
+            else:
+                try:
+                    fp_starts_query = parse_int_tag_values(ns_tag)
+                    fp_lengths = parse_int_tag_values(nl_tag)
+                    if fp_starts_query is None or fp_lengths is None:
+                        raise ValueError("missing ns/nl tag values")
+                except Exception as exc:
+                    if diagnose_bam:
+                        log_bam_diagnostic(f"  Warning: Failed to parse ns/nl tags for read {read.query_name}: {exc}")
+                    continue
 
-            fp_qualities = parse_optional_int_tag_values(nq_tag)
-            if len(fp_starts_query) != len(fp_lengths):
-                _profile_add("parse_fp_tags", phase_t0)
-                continue
+                fp_qualities = parse_optional_int_tag_values(nq_tag)
+                if len(fp_starts_query) != len(fp_lengths):
+                    _profile_add("parse_fp_tags", phase_t0)
+                    continue
 
-            lq_qualities = parse_optional_int_tag_values(lq_tag)
-            rq_qualities = parse_optional_int_tag_values(rq_tag)
+                lq_qualities = parse_optional_int_tag_values(lq_tag)
+                rq_qualities = parse_optional_int_tag_values(rq_tag)
 
             # Molecular-frame legacy tags (fibertools / marked FiberHMM): flip
             # each ns/nl interval to SEQ frame on reverse reads so the SEQ-frame
@@ -2816,7 +3041,7 @@ def _build_compact_reads_from_bam_region(
                 if ma_tags is not None:
                     ma_spans = ma_footprint_query_spans(
                         ma_tags, read_length=read_length, is_reverse=read.is_reverse,
-                        family_contracts=family_contracts,
+                        family_contracts=family_contracts, parsed_ma=parsed_ma,
                     )
                 terminal_drop = short_terminal_spans(
                     fp_starts_query, fp_lengths, ma_spans, short_terminal_footprint_bp,
@@ -2854,6 +3079,8 @@ def _build_compact_reads_from_bam_region(
                     skipped_spans=ma_skipped_spans,
                     present_names=ma_layer_names,
                     call_meta=lift_call_meta,
+                    keep_source=keep_source_spans,
+                    parsed_ma=parsed_ma,
                 )
                 _profile_add("ma_layer_parse", phase_t0)
 
@@ -2925,11 +3152,12 @@ def _build_compact_reads_from_bam_region(
                         # live lift can reuse them for per-record MA presence.
                         ma_spans = ma_footprint_query_spans(
                             ma_tags, read_length=read_length, is_reverse=read.is_reverse,
-                            family_contracts=family_contracts)
+                            family_contracts=family_contracts, parsed_ma=parsed_ma)
                     call_extent = ma_footprint_call_extent(
                         ma_tags, coord_mapper, ref_start, ref_end,
                         read_length=read_length, is_reverse=read.is_reverse,
                         family_contracts=family_contracts, spans=ma_spans,
+                        parsed_ma=parsed_ma,
                     )
                 except Exception as exc:
                     if diagnose_bam:
@@ -2940,6 +3168,7 @@ def _build_compact_reads_from_bam_region(
                 # an empty stretch, as any call left out does, and every window
                 # and analysis keeps the same reads.
                 call_extent = _extent_union(call_extent, dropped_extent)
+            primary_sources = [] if keep_source_spans else None
             if stubs_only:
                 terminal_filtered = gap_rule > 0 and terminal_gap_rejects(
                     sorted(all_footprints, key=lambda item: item[0]), ref_start, ref_end,
@@ -2958,6 +3187,7 @@ def _build_compact_reads_from_bam_region(
                     lq_qualities=lq_qualities,
                     rq_qualities=rq_qualities,
                     call_extent=call_extent,
+                    sources=primary_sources,
                     terminal_gap_rule=gap_rule,
                 )
             if gap_verdicts is not None and not terminal_filtered and not read.is_supplementary and not terminal_drop:
@@ -3019,6 +3249,9 @@ def _build_compact_reads_from_bam_region(
                 **({"signal": signal_evidence} if signal_evidence["reason"] != "annotation_unavailable" else {}),
                 "intervals": intervals,
             }
+            if primary_sources is not None and len(primary_sources) == len(intervals):
+                # Each primary call's whole reference span, parallel to ``intervals`` (keep_source_spans).
+                read_data["source_intervals"] = primary_sources
             # Terminal gaps use their visible length; internal gaps keep their
             # full length. Retain the distinction for contained cache views.
             from services.read_binary import binary_read_context
@@ -3081,46 +3314,90 @@ def _build_compact_reads_from_bam_region(
 
             fire_intervals = []
             fire_sizes = []
+            # Each MSP's whole span (its own as/al, never a primary call's clipped coordinates).
+            fire_sources = [] if primary_sources is not None else None
             fire_calls = [] if include_lift_meta else None
             has_explicit_msp = fire_starts is not None and len(fire_starts) > 0
             fire_qualities_available = fire_quals is not None
             if _wants_layer("fire", "msp") and fire_starts is not None and fire_lengths is not None:
                 phase_t0 = _profile_start()
-                fs_list = list(fire_starts)
-                fl_list = list(fire_lengths)
-                fq_list = list(fire_quals) if fire_quals is not None else None
-                for fire_index, (fire_start, fire_len) in enumerate(zip(fs_list, fl_list)):
-                    fs_int = int(fire_start)
-                    fl_int = int(fire_len)
-                    # MSP (as/al) tags share the legacy frame; flip to SEQ on
-                    # reverse reads when the file's legacy tags are molecular.
+                fs_list = fire_starts if fire_from_ma else list(fire_starts)
+                fl_list = fire_lengths if fire_from_ma else list(fire_lengths)
+                fq_list = (fire_quals if fire_from_ma else list(fire_quals)) if fire_quals is not None else None
+                n_fire = min(len(fs_list), len(fl_list))
+                use_fire_batch = False
+                if n_fire >= 12 and type(coord_mapper) is CigarCoordMapper:
+                    try:
+                        fs_arr = np.asarray(fs_list[:n_fire], dtype=np.int64)
+                        fl_arr = np.asarray(fl_list[:n_fire], dtype=np.int64)
+                        use_fire_batch = (
+                            int(fs_arr.min()) > -(10**17) and int(fs_arr.max()) < 10**17
+                            and int(fl_arr.min()) > -(10**17) and int(fl_arr.max()) < 10**17
+                        )
+                    except (OverflowError, ValueError, TypeError):
+                        use_fire_batch = False
+                if use_fire_batch:
                     if flip_fire:
-                        fs_int = read_length - (fs_int + fl_int)
-                    # Both ends through the CIGAR, as footprints are: an MSP
-                    # running into a soft clip ends at the alignment edge
-                    # (not start + length past it), and one starting in a
-                    # soft clip keeps its aligned part.
-                    fs_ref, fe_ref = coord_mapper.footprint_to_ref(fs_int, fs_int + fl_int - 1)
-                    if fs_ref is None or fe_ref is None:
-                        continue
-                    clip_start = max(fs_ref, region_start)
-                    clip_end = min(fe_ref, region_end)
-                    if clip_end <= clip_start:
-                        continue
-                    quality = int(fq_list[fire_index]) if fq_list and fire_index < len(fq_list) else 128
-                    fire_intervals.append([
-                        int(clip_start - region_start),
-                        int(clip_end - region_start),
-                        quality,
-                    ])
-                    if fire_calls is not None:
-                        fire_calls.append([f"as:{fire_index}",
-                                           *seq_span_to_molecular(fs_int, fs_int + fl_int, *lift_call_meta)])
-                    # Color/quality semantics belong to the call, independent
-                    # of whether this load was a viewport or a wider cache fill.
-                    # Its size is the molecular length (al), as MA layers give theirs:
-                    # the same on every alignment of the molecule (a lifted record too).
-                    fire_sizes.append(fl_int)
+                        fs_arr = read_length - (fs_arr + fl_arr)
+                    fs_refs, fe_refs = coord_mapper.footprint_to_ref_batch(fs_arr, fl_arr)
+                    fs_ints = fs_arr.tolist() if fire_calls is not None else None
+                    fl_ints = fl_arr.tolist()
+                    n_fq = len(fq_list) if fq_list is not None else 0
+                    for fire_index, (fs_ref, fe_ref, fl_int) in enumerate(zip(fs_refs, fe_refs, fl_ints)):
+                        if fs_ref is None or fe_ref is None:
+                            continue
+                        clip_start = fs_ref if fs_ref >= region_start else region_start
+                        clip_end = fe_ref if fe_ref <= region_end else region_end
+                        if clip_end <= clip_start:
+                            continue
+                        quality = int(fq_list[fire_index]) if fire_index < n_fq else 128
+                        fire_intervals.append([
+                            clip_start - region_start,
+                            clip_end - region_start,
+                            quality,
+                        ])
+                        if fire_sources is not None:
+                            fire_sources.append([fs_ref - region_start, fe_ref - region_start, fl_int])
+                        if fire_calls is not None:
+                            fs_i = fs_ints[fire_index]
+                            fire_calls.append([f"as:{fire_index}",
+                                               *seq_span_to_molecular(fs_i, fs_i + fl_int, *lift_call_meta)])
+                        fire_sizes.append(fl_int)
+                else:
+                    for fire_index, (fire_start, fire_len) in enumerate(zip(fs_list, fl_list)):
+                        fs_int = int(fire_start)
+                        fl_int = int(fire_len)
+                        # MSP (as/al) tags share the legacy frame; flip to SEQ on
+                        # reverse reads when the file's legacy tags are molecular.
+                        if flip_fire:
+                            fs_int = read_length - (fs_int + fl_int)
+                        # Both ends through the CIGAR, as footprints are: an MSP
+                        # running into a soft clip ends at the alignment edge
+                        # (not start + length past it), and one starting in a
+                        # soft clip keeps its aligned part.
+                        fs_ref, fe_ref = coord_mapper.footprint_to_ref(fs_int, fs_int + fl_int - 1)
+                        if fs_ref is None or fe_ref is None:
+                            continue
+                        clip_start = max(fs_ref, region_start)
+                        clip_end = min(fe_ref, region_end)
+                        if clip_end <= clip_start:
+                            continue
+                        quality = int(fq_list[fire_index]) if fq_list and fire_index < len(fq_list) else 128
+                        fire_intervals.append([
+                            int(clip_start - region_start),
+                            int(clip_end - region_start),
+                            quality,
+                        ])
+                        if fire_sources is not None:
+                            fire_sources.append([int(fs_ref - region_start), int(fe_ref - region_start), int(fl_int)])
+                        if fire_calls is not None:
+                            fire_calls.append([f"as:{fire_index}",
+                                               *seq_span_to_molecular(fs_int, fs_int + fl_int, *lift_call_meta)])
+                        # Color/quality semantics belong to the call, independent
+                        # of whether this load was a viewport or a wider cache fill.
+                        # Its size is the molecular length (al), as MA layers give theirs:
+                        # the same on every alignment of the molecule (a lifted record too).
+                        fire_sizes.append(fl_int)
                 if fire_intervals:
                     read_data["fire"] = fire_intervals
                 _profile_add("fire_overlay", phase_t0)
@@ -3131,25 +3408,30 @@ def _build_compact_reads_from_bam_region(
                 wants_nuc_layer = _wants_layer("nuc", "footprint")
                 wants_tf_layer = _wants_layer("tf")
                 wants_msp_layer = _wants_layer("msp", "fire")
-                if infer_legacy_layers and (wants_nuc_layer or wants_tf_layer or wants_msp_layer):
+                # Skip building inferred legacy layers for channels MA already owns
+                # (they would be discarded unconditionally by the ma_layer_names filter below).
+                need_nuc_legacy = wants_nuc_layer and "nuc" not in ma_layer_names
+                need_tf_legacy = wants_tf_layer and "tf" not in ma_layer_names
+                need_msp_legacy = wants_msp_layer and "msp" not in ma_layer_names
+                if infer_legacy_layers and (need_nuc_legacy or need_tf_legacy or need_msp_legacy):
                     legacy_layers = build_legacy_layers(
                         intervals,
                         fp_quality_list,
                         lq_quality_list,
                         rq_quality_list,
-                        fire_intervals if wants_msp_layer else [],
+                        fire_intervals if need_msp_legacy else [],
                         region_start,
                         region_end,
                         infer_layers=True,
                         nuc_min_size=legacy_nuc_min_size,
                         include_qualities=include_layer_qualities,
-                        infer_tf=wants_tf_layer,
-                        infer_nuc=wants_nuc_layer,
-                        infer_msp=wants_msp_layer and not has_explicit_msp,
+                        infer_tf=need_tf_legacy,
+                        infer_nuc=need_nuc_legacy,
+                        infer_msp=need_msp_legacy and not has_explicit_msp,
                         fire_sizes=fire_sizes,
                         fire_qualities_available=fire_qualities_available,
                     )
-                elif wants_msp_layer and fire_intervals:
+                elif need_msp_legacy and fire_intervals:
                     legacy_layers = build_legacy_layers(
                         intervals,
                         fp_quality_list,
@@ -3165,6 +3447,14 @@ def _build_compact_reads_from_bam_region(
                         fire_qualities_available=fire_qualities_available,
                     )
 
+                if primary_sources is not None and legacy_layers:
+                    msp_from_fire = bool(fire_intervals) and "msp" in legacy_layers
+                    _attach_legacy_sources(
+                        {k: v for k, v in legacy_layers.items() if not (msp_from_fire and k == "msp")},
+                        intervals, read_data.get("source_intervals"))
+                    if msp_from_fire and fire_sources is not None \
+                            and len(fire_sources) == len(legacy_layers["msp"].get("intervals") or []):
+                        legacy_layers["msp"]["source_intervals"] = fire_sources
                 # A canonical channel outside the viewport still suppresses
                 # legacy inference, just as when cropping a containing cache.
                 layers = {name: layer for name, layer in legacy_layers.items() if name not in ma_layer_names}
@@ -3235,7 +3525,7 @@ def _build_compact_reads_from_bam_region(
                 _scalar_groups_to_fields(read_data)
             if nuc_inject is not None:
                 nuc_inject(read_data)
-            if include_lift_meta:
+            if include_lift_meta or lift_columns:
                 _lift_columns(read_data)
             apply_msp_quality_source(read_data, msp_scores_are_fire, read)
             reads.append(read_data)

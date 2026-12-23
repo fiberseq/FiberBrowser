@@ -102,6 +102,16 @@ export const WINDOW_SETTINGS = defineSettings({
       set: on => useBrowserStore.getState().setShowAnalysisDetails(on),
     },
   },
+  diagnosticLayers: {
+    id: 'chrome.diagnostic-layers',
+    label: 'Show diagnostic layers',
+    keywords: ['layers', 'intermediate', 're-called', 'bam calls', 'debug', 'hidden layers'],
+    location: { kind: 'chrome', place: 'Layers › Advanced layers', selector: '[data-testid="advanced-layers"]' },
+    toggle: {
+      get: () => useBrowserStore.getState().showDiagnosticLayers,
+      set: on => useBrowserStore.getState().setShowDiagnosticLayers(on),
+    },
+  },
   perPanelNavigation: {
     id: 'chrome.per-panel-navigation',
     label: 'Each panel navigates (own locus box per panel)',

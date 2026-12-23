@@ -92,43 +92,45 @@ test('read display toolbar toggles fit/all, sample count, row height, and reset'
   expect(await rowHeightState()).toBe(1);
 });
 
-test('settings pages: a rail icon opens its page, another switches, the same one closes, Cmd/Ctrl+B reopens', async ({ server, page }) => {
+test('settings pages: single gear opens settings, tabs switch pages, gear closes, Cmd/Ctrl+B reopens', async ({ server, page }) => {
   await gotoFresh(page, server.baseUrl);
   const sidebar = page.getByTestId('settings-sidebar');
   const title = page.getByTestId('settings-sidebar-title');
-  const icon = (id: string) => page.getByTestId(`settings-rail-${id}`);
-  const pressed = () => page.locator('[data-testid^="settings-rail-"][aria-pressed="true"]');
+  const gear = page.getByTestId('settings-rail-toggle');
+  const tab = (id: string) => page.getByTestId(`settings-tab-${id}`);
 
   await expect(sidebar).toHaveCount(0);
-  await expect(pressed()).toHaveCount(0);
-  await icon('view').click();
+  await expect(gear).toHaveAttribute('aria-pressed', 'false');
+  await gear.click();
   await expect(sidebar).toBeVisible();
+  await expect(gear).toHaveAttribute('aria-pressed', 'true');
+  await tab('view').click();
   await expect(title).toHaveText('Reads & Display');
   await expect(sidebar.locator('[data-sidebar-section]')).toHaveCount(1);
-  await expect(icon('view')).toHaveAttribute('aria-pressed', 'true');
-  await expect(pressed()).toHaveCount(1);
+  await expect(tab('view')).toHaveAttribute('aria-selected', 'true');
 
-  // Another icon switches the page.
-  await icon('analysis').click();
+  // Another tab switches the page.
+  await tab('analysis').click();
   await expect(title).toHaveText('Analysis & Reproducibility');
   await expect(sidebar.locator('[data-sidebar-section="analysis"]')).toBeVisible();
   await expect(sidebar.locator('[data-sidebar-section="view"]')).toHaveCount(0);
-  await expect(icon('view')).toHaveAttribute('aria-pressed', 'false');
+  await expect(tab('view')).toHaveAttribute('aria-selected', 'false');
 
-  // The page's own icon closes; nothing is marked while closed.
-  await icon('analysis').click();
+  // The gear icon closes; aria-pressed returns to false.
+  await gear.click();
   await expect(sidebar).toHaveCount(0);
-  await expect(pressed()).toHaveCount(0);
+  await expect(gear).toHaveAttribute('aria-pressed', 'false');
 
-  // Cmd/Ctrl+B reopens on the last page; the X closes and the focus goes to its icon.
+  // Cmd/Ctrl+B reopens on the last page; the X closes and focus returns to the gear icon.
   await page.keyboard.press('ControlOrMeta+b');
   await expect(title).toHaveText('Analysis & Reproducibility');
   await page.getByTestId('settings-sidebar-collapse').click();
   await expect(sidebar).toHaveCount(0);
-  await expect(icon('analysis')).toBeFocused();
+  await expect(gear).toBeFocused();
 
-  // The settings search covers every page; clearing it returns to the page.
-  await icon('genome').click();
+  // The settings search covers every page; clearing it returns to the active page.
+  await gear.click();
+  await tab('genome').click();
   await page.getByTestId('settings-search-input').fill('terminal gaps');
   await expect(sidebar.locator('[data-sidebar-section="view"]')).toBeVisible();
   await expect(sidebar.locator('[data-sidebar-section="genome"]')).toHaveCount(0);
@@ -205,12 +207,16 @@ test('a read filter that hides every read in view says so and shows them on one 
   const rendered = async () => Number((await firstTrack.getAttribute('data-read-track-render-count')) ?? 0);
   await expect.poll(rendered, { timeout: 60_000, intervals: [250] }).toBeGreaterThan(0);
 
-  // A Min footprints no read reaches, as set in Reads & Display → Read Filters.
+  // A Min footprints no read reaches (the toolbar's Filter group).
   await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().setMinFootprints(100000));
   const card = page.locator('[data-testid^="min-footprints-hidden-"]').first();
   await expect(card).toBeVisible({ timeout: 60_000 });
   await expect(card).toContainText(/hidden by Min footprints ≥ 100000/);
   await expect(page.getByText('No reads in this view')).toHaveCount(0);
+  // Its other button opens the one Min footprints control, in the toolbar.
+  await card.getByRole('button', { name: 'Min footprints…' }).click();
+  await expect(page.getByTestId('min-footprints-popover')).toBeVisible();
+  await page.keyboard.press('Escape');
 
   await card.getByRole('button', { name: 'Show all reads' }).click();
   await expect(card).toHaveCount(0);

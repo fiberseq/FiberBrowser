@@ -290,7 +290,7 @@ doesn't have it yet (for example a nucleosome scan for the first one):
   label, which shows the numbers without p-values.
 - **Scope**: the view, the regions of a BED file, an anchor set ± a flank, or
   the scans' whole territory (scan sets only).
-- **Strata and settings** say what each mode controls for (mark density,
+- **Advanced** says what each mode controls for (mark density,
   openness and channel in M1; density strata, coverage and matched backgrounds
   in M2; each molecule's own bases in M3; the scanned territory in M4) and hold
   the pair distance (5 kb), the pooled test, permutations, bootstrap draws

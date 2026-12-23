@@ -474,8 +474,8 @@ def test_activity_and_heartbeat_do_not_create_visitor_sessions_or_block_on_sessi
         set_session_manager(prev_sm)
 
 
-def test_session_export_tracks_activity_and_track_export_survives_reorder(standalone_app):
-    """Session export runs off the event loop under reference_lock while tracking export activity, and
+def test_session_export_reference_conflict_returns_409_and_track_export_survives_reorder(standalone_app):
+    """Session export validates active reference inside reference_lock (preserving HTTP 409), and
     track multi-export snapshots tracks so concurrent reorder cannot mislabel exported columns."""
     import routers.sessions as sessions_router
     from services.server_activity import get_registry, state_key_for
@@ -487,6 +487,14 @@ def test_session_export_tracks_activity_and_track_export_survives_reorder(standa
     standalone_app.dependency_overrides[get_state] = lambda: state
     tc = TestClient(standalone_app, headers=auth_headers())
     try:
+        # Reference mismatch must return 409 (not swallowed into HTTP 200 {success: False})
+        r = tc.post(
+            "/api/session/export",
+            json={"name": "test"},
+            headers={"X-FiberBrowser-Reference": '{"genome": "hg38"}'},
+        )
+        assert r.status_code == 409, f"Expected 409 on reference mismatch, got {r.status_code}: {r.text}"
+
         seen_acts: list[list[dict]] = []
         orig_build = sessions_router.build_session_export_for_request
 
@@ -718,4 +726,4 @@ def test_workspace_heartbeat_refreshes_lifetime_while_activity_poll_does_not(sta
 def test_core_operation_kinds_nonempty():
     assert {"initial_position", "genome_load", "gtf_load", "bam_open", "working_set",
             "reads_compact", "sv_summary", "scan_peaks", "cluster_fit", "refill",
-            "sort_reads", "export", "hub_scan"} <= CORE_OPERATION_KINDS
+            "popout_materialize", "sort_reads", "export", "hub_scan"} <= CORE_OPERATION_KINDS

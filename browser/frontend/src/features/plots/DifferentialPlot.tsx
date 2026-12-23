@@ -5,16 +5,17 @@
  * itself first, so it stays); shift-click selects. The selection goes to the Feature hub, the read Filter or Cluster.
  * Same stale-state guard, Gallery hand-off and export as the other plots.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useBrowserStore } from '../../stores/browserStore';
 import { ChartSaveButton } from '../../components/charts/ChartSaveButton';
 import type { FootprintSizesClusters, FootprintSizesTarget } from '../../components/controls/cluster-detail/useFootprintSizeData';
 import { AnalysisStatus } from '../../components/controls/shared';
 import { asClusterRegions, asFilter } from '../hub/actions';
+import { setHubSelection } from '../hub/hubSelectionStore';
 import { useHubWorkspaceEnabled } from './hubWorkspaceFlag';
 import { PrereqButton } from './prereqActions';
 import type { HubSelected } from '../hub/hubState';
-import { plotFreshness } from './follow';
+import { plotFreshness, type PlotFreshness } from './follow';
 import { formatLocus, plotDisplayName, DIFF_FEATURES, type DiffSettings, type PlotSpec } from './plotModel';
 import type { ReadGroupDef } from './readGroups';
 import {
@@ -36,12 +37,18 @@ export interface DifferentialPlotProps {
   wanted?: { chrom: string; start: number; end: number } | null;
   seed?: DiffEntry | null;
   onResult?: (r: DifferentialResult) => void;
+  /** The freshness of what is shown against the current request (the hub's Keep applies only to a current result). */
+  onFreshness?: (f: { state: PlotFreshness; requestKey: string }) => void;
   onChange: (patch: Partial<Pick<PlotSpec, 'compareAB' | 'pinned'>> & { diff?: Partial<DiffSettings> }) => void;
   /** Go to a feature (the workspace pins a following plot first). */
   onLocus: (chrom: string, start: number, end: number) => void;
   readGroups?: ReadGroupDef[] | null;
   groupsSig?: string;
   groupsBlocker?: string | null;
+  /** Plots (3.2): Differential lives in the Feature hub; a kept card opened in the builder shows its stored result,
+   *  read-only, with Open in Hub (onOpenInHub). Nothing is computed. */
+  readOnly?: boolean;
+  onOpenInHub?: () => void;
 }
 
 const pct = (v: number | null, d = 1) => (v == null ? '—' : `${(v * 100).toFixed(d)}%`);
@@ -91,13 +98,13 @@ const COLUMNS: Array<{ key: DiffSortKey; label: string; title: string }> = [
   { key: 'n', label: 'n reads', title: 'Evaluated reads, A / B' },
 ];
 
-export function DifferentialPlot({ plot, target, clusters, pending, width, settingsKey, wanted, seed, onResult, onChange, onLocus, readGroups = null, groupsSig = '', groupsBlocker = null }: DifferentialPlotProps) {
+export function DifferentialPlot({ plot, target, clusters, pending, width, settingsKey, wanted, seed, onResult, onFreshness, onChange, onLocus, readGroups = null, groupsSig = '', groupsBlocker = null, readOnly = false, onOpenInHub }: DifferentialPlotProps) {
   const dark = useBrowserStore(s => s.darkMode);
   const byCluster = plot.groupBy === 'cluster';
-  // Differential features waits for the Feature hub (experimental flag): with it off, a stored result shows read-only.
+  // Differential features lives in the Feature hub: with the hub workspace turned off, a stored result shows read-only.
   const hubOn = useHubWorkspaceEnabled();
   const { entry, requestKey, loading, error, features, sides } = useDifferentialData({
-    plot, target, clusters: byCluster ? clusters : null, readGroups, groupsSig, settingsKey, enabled: !pending && hubOn, seed,
+    plot, target, clusters: byCluster ? clusters : null, readGroups, groupsSig, settingsKey, enabled: !pending && hubOn && !readOnly, seed,
   });
   const fresh = plotFreshness({ resultKey: entry?.key ?? null, wantKey: requestKey, pending, loading, error });
   const d = plot.diff;
@@ -121,6 +128,8 @@ export function DifferentialPlot({ plot, target, clusters, pending, width, setti
   const whole = useMemo(() => diffFigureDraw(rows, { chartWidth: chartW, chartHeight: chartH, qMax: d.qMax, deltaMin: d.deltaMin, dark, labels,
     heading: `${plotDisplayName(plot)} · ${locusText}` }), [rows, chartW, d.qMax, d.deltaMin, dark, labels.A, labels.B, plot, locusText]); // eslint-disable-line react-hooks/exhaustive-deps
   const tsv = useCallback(() => (entry ? diffTsv(entry, d.qMax, d.deltaMin) : ''), [entry, d.qMax, d.deltaMin]);
+
+  useLayoutEffect(() => { onFreshness?.({ state: fresh.state, requestKey }); }, [fresh.state, requestKey, onFreshness]);
 
   // A result lands in the Gallery once per request (thresholds only redraw).
   const reported = useRef<string | null>(null);
@@ -147,7 +156,7 @@ export function DifferentialPlot({ plot, target, clusters, pending, width, setti
     const skipped = missing();
     let err: string | null = null;
     if (what === 'hub') {
-      useBrowserStore.getState().setFeatureHub({ selected: hits });
+      setHubSelection(hits);   // the one selection (HUB_32 P2)
       setWorkspace('hub');
     } else if (what === 'filter') {
       err = await asFilter(hits);
@@ -168,9 +177,17 @@ export function DifferentialPlot({ plot, target, clusters, pending, width, setti
       data-computed-for={entry && fresh.state === 'current' ? locusText : ''} data-features={features.length} data-tested={fresh.showResult ? tested : ''}
       data-up={fresh.showResult ? up : ''} data-down={fresh.showResult ? down : ''} data-test={entry?.test ?? ''}
       data-seeded={entry?.seeded && fresh.state === 'current' ? 'true' : undefined}>
-      {!hubOn && (
+      {readOnly && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 p-2 text-[12px] text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-100" data-testid="plots-diff-moved" role="status">
+          <span>Differential features is in the Feature hub (Compare › Differential) since 3.2.{entry?.seeded ? ' This card shows its stored result, read-only.' : ' Open it there to compute it.'}</span>
+          {onOpenInHub && <button type="button" className="ml-auto rounded border border-indigo-300 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50 dark:bg-transparent dark:text-indigo-200"
+            data-testid="plots-diff-open-in-hub" disabled={!hubOn} title={hubOn ? 'Open these settings in the Feature hub\'s Differential tab' : 'The Feature hub workspace is turned off: turn it back on in Settings › Read Display › Feature hub workspace'}
+            onClick={onOpenInHub}>Open in Hub ⤢</button>}
+        </div>
+      )}
+      {!hubOn && !readOnly && (
         <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-[12px] text-amber-900" data-testid="plots-diff-waiting" role="status">
-          Differential features waits for the Feature hub (Settings › Read Display › Experimental: Feature hub workspace).{entry?.seeded ? ' This card shows its stored result, read-only.' : ' Nothing is computed while it is off.'}
+          Differential features is in the Feature hub, which is turned off (Settings › Read Display › Feature hub workspace).{entry?.seeded ? ' This card shows its stored result, read-only.' : ' Nothing is computed while it is off.'}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 text-[11px]">

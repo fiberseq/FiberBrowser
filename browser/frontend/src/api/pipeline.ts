@@ -7,6 +7,8 @@ export type Enzyme = 'dddb' | 'ddda' | 'hia5';
 /** reads: FASTQ/BAM; pod5: raw Nanopore, basecalled with dorado by the pipeline first. */
 export type InputKind = 'reads' | 'pod5';
 export type TriState = 'auto' | 'on' | 'off';
+/** DddA CpG mask values (FiberHMM --cpg-mask-policy; consensus input.ddda_cpg_mask_policy). */
+export type CpgMaskPolicy = 'unmethylated-only' | 'methylated-only' | 'off';
 
 export interface ReadFileEntry {
   path: string;
@@ -87,7 +89,9 @@ export interface PipelineOptions {
   alignments: 'primary' | 'primary-supplementary' | 'all';
   prob_threshold: number | null;
   use_m5c: TriState;
-  cpg_mask_policy: 'unmethylated-only' | 'methylated-only';
+  /** DddA CpG mask (--cpg-mask-policy). unmethylated-only is FiberHMM's default (never passed); off needs a FiberHMM
+   *  whose --help lists it (PipelineStatus.cpg_mask_policies, FiberHMM 3.3 or newer). */
+  cpg_mask_policy: CpgMaskPolicy;
   /** Nucleosome recall (Hia5 and DddB): conservative (FiberHMM's default) or topology (--nuc-recall-policy topology).
    *  Never sent for DddA, whose recall ignores it. A draft from before 3.1.1 has none (conservative). */
   nuc_recall_policy?: 'conservative' | 'topology';
@@ -111,6 +115,8 @@ export interface PipelineStatus {
   loaded_references: LoadedReference[];
   current_genome: string | null;
   default_options: PipelineOptions;
+  /** The DddA CpG mask values this FiberHMM's pipeline takes (its --cpg-mask-policy choices); null: unknown. */
+  cpg_mask_policies?: CpgMaskPolicy[] | string[] | null;
 }
 
 export type ReferenceChoice =

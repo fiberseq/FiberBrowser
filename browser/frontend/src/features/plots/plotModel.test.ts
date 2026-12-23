@@ -6,8 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { ALL_FOOTPRINTS, DEFAULT_FOOTPRINT_SIZE_COLORMAPS, colorSlotOf } from '../../utils/footprintSizeSettings';
 import {
   DEFAULT_FOLLOW_DELAY_MS, compareAvailable, groupAvailable, whereAvailable, PLOT_COMPARE, PLOT_GROUP_BY, PLOT_TYPES, PLOT_WHERE, describePlot, duplicatePlot, effectiveSizeSettings,
-  followsView, formatLocus, newPlot, normalizePlot, plotDisplayName, withType,
+  followsView, formatLocus, newPlot, normalizePlot, plotDisplayName, plotTypeInfo, retiredPlotNotes, withType,
 } from './plotModel';
+import { carryRetiredPlotNotice, noteRetiredPlotOptions, useRetiredPlotNotices } from './retiredPlotNotices';
+import { normalizePlotsWorkspace } from './plotsState';
 
 describe('plot model', () => {
   it('a new plot: Size enrichment of all footprints in the current view, by dataset, following the view', () => {
@@ -69,6 +71,37 @@ describe('plot model', () => {
     expect(pinned.pinned).toEqual({ chrom: 'chr1', start: 10, end: 2001, genome: null });
     expect(followsView(pinned)).toBe(false);
     expect(normalizePlot(null).id).toMatch(/^plot-/);
+  });
+
+  it('3.2: the Nucleosome spacing and Group by BED file stubs are gone; saved plots with them open as Metaprofile / None, with a notice', () => {
+    expect(PLOT_TYPES.map(t => t.type)).not.toContain('nuc-spacing');
+    expect(PLOT_TYPES.every(t => t.available)).toBe(true);
+    expect(PLOT_GROUP_BY.map(g => g.value)).not.toContain('bed');
+    // Where › BED region sets stays.
+    expect(PLOT_WHERE.map(w => w.value)).toContain('bed');
+    const old = normalizePlot({ id: 'plot-old', type: 'nuc-spacing', groupBy: 'bed', where: 'bed' });
+    expect(old).toMatchObject({ id: 'plot-old', type: 'metaprofile', groupBy: 'none', where: 'bed' });
+    const notes = retiredPlotNotes({ type: 'nuc-spacing', groupBy: 'bed' });
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toContain('Metaprofile');
+    expect(notes[1]).toContain('None');
+    // A panel's supplied nucleosome plot keeps its type and raises nothing.
+    const supplied = { id: 'plot-s', type: 'nuc-spacing', supplied: { origin: 'Nucleosomes › Local repeat length', dx: 5 } };
+    expect(normalizePlot(supplied).type).toBe('nuc-spacing');
+    expect(retiredPlotNotes(supplied)).toEqual([]);
+    expect(newPlot({ type: 'nuc-spacing' }).type).toBe('nuc-spacing');
+    expect(plotTypeInfo('nuc-spacing').label).toBe('Nucleosome spacing');
+    // The notice is raised where saved plots load, never by the normaliser itself.
+    useRetiredPlotNotices.setState({ notices: {} });
+    normalizePlotsWorkspace({ current: { id: 'plot-old', type: 'nuc-spacing' } });
+    expect(useRetiredPlotNotices.getState().notices).toEqual({});
+    noteRetiredPlotOptions({ type: 'nuc-spacing' }, 'plot-old');
+    expect(useRetiredPlotNotices.getState().notices['plot-old']).toContain('Nucleosomes panel');
+    carryRetiredPlotNotice('plot-old', 'plot-opened');
+    expect(useRetiredPlotNotices.getState().notices['plot-opened']).toContain('Nucleosomes panel');
+    useRetiredPlotNotices.getState().dismiss('plot-old');
+    useRetiredPlotNotices.getState().dismiss('plot-opened');
+    expect(useRetiredPlotNotices.getState().notices).toEqual({});
   });
 
   it('the request settings take source, grouping and the log2(A/B) pair from the plot', () => {

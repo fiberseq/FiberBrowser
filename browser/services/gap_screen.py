@@ -29,11 +29,16 @@ body that is not plain ``start-length`` integers) is not cleared and goes to the
 from __future__ import annotations
 
 import os
+import re
 import threading
 from collections import OrderedDict
+from operator import itemgetter
 
 _FOOTPRINT_TYPES = ('nuc', 'tf', 'fp_v2')   # compact_read_loader._MA_FOOTPRINT_TYPES
-_DIGITS = str.maketrans('', '', '0123456789')
+_PLAIN_BODY_RE = re.compile(r'\A\d{1,17}-\d{1,17}(?:,\d{1,17}-\d{1,17})*\Z', re.ASCII)
+_CIGAR_LEN = itemgetter(1)
+_CIGAR_CLIPS = (4, 5)
+_CIGAR_ALIGNED = (0, 7, 8)
 
 
 def aligned_span(cigartuples, ref_start: int, ref_end: int, query_total: int, query_start: int, query_end: int):
@@ -89,9 +94,7 @@ def _plain_body(body: str) -> bool:
     ``bam_tags._MA_BODY_RE`` takes)."""
     if not body:
         return True
-    if body[0] == '-' or body[-1] == '-' or ',-' in body or '-,' in body:
-        return False
-    return body.translate(_DIGITS) == '-,' * body.count(',') + '-'
+    return _PLAIN_BODY_RE.match(body) is not None
 
 
 def _token_span(token: str, read_length: int, flip: bool):
@@ -258,49 +261,97 @@ def footprints_at_least(read, threshold: int, min_fp_quality: int = 0) -> bool:
         return False
 
 
+def _cigar_fast_mapped_shape(read):
+    """If the read's CIGAR matches ``bam_tags._mapped_legacy_count``'s fast-path shape
+    (aligned op right inside clips, >0 aligned blocks, not single aligned block with insertions,
+    no zero-length op), return ``(aligned_blocks, query_alignment_start, query_alignment_end)``;
+    else None."""
+    cigar = getattr(read, "cigartuples", None)
+    if not cigar or not hasattr(read, "get_cigar_stats"):
+        return None
+    nc = len(cigar)
+    i = 0
+    while i < nc and cigar[i][0] in _CIGAR_CLIPS:
+        i += 1
+    if i >= nc or cigar[i][0] not in _CIGAR_ALIGNED:
+        return None
+    j = nc - 1
+    while j >= 0 and cigar[j][0] in _CIGAR_CLIPS:
+        j -= 1
+    if cigar[j][0] not in _CIGAR_ALIGNED:
+        return None
+    if 0 in map(_CIGAR_LEN, cigar):
+        return None
+    blocks = read.get_cigar_stats()[1]
+    aligned_blocks = int(blocks[0] + blocks[7] + blocks[8])
+    if aligned_blocks == 0 or (aligned_blocks == 1 and blocks[1]):
+        return None
+    return aligned_blocks, read.query_alignment_start, read.query_alignment_end
+
+
 def _footprints_at_least(read, threshold, min_fp_quality):
     if threshold <= 0:
         return True
-    from services.bam_tags import _record_ma_context, ma_group_frame
-    from services.compact_read_loader import _read_ma_tags
+    has_tag = getattr(read, "has_tag", None)
+    if not callable(has_tag):
+        return False
+    has_ma = has_tag("MA")
+    has_ma_lo = has_tag("Ma")
+    if not has_ma and not has_ma_lo:
+        return False
+    from services.bam_tags import MA_ALL_MOLECULAR, _record_ma_context, ma_group_frame, ma_tag_is_spec
     frame, contracts = _record_ma_context(read)
-    ma_tags = _read_ma_tags(read, frame)
-    if ma_tags is None or not isinstance(ma_tags[0], str):
+    if has_ma:
+        ma_val = read.get_tag("MA")
+        if has_ma_lo and not ma_tag_is_spec(str(ma_val)):
+            ma_val = read.get_tag("Ma")
+            aq_val = read.get_tag("Aq") if (min_fp_quality > 0 and has_tag("Aq")) else None
+            tag_frame = MA_ALL_MOLECULAR
+        else:
+            aq_val = read.get_tag("AQ") if (min_fp_quality > 0 and has_tag("AQ")) else None
+            tag_frame = frame
+    else:
+        ma_val = read.get_tag("Ma")
+        aq_val = read.get_tag("Aq") if (min_fp_quality > 0 and has_tag("Aq")) else None
+        tag_frame = MA_ALL_MOLECULAR
+    if not isinstance(ma_val, str):
         return False
-    cigar = read.cigartuples
-    if not cigar:
-        return False
-    # bam_tags._mapped_legacy_count's own fast-path shape (an aligned op right inside the clips, more than one
-    # aligned block or no insertion, no zero-length op): there a call starting in [first, last) counts.
-    blocks = read.get_cigar_stats()[1]
-    aligned_blocks = int(blocks[0] + blocks[7] + blocks[8])
-    head = next((op for op, _n in cigar if op not in (4, 5)), None)
-    tail = next((op for op, _n in reversed(cigar) if op not in (4, 5)), None)
-    if (aligned_blocks == 0 or head not in (0, 7, 8) or tail not in (0, 7, 8)
-            or (aligned_blocks == 1 and blocks[1]) or any(n == 0 for _op, n in cigar)):
-        return False
-    first, last = read.query_alignment_start, read.query_alignment_end
-    sections = _sections(ma_tags[0])
+    sections = _sections(ma_val)
     if sections is None:
         return False
+    shape = _cigar_fast_mapped_shape(read)
+    if shape is None:
+        return False
+    _aligned_blocks, first, last = shape
     read_length = read.query_length or 0
-    group_frame = ma_group_frame(ma_tags[3])
+    group_frame = ma_group_frame(tag_frame)
     contracts = contracts or {}
     spec_by_name = {}
     nuc = []                # (body, AQ offset, bytes per call, calls, flip)
+    total_nuc = 0
     for name, strand, qualspec, body, base, calls in sections:
         if not name or spec_by_name.setdefault(name, qualspec) != qualspec or name != 'nuc':
             continue
         molecular = (group_frame.is_molecular(name, strand)
                      or contracts.get(name, {}).get("coordinates") == _consensus_molecular())
         nuc.append((body, base, len(qualspec), calls, bool(molecular and read.is_reverse and read_length)))
-    if not sum(n[3] for n in nuc):
+        total_nuc += calls
+    if not total_nuc:
         return False        # no nuc call: the count comes from elsewhere
+    if total_nuc < threshold:
+        return False
     aq = None
     if min_fp_quality > 0:
-        try:
-            aq = list(ma_tags[1]) if ma_tags[1] is not None else []
-        except TypeError:
+        if aq_val is not None:
+            try:
+                aq = memoryview(aq_val) if isinstance(aq_val, (bytes, bytearray)) else aq_val
+                _ = len(aq)
+            except TypeError:
+                try:
+                    aq = list(aq_val)
+                except TypeError:
+                    aq = []
+        else:
             aq = []
         # ma_call_arrays keeps the qualities only when every call has its bytes; else every call counts.
         if not all(n_qual and base + calls * n_qual <= len(aq) for _b, base, n_qual, calls, _f in nuc if calls):

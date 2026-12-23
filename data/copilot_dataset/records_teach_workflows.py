@@ -943,7 +943,7 @@ add(id="tw_quality_reads", command="how do I filter out reads with few footprint
     summary="Filter sparse reads",
     actions=[
         ex("sidebar-reads-display", "Read-level filters are under Reads & Display in the settings sidebar."),
-        ex("read-filters", "Read Filters sets the minimum footprints per read, plus gap and quality filters."),
+        ex("read-filters", "Read Filters sets gap and legacy quality filters; Min footprints (5 by default) is in the toolbar's Filter group."),
         ex("quality-filters", "Per-call quality cutoffs are in the toolbar's Quality group."),
     ])
 
@@ -1511,10 +1511,9 @@ WHERE: list[tuple[str, str, list[str], list[dict], str]] = [
       ex("capture-export", "Export them as BED, FASTA or probes.")], "Open Capture."),
     ("contacts_panel", "where is the contact map?", ["micro-c map", "open contacts"],
      [op("contact-map", "map"), ex("contacts-map", "The Micro-C / DAF-C contact map for the loaded map file.")], "Open Contacts."),
-    ("transcription_panel", "where is the transcription panel?", ["pol II states", "paused polymerase"],
-     [op("transcription-state", "filters"),
-      ex("transcription-filters", "Filter reads by Pol II state (PIC, paused, elongating) at the selected genes.", requires="has_selected_gene")],
-     "Open Transcription; it needs a selected gene."),
+    ("transcription_panel", "where is the transcription panel?", ["per-read states at genes", "states at a TSS"],
+     [ex("hub-nav-state-rules", "The Transcription panel was removed in 3.2: press H for the Feature hub, and State rules (under Find) labels each read at genes' TSSs and TESs by your rule set.")],
+     "State rules replaces Transcription."),
     ("history_panel", "where is the history panel?", ["show history", "list of my changes"],
      [ex("history-timeline", "The history timeline next to Undo lists every step of the session.")], "History timeline."),
     ("annotations_panel", "where are the annotations?", ["per-read annotations", "annotation files"],
@@ -2012,17 +2011,16 @@ add(id="tw_coacc_walk", command="how do I look at co-accessibility?",
         ex("zoom-in", "It works best over a few kb; zoom in around the elements you're comparing."),
     ])
 
-add(id="tw_transcription_walk", command="how do I look at Pol II states?",
-    phrasings=["paused polymerase analysis", "transcription state", "how many reads are elongating"],
+add(id="tw_transcription_walk", command="how do I look at transcription states?",
+    phrasings=["states at a gene's TSS", "transcription state", "how many reads are in a state at my gene"],
     **ctx_kw(V_DM6_2R),
-    thinking="The Transcription panel needs a selected gene: requires has_selected_gene, then Distribution and Filters.",
-    summary="Pol II states",
+    thinking="The Transcription panel was removed in 3.2: Find › State rules, with anchors in view and the user's rule set.",
+    summary="Per-read states (State rules)",
     actions=[
-        ex("search-bar", "Search for your gene, then click it on the gene track to select it."),
-        op("transcription-state", "distribution"),
-        ex("transcription-distribution", "Distribution shows the share of reads in each Pol II state (PIC, paused, elongating).",
-           requires="has_selected_gene"),
-        ex("transcription-filters", "Filters keeps only reads in a chosen state."),
+        ex("search-bar", "Search for your gene so its TSS is in view."),
+        ex("hub-nav-state-rules", "Press H for the Feature hub; State rules is under Find."),
+        ex("state-rules-rule-set", "Load a rule set that defines the states you want; the built-in example is illustrative."),
+        ex("state-rules-results", "After Run, the table gives the share of reads in each state per dataset; Select a state for the selection."),
     ])
 
 add(id="tw_capture_walk", command="how do I design capture probes?",
@@ -2275,6 +2273,131 @@ for rid, command, phrasings, intro, steps in MORE_DOIT:
         **ctx_kw(V_HG38_MYC if rid == "track" else V_DM6_2R),
         thinking="Copilot teaches: point at the control and hand the user the click.",
         summary=f"You run it; here's how ({rid})", actions=[ex(None, intro)] + steps)
+
+# ── 3.2 workflows: Cluster pop-outs, Pop-out tree, Checkpoints, Performance mode ──
+
+add(id="tw_32_cluster_popout", category="teach_workflow",
+    command="how do I pop out a cluster into its own dataset?",
+    phrasings=[
+        "pop out a cluster",
+        "turn one cluster into its own dataset",
+        "open a cluster in a new dataset panel",
+        "how do I separate a cluster so I can recluster or compare it",
+    ],
+    **ctx_kw(V_DM6_2R),
+    thinking="Popping out a cluster requires clusters first; point at Cluster if needed, then focus/select a cluster and click Pop out, noting Freeze vs Follow and full-working-set refill.",
+    summary="Pop out a cluster as its own standalone dataset",
+    actions=[
+        *peaks_first(),
+        tr("cluster-button", "Click Cluster to group the reads first.", "clustered", skip_if="has_clusters"),
+        ex("clusters-overview", "Focus or tick the cluster(s) you want in the Clusters panel.", requires="has_clusters"),
+        ex("cluster-popout", "Click Pop out to open those reads as their own dataset. On a displayed-reads fit it automatically refills all matching reads from the full working set, in Freeze (fixed snapshot) or Follow mode.",
+           requires="has_clusters"),
+        ex("popout-tree", "Every open and closed pop-out is tracked in Data & Sessions > Pop-out tree so you can reopen or organize it later."),
+    ])
+
+add(id="tw_32_popout_tree_reopen", category="teach_workflow",
+    command="I closed a popped-out cluster — where do I get it back?",
+    phrasings=[
+        "where is the pop-out tree",
+        "how do I reopen a closed pop-out",
+        "organize my popped-out clusters into folders",
+        "how do I save or load my pop-out tree",
+    ],
+    **ctx_kw(V_DM6_2R),
+    thinking="Closed pop-out datasets remain as greyed nodes in Data & Sessions > Pop-out tree with their saved read-ID lists and can be reopened lazily or exported as portable JSON.",
+    summary="Open Data & Sessions > Pop-out tree to reopen or organize pop-outs",
+    actions=[
+        sidebar("file"),
+        ex("popout-tree", "Closing a pop-out keeps its node greyed here with its saved read-ID list. Click a closed node to reopen it lazily, group branches into folders, trim with undo, or use Save tree / Open tree."),
+    ])
+
+add(id="tw_32_checkpoints_workflow", category="teach_workflow",
+    command="how do I save a checkpoint?",
+    phrasings=[
+        "where are checkpoints",
+        "save a named checkpoint I can restore later",
+        "how do I compare or branch from an earlier checkpoint",
+        "create a checkpoint of my workspace",
+    ],
+    **ctx_kw(V_HG38_MYC),
+    thinking="Checkpoints live in the top bar next to Undo/Redo; point at checkpoints-button and explain saving, comparing, restoring exact refills, and branching.",
+    summary="Save, compare, restore, or branch checkpoints from the top bar",
+    actions=[
+        ex("checkpoints-button", "Click Checkpoints next to Undo/Redo to open the Checkpoints drawer."),
+        ex("checkpoints-button", "Save a named checkpoint (preserving exact cluster refills and panel scopes), compare two checkpoints side by side, restore one, or branch into a new line of analysis."),
+        ex("save-session", "When downloading a session file with Save, you can also bundle checkpoints into a v3 session."),
+    ])
+
+add(id="tw_32_performance_mode_workflow", category="teach_workflow",
+    command="how do I change performance mode or set a custom memory preset?",
+    phrasings=[
+        "where is the performance mode menu",
+        "switch to high performance mode",
+        "switch to low memory mode",
+        "how do I make a custom performance preset",
+        "how do I release caches to free memory",
+    ],
+    **ctx_kw(V_HG38_TP53),
+    thinking="Performance mode has a 1-click pill in the top bar with Auto, High, Standard, Low, Custom controls, and Release caches.",
+    summary="Switch Performance mode, customize limits, or release caches from the top bar",
+    actions=[
+        ex("toolbar-performance-mode", "Click the Performance mode pill in the top bar to switch between Auto, High, Standard, Low, and Custom."),
+        ex("toolbar-performance-mode", "Choose Custom to tune sample target, working-read cap, decode workers, BAM threads, cache budgets, All-mode display cap, and the molecule RAM buffer individually."),
+        ex("toolbar-performance-mode", "Click Release caches inside the menu whenever you want to drop server working-set and profile caches immediately."),
+    ])
+
+add(id="tw_32_where_checkpoints", category="teach_where",
+    command="where is the checkpoints button?",
+    phrasings=["find checkpoints", "how do I open checkpoints", "checkpoints drawer"],
+    **ctx_kw(V_DM6_2R),
+    thinking="Direct where-is question for the Checkpoints toolbar button.",
+    summary="Checkpoints is next to Undo/Redo in the top bar",
+    actions=[
+        ex("checkpoints-button", "Checkpoints sits right beside Undo and Redo in the top bar: save, compare, restore, or branch workspace checkpoints there."),
+    ])
+
+add(id="tw_32_where_perf_mode", category="teach_where",
+    command="where do I change performance mode?",
+    phrasings=["performance mode button", "where are memory presets", "where is release caches"],
+    **ctx_kw(V_DM6_2R),
+    thinking="Direct where-is question for the Performance mode toolbar pill.",
+    summary="Performance mode is in the top bar",
+    actions=[
+        ex("toolbar-performance-mode", "The Performance mode pill in the top bar switches between Auto, High, Standard, Low, and Custom, and includes Release caches."),
+    ])
+
+add(id="tw_32_what_popout_freeze_follow", category="teach_what",
+    command="what is the difference between Freeze and Follow on a popped-out cluster?",
+    phrasings=[
+        "what does freeze vs follow mean on pop-out",
+        "should I freeze or follow when popping out a cluster",
+        "how does pop-out refill work",
+    ],
+    **ctx_kw(V_DM6_2R),
+    thinking="Explain Freeze vs Follow and full-working-set refill clearly, pointing at cluster-popout and popout-tree.",
+    summary="Freeze keeps a fixed read snapshot; Follow tracks refreshed membership",
+    actions=[
+        ex("cluster-popout", "Freeze keeps the exact popped-out read IDs as a fixed snapshot; Follow updates the pop-out if you refresh its source clustering. On a displayed-reads fit, Pop out refills all matching reads from the full working set first.",
+           requires="has_clusters"),
+        ex("popout-tree", "Every pop-out's mode, lineage, and saved read-ID list live in Data & Sessions > Pop-out tree."),
+    ])
+
+add(id="tw_32_what_checkpoints_vs_undo", category="teach_what",
+    command="what is the difference between Checkpoints and Undo?",
+    phrasings=[
+        "checkpoints vs undo",
+        "when should I use a checkpoint instead of save",
+        "what does a checkpoint save",
+    ],
+    **ctx_kw(V_HG38_MYC),
+    thinking="Contrast quick Undo steps, durable Checkpoints with branching/refill preservation, and portable Save session files.",
+    summary="Undo steps through recent edits; Checkpoints are durable named snapshots you can compare or branch",
+    actions=[
+        ex("undo", "Undo/Redo steps backward and forward through recent edits in the current session."),
+        ex("checkpoints-button", "Checkpoints are durable, named snapshots stored in your project—preserving exact cluster refills and panel scopes—that you can compare, restore across restarts, or branch."),
+        ex("save-session", "Save exports a portable session file (optionally bundling checkpoints) to share or archive."),
+    ])
 
 
 

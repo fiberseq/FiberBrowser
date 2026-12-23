@@ -20,7 +20,7 @@ import { clusterBasisRunner } from '../utils/clusterRunExtensions';
 import { clusterRunReporter } from '../utils/clusterRunReporter';
 import { hasOrdinaryPeakSelection, isScannedRule } from '../utils/matchedRegions';
 import { linkChoseViewport } from '../utils/sessionLinks';
-import { registerClusterRunner, registerScanRunner } from '../utils/clusterRunner';
+import { registerClusterRunner, registerScanRunner, type UiClusterOptions } from '../utils/clusterRunner';
 import { invalidateFilterRequests, isCurrentFilterRequest, nextFilterRequest } from '../utils/filterRequests';
 import { alignWindowPeaks, otherLocusWindows } from '../utils/locusPeaks';
 import { captureRunViews, clusterRequestLocus, runViewsStillCurrent } from '../utils/panelRunScope';
@@ -84,17 +84,26 @@ import { MetaLocusDialog } from '../features/metaLocus/MetaLocusDialog';
 import { MetaLocusControls, MetaLocusProgressStrip } from '../features/metaLocus/MetaLocusBar';
 import { SessionExpiredBanner } from './controls/SessionExpiredBanner';
 import { isMetaChrom } from '../features/metaLocus/metaChrom';
-import { refillRequestKey, useClusterRefill } from '../features/clusterRefill/useClusterRefill';
+import { refillOwnsPanel, refillRequestKey, useClusterRefill, withoutRefilledPanels } from '../features/clusterRefill/useClusterRefill';
 import { refillPendingKeys, sortWaitInvalidated, waitForRefill } from '../features/clusterRefill/awaitRefill';
 import { watchRefillLandings } from '../features/clusterRefill/sortWarm';
 import type { HiddenReads } from '../utils/panelDisplayScope';
 import { HistoryQuickControls } from './controls/HistoryQuickControls';
+import { CheckpointToolbarButton } from '../features/checkpoints/CheckpointToolbarButton';
+import { CheckpointDrawer } from '../features/checkpoints/CheckpointDrawer';
+import { guardDestructiveActionWithContext } from '../features/checkpoints/autoCheckpoint';
+import { releaseProtectionToken } from '../api/checkpoints';
+import {
+  adoptInitialWorkspaceGeneration,
+  observeWorkspaceGeneration,
+} from '../features/checkpoints/workspaceGeneration';
 import { BarChart, X } from './ui/Icons';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useAppCommand } from '../hooks/useAppCommand';
 import { useUrlSync } from '../hooks/useUrlSync';
 import { useUrlPanel } from '../hooks/useUrlPanel';
 import { useJupyterPolling } from '../hooks/useJupyterPolling';
+import { useCheckpointBridge } from '../hooks/useCheckpointBridge';
 import { useDafcPolling } from '../hooks/useDafcPolling';
 import { useDafcStatusBootstrap } from '../hooks/useDafcStatusBootstrap';
 import { useBrowserDataFetch } from '../hooks/useBrowserDataFetch';
@@ -109,9 +118,12 @@ import { dynamicReassignWindows, dynamicResultKeys, clusterRunHeadline, clusterR
 import { splitShowsAll } from '../utils/splitLocus';
 import { resolveSplitPanels } from '../utils/splitPanels';
 import { SplitPanelsDialogHost } from './controls/SplitPanelsDialog';
+import { usePopoutFollow } from '../features/clusterPopout/usePopoutFollow';
+import { PopOutPicker } from '../features/clusterPopout/PopOutPicker';
 import { clusterSelectedFeatures, featurePeakRegions, featuresInView } from '../utils/featureClustering';
 import { KeyboardShortcutsModal } from './controls/KeyboardShortcutsModal';
 import { CommandPaletteHost } from './controls/CommandPalette';
+import { CopilotQuickBubbleHost } from './controls/CopilotQuickBubble';
 import { ServerFileBrowserHost } from './controls/files/ServerFileBrowser';
 import { FRONTEND_DIAGNOSTICS } from '../utils/diagnostics';
 import { onlyDerivedHistoryChange, sameHistoryState, seedHistoryBaseline, serializeState, type SerializedState } from '../stores/historySlice';
@@ -294,6 +306,7 @@ export function Browser() {
   const { handleCopyLink, linkCopied, initialPositionSet, suppressViewportSnapshotKey } = useUrlSync();
   useUrlPanel();
   useJupyterPolling();
+  useCheckpointBridge();
   useTourTabAutostart();
   useDafcPolling();
   useDafcStatusBootstrap(!isRenderMode);
@@ -413,8 +426,12 @@ export function Browser() {
       endStartupHydration();
     };
 
+    let statusGeneration: number | null = null;
     const applyStatusResponse = (res: Awaited<ReturnType<typeof getStatus>>, allowJump: boolean) => {
       if (cancelled) return;
+      if (typeof res.workspace_generation === 'number') {
+        statusGeneration = res.workspace_generation;
+      }
       if (res.config?.prefetch_multiplier) {
         useBrowserStore.getState().setPrefetchMultiplier(res.config.prefetch_multiplier);
       }
@@ -548,6 +565,20 @@ export function Browser() {
       if (!startupDatasets.stillApplies()) return;
       useBrowserStore.getState().setDatasets(res.datasets);
       useBrowserStore.getState().initModTypeDefaults();
+      // Bind startup datasets and status to one applied generation ONLY AFTER datasets are applied.
+      // If status and datasets came from different server generations, adopt the older applied
+      // generation and observe the newer one so hydration reconciles instead of suppressing it.
+      const datasetsGeneration = typeof res.workspace_generation === 'number' ? res.workspace_generation : null;
+      if (datasetsGeneration !== null && statusGeneration !== null) {
+        adoptInitialWorkspaceGeneration(Math.min(datasetsGeneration, statusGeneration));
+        if (datasetsGeneration !== statusGeneration) {
+          observeWorkspaceGeneration(Math.max(datasetsGeneration, statusGeneration));
+        }
+      } else if (datasetsGeneration !== null) {
+        adoptInitialWorkspaceGeneration(datasetsGeneration);
+      } else if (statusGeneration !== null) {
+        adoptInitialWorkspaceGeneration(statusGeneration);
+      }
     }).catch(err => {
       startupController.abort();
       if (cancelled) return;
@@ -616,6 +647,8 @@ export function Browser() {
 
   // Hidden clusters fill the display from the whole working set (features/clusterRefill).
   useClusterRefill();
+  // Follow-mode cluster pop-outs grow via refill on pan/zoom-out within the fitted region.
+  usePopoutFollow();
   // Loading feedback (components/ActivityFeedback.tsx): the stores' running states + server activities.
   useActivityMirrors();
   useServerActivity();
@@ -858,7 +891,9 @@ export function Browser() {
       const atStart = useBrowserStore.getState();
       const fitSignatureAtStart = atStart.clusterModelSignature;
       const modelSpace = atStart.clusterModelLabelSpace ?? dominantLabelSpace(atStart, Object.values(targetKeyMap).flat());
-      const keyMap = modelReassignmentKeys(targetKeyMap, atStart, modelSpace);
+      // (Panels the cluster refill owns are left to it: 3.1.4 merge Codex #3.)
+      const keyMap = withoutRefilledPanels(modelReassignmentKeys(targetKeyMap, atStart, modelSpace), atStart,
+        useReadActionsStore.getState().excludedReadIds as HiddenReads);
       const datasetIds = targetIds.filter(id => keyMap[id]?.length);
       if (datasetIds.length === 0) return;
       // One window per panel the model numbered, with the reads it shows (Codex round 3 #5): its read filter, split,
@@ -973,7 +1008,7 @@ export function Browser() {
           for (const sk of dynamicResultKeys(resultKey, keyMap, allowedKeys)) {
             // If focused-cluster refill became active for this panel meanwhile, let refill own it
             // so ordinary reassignment (no max_distance) never overwrites refill's distance cutoff.
-            if (refillRequestKey(nowAfter, sk, excludedAfter) != null) continue;
+            if (refillOwnsPanel(nowAfter, sk, excludedAfter) || refillRequestKey(nowAfter, sk, excludedAfter) != null) continue;
             const assignments = result.assignments || {};
             pendingApplies.push({ actualDatasetId, sk, result, assignments });
             if (sk === actualDatasetId && Object.keys(assignments).length > 0 && result.publish_token) {
@@ -1437,9 +1472,11 @@ export function Browser() {
         // so "Scanning peaks..." never stays up. It is not retried automatically for this view (no loop of
         // minute-long attempts); Scan runs it again.
         let disarm: (() => void) | null = null;
+        // Wait for visible reads to paint and settle (readsOnly=true so background status/activity/
+        // checkpoint/copilot polling never starves initial-load auto peak scanning).
         // A headless render whose read view is never drawn (a graph host only) gives up instead of waiting out its
         // timeout, and has no automatic scan, as before 3.1.6.
-        waitForViewIdle(controller.signal, false, window.__FIBERBROWSER_RENDER_MODE ? RENDER_SCAN_PAINT_WAIT_MS : undefined)
+        waitForViewIdle(controller.signal, true, window.__FIBERBROWSER_RENDER_MODE ? RENDER_SCAN_PAINT_WAIT_MS : undefined)
           .then(idle => {
             if (controller.signal.aborted) return;
             if (!idle) { lastScanRegionRef.current = regionKey; return; }
@@ -1666,7 +1703,11 @@ export function Browser() {
   useEffect(() => () => cancelProgressiveAnalysis(), []);
 
   // Clustering handler
-  const handleCluster = useCallback(async () => {
+  const handleCluster = useCallback(async (rawClusterOpts?: UiClusterOptions | unknown) => {
+    const clusterOpts: UiClusterOptions | undefined =
+      rawClusterOpts && typeof rawClusterOpts === 'object' && ('skipPreview' in rawClusterOpts || 'fullPopulation' in rawClusterOpts)
+        ? (rawClusterOpts as UiClusterOptions)
+        : undefined;
     cancelProgressiveAnalysis();
     // Current values, not this render's: Copilot and the tour set the method,
     // K or selection just before calling this.
@@ -1676,6 +1717,15 @@ export function Browser() {
       analysisSampleSeed, clusterFeatureRules,
     } = useBrowserStore.getState();
     if (datasets.length === 0) return;
+    // Automatic safety checkpoint before replacing an existing clustering (scoped receipt, R12-M04).
+    const clusterGuard = await guardDestructiveActionWithContext({
+      reason: 'before_clustering_replace',
+      name: 'Before replacing clustering',
+      actionLabel: 'replace the current clustering',
+      requireExistingClustering: true,
+    });
+    if (!clusterGuard.proceed) return;
+    try {
     // This run's outcome replaces the last one's (beside the toolbar, not a global banner that outlives it).
     const resultRun = beginRun('cluster');
     // The plan the toolbar showed (utils/clusterTargets.ts clusterRunPlan: what the run clusters on, and which panels),
@@ -1752,7 +1802,8 @@ export function Browser() {
         // that pass it (possibly none).
         const readFilter = state.filteredReadIds[sk];
         const passing = (ids: string[]) => (readFilter ? ids.filter(id => idSetHas(readFilter, [id], recordKey(id))) : ids);
-        const selected = state.selectedClusters[sk];
+        const skipClusterSubset = Boolean(clusterOpts?.fullPopulation);
+        const selected = skipClusterSubset ? null : state.selectedClusters[sk];
         if (selected && selected.size > 0 && assignments) {
           const ids: string[] = [];
           for (const [readId, cluster] of Object.entries(assignments)) {
@@ -1768,7 +1819,7 @@ export function Browser() {
         }
 
         // Cluster focus: user drilled into specific clusters
-        const focus = state.clusterFocus[sk];
+        const focus = skipClusterSubset ? null : state.clusterFocus[sk];
         if (focus && focus.size > 0 && assignments) {
           const ids: string[] = [];
           for (const [readId, cluster] of Object.entries(assignments)) {
@@ -1784,11 +1835,11 @@ export function Browser() {
         }
 
         // Inside a subcluster branch, a plain Cluster run should retry that
-        // branch, not jump back out to every read in the viewport.
+        // branch, not jump back out to every read in the viewport (unless fullPopulation requested).
         const activeNode = state.activeClusterTreeNodeId
           ? state.clusterTreeNodes[state.activeClusterTreeNodeId]
           : null;
-        if (!readIdsMap[dsId] && activeNode?.parentId && assignments && Object.keys(assignments).length > 0) {
+        if (!skipClusterSubset && !readIdsMap[dsId] && activeNode?.parentId && assignments && Object.keys(assignments).length > 0) {
           readIdsMap[dsId] = passing(Object.keys(assignments));
           hasExplicitFilter = true;
           break;
@@ -1827,9 +1878,13 @@ export function Browser() {
     const subclusterRun = hasClusterSubsetFilter;
 
     // The same windows "Applies to" plans with (utils/clusterTargets.ts): a cluster subset, a read filter, a split
-    // panel's own reads (the panel itself stays out of the request).
+    // panel's own reads (the panel itself stays out of the request). When fullPopulation is requested (finishing
+    // full clustering from a preview), ignore preview cluster focus/selection so the full working set is clustered.
+    const windowPlanState = clusterOpts?.fullPopulation
+      ? { ...state, selectedClusters: {}, clusterFocus: {} }
+      : state;
     const clusterWindows: Array<Omit<ClusterWindow, 'panel'> & { peak_regions?: Array<{ start: number; end: number; mode?: string }> }>
-      = sharedClusterWindows(state, datasetIds).map(({ panel: _panel, ...view }) => view);
+      = sharedClusterWindows(windowPlanState, datasetIds).map(({ panel: _panel, ...view }) => view);
     // One reference per run: peaks on two assemblies are refused, panels on
     // another reference than the peaks' are left out (clusterReferenceScope).
     const referenceScope=clusterReferenceScope(state,clusterWindows,peakRegions,referenceName);
@@ -2083,7 +2138,7 @@ export function Browser() {
     const initialPanelMeta = snap.pMeta;
     const previewDescriptors = snap.pDescriptors;
     const hasLoadedEmpty = previewDescriptors.some(d => d.loadedEmpty);
-    const preview = original.clusterPreparationCount != null && original.clusterPreparationCount > 0 && needsDisplayPreview(previewDescriptors.map(d => ({
+    const preview = !clusterOpts?.skipPreview && original.clusterPreparationCount != null && original.clusterPreparationCount > 0 && needsDisplayPreview(previewDescriptors.map(d => ({
       shown: d.shown,
       full: d.full,
       // Always reject stale/wrong-viewport/failed/zoomed-out tracks; when a loaded-empty sibling
@@ -2093,6 +2148,7 @@ export function Browser() {
       loadedEmpty: d.loadedEmpty,
     })));
     const progressive = beginProgressiveAnalysis('cluster', clusterWindows.map(view => view.result_key), {
+      subcluster: subclusterRun,
       displayedOnly,
     });
     const toolbarStagedRunId = `toolbar:${runId}:${typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -2128,8 +2184,13 @@ export function Browser() {
         clusterFeatureRules,
         sendExplicitDisplayWindows ? previewWindows : useExistingChromPath?undefined:clusterWindows,
         { resolution: original.clusterResolution, panelGenome: runGenome, signal: progressive.signal,
-          labelSpace: runLabelSpace, reference: runReference,
-          publish: false, stagedRunId: toolbarStagedRunId },
+          labelSpace: runLabelSpace, reference: runReference, isPreview,
+          publish: false, stagedRunId: toolbarStagedRunId,
+          ...(isPreview ? {} : {
+            protectionToken: clusterGuard.protectionToken,
+            expectedProjectId: clusterGuard.projectId,
+            expectedGeneration: clusterGuard.workspaceGeneration,
+          }) },
       );
       const revokeUncommittedStage = () => {
         if (fitted.staged_fit_id) {
@@ -2171,7 +2232,7 @@ export function Browser() {
         revokeUncommittedStage();
         return;  // a newer run replaces this one
       }
-      if (now.activeClusterTreeNodeId !== startBranch || now.chrom !== chrom || !runViewsStillCurrent(runViews, now)) {
+      if (now.activeClusterTreeNodeId !== startBranch || now.chrom !== chrom || (displayedOnly ? !runViewsStillCurrent(runViews, now) : !runViewsStillCurrent(runViews, now, 'loadedWindow'))) {
         revokeUncommittedStage();
         report('error','Clustering finished after the branch, chromosome or a clustered panel\'s locus changed, so its results were not applied. Cluster again here.');
         return;
@@ -2219,7 +2280,7 @@ export function Browser() {
       if (requireStagedCommit) {
         const latestPins = useReadActionsStore.getState().pinnedReadIds;
         const cohortChangedDuringFit = (now.analysisSampleSeed || '') !== (analysisSampleSeed || '')
-          || !analysisInputsStillCurrent(expectedBaseline, now)
+          || !analysisInputsStillCurrent(expectedBaseline, now, { checkTreeFocus: subclusterRun })
           || !panelsCompatibleAt(now, false)
           || clusterWindows.some(
             v => dynamicFitCohortKey(now, v.dataset_id, latestPins) !== fitCohortKeysAtStart[v.dataset_id],
@@ -2234,7 +2295,7 @@ export function Browser() {
           return;
         }
       } else {
-        if (!analysisInputsStillCurrent(expectedBaseline, now) || !localEditsCleanAt(now) || !panelsCompatibleAt(now, false)) {
+        if (!analysisInputsStillCurrent(expectedBaseline, now, { checkTreeFocus: subclusterRun }) || !localEditsCleanAt(now) || !panelsCompatibleAt(now, false)) {
           revokeUncommittedStage();
           report('error', 'Clustering settings, panel scope, or assignments changed while clustering ran, so its results were not applied. Cluster again here.');
           return;
@@ -2291,7 +2352,7 @@ export function Browser() {
         // panels still overlap their fitted peaks.
         const noLocalAssignmentEdits = localEditsCleanAt(postCommit);
         const postPins = useReadActionsStore.getState().pinnedReadIds;
-        const cohortStillCompatible = analysisInputsStillCurrent(expectedBaseline, postCommit)
+        const cohortStillCompatible = analysisInputsStillCurrent(expectedBaseline, postCommit, { checkTreeFocus: subclusterRun })
           && (!requireStagedCommit || clusterWindows.every(v => dynamicFitCohortKey(postCommit, v.dataset_id, postPins) === fitCohortKeysAtStart[v.dataset_id]));
         const panelsStillCompatible = panelsCompatibleAt(postCommit, false);
         const exactView = postCommit.chrom === chrom && runViewsStillCurrent(runViews, postCommit);
@@ -2301,8 +2362,8 @@ export function Browser() {
           return locus.chrom === meta.chrom && meta.peaks.some(p => p.start < locus.end && p.end > locus.start);
         });
         const overlappingPan = requireStagedCommit
-          && runViewsStillCurrent(runViews, postCommit, 'panOrZoom')
-          && allPanelsOverlapPeaks;
+          ? (runViewsStillCurrent(runViews, postCommit, 'panOrZoom') && allPanelsOverlapPeaks)
+          : runViewsStillCurrent(runViews, postCommit, 'loadedWindow');
         if (
           runId !== clusterRunRef.current
           || (!progressive.current() && exactView)
@@ -2371,9 +2432,30 @@ export function Browser() {
               ...(!isPreview ? {
                 fit_cohort_key: fitCohortKeysAtStart[view.dataset_id],
                 fitted_read_ids: Object.keys(panelAssignments),
+                filtered_at_fit: Boolean(original.filteredReadIds?.[key] || original.jupyterReadFilter?.[view.dataset_id]),
               } : {}) };
           } else if (result.preparation_sampling) preparationSamples[key] = result.preparation_sampling;
-          else if ((subclusterRun || hasExplicitFilter) && inherited && inherited.method !== 'displayed_only_v1') {
+          else if (result.analysis_capped) {
+            const view = clusterWindows.find(w => w.result_key === key);
+            const usedCount = Object.keys(result.assignments || {}).length;
+            const totalCov = result.peak_covering_read_count ?? result.eligible_read_count ?? (usedCount + 1);
+            const selectedCount = result.analysis_read_count ?? usedCount;
+            preparationSamples[key] = {
+              dataset_id: view?.dataset_id ?? key,
+              result_key: key,
+              chrom: view?.chrom ?? chrom,
+              start: view?.start ?? start,
+              end: view?.end ?? end,
+              method: 'analysis_read_cap_v1',
+              sample_seed: analysisSampleSeed,
+              target_names: analysisSampleCount ?? selectedCount,
+              selected_names: selectedCount,
+              total_alignments: Math.max(totalCov, selectedCount + 1),
+              prepared_reads: selectedCount,
+              used: usedCount,
+              fingerprint: `cap:${runId}:${key}`,
+            };
+          } else if ((subclusterRun || hasExplicitFilter) && inherited && inherited.method !== 'displayed_reads_v1' && inherited.method !== 'displayed_only_v1') {
             preparationSamples[key] = { ...inherited, used: Object.keys(result.assignments || {}).length };
           }
           else delete preparationSamples[key];
@@ -2560,7 +2642,7 @@ export function Browser() {
       useBrowserStore.getState().pushSnapshot(`${isPreview ? 'Preview: ' : ''}${clusterRunLabel(clusterMethod, clusterK, original.clusterResolution)}`);
       };
       if (reconciledCommittedFit) {
-        applyClusterCommit();
+        progressive.commitReconciled(applyClusterCommit);
         lastDynamicClusterRef.current = null;
       } else if (!progressive.commit(applyClusterCommit)) {
         if (fitted.staged_fit_id) {
@@ -2603,6 +2685,11 @@ export function Browser() {
       progressive.dispose();
       if (runId === clusterRunRef.current) { setClusteringBusy(false); setClustering(false); }
     }
+    } finally {
+      if (clusterGuard.protectionToken) {
+        void releaseProtectionToken(clusterGuard.protectionToken, clusterGuard.projectId);
+      }
+    }
   }, [chrom, start, end, dynamicCohortKey, datasets, selectedDatasets, panels, getSelectedPeakRegions, clusterK, clusterMethod, subnucleosomalThreshold, accessibilityThreshold, spanningOnly, analysisSampleCount, analysisSampleSeed, clusterFeatureRules]);
 
   // Run-cluster bridge: the Copilot apply_cluster_rule action switches the
@@ -2616,7 +2703,7 @@ export function Browser() {
   useEffect(() => {
     const handler = () => { void handleClusterRef.current(); };
     window.addEventListener('fiberhmm:run-cluster', handler);
-    registerClusterRunner(() => handleClusterRef.current());
+    registerClusterRunner((opts) => handleClusterRef.current(opts));
     return () => {
       window.removeEventListener('fiberhmm:run-cluster', handler);
       registerClusterRunner(null);
@@ -3314,7 +3401,7 @@ export function Browser() {
         onExport={openExportFigure}
         onExportData={openExportData}
         onShowShortcuts={() => setShowShortcuts(true)}
-        history={<HistoryQuickControls />}
+        history={<div className="flex items-center"><HistoryQuickControls /><CheckpointToolbarButton /></div>}
       >
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-1" data-toolbar-set="navigation">
           <NavigationModeToggle />
@@ -3425,8 +3512,12 @@ export function Browser() {
       <KeyboardShortcutsModal open={showShortcuts} onClose={() => setShowShortcuts(false)} />
       {/* The command palette (⌘K / Ctrl+K): every action, panel and setting, and Go to a locus or gene. */}
       {!isRenderMode && <CommandPaletteHost />}
+      {/* Floating quick-ask Copilot guide bubble (⌘J / Ctrl+J). */}
+      {!isRenderMode && !publicMode && <CopilotQuickBubbleHost />}
       {!isRenderMode && !publicMode && <MetaLocusDialog />}
       {!isRenderMode && <SplitPanelsDialogHost />}
+      {!isRenderMode && !publicMode && <PopOutPicker />}
+      {!isRenderMode && !publicMode && <CheckpointDrawer />}
       {/* Plugin packs' background hooks and dialogs (plugins/browserHosts.tsx). */}
       <BrowserHosts renderMode={Boolean(isRenderMode)} />
       {!publicMode && <ServerFileBrowserHost />}

@@ -4,7 +4,7 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { useDafcStore } from '../../stores/dafcStore';
 import { LinkedSessionPanel } from '../tracks/dafc/LinkedSessionPanel';
 import { useDatasetActions } from '../../hooks/useDatasetActions';
-import { Bookmark, Camera, Check, Download, FileDown, Info, Keyboard, MoreVertical, Power, RotateCcw } from '../ui/Icons';
+import { Bookmark, Camera, Check, Compass, Download, FileDown, Info, Keyboard, MoreVertical, Power, RotateCcw } from '../ui/Icons';
 import { HowToCiteDialog } from './HowToCiteDialog';
 import { EXPORT_DATA_SHORTCUT, SAVE_SESSION_LABEL } from '../../utils/shortcuts';
 import { resetViewUndoably } from '../../utils/resetView';
@@ -12,8 +12,10 @@ import { downloadSession } from '../../api/session';
 import { QuitButton, useQuitAvailable } from './QuitButton';
 import { useAppCommand } from '../../hooks/useAppCommand';
 import { CommandPaletteButton } from './CommandPalette';
+import { PerformanceModeButton } from './PerformanceModeControls';
 import { OpenSplitButton } from './OpenMenu';
 import { ToolbarActivity } from '../ActivityFeedback';
+import { WorkspaceToggle } from '../../features/plots/WorkspaceToggle';
 
 interface NavBarProps {
   loading: boolean;
@@ -55,7 +57,7 @@ export function useCompactChrome(): boolean {
 /**
  * The top toolbar, four sets left to right with hairline dividers:
  * File (Open ▾, Save, Export figure, Export data) | History (Undo, Redo) | Navigation | the More menu
- * (Reset view, Analysis details, Keyboard shortcuts, How to cite, Quit).
+ * (Reset view, Analysis details, Keyboard shortcuts, Tutorial, How to cite, Quit).
  * Settings open from the side rail at the right (or Cmd+B).
  */
 export function NavBar({ loading, scanning, clustering, history, children, onExport, onExportData, onShowShortcuts }: NavBarProps) {
@@ -198,6 +200,12 @@ export function NavBar({ loading, scanning, clustering, history, children, onExp
         {/* Linked Session Panel */}
         {dafcLoaded && <LinkedSessionPanel />}
 
+        {/* Workspace switcher: Browser · Hub · Plots */}
+        <WorkspaceToggle compact={compact} />
+
+        {/* Performance mode quick switcher & custom tuning (hidden in public/sandbox mode). */}
+        <PerformanceModeButton />
+
         {/* Search commands and settings (⌘K / Ctrl+K). */}
         <CommandPaletteButton />
 
@@ -211,7 +219,7 @@ export function NavBar({ loading, scanning, clustering, history, children, onExp
   );
 }
 
-/** The App set's More menu: reset view, analysis details, keyboard shortcuts, how to cite and quit. */
+/** The App set's More menu: reset view, analysis details, keyboard shortcuts, Tutorial, how to cite and quit. */
 function MoreMenu({ showAnalysisDetails, onToggleAnalysisDetails, onShowShortcuts }: {
   showAnalysisDetails: boolean;
   onToggleAnalysisDetails: () => void;
@@ -245,7 +253,7 @@ function MoreMenu({ showAnalysisDetails, onToggleAnalysisDetails, onShowShortcut
         type="button"
         onClick={() => setOpen(v => !v)}
         className={`fb-icon-btn ${open || showAnalysisDetails ? 'fb-icon-btn-active' : ''}`}
-        title="More: reset view, analysis details, keyboard shortcuts, quit"
+        title="More: reset view, analysis details, keyboard shortcuts, tutorial, quit"
         aria-label="More"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -310,6 +318,18 @@ function MoreMenu({ showAnalysisDetails, onToggleAnalysisDetails, onShowShortcut
               <span className="text-[11px] text-gray-400">?</span>
             </button>
           )}
+          {/* Tutorial is help, not an analysis: it has no rail tile (3.2), so it opens from here, the Help menu and ⌘K. */}
+          <button
+            type="button"
+            role="menuitem"
+            className="fb-menu-item"
+            onClick={run(() => useBrowserStore.getState().openAnalysisPanel('history'))}
+            title="Tutorial: the guided tour (start at any step) and Copilot"
+            data-testid="tutorial-menu-button"
+          >
+            <Compass size={14} aria-hidden="true" />
+            <span className="flex-1">Tutorial</span>
+          </button>
           <button
             type="button"
             role="menuitem"

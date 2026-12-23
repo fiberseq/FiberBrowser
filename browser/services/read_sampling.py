@@ -82,7 +82,7 @@ class Sampler:
     __slots__ = (
         "level", "threshold", "skipped_starts", "skipped_ends", "kept_starts", "kept_ends",
         "keep_ids", "only_ids", "raw_aliases", "conjunctive_groups", "max_records", "tier_cap",
-        "exact_ids", "exclude_ids", "exact_exclude_ids", "spanning_bounds", "required_strand", "cached_strands", "reserved_remaining", "admitted_count",
+        "exact_ids", "pool_members", "exclude_ids", "exact_exclude_ids", "spanning_bounds", "required_strand", "cached_strands", "reserved_remaining", "admitted_count",
         "exact_pins", "alias_pins", "exact_fitted", "alias_fitted",
         "_c_epin", "_c_apin", "_c_efit", "_c_afit", "_c_other",
         "_pending_reserved", "_pending_tier", "admitted_names", "cap_rejected",
@@ -97,6 +97,7 @@ class Sampler:
         conjunctive_groups=None,
         max_records=None,
         exact_ids=False,
+        pool_members=None,
         reserved_ids=(),
         tier_cap=None,
         pin_ids=(),
@@ -127,6 +128,7 @@ class Sampler:
         self.max_records = max_records
         self.tier_cap = int(tier_cap) if tier_cap is not None else None
         self.exact_ids = exact_ids
+        self.pool_members = pool_members
         self.exclude_ids = frozenset(str(x) for x in (exclude_ids or ()) if x)
         self.exact_exclude_ids = frozenset(str(x) for x in (exact_exclude_ids or ()) if x)
         self.spanning_bounds = tuple(spanning_bounds) if spanning_bounds is not None else None
@@ -552,6 +554,19 @@ def estimate_dataset_reads(state, dataset, chrom: str, start: int, end: int, *, 
         return value
     if dataset is None or getattr(dataset, "data_type", None) != "bam":
         return None
+    if getattr(dataset, "is_unmaterialized_pool", None) and dataset.is_unmaterialized_pool():
+        pool = getattr(dataset, "read_pool", None) or {}
+        windows = pool.get("windows") or ([pool["origin"]] if pool.get("origin") else [])
+        from utils.chrom import get_chrom_variants
+        variants = set(get_chrom_variants(chrom))
+        overlaps = any(
+            (w.get("chrom") in variants or w.get("chrom") == chrom)
+            and int(w.get("start", 0)) < int(end)
+            and int(w.get("end", 0)) > int(start)
+            for w in windows
+            if isinstance(w, dict)
+        )
+        return float(pool.get("count") or 0) if overlaps else 0.0
     total = 0.0
     from services.plasmid_reconcile import contig_links
     for path in getattr(dataset, "paths", None) or ():
@@ -578,14 +593,23 @@ def level_block(start: int, end: int) -> tuple[int, int]:
     return lo, lo + block
 
 
-def sample_level(state, dataset, chrom: str, start: int, end: int) -> int:
+def sample_level(
+    state,
+    dataset,
+    chrom: str,
+    start: int,
+    end: int,
+    *,
+    target_override: Optional[int] = None,
+    floor_level: bool = False,
+) -> int:
     """The display sample level for this view of a BAM dataset (0: every read):
     the reads a view of this width holds at the depth of its block."""
     level = prefetch_sample_level.get()
     if level is not None:
         return level
     width = max(1, int(end) - int(start))
-    target = target_reads(width, state)
+    target = int(target_override) if (target_override is not None and int(target_override) > 0) else target_reads(width, state)
     if target <= 0:
         return 0
     lo, hi = level_block(start, end)
@@ -606,7 +630,9 @@ def sample_level(state, dataset, chrom: str, start: int, end: int) -> int:
                 actual = resolve_reference_name(chrom, bam.references, getattr(state, 'chrom_map', None))
                 if actual is not None:
                     total += bam.count(actual, start, end, read_callback='nofilter')
-            return max(0, int(math.ceil(math.log2(max(1, total) / target))))
+            ratio = max(1, total) / target
+            raw = int(math.floor(math.log2(ratio))) if floor_level else int(math.ceil(math.log2(ratio)))
+            return max(0, raw)
         return 0  # unknown depth: never sample blind
     # The block's busiest view: its reads over the view's share of the block,
     # read off the densest view-wide stretch (targeted libraries are lumpy).
@@ -616,7 +642,8 @@ def sample_level(state, dataset, chrom: str, start: int, end: int) -> int:
     if total <= target:
         return 0
     ceiling = 24 if getattr(state, 'performance', {}).get('effective') == 'low' else MAX_LEVEL
-    return min(ceiling, int(math.ceil(math.log2(total / target))))
+    raw = int(math.floor(math.log2(total / target))) if floor_level else int(math.ceil(math.log2(total / target)))
+    return min(ceiling, max(0, raw))
 
 
 MIN_PREFETCH = 3

@@ -7,8 +7,9 @@
  *   (at least 300 px) and nothing in the chrome runs off the window. At UI size 200% and
  *   300% the top bar and toolbar are drawn smaller (never below 100%) to keep that.
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
+import { openRailTile } from './fixtures/panelActions';
 
 const SIZES = [
   { width: 1024, height: 700 },
@@ -109,12 +110,19 @@ for (const dark of [false, true]) {
     await page.setViewportSize(SIZES[0]);
     await reloadWith(page, true, 1.5);
     const roomFolded = page.locator('[data-testid^="toolbar-group-"][data-folded-for-room="true"]');
-    expect(await roomFolded.count()).toBeGreaterThan(0);
-    const id = (await roomFolded.first().getAttribute('data-testid'))!.replace('toolbar-group-', '');
-    await page.getByTestId(`toolbar-group-toggle-${id}`).click();
-    await expect(page.getByTestId(`toolbar-group-controls-${id}`)).toBeVisible();
-    expect(await readsHeight(page), `1024x700 UI 150%: ${id} shown`).toBeGreaterThanOrEqual(readsMin(700));
-    await page.screenshot({ path: testInfo.outputPath(`1024x700-150-${id}-shown.png`) });
+    if (await roomFolded.count() > 0) {
+      const id = (await roomFolded.first().getAttribute('data-testid'))!.replace('toolbar-group-', '');
+      await page.getByTestId(`toolbar-group-toggle-${id}`).click();
+      await expect(page.getByTestId(`toolbar-group-controls-${id}`)).toBeVisible();
+      expect(await readsHeight(page), `1024x700 UI 150%: ${id} shown`).toBeGreaterThanOrEqual(readsMin(700));
+      await page.screenshot({ path: testInfo.outputPath(`1024x700-150-${id}-shown.png`) });
+    } else {
+      // 3.2: the Min footprints chip keeps the Filter group in the row, so here the extra groups go to More and the
+      // open row leaves the reads their half (checked above): nothing needs folding. (Folding itself:
+      // utils/toolbarFit.test.ts and ToolbarGroups.render.test.tsx.)
+      await expect(page.getByTestId('toolbar-groups-more')).toBeVisible();
+      expect(await readsHeight(page), '1024x700 UI 150%: reads').toBeGreaterThanOrEqual(readsMin(700));
+    }
     await page.setViewportSize({ width: 2560, height: 1600 });
     await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().setUiScale(1));
     await expect(roomFolded).toHaveCount(0);
@@ -194,13 +202,15 @@ test('four panels: every header keeps its dataset name and a readable location b
   };
 
   await check('1280x800');
-  await page.getByTestId('settings-rail-file').click();
+  await page.getByTestId('settings-rail-toggle').click();
+  await page.getByTestId('settings-tab-file').click();
   await expect(page.getByTestId('settings-sidebar')).toBeVisible();
   await check('1280x800 sidebar open');
   await page.getByTestId('settings-sidebar-collapse').click();
 
   await page.setViewportSize({ width: 1728, height: 1080 });
-  for (const id of ['cluster-detail', 'footprint-analysis']) await panelButton(page, id).click();
+  // (3.2: Footprints is a hub tab; Variants is the second side panel.)
+  for (const id of ['cluster-detail', 'variants']) await openRailTile(page, id);
   await check('1728x1080 two side panels');
 
   // The pan/zoom buttons that went to ⋯ still work there.

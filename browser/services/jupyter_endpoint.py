@@ -458,8 +458,8 @@ REPLACING_SETTINGS = frozenset({
     # Not the analysis inputs (seed, span, cluster method / K, thresholds): changing one cancels a running
     # refinement (utils/progressiveAnalysis.ts), so an intermediate value matters.
     "read_row_height", "fill_read_height", "show_coverage_histogram", "max_region_for_reads", "show_genome_overview",
-    "all_reads_display_cap", "legacy_layer_inference", "legacy_nuc_min_size", "show_duplicate_reads", "show_qc_fail_reads", "min_fp_quality",
-    "reversed",
+    "all_reads_display_cap", "legacy_layer_inference", "legacy_nuc_min_size", "show_duplicate_reads", "show_qc_fail_reads", "show_diagnostic_layers", "min_fp_quality",
+    "reversed", "minimized_bar_position",
 })
 
 
@@ -510,6 +510,13 @@ def merge_pending_settings(pending: dict, updates: dict) -> dict:
                 else:
                     merged[part] = patch
             out[key] = merged
+        elif key == "feature_selection" and isinstance(value, dict) and isinstance(out.get(key), dict) \
+                and value.get("mode") != "replace":
+            # Selection changes add up in order (add, remove): the summary keeps them as ordered ops; a replace
+            # starts over.
+            prev = out[key]
+            ops = list(prev.get("ops") or [{"mode": prev.get("mode", "replace"), "refs": prev.get("refs", [])}])
+            out[key] = {"ops": ops + [{"mode": value.get("mode"), "refs": value.get("refs", [])}]}
         else:
             out[key] = value
     # For a tab that applies only this summary (an older build): toggles after a pending follow switch must come

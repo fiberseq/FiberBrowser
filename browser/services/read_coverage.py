@@ -102,6 +102,7 @@ def compute_binned_read_coverage(
     include_qcfail: bool = False,
     hide_uncalled: bool = False,
     max_terminal_gap: Optional[int] = None,
+    strand: Optional[str] = None,
     max_counted_reads: Optional[int] = None,
     max_scanned_records: Optional[int] = None,
     deadline: Optional[float] = None,
@@ -137,6 +138,9 @@ def compute_binned_read_coverage(
     ``max_terminal_gap``: Hide terminal gaps' Max gap (bp; 0: off; None: the request's, off outside a request). A
     BAM record the read panel hides for a terminal gap does not count (signal_bam_input.terminal_gap_rejected, the
     read loader's own decision; coordinator, 14 Dec).
+
+    ``strand``: a DAF panel's strand ('CT' / 'GA'): only BAM records of that strand count (read_strand.record_strand),
+    as the panel's read track shows only them; BigBed rows carry no strand and do not count (3.1.4 merge Codex #9).
     """
     from services.signal_evidence import request_spanning
     spanning = request_spanning() and not query_segments and not circular
@@ -164,6 +168,7 @@ def compute_binned_read_coverage(
         signal_filter_key,
         signal_header,
     )
+    from services.read_strand import record_strand
     from services.bam_tags import record_passes_call_rule
 
     has_signal_filters = any(signal_filter_key())
@@ -260,6 +265,11 @@ def compute_binned_read_coverage(
                                         break
                                     continue
                                 found = True
+                                if strand is not None and record_strand(read) != strand:
+                                    if scan_cap is not None and path_scanned >= scan_cap:
+                                        hit_cap = True
+                                        break
+                                    continue      # a strand panel's reads only
                                 if (not include_duplicates and getattr(read, "is_duplicate", False)) or (not include_qcfail and getattr(read, "is_qcfail", False)):
                                     if scan_cap is not None and path_scanned >= scan_cap:
                                         hit_cap = True
@@ -330,7 +340,7 @@ def compute_binned_read_coverage(
 
         elif dataset.data_type == 'bigbed':
             from services.signal_evidence import signal_keeps
-            if not signal_keeps(None):
+            if not signal_keeps(None) or strand is not None:
                 continue
             # Companion files (tf/msp/... of the same molecules) are listed in
             # a grouped dataset's paths too; counting their rows would count

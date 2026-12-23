@@ -83,7 +83,8 @@ async function saveSession(page: Page, file: string) {
 }
 
 async function restoreSession(page: Page, file: string) {
-  await page.getByTestId('settings-rail-file').click();
+  await page.getByTestId('settings-rail-toggle').click();
+  await page.getByTestId('settings-tab-file').click();
   const imported = page.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await page.getByTestId('restore-session-file-input').setInputFiles(file);
   const result = await (await imported).json();
@@ -254,7 +255,8 @@ test('session round trip with live lift, graph mode and Differences state (G1/G8
     const fresh = await page.context().newPage();
     fresh.on('pageerror', e => errors.push(e.message));
     await ready(fresh, srv.baseUrl);
-    await fresh.getByTestId('settings-rail-file').click();
+    await fresh.getByTestId('settings-rail-toggle').click();
+    await fresh.getByTestId('settings-tab-file').click();
     const imported = fresh.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
     await fresh.getByTestId('restore-session-file-input').setInputFiles(file);
     expect((await (await imported).json()).success).toBe(true);
@@ -331,7 +333,8 @@ test.describe('saved sessions from earlier versions', () => {
     try {
       const errors = await prepare(page);
       await ready(page, srv.baseUrl);
-      await page.getByTestId('settings-rail-file').click();
+      await page.getByTestId('settings-rail-toggle').click();
+      await page.getByTestId('settings-tab-file').click();
       const imported = page.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
       await page.getByTestId('restore-session-file-input').setInputFiles(file);
       const result = await (await imported).json();

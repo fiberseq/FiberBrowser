@@ -123,8 +123,10 @@ export interface NucRegularitySettings {
 }
 
 /** The nucleosome panel's tabs: shared geometries (with the per-series summary), charts and detail tables, and the
- * association with an open region or TF site. */
-export type NucRegTab = 'geometries' | 'charts' | 'site';
+ * association with an open region or TF site. The hub's Nucleosomes tab (3.2) splits Charts into Regularity (score
+ * charts), Patches (patch charts) and Spacing (local repeat length, m6A autocorrelation); the panel shows those three
+ * as Charts, and the hub shows a stored 'charts' as Regularity. */
+export type NucRegTab = 'geometries' | 'charts' | 'site' | 'regularity' | 'patches' | 'spacing';
 
 /** Patch calling, edges, geometry grouping, folding and display (fiberhmm.nuc.patches.PatchParams +
  * fiberhmm.nuc.geometries.GeometryParams field names; absent: FiberHMM's defaults). */

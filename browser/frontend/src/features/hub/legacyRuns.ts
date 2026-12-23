@@ -1,6 +1,7 @@
 /** Frozen legacy job facades remain available when the analysis panel that loaded a run is closed. */
 import { create } from 'zustand';
 import { fetchJson } from '../../api/sharedFetch';
+import { isPublicMode } from '../../utils/publicMode';
 import { featureKey, type FeatureRef } from '../../stores/featureStore';
 import type { BrowserState } from '../../stores/browserStore';
 import { registerHubProvider, type HubView } from './hubState';
@@ -17,6 +18,9 @@ export function adoptLegacyRuns(data: unknown): void {
   if (data && Array.isArray((data as LegacyRuns).runs)) useLegacyRuns.setState({ data: data as LegacyRuns });
 }
 export async function refreshLegacyRuns(): Promise<void> {
+  // A public server or a tour tab has no legacy runs to adopt: the route is owner-only (it returns host paths), so it
+  // is not asked (it answered 403 there).
+  if (isPublicMode()) return;
   const born = generation;
   try { const data = await fetchJson<LegacyRuns>('/api/hub/legacy'); if (born === generation) adoptLegacyRuns(data); }
   catch { /* older servers continue serving their legacy panels */ }

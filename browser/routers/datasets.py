@@ -4,12 +4,20 @@ Extracted from server.py.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Query, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Query, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import JSONResponse
 from typing import Optional
 
-from models.requests import AddDatasetRequest, DatasetChemistryRequest, MergeDatasetsRequest, UnmergeDatasetsRequest
-from state.dependencies import get_state
+from models.requests import (
+    AddDatasetRequest,
+    DatasetChemistryRequest,
+    MergeDatasetsRequest,
+    PopOutClustersRequest,
+    RefreshReadPoolRequest,
+    RestoreReadPoolRequest,
+    UnmergeDatasetsRequest,
+)
+from state.dependencies import get_jupyter_state, get_state
 from services.dataset_endpoint import (
     add_dataset_for_request,
     add_grouped_datasets_for_request,
@@ -68,20 +76,63 @@ async def get_chroms(state=Depends(get_state)):
 
 
 @router.get("/api/datasets")
-async def get_datasets(state=Depends(get_state)):
+async def get_datasets(request: Request = None, state=Depends(get_state)):
     """Get list of loaded datasets, each with whether it fits the loaded genome
-    (``genome_check``: its assembly and a status; services/genome_check.py)."""
+    (``genome_check``: its assembly and a status; services/genome_check.py) and
+    the exact ``workspace_generation`` the dataset list belongs to."""
+    from services.checkpoint_schema import CheckpointRefusalError, check_lab_session_identity
+    try:
+        check_lab_session_identity(request)
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
     from services.genome_check import dataset_genome_summaries
-    import asyncio
+    from services.genome_loading import state_lock
     from services.panel_genomes import dataset_genome
-    summaries = await asyncio.to_thread(dataset_genome_summaries, state)  # reads headers once per dataset
-    return {
-        "datasets": [{**state.datasets[did].to_dict(),
-                      **({"genome_check": summaries[did]} if did in summaries else {}),
-                      # Its own reference (another assembly than the main genome), if any.
-                      **({"genome": dataset_genome(state, did)} if dataset_genome(state, did) else {})}
-                     for did in state.dataset_order]
-    }
+    from services.sessions_endpoint import workspace_state
+    from services.workspace_generation import WorkspaceReplacedError, workspace_generation
+
+    ws = workspace_state(state)
+
+    def _snapshot():
+        # Warm header-derived genome summaries on the base workspace (never a stale shallow-copied
+        # panel GenomeView!) outside state_lock, then snapshot (datasets, workspace_generation)
+        # atomically under state_lock(ws).
+        last_before = workspace_generation(ws)
+        last_after = last_before
+        for _ in range(3):
+            gen_warm = workspace_generation(ws)
+            summaries = dataset_genome_summaries(ws)
+            with state_lock(ws):
+                gen_before = workspace_generation(ws)
+                if gen_before != gen_warm:
+                    last_before, last_after = gen_warm, gen_before
+                    continue
+                order = list(ws.dataset_order)
+                snapped = [
+                    (did, ws.datasets[did], dataset_genome(ws, did))
+                    for did in order
+                    if did in ws.datasets
+                ]
+            # Serialize dataset dicts (file_identity / read_group_samples os.stat) strictly OUTSIDE state_lock (R9-M01).
+            items = [
+                {
+                    **ds.to_dict(),
+                    **({"genome_check": summaries[did]} if did in summaries else {}),
+                    **({"genome": dgen} if dgen else {}),
+                }
+                for did, ds, dgen in snapped
+            ]
+            with state_lock(ws):
+                gen_after = workspace_generation(ws)
+                last_before, last_after = gen_before, gen_after
+                if gen_after == gen_before:
+                    return {"datasets": items, "workspace_generation": gen_after}
+        raise WorkspaceReplacedError(last_before, last_after)
+
+    try:
+        return await asyncio.to_thread(_snapshot)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
 @router.post("/api/datasets/add")
@@ -100,7 +151,12 @@ async def add_dataset(req: AddDatasetRequest,
     await asyncio.to_thread(_prepare, req)
     # In a worker: a failed add removes what it registered (state.remove_dataset prunes panel references,
     # which takes the process-wide registry lock).
-    return await asyncio.to_thread(add_dataset_for_request, state, req)
+    from fastapi.responses import JSONResponse
+    from services.workspace_generation import WorkspaceReplacedError
+    try:
+        return await asyncio.to_thread(add_dataset_for_request, state, req)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
 
 
 @router.get("/api/demo")
@@ -148,16 +204,119 @@ async def add_dataset_url(url: str, label: Optional[str] = None, state=Depends(g
 
 
 @router.delete("/api/datasets/{dataset_id}")
-async def remove_dataset(dataset_id: str,
-    state=Depends(get_state)):
-    """Remove a dataset."""
+async def remove_dataset(
+    dataset_id: str,
+    request: Request = None,
+    protection_token: Optional[str] = Query(None),
+    expected_project_id: Optional[str] = Query(None),
+    state=Depends(get_state),
+):
+    """Remove a dataset (generation & project bound inside worker state_lock, R11-H11)."""
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
+
+    raw_pid = expected_project_id or (request.headers.get("X-FiberBrowser-Project-Id") if request is not None else None)
+    raw_prot = protection_token or (request.headers.get("X-FiberBrowser-Protection-Token") if request is not None else None)
+
+    def _run_remove():
+        import secrets as _secrets
+        from services.checkpoint_store import CheckpointStore, valid_project_id
+        from services.checkpoints import (
+            _claim_protection_tokens_for_op,
+            _live_mutation_signature_locked,
+            _release_protection_tokens,
+            release_protection_token_for_request,
+        )
+        from services.genome_loading import state_lock
+        from services.read_pools import release_artifact_ref
+        from services.workspace_generation import (
+            check_request_generation,
+            workspace_generation,
+            workspace_project_epoch,
+            workspace_project_id,
+        )
+        detached_pool = None
+        op_id = f"ds-remove:{_secrets.token_urlsafe(8)}"
+        claimed_tokens: list = []
+        detached_pool = None
+        detached_handles: list = []
+        try:
+            with state_lock(state):
+                from services.workspace_generation import assert_workspace_not_publishing
+                check_request_generation(state, context="Remove dataset")
+                assert_workspace_not_publishing(state, context="Remove dataset")
+                live_pid = workspace_project_id(state, create=False)
+                if raw_pid:
+                    if live_pid is not None and str(live_pid) != str(raw_pid).strip():
+                        raise CheckpointRefusalError(
+                            "project_switched",
+                            "Workspace project changed before dataset removal; cancelled to protect the current project.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                resolved_id = resolve_dataset_id(state, dataset_id)
+                if not resolved_id or resolved_id not in state.datasets:
+                    return {"success": False, "error": "No dataset loaded"}
+                target_ds = state.datasets[resolved_id]
+                live_gen = workspace_generation(state)
+                live_epoch = workspace_project_epoch(state)
+                live_sig = _live_mutation_signature_locked(state)
+                if not raw_prot:
+                    detached_pool, detached_handles = state._remove_dataset_locked(resolved_id)
+            if raw_prot:
+                # Bind destructive removal to the exact protected workspace mutation signature &
+                # dataset object identity BEFORE removing (R12-H10)! Claim off-lock to keep
+                # store I/O strictly outside state_lock(state).
+                prot_pid = str(raw_pid).strip() if raw_pid else (str(live_pid) if live_pid else None)
+                if prot_pid and valid_project_id(prot_pid):
+                    pstore = CheckpointStore(prot_pid)
+                    claimed_tokens = _claim_protection_tokens_for_op(
+                        state,
+                        op_id,
+                        pstore,
+                        None,
+                        owner_epoch=live_epoch,
+                        owner_generation=live_gen,
+                        expected_mutation_sig=live_sig,
+                        explicit_token=raw_prot,
+                        ttl_seconds=None,
+                    )
+                with state_lock(state):
+                    check_request_generation(state, context="Remove dataset")
+                    if (
+                        workspace_generation(state) != live_gen
+                        or workspace_project_epoch(state) != live_epoch
+                        or state.datasets.get(resolved_id) is not target_ds
+                        or _live_mutation_signature_locked(state) != live_sig
+                    ):
+                        raise CheckpointRefusalError(
+                            "workspace_mutated",
+                            "Workspace dataset changed after safety backup was captured; refusing to remove a replacement dataset.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                    detached_pool, detached_handles = state._remove_dataset_locked(resolved_id)
+            from services.file_handles import close_detached_handles
+            close_detached_handles(detached_handles)
+            if detached_pool is not None:
+                release_artifact_ref(detached_pool.artifact_key, detached_pool.materialized_dir)
+            return {"success": True}
+        finally:
+            if claimed_tokens:
+                _release_protection_tokens(state, claimed_tokens, op_id=op_id)
+            elif raw_prot:
+                try:
+                    release_protection_token_for_request(state, raw_prot, project_id=raw_pid)
+                except Exception:
+                    pass
+
     try:
-        dataset_id = resolve_dataset_id(state, dataset_id)
-        if not dataset_id:
-            return {"success": False, "error": "No dataset loaded"}
-        # In a worker: removing prunes panel references under the process-wide registry lock.
-        await asyncio.to_thread(state.remove_dataset, dataset_id)
-        return {"success": True}
+        return await asyncio.to_thread(_run_remove)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -216,6 +375,11 @@ def set_dataset_chemistry(dataset_id: str, req: DatasetChemistryRequest,
     if req.persist and get_public_mode():
         return {"success": False, "error": "Saving chemistry into the BAM is disabled on a public server."}
     if req.persist:
+        if getattr(dataset, "read_pool", None):
+            return {
+                "success": False,
+                "error": "Cannot write persistent chemistry headers into a managed cluster pop-out BAM; update the source dataset instead.",
+            }
         if dataset.data_type != "bam":
             return {"success": False, "error": "Persistent chemistry metadata currently supports BAM datasets."}
         try:
@@ -236,21 +400,276 @@ def set_dataset_chemistry(dataset_id: str, req: DatasetChemistryRequest,
         dataset.chemistry_metadata = inspect_dataset_chemistry(dataset.paths or [dataset.path])
         from services.dataset_registration import invalidate_dataset_caches
         invalidate_dataset_caches(state, resolved_id)
+    from services.workspace_generation import bump_workspace_mutation_rev
+    bump_workspace_mutation_rev(state)
     return {"success": True, "dataset": dataset.to_dict(), "saved_paths": saved_paths}
 
 
 @router.post("/api/datasets/merge")
-async def merge_datasets(req: MergeDatasetsRequest,
-    state=Depends(get_state)):
+async def merge_datasets(
+    req: MergeDatasetsRequest,
+    request: Request = None,
+    state=Depends(get_state),
+):
     """Merge 2+ datasets into one multi-file dataset."""
-    return await asyncio.to_thread(merge_datasets_for_request, state, req)
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.checkpoints import release_protection_token_for_request
+    from services.workspace_generation import WorkspaceReplacedError
+
+    raw_pid = request.headers.get("X-FiberBrowser-Project-Id") if request is not None else None
+    raw_prot = request.headers.get("X-FiberBrowser-Protection-Token") if request is not None else None
+
+    def _run():
+        import secrets as _secrets
+        from services.checkpoint_store import CheckpointStore, valid_project_id
+        from services.checkpoints import (
+            _claim_protection_tokens_for_op,
+            _live_mutation_signature_locked,
+            _release_protection_tokens,
+        )
+        from services.genome_loading import state_lock
+        from services.workspace_generation import (
+            check_request_generation,
+            workspace_generation,
+            workspace_project_epoch,
+            workspace_project_id,
+        )
+        op_id = f"ds-merge:{_secrets.token_urlsafe(8)}"
+        claimed_tokens: list = []
+        try:
+            with state_lock(state):
+                check_request_generation(state, context="Merge datasets")
+                live_pid = workspace_project_id(state, create=False)
+                if raw_pid:
+                    if live_pid is not None and str(live_pid) != str(raw_pid).strip():
+                        raise CheckpointRefusalError(
+                            "project_switched",
+                            "Workspace project changed before merging datasets.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                live_gen = workspace_generation(state)
+                live_epoch = workspace_project_epoch(state)
+                live_sig = _live_mutation_signature_locked(state)
+                expected_sources = {}
+                for raw_id in req.dataset_ids or ():
+                    rid = resolve_dataset_id(state, raw_id)
+                    if rid:
+                        expected_sources[rid] = state.datasets.get(rid)
+            if raw_prot:
+                prot_pid = str(raw_pid).strip() if raw_pid else (str(live_pid) if live_pid else None)
+                if prot_pid and valid_project_id(prot_pid):
+                    pstore = CheckpointStore(prot_pid)
+                    claimed_tokens = _claim_protection_tokens_for_op(
+                        state,
+                        op_id,
+                        pstore,
+                        None,
+                        owner_epoch=live_epoch,
+                        owner_generation=live_gen,
+                        expected_mutation_sig=live_sig,
+                        explicit_token=raw_prot,
+                        ttl_seconds=None,
+                    )
+            return merge_datasets_for_request(
+                state,
+                req,
+                expected_sources=expected_sources if raw_prot else None,
+                expected_generation=live_gen,
+                expected_project_epoch=live_epoch,
+                expected_mutation_sig=live_sig if raw_prot else None,
+            )
+        finally:
+            if claimed_tokens:
+                _release_protection_tokens(state, claimed_tokens, op_id=op_id)
+            elif raw_prot:
+                try:
+                    release_protection_token_for_request(state, raw_prot, project_id=raw_pid)
+                except Exception:
+                    pass
+
+    try:
+        return await asyncio.to_thread(_run)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 
 
 @router.post("/api/datasets/unmerge")
-async def unmerge_dataset(req: UnmergeDatasetsRequest,
-    state=Depends(get_state)):
+async def unmerge_dataset(
+    req: UnmergeDatasetsRequest,
+    request: Request = None,
+    state=Depends(get_state),
+):
     """Split a multi-file dataset back into individual single-file datasets."""
-    return await asyncio.to_thread(unmerge_dataset_for_request, state, req)
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.checkpoints import release_protection_token_for_request
+    from services.workspace_generation import WorkspaceReplacedError
+
+    raw_pid = request.headers.get("X-FiberBrowser-Project-Id") if request is not None else None
+    raw_prot = request.headers.get("X-FiberBrowser-Protection-Token") if request is not None else None
+
+    def _run():
+        import secrets as _secrets
+        from services.checkpoint_store import CheckpointStore, valid_project_id
+        from services.checkpoints import (
+            _claim_protection_tokens_for_op,
+            _live_mutation_signature_locked,
+            _release_protection_tokens,
+        )
+        from services.genome_loading import state_lock
+        from services.workspace_generation import (
+            check_request_generation,
+            workspace_generation,
+            workspace_project_epoch,
+            workspace_project_id,
+        )
+        op_id = f"ds-unmerge:{_secrets.token_urlsafe(8)}"
+        claimed_tokens: list = []
+        try:
+            with state_lock(state):
+                check_request_generation(state, context="Unmerge dataset")
+                live_pid = workspace_project_id(state, create=False)
+                if raw_pid:
+                    if live_pid is not None and str(live_pid) != str(raw_pid).strip():
+                        raise CheckpointRefusalError(
+                            "project_switched",
+                            "Workspace project changed before unmerging dataset.",
+                            status_code=409,
+                            category="conflict",
+                        )
+                live_gen = workspace_generation(state)
+                live_epoch = workspace_project_epoch(state)
+                live_sig = _live_mutation_signature_locked(state)
+                rid = resolve_dataset_id(state, req.dataset_id)
+                expected_source = state.datasets.get(rid) if rid else None
+            if raw_prot:
+                prot_pid = str(raw_pid).strip() if raw_pid else (str(live_pid) if live_pid else None)
+                if prot_pid and valid_project_id(prot_pid):
+                    pstore = CheckpointStore(prot_pid)
+                    claimed_tokens = _claim_protection_tokens_for_op(
+                        state,
+                        op_id,
+                        pstore,
+                        None,
+                        owner_epoch=live_epoch,
+                        owner_generation=live_gen,
+                        expected_mutation_sig=live_sig,
+                        explicit_token=raw_prot,
+                        ttl_seconds=None,
+                    )
+            return unmerge_dataset_for_request(
+                state,
+                req,
+                expected_source=expected_source if raw_prot else None,
+                expected_generation=live_gen,
+                expected_project_epoch=live_epoch,
+                expected_mutation_sig=live_sig if raw_prot else None,
+            )
+        finally:
+            if claimed_tokens:
+                _release_protection_tokens(state, claimed_tokens, op_id=op_id)
+            elif raw_prot:
+                try:
+                    release_protection_token_for_request(state, raw_prot, project_id=raw_pid)
+                except Exception:
+                    pass
+
+    try:
+        return await asyncio.to_thread(_run)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
+
+
+@router.post("/api/datasets/pop_out_clusters")
+async def pop_out_clusters(
+    req: PopOutClustersRequest,
+    state=Depends(get_state),
+    jupyter_state=Depends(get_jupyter_state),
+):
+    """Pop one or more clusters out as first-class read-restricted native BAM datasets."""
+    from services.cluster_popout import pop_out_clusters_for_request
+    from services.read_pools import ReadPoolError
+    try:
+        return await asyncio.to_thread(pop_out_clusters_for_request, state, req, jupyter_state=jupyter_state)
+    except ReadPoolError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@router.get("/api/datasets/{dataset_id}/read_pool")
+async def get_dataset_read_pool(
+    dataset_id: str,
+    include_members: bool = Query(False),
+    state=Depends(get_state),
+):
+    """Inspect provenance, counts, digest, and optional canonical members of a pop-out dataset."""
+    from services.cluster_popout import get_read_pool_payload
+    from services.read_pools import ReadPoolError
+    try:
+        return await asyncio.to_thread(get_read_pool_payload, state, dataset_id, include_members=include_members)
+    except ReadPoolError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@router.post("/api/datasets/{dataset_id}/read_pool/refresh")
+async def refresh_dataset_read_pool(
+    dataset_id: str,
+    req: RefreshReadPoolRequest,
+    state=Depends(get_state),
+    jupyter_state=Depends(get_jupyter_state),
+):
+    """Refresh a Follow-mode cluster pop-out when panning/zooming out within the fitted region."""
+    from services.cluster_popout import refresh_read_pool_for_request
+    from services.read_pools import ReadPoolError
+    try:
+        return await asyncio.to_thread(
+            refresh_read_pool_for_request,
+            state,
+            dataset_id,
+            req,
+            jupyter_state=jupyter_state,
+        )
+    except ReadPoolError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@router.post("/api/datasets/{dataset_id}/read_pool/freeze")
+async def freeze_dataset_read_pool(
+    dataset_id: str,
+    state=Depends(get_state),
+):
+    """Freeze a Follow-mode cluster pop-out to its current molecules."""
+    from services.cluster_popout import freeze_read_pool_for_request
+    from services.read_pools import ReadPoolError
+    try:
+        return await asyncio.to_thread(freeze_read_pool_for_request, state, dataset_id)
+    except ReadPoolError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@router.post("/api/datasets/read_pool/restore")
+async def restore_dataset_read_pool(
+    req: RestoreReadPoolRequest,
+    state=Depends(get_state),
+):
+    """Rebuild and register a closed cluster pop-out dataset (used by undo/redo)."""
+    from services.cluster_popout import restore_read_pool_dataset
+    from services.read_pools import ReadPoolError
+    try:
+        res = await asyncio.to_thread(
+            restore_read_pool_dataset,
+            state,
+            req.model_dump(),
+            verify_fingerprints=req.verify_fingerprints,
+        )
+        return {"success": True, "dataset": res["dataset"]}
+    except ReadPoolError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
 
 @router.post("/api/files/upload")

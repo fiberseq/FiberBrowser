@@ -7,7 +7,8 @@ test('performance modes change the live browser and server and survive reload', 
   });
   await page.goto(server.baseUrl);
   await page.waitForFunction(() => (window as any).__FIBERBROWSER_STORE__?.getState().datasets.length);
-  await page.getByTestId('settings-rail-view').click();
+  await page.getByTestId('settings-rail-toggle').click();
+  await page.getByTestId('settings-tab-view').click();
   const mode = page.getByTestId('performance-mode');
   await expect(mode).toBeVisible();
   await mode.selectOption('low');
@@ -20,13 +21,13 @@ test('performance modes change the live browser and server and survive reload', 
   expect(low.readers.open).toBeLessThanOrEqual(low.readers.limit);
   await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().allReadsDisplayCap)).toBe(1000);
   await page.reload();
-  if (!await mode.isVisible()) await page.getByTestId('settings-rail-view').click();
+  if (!await mode.isVisible()) { await page.getByTestId('settings-rail-toggle').click(); await page.getByTestId('settings-tab-view').click(); }
   await expect.poll(async () => (await (await request.get(`${server.baseUrl}/api/app/performance`)).json()).mode).toBe('low');
   await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__?.getState().allReadsDisplayCap)).toBe(1000);
   await expect(mode).toBeVisible();
   await mode.selectOption('high');
   await expect.poll(async () => (await (await request.get(`${server.baseUrl}/api/app/performance`)).json()).effective).toBe('high');
-  await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().allReadsDisplayCap)).toBe(2000);
+  await expect.poll(() => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().allReadsDisplayCap)).toBe(5000);
   // A machine preference changed in another workspace is picked up on return.
   await request.post(`${server.baseUrl}/api/app/performance`, { data: { mode: 'low' } });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));

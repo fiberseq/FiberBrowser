@@ -2,11 +2,13 @@
  * The association builder's choices and request (DESIGN §7.1): which hub sets can be A or B in each mode, the
  * responses of M2, the groups and scopes, and the four example questions of DESIGN §7.9 as presets.
  */
-import { hitSelectionEntry } from './hubState';
+import { hitSelectionEntry, selectionRefs, type HubSelected } from './hubState';
 import type { BrowserState } from '../../stores/browserStore';
 import type { AssocMode, AssocOptions, AssocRequest, AssocSetRef } from './assocApi';
 import type { ScanInfo } from './api';
 import type { AnchorSet, FeatureHit, FeatureSet } from './types';
+import { spanningView, stateRefBody } from '../../api/features';
+import { assocHiddenReads } from './assocHidden';
 
 export interface SetChoice {
   key: string;
@@ -214,10 +216,46 @@ export function buildRequest(draft: AssocDraft, ctx: { all: SetChoice[]; marks: 
     mode: draft.mode, a: a.ref, ...(b && draft.mode !== 'M2' ? { b: b.ref } : {}),
     ...(draft.mode === 'M2' ? { response: resp?.module ? { kind: 'scalar', module: resp.module, column: resp.column! } : { kind: 'phasing' } } : {}),
     ...(group ? { group } : {}), scope, ...(chosenDatasets?.length ? { datasets: chosenDatasets } : {}),
-    options: { ...draft.options, ...(s.showQcFailReads ? { includeQcFail: true } : {}) }, ...(draft.question ? { question: draft.question } : {}),
+    // The read track's duplicate / QC-fail toggles, both (merge audit 63 Codex r1 #10: duplicates were left out).
+    options: { ...draft.options, ...(s.showQcFailReads ? { includeQcFail: true } : {}), ...(s.showDuplicateReads ? { includeDuplicates: true } : {}) },
+    ...spanningView(), ...(draft.question ? { question: draft.question } : {}),
+    // (no molecule of a read hidden with Hide read: merge audit 63 Codex r2 #5)
+    ...withHidden(s),
   };
   return { request };
 }
+
+/** A kept run's definition under the current read policy: the duplicate / QC-fail toggles and the Spanning view are
+ *  rebuilt from the display together with the filters the request carries, so a rerun never mixes old toggles with
+ *  new filters (merge audit 63 Codex r2 #12). */
+/** A hub hit as the states providers get it now (stateRefBody: on 3.2.1 a variant hit carries the current Variants
+ *  evidence policy, conflict rules and SNP parameters; Codex 321 r1 #10), from its own definition: a policy an earlier
+ *  run stamped on it is dropped first (Codex 321 r2 #16). */
+export function providerHit(h: HubSelected): HubSelected {
+  if (!h.stateSpec) return h;
+  const { policy: _p, conflict_options: _c, snp_params: _s, ...spec } = h.stateSpec as Record<string, unknown>;
+  const own = { ...h, stateSpec: spec } as HubSelected;
+  const ref = selectionRefs([own])[0];
+  const body = ref ? stateRefBody(ref) as { hub_hit?: HubSelected } : {};
+  return body.hub_hit ?? own;
+}
+
+const withProviderHits = (set: AssocSetRef | undefined): AssocSetRef | undefined =>
+  set?.hits ? { ...set, hits: set.hits.map(x => (x.hubHit ? { ...x, hubHit: providerHit(x.hubHit) } : x)) } : set;
+
+export function withCurrentPolicy(definition: AssocRequest, s: BrowserState): AssocRequest {
+  const { includeQcFail: _q, includeDuplicates: _d, ...options } = definition.options ?? {} as AssocOptions;
+  const { view: _v, readQuery: _r, hidden_reads: _h, ...rest } = definition;
+  return {
+    ...rest,
+    // (inline hits as the providers read them now: the run's stamped evidence policy is not kept; r2 #16)
+    a: withProviderHits(rest.a)!, ...(rest.b ? { b: withProviderHits(rest.b) } : {}),
+    options: { ...options, ...(s.showQcFailReads ? { includeQcFail: true } : {}), ...(s.showDuplicateReads ? { includeDuplicates: true } : {}) } as AssocOptions,
+    ...spanningView(), ...withHidden(s),
+  };
+}
+
+const withHidden = (s: Pick<BrowserState, 'panels' | 'datasets'>) => { const h = assocHiddenReads(s); return h ? { hidden_reads: h } : {}; };
 
 export interface Preset {
   id: string;

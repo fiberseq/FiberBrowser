@@ -5,6 +5,7 @@
  * draws without a request.
  */
 import '../testSetup';
+import { entryRefs } from '../hub/selectionModel';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -120,7 +121,8 @@ describe('the view', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
-    useBrowserStore.setState({ featureHub: { ...useBrowserStore.getState().featureHub, selected: hits } } as never);
+    // The one selection (HUB_32 P2): the hub's hits as refs; Differential reads the hub's view of it.
+    useBrowserStore.setState({ selectedFeatures: hits.flatMap(entryRefs) } as never);
     useWorkspaceStore.setState({ view: 'plots' });
   });
   afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
@@ -161,7 +163,8 @@ describe('the view', () => {
     // The request key the hook wants, from a first render; a seed with that key answers it.
     const { diffRequestKey, diffSides: sidesOf, diffCandidates } = await import('./differentialData');
     const feats = diffCandidates('hub-selection', target, 500);
-    const want = diffRequestKey(s, target, feats, sidesOf(s, target, null, null, {}), '[1]');
+    const { explicitReadFilterQuery } = await import('../../utils/signalFilters');
+    const want = diffRequestKey(s, target, feats, sidesOf(s, target, null, null, {}), '[1]', explicitReadFilterQuery());
     api.fetchJson.mockReset();
     act(() => { root.unmount(); });
     root = createRoot(container);
@@ -201,7 +204,7 @@ describe('behind the hub flag', () => {
     const root = createRoot(container);
     act(() => { root.render(<DifferentialPlot plot={newPlot({ type: 'differential' })} target={target} clusters={null} pending={false} width={700} settingsKey="[1]" onChange={() => {}} onLocus={() => {}} />); });
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-    expect(container.querySelector('[data-testid="plots-diff-waiting"]')?.textContent).toContain('waits for the Feature hub');
+    expect(container.querySelector('[data-testid="plots-diff-waiting"]')?.textContent).toContain('Differential features is in the Feature hub');
     expect(api.fetchJson).not.toHaveBeenCalled();
     act(() => root.unmount());
     container.remove();
@@ -252,5 +255,24 @@ describe('no features', () => {
     act(() => root.unmount());
     container.remove();
     vi.useRealTimers();
+  });
+});
+
+describe('the Differential key (merge audit 63 Codex r1 #14)', () => {
+  it('a read filter the refresh generation stood for, and an edited state definition, are other requests', async () => {
+    const { diffRequestKey, stableDiffKey } = await import('./differentialData');
+    const target = { chrom: 'chrT', start: 0, end: 5000, genome: null, panels: [] } as never;
+    const plot = { diff: { test: 'fisher', densityMatch: false, densityBins: 4, replicateAware: false, minReads: 5 }, groupBy: 'dataset' } as never;
+    const sides = { A: { id: 'd1' }, B: { id: 'd2' }, signature: '' } as never;
+    const hit = (rules: string) => ({ setId: 'state:a', hitId: 'h', typeId: 'state.rule', chrom: 'chrT', start: 0, end: 10, anchor: 5,
+      stateSpec: { kind: 'state-rule', rules } }) as never;
+    const k = (q: string, h = hit('r1'), gen = 1) => stableDiffKey(diffRequestKey(plot, target, [h], sides, JSON.stringify([gen]), q));
+    expect(k('?include_duplicates=false', hit('r1'), 1)).toBe(k('?include_duplicates=false', hit('r1'), 2));
+    expect(k('?include_duplicates=false')).not.toBe(k('?include_duplicates=true'));
+    expect(k('?include_duplicates=false', hit('r1'))).not.toBe(k('?include_duplicates=false', hit('r2')));
+    // A footprint family read in other datasets (its refs as sent) is another request (Codex 321 r2 #17).
+    const fam = (datasets: string[]) => ({ setId: 'fp:j', hitId: 'A', typeId: 'fp.class', chrom: 'chrT', start: 0, end: 10, anchor: 5,
+      legacyRefs: datasets.map(d => ({ kind: 'fp-class', source: 'j', id: 'A', datasetId: d })) }) as never;
+    expect(k('', fam(['A', 'B']))).not.toBe(k('', fam(['A'])));
   });
 });

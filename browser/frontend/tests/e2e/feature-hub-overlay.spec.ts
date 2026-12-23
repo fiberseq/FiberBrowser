@@ -10,13 +10,13 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test, expect } from './fixtures/server';
+import { test as base, expect } from './fixtures/server';
+import { openHubSection, pinHubFlag } from './fixtures/panelActions';
 import { makeSyntheticData } from './fixtures/syntheticData';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASE = 128_602_000;
 const DIR = mkdtempSync(path.join(os.tmpdir(), 'fiberbrowser-e2e-overlay-'));
-process.env.FIBERBROWSER_SCAN_CACHE_DIR = path.join(DIR, 'scan_cache');
 
 const data = makeSyntheticData({
   modules: ['fiberhmm.scan.modules.nuc'],
@@ -32,12 +32,20 @@ for name, seed in (('ov_a.bam', 21), ('ov_b.bam', 22)):
   outputs: [path.join(DIR, 'ov_a.bam'), path.join(DIR, 'ov_b.bam')],
 });
 const bams = data.paths;
-test.use({ fixtureBam: bams?.[0] ?? 'demo' });
+// Two variants: the hub workspace flag off (the 3.1.1 docked hub, which still ships) and on (3.2: Sets and Compare).
+// Each has its own scan cache, as the single test had (the server reads the folder when it starts, after fixtureBam).
+const variant = (title: string) => (title.endsWith('(hub flag on)') ? 'on' : 'off');
+const test = base.extend({
+  fixtureBam: async ({}, use, info) => {
+    process.env.FIBERBROWSER_SCAN_CACHE_DIR = path.join(DIR, `scan_cache_${variant(info.title)}`);
+    await use(bams?.[0] ?? 'demo');
+  },
+});
 
 const store = <T,>(page: import('@playwright/test').Page, fn: (s: any) => T) =>
   page.evaluate(src => (new Function('s', `return (${src})(s)`))((window as any).__FIBERBROWSER_STORE__.getState()), fn.toString()) as Promise<T>;
 
-test('feature hub overlay: two datasets with denominators, facets, pile, export', async ({ page, server }, info) => {
+for (const hubFlag of [false, true]) test(`feature hub overlay: two datasets with denominators, facets, pile, export (hub flag ${hubFlag ? 'on' : 'off'})`, async ({ page, server }, info) => {
   test.skip(!bams, data.skipReason);
   test.setTimeout(480_000);
   const errors: string[] = [];
@@ -49,6 +57,7 @@ test('feature hub overlay: two datasets with denominators, facets, pile, export'
     localStorage.clear();
     sessionStorage.clear();
   });
+  await pinHubFlag(page, hubFlag);
   await page.setViewportSize({ width: 1500, height: 1100 });
   const added = await (await page.request.post(`${server.baseUrl}/api/datasets/add`, { data: { path: bams![1], label: 'Dataset B' } })).json();
   expect(added.success).toBe(true);
@@ -73,7 +82,8 @@ test('feature hub overlay: two datasets with denominators, facets, pile, export'
     s.openAnalysisPanel('feature-hub');
   }, [lo, hi]);
   await expect(page.getByTestId('hub-panel')).toBeVisible();
-  await page.locator('button[data-analysis-tab=overlay]').filter({ hasText: 'Overlay' }).first().click();
+  // The Overlay tab (flag on: in Compare's strip).
+  await openHubSection(page, 'overlay');
   await expect(page.getByTestId('overlay-tab')).toBeVisible();
   await page.getByTestId('overlay-loci').selectOption('anchors');
   await page.getByTestId('overlay-tab').getByLabel('Anchor set').selectOption('e2e-anchors');
@@ -115,6 +125,13 @@ test('feature hub overlay: two datasets with denominators, facets, pile, export'
   expect(await store(page, s => [s.featureHub.overlay.align, s.featureHub.overlay.layer])).toEqual(['anchor', 'regular']);
 
   // (The patch list's "Overlay…" hand-off was tested here; the patch list and its hand-off were removed.)
+  // The nucleosome analysis is still there: its panel beside the hub (flag off), or the hub's Nucleosomes tab (flag on:
+  // one hub tab shows at a time, so back to it).
+  if (hubFlag) {
+    await expect(page.getByTestId('nuc-panel')).toHaveCount(0);
+    await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().openAnalysisPanel('nucleosomes'));
+    await expect(page.getByTestId('hub-tab-nucleosomes')).toBeVisible();
+  }
   await expect(page.getByTestId('nuc-panel')).toHaveCount(1);
   expect(errors).toEqual([]);
 });

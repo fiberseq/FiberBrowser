@@ -71,6 +71,7 @@ class PackHooks:
     remote_routes: set = field(default_factory=set)
     protected_routes: set = field(default_factory=set)
     session_export: List[Callable[[Any, dict, dict], None]] = field(default_factory=list)
+    session_export_staged: List[Tuple[Optional[str], Callable[[Any, dict], Any], Callable[[Any, dict], None]]] = field(default_factory=list)
     session_import_begin: List[Callable[[Any, dict], None]] = field(default_factory=list)
     session_import_end: List[Callable[[Any, dict, dict], None]] = field(default_factory=list)
     session_dispose: List[Callable[[Any], None]] = field(default_factory=list)
@@ -125,6 +126,21 @@ class PackAPI:
             if added:
                 session.setdefault(PACK_PARTS_KEY, {}).setdefault(name, []).extend(added)
         self._hooks.session_export.append(export)
+
+    def on_session_export_staged(
+        self,
+        prepare_fn: Callable[[Any, dict], Any],
+        finalize_fn: Callable[[Any, dict], None],
+    ) -> None:
+        """Two-phase session export hook (R16-M02):
+
+        ``prepare_fn(state, frontend_state) -> snapshot`` runs under ``state_lock(ws)`` BEFORE
+        any Rank-3 panel reference lock and performs pure in-memory snapshotting only (ZERO disk I/O).
+        ``finalize_fn(snapshot, session)`` runs strictly OFF workspace/reference/workflow locks to
+        perform artifact reads and compression and attach the pack's session keys.
+        """
+        pack_name = None if self._builtin else self.info.name
+        self._hooks.session_export_staged.append((pack_name, prepare_fn, finalize_fn))
 
     def on_session_import_begin(self, fn: Callable[[Any, dict], None]) -> None:
         """fn(state, session): before the replaced session's datasets go (dispose what the new one doesn't keep)."""
@@ -264,13 +280,125 @@ def build_flavor() -> str:
     return packs[0].flavor if packs else "public"
 
 
-def run_hooks(name: str, *args) -> None:
-    """Call every hook of a list; one failing never stops the others (it is reported)."""
+def run_hooks(name: str, *args, strict: bool = False) -> None:
+    """Call every hook of a list; when ``strict=True`` (staged exact restore/import, R19-H05),
+    propagate hook failures instead of silently swallowing them."""
     for fn in list(getattr(hooks(), name)):
         try:
             fn(*args)
         except Exception as exc:
+            if strict:
+                raise
             print(f"  Warning: plugin pack hook {name} failed: {exc}")
+
+
+def prepare_pack_session_exports(state: Any, frontend_state: dict, *, strict: bool = False) -> dict:
+    """Phase 1 of pack session export (Rank 1 -> Rank 2, strictly BEFORE any Rank-3 panel reference lock, R16-M02, R18-H07).
+
+    Runs staged ``prepare_fn`` callbacks (pure in-memory, zero disk I/O) and any legacy single-phase
+    ``session_export`` hooks into a detached staging dict so no pack hook ever acquires workflow locks
+    under a panel reference lock. When ``strict=True``, propagates preparation errors instead of swallowing them.
+    """
+    import inspect
+    h = hooks()
+    staged_snaps: List[Tuple[Optional[str], Callable[[Any, dict], None], Any]] = []
+    for pack_name, prepare_fn, finalize_fn in list(h.session_export_staged):
+        try:
+            sig = inspect.signature(prepare_fn)
+            if "strict" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                snap = prepare_fn(state, frontend_state or {}, strict=strict)
+            else:
+                snap = prepare_fn(state, frontend_state or {})
+            staged_snaps.append((pack_name, finalize_fn, snap))
+        except Exception as exc:
+            if strict:
+                from services.checkpoint_schema import CheckpointRefusalError
+                if isinstance(exc, CheckpointRefusalError):
+                    raise
+                raise CheckpointRefusalError(
+                    "incomplete_pack_export",
+                    f"Plugin pack {pack_name!r} failed to prepare session export: {exc}",
+                    status_code=409,
+                    category="unsupported",
+                    details={"pack": pack_name},
+                ) from exc
+            print(f"  Warning: plugin pack hook session_export_prepare failed: {exc}")
+    eager_session: dict = {}
+    for fn in list(h.session_export):
+        try:
+            fn(state, frontend_state or {}, eager_session)
+        except Exception as exc:
+            if strict:
+                from services.checkpoint_schema import CheckpointRefusalError
+                if isinstance(exc, CheckpointRefusalError):
+                    raise
+                raise CheckpointRefusalError(
+                    "incomplete_pack_export",
+                    f"Plugin pack session_export hook failed: {exc}",
+                    status_code=409,
+                    category="unsupported",
+                ) from exc
+            print(f"  Warning: plugin pack hook session_export failed: {exc}")
+    return {"staged": staged_snaps, "eager": eager_session}
+
+
+def finalize_pack_session_exports(session: dict, pack_export_snap: Optional[dict], *, strict: bool = False) -> None:
+    """Phase 2 of pack session export, running strictly OFF workspace/reference/workflow locks (R16-M02, R17-H10).
+
+    When ``strict=True`` (used by exact checkpoint capture and crash recovery), staged finalization
+    errors propagate instead of being swallowed so incomplete pack state can never be silently omitted.
+    """
+    import inspect
+    parts: dict[str, list[str]] = {}
+    if isinstance(pack_export_snap, dict):
+        eager = pack_export_snap.get("eager")
+        if isinstance(eager, dict):
+            eager_parts = eager.get(PACK_PARTS_KEY)
+            if isinstance(eager_parts, dict):
+                for pname, pkeys in eager_parts.items():
+                    parts.setdefault(pname, []).extend(pkeys)
+            for k, v in eager.items():
+                if k != PACK_PARTS_KEY:
+                    session[k] = v
+        for pack_name, finalize_fn, snap in pack_export_snap.get("staged") or ():
+            before = set(session)
+            try:
+                sig = inspect.signature(finalize_fn)
+                if "strict" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    finalize_fn(snap, session, strict=strict)
+                else:
+                    finalize_fn(snap, session)
+            except Exception as exc:
+                if strict:
+                    from services.checkpoint_schema import CheckpointRefusalError
+                    if isinstance(exc, CheckpointRefusalError):
+                        raise
+                    raise CheckpointRefusalError(
+                        "incomplete_pack_export",
+                        f"Plugin pack {pack_name!r} failed to finalize session export: {exc}",
+                        status_code=409,
+                        category="unsupported",
+                        details={"pack": pack_name},
+                    ) from exc
+                print(f"  Warning: plugin pack hook session_export_finalize failed: {exc}")
+                continue
+            added = [k for k in session if k not in before]
+            if pack_name and added:
+                parts.setdefault(pack_name, []).extend(added)
+    existing_parts = session.pop(PACK_PARTS_KEY, None) or {}
+    if isinstance(existing_parts, dict):
+        for pname, pkeys in existing_parts.items():
+            parts.setdefault(pname, []).extend(pkeys)
+    packs = loaded_packs()
+    if packs:
+        session["packs"] = {
+            info.name: {**info.to_dict(), "parts": sorted(set(parts.get(info.name, [])))}
+            for info in packs
+        }
 
 
 def dataset_session_fields(dataset) -> dict:

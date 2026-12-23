@@ -191,6 +191,13 @@ def call_rule_keeps(entry, hide_uncalled: bool, min_footprints=None) -> bool:
     calls = entry.get('fp_calls')
     if calls is None:
         return True
+    if entry.get('legacy_q_gated'):
+        # Footprint quality before any threshold shortcut (audit 63 B-H4, as bam_tags.record_passes_call_rule): a
+        # legacy record none of whose calls reach it has no row in the loader, at any Min footprints.
+        from services.signal_evidence import request_min_fp_quality
+        quality, quals = request_min_fp_quality(), entry.get('fp_quals')
+        if quality > 0 and quals is not None and not any(int(q) >= quality for q in quals):
+            return False
     if min_footprints is None:
         from services.signal_evidence import request_min_footprints
         min_footprints = request_min_footprints() if hide_uncalled else 0
@@ -211,8 +218,10 @@ def select_cohort(entries, *, read_ids=None, read_scope=None, include_duplicates
     eligibility is decided per input file, as it was during BAM spooling.
     ``hide_uncalled``: drop molecules whose primary has no footprint calls (call_rule_keeps).
     """
-    if read_ids is None and read_scope is None and include_duplicates and include_qcfail and not hide_uncalled:
-        return entries
+    from services.signal_evidence import request_min_fp_quality
+    if (read_ids is None and read_scope is None and include_duplicates and include_qcfail and not hide_uncalled
+            and not (request_min_fp_quality() > 0 and any(c.get('legacy_q_gated') for c in entries))):
+        return entries      # (a footprint quality with legacy records still applies their B-H4 rule: #4)
     from services.read_selection import read_matches_compiled_scope
     def molecule(c):
         src = c.get('library_id') or c.get('_path') or (c.get('_key', (None,))[0])

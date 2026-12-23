@@ -48,6 +48,10 @@ export interface ParameterControl {
   name: string; label: string; help: string; type: 'bool' | 'float' | 'int' | 'str';
   default: boolean | number | string; minimum: number | null; maximum: number | null;
   step: number | null; choices: string[] | null;
+  /** false: shown without expanding Advanced (FiberHMM 3.3.1+, or FiberBrowser's plain-label table for older releases). */
+  advanced?: boolean;
+  /** Words shown for each choice key; the key itself is what is saved and sent. */
+  choice_labels?: Record<string, string> | null;
 }
 export interface DisplayFilters {
   classification_reference_percent?:number;
@@ -66,6 +70,8 @@ export interface DisplayFilters {
 export interface ConsensusSchema {
   cr_mode?:ConsensusMode;
   schema: string; groups: Record<string, ParameterControl[]>;
+  /** Plain names for the groups (FiberHMM 3.3.1+ GROUP_LABELS, else FiberBrowser's copy). */
+  group_labels?: Record<string, string>;
   runtime?: {workflow_path:string;source_root:string};
   layers: Record<string, [string, string]>; display_defaults: DisplayFilters;
 }

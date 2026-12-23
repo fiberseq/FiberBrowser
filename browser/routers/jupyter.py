@@ -5,7 +5,7 @@ Extracted from server.py.
 from __future__ import annotations
 
 from typing import List, Optional
-from fastapi import APIRouter, Query, Depends
+from fastapi import APIRouter, Query, Depends, Request
 
 from state.dependencies import get_state, get_jupyter_state
 from models.requests import (
@@ -267,9 +267,25 @@ async def jupyter_refresh(jupyter_state=Depends(get_jupyter_state)):
 # ── Full State (polling endpoint) ──────────────────────────────────────────
 
 @router.get("/api/jupyter/state")
-async def jupyter_get_state(jupyter_state=Depends(get_jupyter_state)):
+async def jupyter_get_state(request: Request, jupyter_state=Depends(get_jupyter_state)):
     """Get full Jupyter integration state (for browser polling)."""
-    return build_jupyter_poll_state(jupyter_state)
+    from services.checkpoint_schema import CheckpointRefusalError, check_lab_session_identity
+    try:
+        check_lab_session_identity(request)
+    except CheckpointRefusalError as exc:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
+    payload = build_jupyter_poll_state(jupyter_state)
+    from services.checkpoints import pending_checkpoint_op
+    from services.server_activity import peek_request_state
+    from services.workspace_generation import workspace_generation
+    st, _, _ = peek_request_state(request)
+    if st is not None:
+        payload["workspace_generation"] = workspace_generation(st)
+        pending = pending_checkpoint_op(st)
+        if pending is not None:
+            payload["pending_checkpoint_op"] = pending
+    return payload
 
 
 # ── Custom Reads ────────────────────────────────────────────────────────────

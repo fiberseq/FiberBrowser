@@ -369,3 +369,70 @@ async def graph_scan_peaks_route(request: Request, state=Depends(get_state)):
                             status_code=422)
     out.update(registration_id=reg.id)
     return Response(orjson.dumps(out, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
+
+
+# ── Carriers and Quantify on graph bounds (3.2 graph-panel interactions; services/graph_panel/carriers.py) ──────
+
+async def _carrier_route(request: Request, state, what: str):
+    from services.graph_panel import service
+    from services.graph_panel import carriers as gcar
+    from services.graph_panel import reads as graph_reads
+    body = await _json_body(request)
+    if body is None:
+        return JSONResponse({"status": "error", "error": {"code": "invalid_request", "message": "body must be a JSON object",
+                                                          "retryable": False}}, status_code=422)
+    status = await service.ensure_ready()
+    if not status.available:
+        return JSONResponse({"status": "error", "error": {"code": "helper_unavailable", "message": "Graph helper unavailable",
+                                                          "retryable": False}}, status_code=503)
+    try:
+        reg = _registration(body.get("registration_id"))
+        _checked(body, reg)
+        options = gcar.normalize_options(body.get("options"))
+        datasets = body.get("datasets")
+        if datasets is not None and (not isinstance(datasets, list) or not all(isinstance(d, str) for d in datasets)):
+            raise gcar.CarrierError("datasets must list dataset ids")
+        from services.lift.capability import require_for_ids
+        require_for_ids(state, datasets or [], "graph_quant")
+        if what == "features":
+            target = str(body.get("target") or "")
+            start, end = body.get("start"), body.get("end")
+            if not all(isinstance(x, int) and not isinstance(x, bool) for x in (start, end)):
+                raise gcar.CarrierError("start and end must be integers")
+            min_bp = body.get("min_bp", 0)
+            if not isinstance(min_bp, int) or isinstance(min_bp, bool) or min_bp < 0:
+                raise gcar.CarrierError("min_bp must be a non-negative integer")
+            out = {"features": await gcar.list_features(reg, target, start, end, min_bp)}
+        else:
+            target, lo, hi, digest = gcar.parse_feature(body.get("feature"))
+            feat = await gcar.resolve(reg, target, lo, hi, digest, options["min_allele_fraction"])
+            if what == "carriers":
+                out = await asyncio.to_thread(gcar.carriers_payload, state, reg, feat, datasets, options, gcar.parse_cohort(body))
+            else:
+                out = await asyncio.to_thread(gcar.quantify_payload, state, reg, feat, body, options)
+    except graph_reads.ReadsError as exc:
+        return _reads_error(exc)
+    except gcar.CarrierError as exc:
+        return JSONResponse({"status": "error", "error": {"code": exc.code, "message": str(exc), "retryable": False}},
+                            status_code=exc.status)
+    out.update(registration_id=reg.id, revisions=reg.revisions)
+    return Response(orjson.dumps(out, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
+
+
+@router.post("/api/graph/features")
+async def graph_features_route(request: Request, state=Depends(get_state)):
+    """Insertions in a target window on any compared path (each with its id, per-path carriage and zygosity)."""
+    return await _carrier_route(request, state, "features")
+
+
+@router.post("/api/graph/carriers")
+async def graph_carriers_route(request: Request, state=Depends(get_state)):
+    """Every read's carrier status for one graph insertion: carrier, non-carrier or not covering, with evidence."""
+    return await _carrier_route(request, state, "carriers")
+
+
+@router.post("/api/graph/quantify")
+async def graph_quantify_route(request: Request, state=Depends(get_state)):
+    """Quantify on graph bounds: per-read units, carrier groups and assignments for the window-quant engine; with
+    ``compute`` also its Python twin's table and TSV (the browser's card computes the same table from the units)."""
+    return await _carrier_route(request, state, "quantify")

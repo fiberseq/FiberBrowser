@@ -20,7 +20,7 @@ const difference = { dataset_id: 'lift', lift_key: 'map', chrom: 'chrT', start: 
     ref_bp: 0, alt_bp: 50, src: { contig: 'source', start: 10, end: 60 } }], bins: [] };
 function seed() {
   useBrowserStore.setState({ chrom: 'chrT', start: 0, end: 1000, currentGenome: 'ref', fastaPath: null,
-    isReversed: false, highlights: [], featureHub: EMPTY_HUB, peakRules: [], peaksByRule: {}, panels: [],
+    isReversed: false, highlights: [], featureHub: EMPTY_HUB, selectedFeatures: [], peakRules: [], peaksByRule: {}, panels: [],
     datasets: [{ id: 'lift', label: 'Assembly', path: '/data/assembly.bam', data_type: 'bam_livelift',
       live_lift: { key: 'map', haplotypes: ['hm', 'hp'], haplotype_labels: { hm: 'MAT', hp: 'PAT' } } },
       { id: 'native', label: 'Reference', path: '/data/native.bam', data_type: 'bam' }] } as never);

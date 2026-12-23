@@ -1,4 +1,5 @@
 import type { Gene } from '../types';
+import type { PanelScope } from './panelDisplayScope';
 
 interface CoaccMatrixRequestKeyInput {
   chrom: string;
@@ -12,6 +13,7 @@ interface CoaccMatrixRequestKeyInput {
   binSize: number;
   readIds?: string[];
   readIdsByDataset?: Record<string, string[]>;
+  readScopesByDataset?: Record<string, PanelScope>;
   signalType: string;
   layer?: string | null;
   sampleSeed: string;
@@ -61,6 +63,9 @@ export function buildCoaccMatrixRequestKey(input: CoaccMatrixRequestKeyInput): s
     binSize: input.binSize,
     readIds: sortedValues(input.readIds),
     readIdsByDataset: normalizeReadIdsByDataset(input.readIdsByDataset),
+    ...(input.readScopesByDataset && Object.keys(input.readScopesByDataset).length > 0
+      ? { readScopesByDataset: Object.entries(input.readScopesByDataset).sort(([a], [b]) => a.localeCompare(b)) }
+      : {}),
     signalType: input.signalType,
     layer: input.layer ?? null,
     sampleSeed: input.sampleSeed,

@@ -1,4 +1,6 @@
 import { useMemo } from 'react';
+import { layerListed } from '../../../utils/diagnosticLayers';
+import { useConsensusViewStore } from '../../../stores/consensusViewStore';
 import { useBrowserStore } from '../../../stores/browserStore';
 import { getLayerColor, getCanonicalLayerGroups, type LayerEntry } from '../../../utils/layerColors';
 import { useLayerColorVersion } from '../../../features/layerColours/state';
@@ -45,8 +47,15 @@ export function LayerSelector({
   // If the caller passes availableLayers explicitly, build entries from those
   // names while still using canonical labels.
   const datasets = useBrowserStore(s => s.datasets);
+  const showDiagnostic = useBrowserStore(s => s.showDiagnosticLayers);
+  const enabledModTypes = useBrowserStore(s => s.enabledModTypes) as Record<string, boolean>;
+  const curationRevision = useConsensusViewStore(s => s.curation?.revision ?? 0);
   const groups = useMemo(() => {
-    const canonical = getCanonicalLayerGroups(datasets);
+    const all = getCanonicalLayerGroups(datasets);
+    // Diagnostic layers as in the layer list (utils/diagnosticLayers.ts); the chosen one always stays.
+    const listed = (e: { key: string }) => layerListed(e.key, { showDiagnostic, enabled: e.key === value || !!enabledModTypes[e.key], curationRevision });
+    const canonical = { standard: all.standard.filter(listed), tfInference: all.tfInference.filter(listed),
+      strandRescue: all.strandRescue.filter(listed), derived: all.derived.filter(listed) };
     if (!availableLayers) return canonical;
     const allow = new Set(availableLayers);
     if (allow.has('msp')) allow.add('fire');
@@ -56,7 +65,7 @@ export function LayerSelector({
       strandRescue: canonical.strandRescue.filter(e => allow.has(e.key)),
       derived: canonical.derived.filter(e => allow.has(e.key)),
     };
-  }, [datasets, availableLayers, layerColorVersion]);
+  }, [datasets, availableLayers, layerColorVersion, showDiagnostic, enabledModTypes, curationRevision, value]);
   const entries = useMemo(
     () => [...groups.standard, ...groups.tfInference, ...groups.strandRescue, ...groups.derived],
     [groups],

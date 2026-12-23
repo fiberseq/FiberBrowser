@@ -35,6 +35,8 @@ export interface ClusterRefillInfo {
   written?: Record<string, number>;
   /** The panel's label space when the pass ran (the fit's), restored with `base`. */
   labelSpace?: string;
+  /** Quality-filter key captured when this refill was hydrated from a saved session/checkpoint. */
+  restoredQualityKey?: string;
 }
 
 /** The fit's assignments for a new pass: the kept base while the assignments are still the refill's own, else the
@@ -44,11 +46,28 @@ export function refillBase(info: ClusterRefillInfo | undefined, current: Record<
   return current ?? {};
 }
 
+function stripQualityRevision(requestKey: string): string {
+  const idx = requestKey.lastIndexOf('|q');
+  return idx >= 0 ? requestKey.slice(0, idx) : requestKey;
+}
+
 /** Whether a panel's last pass is current: same identity, and its assignments are still the ones it wrote (an undo,
- * a new fit or a merge since asks for a new pass). */
+ * a new fit or a merge since asks for a new pass). A restored refill stays current across an identical quality-filter
+ * revision confirmation (`restoredQualityKey`). */
 export function refillIsCurrent(info: ClusterRefillInfo | undefined, requestKey: string | null,
-  current: Record<string, number> | undefined): boolean {
-  return !!info && requestKey != null && info.requestKey === requestKey && (info.written === undefined || info.written === current);
+  current: Record<string, number> | undefined, currentQualityKey?: string): boolean {
+  if (!info || requestKey == null) return false;
+  if (info.written !== undefined && info.written !== current) return false;
+  if (info.requestKey === requestKey) return true;
+  if (
+    info.restoredQualityKey !== undefined
+    && currentQualityKey !== undefined
+    && info.restoredQualityKey === currentQualityKey
+    && stripQualityRevision(info.requestKey) === stripQualityRevision(requestKey)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const dynamicAddedOwner = new WeakMap<Record<string, number>, Record<string, number>>();

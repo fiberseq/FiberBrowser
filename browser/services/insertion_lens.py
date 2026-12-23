@@ -534,6 +534,39 @@ def _evenly(items: list, limit: int) -> list:
     return [items[int(i * step)] for i in range(limit)]
 
 
+import contextvars as _contextvars
+from contextlib import contextmanager as _contextmanager
+
+# Hide read: the reads hidden in the lens's dataset (any panel of it; merge audit 63 Codex 321 r2 #6). Set by
+# insertion_lens_payload around the lens it builds; empty outside.
+_LENS_HIDDEN = _contextvars.ContextVar('insertion_lens_hidden', default=frozenset())
+
+
+@_contextmanager
+def lens_hidden_scope(hidden):
+    token = _LENS_HIDDEN.set(frozenset(str(x) for x in (hidden or ()) if x))
+    try:
+        yield
+    finally:
+        _LENS_HIDDEN.reset(token)
+
+
+def _lens_hidden(name) -> bool:
+    hidden = _LENS_HIDDEN.get()
+    if not hidden:
+        return False
+    from services.figure.tracks.reads import strip_segment_suffix
+    return str(name) in hidden or strip_segment_suffix(str(name)) in hidden
+
+
+_LENS_VIEW = __import__("contextvars").ContextVar("lens_spanning_view", default=None)
+
+
+def _scope_key():
+    """The lens's Spanning view, for its cache key (a scoped lens is never another request's)."""
+    return _LENS_VIEW.get()
+
+
 def _site_records(bam_paths, chrom, start, end, *, bam_handle_getter, chrom_map, contig_links, include_duplicates=True,
                   include_qcfail=True, hide_uncalled=None):
     """(record, file chromosome, path, handle) of the primary alignments in ``[start, end)``.
@@ -556,15 +589,31 @@ def _site_records(bam_paths, chrom, start, end, *, bam_handle_getter, chrom_map,
         from services.graph_lift import lift_hidden_predicate
         hidden = lift_hidden_predicate(getattr(bam, "header", None))
         from services.sv_molecules import molecule_bundles
+        # Max gap (3.1.4's read policy): the records the read track leaves out for a terminal gap, by the loader's own
+        # decision (merge audit 63 Codex 321 r1 #2).
+        from services.signal_bam_input import window_gap_rejected
+        from services.compact_read_loader import gap_record_key
+        gone = window_gap_rejected(bam_path, actual, max(0, int(start)), int(end))
+
         def eligible(read):
             if read.is_unmapped or read.is_secondary:
                 return None
             if hidden is not None and hidden(read):
                 return None
+            if _lens_hidden(read.query_name):
+                return None
+            if gone and gap_record_key(read) in gone:
+                return False
             return (record_keeps_signal(read, provenance) and (include_duplicates or not getattr(read, 'is_duplicate', False))
                     and (include_qcfail or not getattr(read, 'is_qcfail', False))
                     and record_passes_call_rule(read, hide_uncalled))
+        view = _LENS_VIEW.get()
         for bundle in molecule_bundles(bam.fetch(actual, max(0, int(start)), int(end)), eligible):
+            if view is not None:
+                # Spanning reads only: the molecules whose primary spans the panel's view (3.2.1 audit 63 M2 #7).
+                primary = next((r for r in bundle if not r.is_supplementary), None)
+                if primary is None or not (primary.reference_start <= view[0] and (primary.reference_end or 0) >= view[1]):
+                    continue
             for read in bundle:
                 yield read, actual, bam_path, bam
 
@@ -937,6 +986,7 @@ def find_clusters(
     tile_cache=None,
     reference=None,
     conflict_options=None,
+    hidden_reads=None,
     molecule_groups=None,
     dataset_id: Optional[str] = None,
 ) -> list[dict]:
@@ -958,6 +1008,10 @@ def find_clusters(
         compact = [item for _key, item in _sv_reads(bam_paths, chrom, start, end, floor, bam_handle_getter=bam_handle_getter,
                                                    chrom_map=chrom_map, contig_links=contig_links,
                                                    include_duplicates=include_duplicates, include_qcfail=include_qcfail, reference=reference)]
+    if hidden_reads:
+        # Hide read (merge audit 63 Codex 321 r2 #6): after the tiles, which never depend on it.
+        with lens_hidden_scope(hidden_reads):
+            compact = [item for item in compact if not _lens_hidden(item.get("id", ""))]
     if molecule_groups and compact:
         from types import SimpleNamespace
         from services.sv_endpoint import _attach_qualified_sv_identities
@@ -974,7 +1028,17 @@ def find_clusters(
 
 def _sv_reads(bam_paths, chrom, start, end, floor, *, bam_handle_getter, chrom_map, contig_links, include_duplicates, include_qcfail=False, reference=None):
     """((file, name, start, end, strand), {id, reference_start, reference_end[, sv]}) per primary
-    alignment in ``[start, end)``, in file order."""
+    alignment in ``[start, end)``, in file order. Never Hide read: these rows fill a shared tile cache."""
+    token = _LENS_HIDDEN.set(frozenset())
+    try:
+        yield from _sv_reads_all(bam_paths, chrom, start, end, floor, bam_handle_getter=bam_handle_getter, chrom_map=chrom_map,
+                                 contig_links=contig_links, include_duplicates=include_duplicates,
+                                 include_qcfail=include_qcfail, reference=reference)
+    finally:
+        _LENS_HIDDEN.reset(token)
+
+
+def _sv_reads_all(bam_paths, chrom, start, end, floor, *, bam_handle_getter, chrom_map, contig_links, include_duplicates, include_qcfail=False, reference=None):
     from services.background_work import checkpoint
     index = {path: i for i, path in enumerate(bam_paths)}
     from services.sv_alleles import reference_session
@@ -1150,7 +1214,27 @@ def _dataset_bam_paths(state, dataset_id):
 
 def insertion_clusters_payload(state, *, chrom: str, start: int, end: int,
                                dataset_id: Optional[str] = None, min_len: int = DEFAULT_MIN_LEN,
-                               tolerance: int = DEFAULT_TOLERANCE, conflict_options=None) -> dict:
+                               tolerance: int = DEFAULT_TOLERANCE, conflict_options=None,
+                               include_duplicates: bool = False, include_qcfail: bool = False,
+                               view: Optional[tuple] = None, hidden_reads=None) -> dict:
+    """The insertions listed in ``[start, end)`` from the reads the lens reads: the read track's duplicate / QC-fail
+    toggles and, with Spanning reads only, the molecules spanning ``view`` (the panel's view; the list passes its own
+    region, the seek its panel's view around the clicked position; merge audit 63 Codex 32 r3 #9, as 3.2.1 G5 #14)."""
+    from services.signal_evidence import request_spanning
+    spanning = (int(view[0]), int(view[1])) if view is not None and request_spanning() else None
+    token = _LENS_VIEW.set(spanning)
+    try:
+        return _insertion_clusters_payload(state, chrom=chrom, start=start, end=end, dataset_id=dataset_id,
+                                           min_len=min_len, tolerance=tolerance, conflict_options=conflict_options,
+                                           include_duplicates=include_duplicates, include_qcfail=include_qcfail,
+                                           tiled=spanning is None, hidden_reads=hidden_reads)
+    finally:
+        _LENS_VIEW.reset(token)
+
+
+def _insertion_clusters_payload(state, *, chrom: str, start: int, end: int, dataset_id, min_len, tolerance,
+                                conflict_options, include_duplicates: bool, include_qcfail: bool, tiled: bool,
+                                hidden_reads=None) -> dict:
     chrom = state.translate_chrom(chrom)
     dataset_id, paths, error = _dataset_bam_paths(state, dataset_id)
     if error:
@@ -1167,8 +1251,10 @@ def insertion_clusters_payload(state, *, chrom: str, start: int, end: int,
         paths, chrom, start, end, min_len=max(1, int(min_len)), tolerance=max(0, int(tolerance)),
         chrom_map=getattr(state, "chrom_map", None),
         contig_links=contig_links(state, path=paths[0]) if paths else None,
-        tile_cache=cluster_tile_cache(),
+        # (tiles hold every molecule: a Spanning view reads its own)
+        tile_cache=cluster_tile_cache() if tiled else None,
         reference=getattr(state, 'fasta', None), conflict_options=conflict_options,
+        include_duplicates=include_duplicates, include_qcfail=include_qcfail, hidden_reads=hidden_reads,
         molecule_groups=mg_snapshot or None, dataset_id=dataset_id,
     )
     return {"success": True, "dataset_id": dataset_id, "chrom": chrom, "clusters": clusters}
@@ -1183,7 +1269,30 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
                            max_reference: int = DEFAULT_MAX_REFERENCE,
                            consensus: bool = True, include_sequences: bool = False,
                            ml_threshold: int = 125, layer_names: Optional[list[str]] = None,
-                           include_methylation: bool = True, hide_terminal_gaps: bool = True, conflict_options=None) -> dict:
+                           include_methylation: bool = True, hide_terminal_gaps: bool = True, conflict_options=None,
+                           hidden_reads=None, view: Optional[tuple] = None) -> dict:
+    """``hidden_reads``: the read names hidden in this dataset (Hide read in any of its panels), left out of carriers,
+    reference reads and the consensus. ``view``: the panel's view (start, end); with Spanning reads only, the lens reads
+    the molecules spanning it (merge audit 63 Codex 32 r3 #9, as 3.2.1 M2 #7)."""
+    from services.signal_evidence import request_spanning
+    token = _LENS_VIEW.set((int(view[0]), int(view[1])) if view is not None and request_spanning() else _LENS_VIEW.get())
+    try:
+        return _insertion_lens_payload(state, chrom=chrom, pos=pos, dataset_id=dataset_id, tolerance=tolerance,
+                                       len_min=len_min, len_max=len_max, ref=ref, length=length,
+                                       include_duplicates=include_duplicates, include_qcfail=include_qcfail, flank=flank,
+                                       max_carriers=max_carriers, max_reference=max_reference, consensus=consensus,
+                                       include_sequences=include_sequences, ml_threshold=ml_threshold,
+                                       layer_names=layer_names, include_methylation=include_methylation,
+                                       hide_terminal_gaps=hide_terminal_gaps, conflict_options=conflict_options,
+                                       hidden_reads=hidden_reads)
+    finally:
+        _LENS_VIEW.reset(token)
+
+
+def _insertion_lens_payload(state, *, chrom, pos, dataset_id, tolerance, len_min, len_max, ref, length,
+                            include_duplicates, include_qcfail, flank, max_carriers, max_reference, consensus,
+                            include_sequences, ml_threshold, layer_names, include_methylation, hide_terminal_gaps,
+                            conflict_options, hidden_reads=None) -> dict:
     from services.compact_read_loader import short_terminal_footprint_bp_for
     from services.signal_evidence import read_call_key, signal_filter_key
     from services.plasmid_reconcile import contig_links
@@ -1217,6 +1326,9 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
         bool(include_sequences), repr(sorted(loader_kwargs.items())), daf, signal_filter_key(state), read_call_key(),
         _reference_key(getattr(state, 'fasta', None)),
         repr(sorted(normalize_conflict_options(conflict_options).items())),
+        tuple(sorted({str(x) for x in (hidden_reads or ()) if x})),
+        # (the Spanning view: M2 #7)
+        _scope_key(),
         mg_snapshot,
     )
     with _cache_lock:
@@ -1224,7 +1336,23 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
         if cached is not None:
             _cache.move_to_end(key)
             return cached
-    payload = build_lens(
+    with lens_hidden_scope(hidden_reads):
+        payload = _build_lens_payload(paths, chrom, pos, tolerance, len_min, len_max, flank, ref, length, include_duplicates,
+                                      include_qcfail, max_carriers, max_reference, consensus, include_sequences,
+                                      loader_kwargs, chrom_map, links, daf, state, conflict_options,
+                                      mg_snapshot=mg_snapshot, dataset_id=dataset_id)
+    payload["dataset_id"] = dataset_id
+    if not cacheable or not payload.get("success") or payload.get("consensus_resource"):
+        return payload
+    with _cache_lock:
+        _cache[key] = payload
+    return payload
+
+
+def _build_lens_payload(paths, chrom, pos, tolerance, len_min, len_max, flank, ref, length, include_duplicates,
+                        include_qcfail, max_carriers, max_reference, consensus, include_sequences, loader_kwargs,
+                        chrom_map, links, daf, state, conflict_options, *, mg_snapshot=None, dataset_id=None):
+    return build_lens(
         paths, chrom, pos=int(pos), tolerance=max(0, int(tolerance)), len_min=max(1, int(len_min)),
         len_max=int(len_max) if len_max is not None else None, flank=int(flank),
         ref=int(ref) if ref is not None else None, length=int(length) if length is not None else None,
@@ -1237,9 +1365,3 @@ def insertion_lens_payload(state, *, chrom: str, pos: int, dataset_id: Optional[
         reference=getattr(state, 'fasta', None), conflict_options=conflict_options,
         molecule_groups=mg_snapshot or None, dataset_id=dataset_id,
     )
-    payload["dataset_id"] = dataset_id
-    if not cacheable or not payload.get("success") or payload.get("consensus_resource"):
-        return payload
-    with _cache_lock:
-        _cache[key] = payload
-    return payload

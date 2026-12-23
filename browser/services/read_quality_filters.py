@@ -82,7 +82,8 @@ _WHOLE_LAYER_LISTS = frozenset({'reach'})
 def _layer_fields(layer: dict) -> dict:
     """A layer's own fields a filtered copy keeps: everything that is not per interval (colour, draw style, the
     nucreg scale and window-grid reach, a live row's label key and patch generation, overlay receipts)."""
-    return {k: v for k, v in layer.items() if not isinstance(v, list) or k in _WHOLE_LAYER_LISTS}
+    from services.read_columns import LIST_TYPES
+    return {k: v for k, v in layer.items() if not isinstance(v, LIST_TYPES) or k in _WHOLE_LAYER_LISTS}
 
 
 def quality_filters_apply_to(read: dict) -> bool:
@@ -229,17 +230,30 @@ def apply_quality_filters(read: dict, quality_filters: Iterable[dict]) -> Option
             min_nq = nq_filter['min_value']
             new_intervals = []
             new_qualities = []
+            # Whole spans (State rules' working set) stay paired with their calls.
+            sources = read.get('source_intervals')
+            if sources is not None and len(sources) != len(read['intervals']):
+                sources = None
+            new_sources = [] if sources is not None else None
             fp_idx = 0
-            for iv in read['intervals']:
+            for i, iv in enumerate(read['intervals']):
                 if iv[2] > 0:
                     if fp_idx < len(read['qualities']) and read['qualities'][fp_idx] >= min_nq:
                         new_intervals.append(iv)
                         new_qualities.append(read['qualities'][fp_idx])
+                        if new_sources is not None:
+                            new_sources.append(sources[i])
                     fp_idx += 1
                 else:
                     new_intervals.append(iv)
+                    if new_sources is not None:
+                        new_sources.append(sources[i])
             read['intervals'] = new_intervals
             read['qualities'] = new_qualities
+            if new_sources is not None:
+                read['source_intervals'] = new_sources
+            else:
+                read.pop('source_intervals', None)
 
     if not read.get('intervals'):
         return None

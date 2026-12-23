@@ -1,8 +1,10 @@
 import { isPublicMode } from '../../../../utils/publicMode';
+import { isSandboxPage } from '../../../../utils/sandbox';
 import { useState } from 'react';
 import { downloadSession } from '../../../../api/session';
 import { fetchApiResponse } from '../../../../api/sharedFetch';
 import { useBrowserStore } from '../../../../stores/browserStore';
+import { useCheckpointStore } from '../../../../stores/checkpointStore';
 import { buildSessionManifest, formatSessionManifest } from '../../../../utils/sessionManifest';
 import { ExternalLink } from '../../../ui/Icons';
 import { isLabServerPage, labMember } from '../../../../utils/labServer';
@@ -14,6 +16,12 @@ export const SESSION_SETTINGS = defineSettings({
     id: 'file.session-name',
     label: 'Session name',
     keywords: ['name', 'title', 'save session', 'file name'],
+    location: inSidebar('file.session'),
+  },
+  includeCheckpoints: {
+    id: 'file.session-include-checkpoints',
+    label: 'Include project checkpoints in saved session',
+    keywords: ['checkpoints', 'save session', 'v3', 'export', 'bundle'],
     location: inSidebar('file.session'),
   },
   onLaunch: {
@@ -34,10 +42,12 @@ export function SessionPersistenceControls({ setError }: SessionPersistenceContr
   const [launching, setLaunching] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [onLaunch, setOnLaunch] = useState<LastSessionPreference>(getLastSessionPreference);
+  const [includeCheckpoints, setIncludeCheckpoints] = useState(true);
   const sessionName = useBrowserStore(s => s.sessionName);
   const setSessionName = useBrowserStore(s => s.setSessionName);
   const publicMode = useBrowserStore(s => s.publicMode);
   const showDetails = useBrowserStore(s => s.showAnalysisDetails);
+  const checkpointCount = useCheckpointStore(s => s.checkpoints.length);
   const manifestCard = useBrowserStore(s => {
     const manifest = buildSessionManifest(s);
     const datasetLabel = `${manifest.datasets.length} dataset${manifest.datasets.length === 1 ? '' : 's'}`;
@@ -95,7 +105,11 @@ export function SessionPersistenceControls({ setError }: SessionPersistenceContr
 
   const handleSaveSession = async () => {
     try {
-      await downloadSession(sessionName);
+      if (!isSandboxPage() && checkpointCount > 0 && includeCheckpoints) {
+        await downloadSession(sessionName, { includeCheckpoints: true });
+      } else {
+        await downloadSession(sessionName);
+      }
     } catch (error: any) {
       setError(error.message || 'Failed to save session');
     }
@@ -175,10 +189,30 @@ export function SessionPersistenceControls({ setError }: SessionPersistenceContr
       <button
         onClick={handleSaveSession}
         className="w-full text-left px-2 py-1 text-[13px] text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 rounded"
-        title="Download a reloadable JSON containing the exact browser and analysis state"
+        title={
+          !isSandboxPage() && checkpointCount > 0 && includeCheckpoints
+            ? `Download a v3.0 session JSON with the active workspace and all ${checkpointCount} project checkpoint${checkpointCount === 1 ? '' : 's'}`
+            : 'Download a reloadable JSON containing the exact browser and analysis state'
+        }
+        data-testid="sidebar-save-session-button"
       >
         Save session
       </button>
+      {!isSandboxPage() && checkpointCount > 0 && (
+        <label
+          {...settingAnchor(SESSION_SETTINGS.includeCheckpoints)}
+          className="flex items-center gap-1.5 px-2 py-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+        >
+          <input
+            type="checkbox"
+            checked={includeCheckpoints}
+            onChange={e => setIncludeCheckpoints(e.target.checked)}
+            className="rounded border-gray-300 dark:border-gray-600"
+            data-testid="save-session-include-checkpoints"
+          />
+          <span>Include all {checkpointCount} checkpoint{checkpointCount === 1 ? '' : 's'} (v3.0)</span>
+        </label>
+      )}
       {showDetails && (
       <button
           onClick={handleCopyManifest}

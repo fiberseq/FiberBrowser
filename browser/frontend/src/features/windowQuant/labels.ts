@@ -4,14 +4,17 @@ import type { QuantSpec } from './spec';
 import { getLayerColor } from '../../utils/layerColors';
 
 /** The raw value's words on its displayed scale. */
-export function rawUnitOf(m: Pick<QuantMeasureInfo, 'kind' | 'unit'>, spec: Pick<QuantSpec, 'stat'>): string {
-  if (m.kind === 'fraction') return spec.stat === 'area' ? 'layer bp per read (mean fraction × bounds bp)' : 'fraction of covered bp';
-  if (m.kind === 'rate') return spec.stat === 'area' ? 'marks per read (rate × bounds bp)' : 'marks per kb';
+export function rawUnitOf(m: Pick<QuantMeasureInfo, 'kind' | 'unit'> & { stat?: QuantSpec['stat'] }, spec: Pick<QuantSpec, 'stat'>): string {
+  // A window's own statistic (several windows) wins over the spec's.
+  const stat = m.stat ?? spec.stat;
+  if (stat === 'max') return m.kind === 'fraction' ? 'peak fraction of covered bp (max over the window)' : `peak ${m.unit} (max over the window)`;
+  if (m.kind === 'fraction') return stat === 'area' ? 'layer bp per read (mean fraction × bounds bp)' : 'fraction of covered bp';
+  if (m.kind === 'rate') return stat === 'area' ? 'marks per read (rate × bounds bp)' : 'marks per kb';
   return m.unit;
 }
 
 /** The y-axis label: the measure and scale (raw, enrichment over its baseline, or versus the reference). */
-export function axisLabelOf(m: Pick<QuantMeasureInfo, 'kind' | 'unit' | 'baseline'>, spec: Pick<QuantSpec, 'stat' | 'compare' | 'value' | 'form'>): string {
+export function axisLabelOf(m: Pick<QuantMeasureInfo, 'kind' | 'unit' | 'baseline'> & { stat?: QuantSpec['stat'] }, spec: Pick<QuantSpec, 'stat' | 'compare' | 'value' | 'form'>): string {
   const raw = rawUnitOf(m, spec);
   if (spec.compare === 'diff') return `difference vs reference (${raw})`;
   if (spec.compare === 'log2ratio') return `log2 ratio vs reference (${raw})`;
@@ -39,7 +42,7 @@ export function intervalText(r: QuantResult): string {
 }
 
 const COMPARISON_WORDS: Record<QuantSpec['comparison'], string> = {
-  clusters: 'clusters', datasets: 'datasets', 'clusters-datasets': 'clusters × datasets', pools: 'meta-locus pools',
+  clusters: 'clusters', datasets: 'datasets', 'clusters-datasets': 'clusters × datasets', pools: 'meta-locus pools', selection: 'selected-class combination × datasets',
 };
 
 /** "Mean over chr19:… per cluster; Wilson 95% …; reads per dataset: …". */
@@ -56,15 +59,19 @@ export function unitsText(r: QuantResult, binBp?: number | null): string {
 
 export function measuresLine(r: QuantResult, spec: QuantSpec, o: { boundsText: string; sampled: Record<string, { used: number }>; datasetLabel: (id: string) => string; windowMissing?: boolean;
   readSource?: 'panel' | 'fetch' | null; binBp?: number | null }): string {
-  const stat = spec.stat === 'area' ? 'Area' : 'Mean';
-  const where = `${o.boundsText}${o.windowMissing ? ' (no window set: the whole view)' : ''}`;
+  const stat = spec.stat === 'area' ? 'Sum' : spec.stat === 'max' ? 'Peak' : 'Mean';
+  const wins = [...new Map(r.measures.filter(m => m.window).map(m => [m.window!.id, m.window!])).values()];
+  const where = wins.length
+    ? `${wins.length} window${wins.length === 1 ? '' : 's'}: ${wins.map(w => `${w.name} ${w.from.toLocaleString('en-US')}–${w.to.toLocaleString('en-US')}${w.span ? ` (${w.span})` : ''}${w.stat !== 'mean' ? ` · ${w.stat}` : ''}`).join('; ')}`
+    : `${o.boundsText}${o.windowMissing ? ' (no window set: the whole view)' : ''}`;
+  const maxNote = r.measures.some(m => (m.stat ?? spec.stat) === 'max') ? '; max: the peak of the curve over the window\'s bins, its interval the bootstrap of the resampled group curve\'s peak (same seeds)' : '';
   const ref = r.reference ? r.groups.find(g => g.id === r.reference)?.title : null;
   const cmp = spec.compare === 'off' ? '' : `; ${spec.compare === 'diff' ? 'difference' : 'log2 ratio'} vs ${ref ?? 'the first group'}`;
   const notes = [...new Set(r.measures.map(m => m.note).filter(Boolean))];
   const reads = Object.entries(o.sampled).map(([ds, s]) => `${o.datasetLabel(ds)} ${s.used.toLocaleString('en-US')}`).join(', ');
   const units = unitsText(r, o.binBp);
   const readWords = !reads ? '' : o.readSource === 'panel' ? `; reads: the panel's curve reads (${reads})` : `; reads used: ${reads} (up to ${spec.readCap.toLocaleString('en-US')} per dataset, seed ${spec.seed})`;
-  return `${stat} over ${where} per ${COMPARISON_WORDS[spec.comparison].replace(/s$/, '')}${cmp}; ${intervalText(r)}${units ? `; ${units}` : ''}${notes.length ? `; ${notes.join('; ')}` : ''}${readWords}.`;
+  return `${wins.length ? 'Each window' : stat} over ${where} per ${COMPARISON_WORDS[spec.comparison].replace(/s$/, '')}${cmp}; ${intervalText(r)}${units ? `; ${units}` : ''}${maxNote}${notes.length ? `; ${notes.join('; ')}` : ''}${readWords}.`;
 }
 
 export function pText(p: number | null | undefined): string {

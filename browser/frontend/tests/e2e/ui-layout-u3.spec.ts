@@ -9,8 +9,9 @@
  * - R11: toolbar Save says which file it downloaded.
  * - R12: the reads area with no dataset: "Open a BAM or choose one in the Library", with an Open button.
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Locator, Page } from '@playwright/test';
+import { dragPanelGrip, openRailTile, stableBox } from './fixtures/panelActions';
 
 async function openApp(page: Page, baseUrl: string) {
   await page.addInitScript(() => {
@@ -39,14 +40,15 @@ async function wholeInRow(el: Locator, scroller: Locator): Promise<boolean> {
   return a.x >= b.x - 2 && a.x + a.width <= b.x + b.width + 2;
 }
 
-const SIDE = ['cluster-detail', 'footprint-analysis', 'read-stats'];
+// 3.2: Footprints is a hub tab (no panel tile), so the third side panel is Variants.
+const SIDE = ['cluster-detail', 'variants', 'read-stats'];
 
 test('B1: docking one pinned panel back keeps the row at its comfortable widths, scrolling; R1: chips over no panel', async ({ server, page }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp(page, server.baseUrl);
   for (const id of SIDE) {
-    await panelButton(page, id).click();
+    await openRailTile(page, id);
     await expect(page.locator(`[data-panel-content-type="${id}"]`).first()).toBeVisible();
   }
   const scroller = page.getByTestId('panel-row-scroll');
@@ -93,24 +95,11 @@ test('B1: docking one pinned panel back keeps the row at its comfortable widths,
     const s = (window as any).__FIBERBROWSER_STORE__.getState();
     s.closeAnalysisPanel(s.panels.find((p: any) => p.contentType === 'read-stats').id);
   });
-  await panelButton(page, 'read-stats').click();
+  await openRailTile(page, 'read-stats');
   await expect(page.locator('[data-panel-content-type="read-stats"]').first()).toBeVisible();
   expect(await sideWidths(page, SIDE)).toEqual([420, 420, 420]);
   expect(await width(reads)).toBe(480);
 });
-
-/** Drag a panel by its header's grip to a point, the HTML5 way (mouse down, moves, up), checking mid-drag. */
-async function dragGrip(page: Page, grip: Locator, to: { x: number; y: number }, during?: () => Promise<void>) {
-  await grip.hover();                                   // waits for it to be stable (the drawer slides in)
-  const g = (await grip.boundingBox())!;
-  await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps: 12 });
-  // the browser sends dragover as the pointer moves: a few small moves settle the drop target there
-  for (let k = 1; k <= 4; k++) { await page.mouse.move(to.x + k, to.y + k, { steps: 2 }); await page.waitForTimeout(100); }
-  if (during) await during();
-  await page.mouse.up();
-}
 
 // Owner: "if you attempt to drag a window from the sliding panel onto the main set of panels it fails". A drawer
 // panel dropped on the row leaves the drawer at the drop (as "Dock beside the reads", there), the drop target shown
@@ -120,7 +109,7 @@ test('drag between the drawer and the row: out of the drawer at the drop, and in
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp(page, server.baseUrl);
   for (const id of SIDE) {
-    await panelButton(page, id).click();
+    await openRailTile(page, id);
     await expect(page.locator(`[data-panel-content-type="${id}"]`).first()).toBeVisible();
   }
   const order = () => page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().panels
@@ -132,17 +121,17 @@ test('drag between the drawer and the row: out of the drawer at the drop, and in
 
   // Drawer -> row: drop on the left half of Cluster detail (before it).
   const grip = drawer.locator('[data-testid="analysis-panel-header-read-stats"] [title="Drag panel"]');
-  const target = (await page.locator('[data-panel-content-type="cluster-detail"]').first().boundingBox())!;
-  await dragGrip(page, grip, { x: target.x + 30, y: target.y + 200 }, async () => {
-    const line = page.getByTestId('panel-drop-indicator');
+  const target = await stableBox(page.locator('[data-panel-content-type="cluster-detail"]').first());
+  const line = page.getByTestId('panel-drop-indicator');
+  await dragPanelGrip(page, grip, { x: target.x + 30, y: target.y + 200 }, { armed: () => line.isVisible(), during: async () => {
     await expect(line).toBeVisible();
     await expect(line).toHaveAttribute('data-label', 'Dock here');
     await expect(line).toContainText('Dock here');
     await expect(page.getByTestId('analysis-overlay-drop')).toHaveCount(0);
-  });
+  } });
   await expect(drawer).toHaveCount(0);
   expect(await docks(page)).toEqual([null, null, null]);
-  expect(await order()).toEqual(['read-stats', 'cluster-detail', 'footprint-analysis']);
+  expect(await order()).toEqual(['read-stats', 'cluster-detail', 'variants']);
   const reads = page.locator('[data-panel-id]').first();
   await expect(page.getByTestId('panel-row-scroll')).toHaveCount(1);
   expect(await width(reads)).toBe(480);
@@ -155,12 +144,12 @@ test('drag between the drawer and the row: out of the drawer at the drop, and in
   // Row -> drawer: Cluster detail dropped on the drawer is pinned there too (a second tab).
   if (await page.getByTestId('panel-row-scroll').count()) await page.getByTestId('panel-row-scroll').evaluate(e => { e.scrollLeft = 0; });
   const fpGrip = page.locator('[data-testid="analysis-panel-header-cluster-detail"] [title="Drag panel"]').first();
-  await drawer.hover({ trial: true });                   // stable: the drawer has slid in
-  const d = (await drawer.boundingBox())!;
-  await dragGrip(page, fpGrip, { x: d.x + d.width / 2, y: d.y + 120 }, async () => {
-    await expect(page.getByTestId('analysis-overlay-drop')).toHaveCount(1);
+  const d = await stableBox(drawer);                     // the drawer has slid in
+  const drop = page.getByTestId('analysis-overlay-drop');
+  await dragPanelGrip(page, fpGrip, { x: d.x + d.width / 2, y: d.y + 120 }, { armed: async () => (await drop.count()) === 1, during: async () => {
+    await expect(drop).toHaveCount(1);
     await expect(page.getByTestId('panel-drop-indicator')).toHaveCount(0);
-  });
+  } });
   await expect(page.getByTestId('analysis-overlay-tabs')).toBeVisible();
   expect((await docks(page)).filter(x => x === 'side')).toHaveLength(2);
 });
@@ -169,19 +158,20 @@ test('R2: a set inserted left of the view lands whole (B8); the chip where the w
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1024, height: 760 });
   await openApp(page, server.baseUrl);
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const clusters = page.locator('[data-panel-content-type="cluster-detail"]');
   await expect(clusters).toBeVisible();
   // Work in the reads, then open another side panel: it shows, the reads go past the left edge and that chip pulses.
   await page.locator('[data-panel-id]').first().click({ position: { x: 200, y: 160 } });
-  await panelButton(page, 'footprint-analysis').click();
-  const footprints = page.locator('[data-panel-content-type="footprint-analysis"]');
+  // (3.2: Footprints is a hub tab; Read Stats is the other side panel here.)
+  await openRailTile(page, 'read-stats');
+  const footprints = page.locator('[data-panel-content-type="read-stats"]');
   const scroller = page.getByTestId('panel-row-scroll');
   await expect.poll(() => wholeInRow(footprints, scroller), { timeout: 5_000 }).toBe(true);
   // The pulse lasts 2.4 s (it may be over by the time a loaded machine looks): the chip counts its pulses.
   await expect.poll(async () => Number(await page.getByTestId('panel-row-more-left').getAttribute('data-pulses'))).toBeGreaterThan(0);
 
-  // Work in Footprints, then two read panels arrive together at the row's left (a split's set): both show.
+  // Work in Read Stats, then two read panels arrive together at the row's left (a split's set): both show.
   await footprints.click({ position: { x: 200, y: 160 } });
   const ids = await page.evaluate(() => {
     const store = (window as any).__FIBERBROWSER_STORE__;
@@ -194,7 +184,7 @@ test('R2: a set inserted left of the view lands whole (B8); the chip where the w
   for (const id of ids) {
     await expect.poll(() => wholeInRow(page.locator(`[data-panel-id="${id}"]`), scroller), { timeout: 5_000 }).toBe(true);
   }
-  // Footprints could not stay beside them: its chip, on the right, pulses.
+  // Read Stats could not stay beside them: its chip, on the right, pulses.
   await expect.poll(async () => Number(await page.getByTestId('panel-row-more-right').getAttribute('data-pulses'))).toBeGreaterThan(0);
 });
 

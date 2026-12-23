@@ -1,0 +1,2769 @@
+{
+ "first_class_carriers_two_datasets": {
+  "result": {
+   "cells": [
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:1|dsA",
+     "value": 0.42391304347826086,
+     "lo": 0.32797984904074834,
+     "hi": 0.5259455797635852,
+     "n": 92,
+     "k": 39,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:0|dsA",
+     "value": 0.4175824175824176,
+     "lo": 0.3216129812076078,
+     "hi": 0.5202283381213286,
+     "n": 91,
+     "k": 38,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsA",
+     "value": 0.48148148148148145,
+     "lo": 0.3539397274661188,
+     "hi": 0.6114829980187293,
+     "n": 54,
+     "k": 26,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:1|dsB",
+     "value": 0.5176470588235295,
+     "lo": 0.4129754550090092,
+     "hi": 0.6207925632093186,
+     "n": 85,
+     "k": 44,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:0|dsB",
+     "value": 0.4367816091954023,
+     "lo": 0.337425457881576,
+     "hi": 0.5414844567895196,
+     "n": 87,
+     "k": 38,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsB",
+     "value": 0.5,
+     "lo": 0.3711458304022563,
+     "hi": 0.6288541695977437,
+     "n": 54,
+     "k": 27,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:1|dsA",
+     "value": 0.34782608695652173,
+     "lo": 0.25837759483406253,
+     "hi": 0.44947326277460486,
+     "n": 92,
+     "k": 32,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:0|dsA",
+     "value": 0.2857142857142857,
+     "lo": 0.2030621447604496,
+     "hi": 0.3857252854947848,
+     "n": 91,
+     "k": 26,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:na|dsA",
+     "value": 0.2619047619047619,
+     "lo": 0.15302640287832983,
+     "hi": 0.4106873070577196,
+     "n": 42,
+     "k": 11,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:1|dsB",
+     "value": 0.36470588235294116,
+     "lo": 0.27029319054247747,
+     "hi": 0.4708186697836776,
+     "n": 85,
+     "k": 31,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:0|dsB",
+     "value": 0.4367816091954023,
+     "lo": 0.337425457881576,
+     "hi": 0.5414844567895196,
+     "n": 87,
+     "k": 38,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:na|dsB",
+     "value": 0.2647058823529412,
+     "lo": 0.14601190677211745,
+     "hi": 0.43117141282944665,
+     "n": 34,
+     "k": 9,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "sel:1|dsA",
+     "title": "FP003+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:0|dsA",
+     "title": "FP003− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:na|dsA",
+     "title": "Not covered · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:1|dsB",
+     "title": "FP003+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:0|dsB",
+     "title": "FP003− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:na|dsB",
+     "title": "Not covered · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    }
+   ],
+   "measures": [
+    {
+     "id": "sel:fp-class|runA|class_011|*|chrS",
+     "label": "FP011 bound",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    },
+    {
+     "id": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "label": "G1 carried",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    }
+   ],
+   "tests": {
+    "sel:fp-class|runA|class_011|*|chrS": {
+     "stat": 2.9092680494001124,
+     "df": 5,
+     "p": 0.7139716704082565,
+     "q": 0.7139716704082565,
+     "method": "chi2"
+    },
+    "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|": {
+     "stat": 7.070398287872601,
+     "df": 5,
+     "p": 0.21545713051152038,
+     "q": 0.43091426102304076,
+     "method": "chi2"
+    }
+   },
+   "reference": "sel:1|dsA",
+   "boundsBp": 0,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "groups": [
+   {
+    "id": "sel:1|dsA",
+    "title": "FP003+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsA",
+    "title": "FP003− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsA",
+    "title": "Not covered · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:1|dsB",
+    "title": "FP003+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsB",
+    "title": "FP003− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsB",
+    "title": "Not covered · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 2
+     }
+    ]
+   }
+  ],
+  "counts": {
+   "dsA": {
+    "0": 91,
+    "1": 92,
+    "na": 77
+   },
+   "dsB": {
+    "0": 87,
+    "1": 85,
+    "na": 68
+   }
+  },
+  "measures": [
+   "sel:fp-class|runA|class_011|*|chrS",
+   "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|"
+  ],
+  "plan": {
+   "groupIdx": [
+    0
+   ],
+   "mode": "first",
+   "classes": [
+    "FP003",
+    "FP011",
+    "G1"
+   ]
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFP011 bound\tselection\tshare of reads\tFP003+ · Sample dsA\t92\t39\t0.423913\t0.32798\t0.525946\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tFP003− · Sample dsA\t91\t38\t0.417582\t0.321613\t0.520228\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsA\t54\t26\t0.481481\t0.35394\t0.611483\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tFP003+ · Sample dsB\t85\t44\t0.517647\t0.412975\t0.620793\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tFP003− · Sample dsB\t87\t38\t0.436782\t0.337425\t0.541484\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsB\t54\t27\t0.5\t0.371146\t0.628854\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nG1 carried\tselection\tshare of reads\tFP003+ · Sample dsA\t92\t32\t0.347826\t0.258378\t0.449473\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tFP003− · Sample dsA\t91\t26\t0.285714\t0.203062\t0.385725\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tNot covered · Sample dsA\t42\t11\t0.261905\t0.153026\t0.410687\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tFP003+ · Sample dsB\t85\t31\t0.364706\t0.270293\t0.470819\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tFP003− · Sample dsB\t87\t38\t0.436782\t0.337425\t0.541484\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tNot covered · Sample dsB\t34\t9\t0.264706\t0.146012\t0.431171\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914"
+ },
+ "every_combination_measures_given": {
+  "result": {
+   "cells": [
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:000|dsA",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.0940578258372025,
+     "n": 37,
+     "k": 0,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:110|dsA",
+     "value": 1,
+     "lo": 0.8864866068260312,
+     "hi": 1,
+     "n": 30,
+     "k": 30,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:100|dsA",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.11351339317396876,
+     "n": 30,
+     "k": 0,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": 0,
+     "cmpHi": 0
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:010|dsA",
+     "value": 1,
+     "lo": 0.8793566952341543,
+     "hi": 1,
+     "n": 28,
+     "k": 28,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:001|dsA",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.1936076805344365,
+     "n": 16,
+     "k": 0,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": 0,
+     "cmpHi": 0
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:101|dsA",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.14311661845042686,
+     "n": 23,
+     "k": 0,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": 0,
+     "cmpHi": 0
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:111|dsA",
+     "value": 1,
+     "lo": 0.7008549515804559,
+     "hi": 1,
+     "n": 9,
+     "k": 9,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:011|dsA",
+     "value": 1,
+     "lo": 0.7224672001371107,
+     "hi": 1,
+     "n": 10,
+     "k": 10,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsA",
+     "value": 0.48148148148148145,
+     "lo": 0.3539397274661188,
+     "hi": 0.6114829980187293,
+     "n": 54,
+     "k": 26,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0.48148148148148145,
+     "cmpLo": 0.35555555555555557,
+     "cmpHi": 0.6227004716981132
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:000|dsB",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.13797620467498017,
+     "n": 24,
+     "k": 0,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": 0,
+     "cmpHi": 0
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:110|dsB",
+     "value": 1,
+     "lo": 0.8793566952341543,
+     "hi": 1,
+     "n": 28,
+     "k": 28,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:100|dsB",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.1287289218592153,
+     "n": 26,
+     "k": 0,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": 0,
+     "cmpHi": 0
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:010|dsB",
+     "value": 1,
+     "lo": 0.8668077490609515,
+     "hi": 1,
+     "n": 25,
+     "k": 25,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:001|dsB",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.13319225093904846,
+     "n": 25,
+     "k": 0,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": 0,
+     "cmpHi": 0
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:101|dsB",
+     "value": 0,
+     "lo": 0,
+     "hi": 0.20388330103584862,
+     "n": 15,
+     "k": 0,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": 0,
+     "cmpHi": 0
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:111|dsB",
+     "value": 1,
+     "lo": 0.8063923194655637,
+     "hi": 1,
+     "n": 16,
+     "k": 16,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:011|dsB",
+     "value": 1,
+     "lo": 0.7719046276458016,
+     "hi": 1,
+     "n": 13,
+     "k": 13,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 1,
+     "cmpLo": 1,
+     "cmpHi": 1
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsB",
+     "value": 0.5,
+     "lo": 0.3711458304022563,
+     "hi": 0.6288541695977437,
+     "n": 54,
+     "k": 27,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0.5,
+     "cmpLo": 0.3571125907990315,
+     "cmpHi": 0.6296581196581197
+    }
+   ],
+   "groups": [
+    {
+     "id": "sel:000|dsA",
+     "title": "FP003− FP011− G1− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:110|dsA",
+     "title": "FP003+ FP011+ G1− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:100|dsA",
+     "title": "FP003+ FP011− G1− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:010|dsA",
+     "title": "FP003− FP011+ G1− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:001|dsA",
+     "title": "FP003− FP011− G1+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:101|dsA",
+     "title": "FP003+ FP011− G1+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:111|dsA",
+     "title": "FP003+ FP011+ G1+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:011|dsA",
+     "title": "FP003− FP011+ G1+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:na|dsA",
+     "title": "Not covered · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:000|dsB",
+     "title": "FP003− FP011− G1− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:110|dsB",
+     "title": "FP003+ FP011+ G1− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:100|dsB",
+     "title": "FP003+ FP011− G1− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:010|dsB",
+     "title": "FP003− FP011+ G1− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:001|dsB",
+     "title": "FP003− FP011− G1+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:101|dsB",
+     "title": "FP003+ FP011− G1+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:111|dsB",
+     "title": "FP003+ FP011+ G1+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:011|dsB",
+     "title": "FP003− FP011+ G1+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:na|dsB",
+     "title": "Not covered · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    }
+   ],
+   "measures": [
+    {
+     "id": "sel:fp-class|runA|class_011|*|chrS",
+     "label": "FP011 bound",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    }
+   ],
+   "tests": {
+    "sel:fp-class|runA|class_011|*|chrS": {
+     "stat": 273.7288987435329,
+     "df": 11,
+     "p": 2.9470365030613923e-52,
+     "q": 2.9470365030613923e-52,
+     "method": "chi2"
+    }
+   },
+   "reference": "sel:000|dsA",
+   "boundsBp": 0,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "groups": [
+   {
+    "id": "sel:000|dsA",
+    "title": "FP003− FP011− G1− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:110|dsA",
+    "title": "FP003+ FP011+ G1− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:100|dsA",
+    "title": "FP003+ FP011− G1− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:010|dsA",
+    "title": "FP003− FP011+ G1− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 3
+     }
+    ]
+   },
+   {
+    "id": "sel:001|dsA",
+    "title": "FP003− FP011− G1+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 4
+     }
+    ]
+   },
+   {
+    "id": "sel:101|dsA",
+    "title": "FP003+ FP011− G1+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 5
+     }
+    ]
+   },
+   {
+    "id": "sel:111|dsA",
+    "title": "FP003+ FP011+ G1+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 6
+     }
+    ]
+   },
+   {
+    "id": "sel:011|dsA",
+    "title": "FP003− FP011+ G1+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 7
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsA",
+    "title": "Not covered · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 8
+     }
+    ]
+   },
+   {
+    "id": "sel:000|dsB",
+    "title": "FP003− FP011− G1− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:110|dsB",
+    "title": "FP003+ FP011+ G1− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:100|dsB",
+    "title": "FP003+ FP011− G1− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:010|dsB",
+    "title": "FP003− FP011+ G1− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 3
+     }
+    ]
+   },
+   {
+    "id": "sel:001|dsB",
+    "title": "FP003− FP011− G1+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 4
+     }
+    ]
+   },
+   {
+    "id": "sel:101|dsB",
+    "title": "FP003+ FP011− G1+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 5
+     }
+    ]
+   },
+   {
+    "id": "sel:111|dsB",
+    "title": "FP003+ FP011+ G1+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 6
+     }
+    ]
+   },
+   {
+    "id": "sel:011|dsB",
+    "title": "FP003− FP011+ G1+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 7
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsB",
+    "title": "Not covered · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 8
+     }
+    ]
+   }
+  ],
+  "counts": {
+   "dsA": {
+    "100": 30,
+    "101": 23,
+    "110": 30,
+    "111": 9,
+    "000": 37,
+    "010": 28,
+    "001": 16,
+    "011": 10,
+    "na": 77
+   },
+   "dsB": {
+    "100": 26,
+    "101": 15,
+    "110": 28,
+    "111": 16,
+    "011": 13,
+    "010": 25,
+    "000": 24,
+    "001": 25,
+    "na": 68
+   }
+  },
+  "measures": [
+   "sel:fp-class|runA|class_011|*|chrS"
+  ],
+  "plan": {
+   "groupIdx": [
+    0,
+    1,
+    2
+   ],
+   "mode": "every",
+   "classes": [
+    "FP003",
+    "FP011",
+    "G1"
+   ]
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFP011 bound\tselection\tshare of reads\tFP003− FP011− G1− · Sample dsA\t37\t0\t0\t0\t0.0940578\twilson\tNA\tNA\tNA\t0\tNA\tNA\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011+ G1− · Sample dsA\t30\t30\t1\t0.886487\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011− G1− · Sample dsA\t30\t0\t0\t0\t0.113513\twilson\tNA\tNA\tNA\t0\t0\t0\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003− FP011+ G1− · Sample dsA\t28\t28\t1\t0.879357\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003− FP011− G1+ · Sample dsA\t16\t0\t0\t0\t0.193608\twilson\tNA\tNA\tNA\t0\t0\t0\tyes\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011− G1+ · Sample dsA\t23\t0\t0\t0\t0.143117\twilson\tNA\tNA\tNA\t0\t0\t0\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011+ G1+ · Sample dsA\t9\t9\t1\t0.700855\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tyes\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003− FP011+ G1+ · Sample dsA\t10\t10\t1\t0.722467\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tyes\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsA\t54\t26\t0.481481\t0.35394\t0.611483\twilson\tNA\tNA\tNA\t0.481481\t0.355556\t0.6227\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003− FP011− G1− · Sample dsB\t24\t0\t0\t0\t0.137976\twilson\tNA\tNA\tNA\t0\t0\t0\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011+ G1− · Sample dsB\t28\t28\t1\t0.879357\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011− G1− · Sample dsB\t26\t0\t0\t0\t0.128729\twilson\tNA\tNA\tNA\t0\t0\t0\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003− FP011+ G1− · Sample dsB\t25\t25\t1\t0.866808\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003− FP011− G1+ · Sample dsB\t25\t0\t0\t0\t0.133192\twilson\tNA\tNA\tNA\t0\t0\t0\tno\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011− G1+ · Sample dsB\t15\t0\t0\t0\t0.203883\twilson\tNA\tNA\tNA\t0\t0\t0\tyes\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003+ FP011+ G1+ · Sample dsB\t16\t16\t1\t0.806392\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tyes\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tFP003− FP011+ G1+ · Sample dsB\t13\t13\t1\t0.771905\t1\twilson\tNA\tNA\tNA\t1\t1\t1\tyes\t2.94704e-52\t2.94704e-52\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsB\t54\t27\t0.5\t0.371146\t0.628854\twilson\tNA\tNA\tNA\t0.5\t0.357113\t0.629658\tno\t2.94704e-52\t2.94704e-52"
+ },
+ "class_by_short_name_not_covered_left_out": {
+  "result": {
+   "cells": [
+    {
+     "measure": "sel:fp-class|runB|class_002|*|chrS",
+     "group": "sel:1|dsB",
+     "value": null,
+     "lo": null,
+     "hi": null,
+     "n": 0,
+     "k": 0,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runB|class_002|*|chrS",
+     "group": "sel:0|dsB",
+     "value": null,
+     "lo": null,
+     "hi": null,
+     "n": 0,
+     "k": 0,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runB|class_002|*|chrS",
+     "group": "sel:.|dsB",
+     "value": 0.40540540540540543,
+     "lo": 0.30090564462555786,
+     "hi": 0.5192416109359206,
+     "n": 74,
+     "k": 30,
+     "low": false,
+     "method": "wilson",
+     "enrich": 0.9230769230769231,
+     "enrichLo": 0.7408627176616916,
+     "enrichHi": 1.110533976807706,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runB|class_002|*|chrS",
+     "group": "sel:1|dsA",
+     "value": 0.4444444444444444,
+     "lo": 0.2954126874008022,
+     "hi": 0.6041893824430271,
+     "n": 36,
+     "k": 16,
+     "low": false,
+     "method": "wilson",
+     "enrich": 1.011965811965812,
+     "enrichLo": 0.7143443742294318,
+     "enrichHi": 1.3523973285486441,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runB|class_002|*|chrS",
+     "group": "sel:0|dsA",
+     "value": 0.5,
+     "lo": 0.34849928364395105,
+     "hi": 0.6515007163560489,
+     "n": 38,
+     "k": 19,
+     "low": false,
+     "method": "wilson",
+     "enrich": 1.1384615384615384,
+     "enrichLo": 0.8093277310924372,
+     "enrichHi": 1.5126425805431891,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "sel:1|dsB",
+     "title": "FP007+ · Sample dsB",
+     "color": "#2563eb",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:0|dsB",
+     "title": "FP007− · Sample dsB",
+     "color": "#2563eb",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:.|dsB",
+     "title": "FP007 not available here · Sample dsB",
+     "color": "#2563eb",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:1|dsA",
+     "title": "FP007+ · Sample dsA",
+     "color": "#dc2626",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:0|dsA",
+     "title": "FP007− · Sample dsA",
+     "color": "#dc2626",
+     "dataset": "dsA"
+    }
+   ],
+   "measures": [
+    {
+     "id": "sel:fp-class|runB|class_002|*|chrS",
+     "label": "FP002 bound",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": "pooled",
+     "method": "wilson"
+    }
+   ],
+   "tests": {
+    "sel:fp-class|runB|class_002|*|chrS": {
+     "stat": 0.9154247062660561,
+     "df": 2,
+     "p": 0.6327294526783311,
+     "q": 0.6327294526783311,
+     "method": "g"
+    }
+   },
+   "reference": "sel:1|dsB",
+   "boundsBp": 0,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "groups": [
+   {
+    "id": "sel:1|dsB",
+    "title": "FP007+ · Sample dsB",
+    "color": "#2563eb",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsB",
+    "title": "FP007− · Sample dsB",
+    "color": "#2563eb",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:.|dsB",
+    "title": "FP007 not available here · Sample dsB",
+    "color": "#2563eb",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:1|dsA",
+    "title": "FP007+ · Sample dsA",
+    "color": "#dc2626",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsA",
+    "title": "FP007− · Sample dsA",
+    "color": "#dc2626",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 1
+     }
+    ]
+   }
+  ],
+  "counts": {
+   "dsA": {
+    "0": 38,
+    "1": 36
+   },
+   "dsB": {
+    ".": 74
+   }
+  },
+  "measures": [
+   "sel:fp-class|runB|class_002|*|chrS"
+  ],
+  "plan": {
+   "groupIdx": [
+    1
+   ],
+   "mode": "classes",
+   "classes": [
+    "FP002",
+    "FP007"
+   ]
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFP002 bound\tselection\tshare of reads\tFP007+ · Sample dsB\t0\t0\tNA\tNA\tNA\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tyes\t0.632729\t0.632729\nFP002 bound\tselection\tshare of reads\tFP007− · Sample dsB\t0\t0\tNA\tNA\tNA\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tyes\t0.632729\t0.632729\nFP002 bound\tselection\tshare of reads\tFP007 not available here · Sample dsB\t74\t30\t0.405405\t0.300906\t0.519242\twilson\t0.923077\t0.740863\t1.11053\tNA\tNA\tNA\tno\t0.632729\t0.632729\nFP002 bound\tselection\tshare of reads\tFP007+ · Sample dsA\t36\t16\t0.444444\t0.295413\t0.604189\twilson\t1.01197\t0.714344\t1.3524\tNA\tNA\tNA\tno\t0.632729\t0.632729\nFP002 bound\tselection\tshare of reads\tFP007− · Sample dsA\t38\t19\t0.5\t0.348499\t0.651501\twilson\t1.13846\t0.809328\t1.51264\tNA\tNA\tNA\tno\t0.632729\t0.632729"
+ },
+ "nfr_and_class_one_dataset_reference": {
+  "result": {
+   "cells": [
+    {
+     "measure": "sel:fp-class|runC|class_015|*|chrS",
+     "group": "sel:1|dsA",
+     "value": 0.5652173913043478,
+     "lo": 0.44788403615274297,
+     "hi": 0.6756719736486849,
+     "n": 69,
+     "k": 39,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0.28877064215497644,
+     "cmpLo": -0.1831503841071544,
+     "cmpHi": 0.7786766251817662
+    },
+    {
+     "measure": "sel:fp-class|runC|class_015|*|chrS",
+     "group": "sel:0|dsA",
+     "value": 0.4626865671641791,
+     "lo": 0.3485844371949035,
+     "hi": 0.580835423953701,
+     "n": 67,
+     "k": 31,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runC|class_015|*|chrS",
+     "group": "sel:na|dsA",
+     "value": 0.75,
+     "lo": 0.30064184258240184,
+     "hi": 0.9544127391902995,
+     "n": 4,
+     "k": 3,
+     "low": true,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": 0.6968553807920533,
+     "cmpLo": -0.44897494528910675,
+     "cmpHi": 1.4383554960309028
+    }
+   ],
+   "groups": [
+    {
+     "id": "sel:1|dsA",
+     "title": "N1 V2+",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:0|dsA",
+     "title": "N1 V2−",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:na|dsA",
+     "title": "Not covered",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    }
+   ],
+   "measures": [
+    {
+     "id": "sel:fp-class|runC|class_015|*|chrS",
+     "label": "FP015 bound",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    }
+   ],
+   "tests": {
+    "sel:fp-class|runC|class_015|*|chrS": {
+     "stat": 1.4306378890415252,
+     "df": 1,
+     "p": 0.23166036287541647,
+     "q": 0.23166036287541647,
+     "method": "chi2"
+    }
+   },
+   "reference": "sel:0|dsA",
+   "boundsBp": 0,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "groups": [
+   {
+    "id": "sel:1|dsA",
+    "title": "N1 V2+",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsA",
+    "title": "N1 V2−",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsA",
+    "title": "Not covered",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 2
+     }
+    ]
+   }
+  ],
+  "counts": {
+   "dsA": {
+    "0": 67,
+    "1": 69,
+    "na": 13
+   }
+  },
+  "measures": [
+   "sel:fp-class|runC|class_015|*|chrS"
+  ],
+  "plan": {
+   "groupIdx": [
+    0
+   ],
+   "mode": "first",
+   "classes": [
+    "N1 V2",
+    "FP015"
+   ]
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFP015 bound\tselection\tshare of reads\tN1 V2+\t69\t39\t0.565217\t0.447884\t0.675672\twilson\tNA\tNA\tNA\t0.288771\t-0.18315\t0.778677\tno\t0.23166\t0.23166\nFP015 bound\tselection\tshare of reads\tN1 V2−\t67\t31\t0.462687\t0.348584\t0.580835\twilson\tNA\tNA\tNA\t0\tNA\tNA\tno\t0.23166\t0.23166\nFP015 bound\tselection\tshare of reads\tNot covered\t4\t3\t0.75\t0.300642\t0.954413\twilson\tNA\tNA\tNA\t0.696855\t-0.448975\t1.43836\tyes\t0.23166\t0.23166"
+ },
+ "three_datasets_geometry_grouped": {
+  "result": {
+   "cells": [
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:1|dsA",
+     "value": 0.44680851063829785,
+     "lo": 0.3503637013365734,
+     "hi": 0.5474301365667823,
+     "n": 94,
+     "k": 42,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:0|dsA",
+     "value": 0.5753424657534246,
+     "lo": 0.4609938046379387,
+     "hi": 0.6821580845742112,
+     "n": 73,
+     "k": 42,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:na|dsA",
+     "value": 0.7142857142857143,
+     "lo": 0.4535091567010681,
+     "hi": 0.8827862135542308,
+     "n": 14,
+     "k": 10,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:1|dsB",
+     "value": 0.5263157894736842,
+     "lo": 0.41552028690262677,
+     "hi": 0.6345789980939448,
+     "n": 76,
+     "k": 40,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:0|dsB",
+     "value": 0.5522388059701493,
+     "lo": 0.4335761280049216,
+     "hi": 0.6652360663870319,
+     "n": 67,
+     "k": 37,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:na|dsB",
+     "value": 0.5789473684210527,
+     "lo": 0.3627590353425504,
+     "hi": 0.7685810871754576,
+     "n": 19,
+     "k": 11,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:1|dsC",
+     "value": 0.5063291139240507,
+     "lo": 0.3983739722469014,
+     "hi": 0.6136972782384921,
+     "n": 79,
+     "k": 40,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:0|dsC",
+     "value": 0.4489795918367347,
+     "lo": 0.31852841068686644,
+     "hi": 0.5868489178050209,
+     "n": 49,
+     "k": 22,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runF|class_001|*|chrS",
+     "group": "sel:na|dsC",
+     "value": 0.4666666666666667,
+     "lo": 0.24809535365737387,
+     "hi": 0.698830199745016,
+     "n": 15,
+     "k": 7,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "sel:1|dsA",
+     "title": "G5+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:0|dsA",
+     "title": "G5− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:na|dsA",
+     "title": "Not covered · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:1|dsB",
+     "title": "G5+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:0|dsB",
+     "title": "G5− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:na|dsB",
+     "title": "Not covered · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:1|dsC",
+     "title": "G5+ · Sample dsC",
+     "color": "#059669",
+     "dataset": "dsC"
+    },
+    {
+     "id": "sel:0|dsC",
+     "title": "G5− · Sample dsC",
+     "color": "#059669",
+     "dataset": "dsC"
+    },
+    {
+     "id": "sel:na|dsC",
+     "title": "Not covered · Sample dsC",
+     "color": "#059669",
+     "dataset": "dsC"
+    }
+   ],
+   "measures": [
+    {
+     "id": "sel:fp-class|runF|class_001|*|chrS",
+     "label": "FP001 bound",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    }
+   ],
+   "tests": {
+    "sel:fp-class|runF|class_001|*|chrS": {
+     "stat": 6.778473238618043,
+     "df": 8,
+     "p": 0.560711593702601,
+     "q": 0.560711593702601,
+     "method": "chi2"
+    }
+   },
+   "reference": "sel:1|dsA",
+   "boundsBp": 0,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "groups": [
+   {
+    "id": "sel:1|dsA",
+    "title": "G5+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsA",
+    "title": "G5− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsA",
+    "title": "Not covered · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:1|dsB",
+    "title": "G5+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsB",
+    "title": "G5− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsB",
+    "title": "Not covered · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:1|dsC",
+    "title": "G5+ · Sample dsC",
+    "color": "#059669",
+    "dataset": "dsC",
+    "match": [
+     {
+      "dataset": "dsC",
+      "panelKey": "sel:dsC",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsC",
+    "title": "G5− · Sample dsC",
+    "color": "#059669",
+    "dataset": "dsC",
+    "match": [
+     {
+      "dataset": "dsC",
+      "panelKey": "sel:dsC",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsC",
+    "title": "Not covered · Sample dsC",
+    "color": "#059669",
+    "dataset": "dsC",
+    "match": [
+     {
+      "dataset": "dsC",
+      "panelKey": "sel:dsC",
+      "cluster": 2
+     }
+    ]
+   }
+  ],
+  "counts": {
+   "dsA": {
+    "0": 73,
+    "1": 94,
+    "na": 31
+   },
+   "dsB": {
+    "0": 67,
+    "1": 76,
+    "na": 34
+   },
+   "dsC": {
+    "0": 49,
+    "1": 79,
+    "na": 28
+   }
+  },
+  "measures": [
+   "sel:fp-class|runF|class_001|*|chrS"
+  ],
+  "plan": {
+   "groupIdx": [
+    1
+   ],
+   "mode": "classes",
+   "classes": [
+    "FP001",
+    "G5"
+   ]
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFP001 bound\tselection\tshare of reads\tG5+ · Sample dsA\t94\t42\t0.446809\t0.350364\t0.54743\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tG5− · Sample dsA\t73\t42\t0.575342\t0.460994\t0.682158\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tNot covered · Sample dsA\t14\t10\t0.714286\t0.453509\t0.882786\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tG5+ · Sample dsB\t76\t40\t0.526316\t0.41552\t0.634579\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tG5− · Sample dsB\t67\t37\t0.552239\t0.433576\t0.665236\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tNot covered · Sample dsB\t19\t11\t0.578947\t0.362759\t0.768581\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tG5+ · Sample dsC\t79\t40\t0.506329\t0.398374\t0.613697\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tG5− · Sample dsC\t49\t22\t0.44898\t0.318528\t0.586849\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712\nFP001 bound\tselection\tshare of reads\tNot covered · Sample dsC\t15\t7\t0.466667\t0.248095\t0.69883\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.560712\t0.560712"
+ },
+ "two_classes_grouped_third_measured": {
+  "result": {
+   "cells": [
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:11|dsA",
+     "value": 0.28125,
+     "lo": 0.15564580497742764,
+     "hi": 0.45374509425916565,
+     "n": 32,
+     "k": 9,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:10|dsA",
+     "value": 0.5,
+     "lo": 0.3773502424155577,
+     "hi": 0.6226497575844423,
+     "n": 60,
+     "k": 30,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:01|dsA",
+     "value": 0.38461538461538464,
+     "lo": 0.22428594435712798,
+     "hi": 0.5746514991488447,
+     "n": 26,
+     "k": 10,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:00|dsA",
+     "value": 0.4307692307692308,
+     "lo": 0.3175945741563928,
+     "hi": 0.5516702532575414,
+     "n": 65,
+     "k": 28,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsA",
+     "value": 0.48148148148148145,
+     "lo": 0.3539397274661188,
+     "hi": 0.6114829980187293,
+     "n": 54,
+     "k": 26,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:11|dsB",
+     "value": 0.5161290322580645,
+     "lo": 0.348403954480288,
+     "hi": 0.6802974843758269,
+     "n": 31,
+     "k": 16,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:10|dsB",
+     "value": 0.5185185185185185,
+     "lo": 0.3885170019812708,
+     "hi": 0.6460602725338812,
+     "n": 54,
+     "k": 28,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:01|dsB",
+     "value": 0.34210526315789475,
+     "lo": 0.21212415179959412,
+     "hi": 0.5010789644821693,
+     "n": 38,
+     "k": 13,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:00|dsB",
+     "value": 0.5102040816326531,
+     "lo": 0.37467563740468035,
+     "hi": 0.6442488968969421,
+     "n": 49,
+     "k": 25,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsB",
+     "value": 0.5,
+     "lo": 0.3711458304022563,
+     "hi": 0.6288541695977437,
+     "n": 54,
+     "k": 27,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "sel:11|dsA",
+     "title": "FP003+ G1+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:10|dsA",
+     "title": "FP003+ G1− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:01|dsA",
+     "title": "FP003− G1+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:00|dsA",
+     "title": "FP003− G1− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:na|dsA",
+     "title": "Not covered · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:11|dsB",
+     "title": "FP003+ G1+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:10|dsB",
+     "title": "FP003+ G1− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:01|dsB",
+     "title": "FP003− G1+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:00|dsB",
+     "title": "FP003− G1− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:na|dsB",
+     "title": "Not covered · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    }
+   ],
+   "measures": [
+    {
+     "id": "sel:fp-class|runA|class_011|*|chrS",
+     "label": "FP011 bound",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    }
+   ],
+   "tests": {
+    "sel:fp-class|runA|class_011|*|chrS": null
+   },
+   "reference": "sel:11|dsA",
+   "boundsBp": 0,
+   "seed": 1,
+   "resamples": 1000
+  },
+  "groups": [
+   {
+    "id": "sel:11|dsA",
+    "title": "FP003+ G1+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:10|dsA",
+    "title": "FP003+ G1− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:01|dsA",
+    "title": "FP003− G1+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:00|dsA",
+    "title": "FP003− G1− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 3
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsA",
+    "title": "Not covered · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 4
+     }
+    ]
+   },
+   {
+    "id": "sel:11|dsB",
+    "title": "FP003+ G1+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:10|dsB",
+    "title": "FP003+ G1− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:01|dsB",
+    "title": "FP003− G1+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:00|dsB",
+    "title": "FP003− G1− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 3
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsB",
+    "title": "Not covered · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 4
+     }
+    ]
+   }
+  ],
+  "counts": {
+   "dsA": {
+    "10": 60,
+    "11": 32,
+    "00": 65,
+    "01": 26,
+    "na": 77
+   },
+   "dsB": {
+    "10": 54,
+    "11": 31,
+    "01": 38,
+    "00": 49,
+    "na": 68
+   }
+  },
+  "measures": [
+   "sel:fp-class|runA|class_011|*|chrS"
+  ],
+  "plan": {
+   "groupIdx": [
+    0,
+    2
+   ],
+   "mode": "classes",
+   "classes": [
+    "FP003",
+    "FP011",
+    "G1"
+   ]
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFP011 bound\tselection\tshare of reads\tFP003+ G1+ · Sample dsA\t32\t9\t0.28125\t0.155646\t0.453745\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tFP003+ G1− · Sample dsA\t60\t30\t0.5\t0.37735\t0.62265\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tFP003− G1+ · Sample dsA\t26\t10\t0.384615\t0.224286\t0.574651\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tFP003− G1− · Sample dsA\t65\t28\t0.430769\t0.317595\t0.55167\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsA\t54\t26\t0.481481\t0.35394\t0.611483\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tFP003+ G1+ · Sample dsB\t31\t16\t0.516129\t0.348404\t0.680297\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tFP003+ G1− · Sample dsB\t54\t28\t0.518519\t0.388517\t0.64606\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tFP003− G1+ · Sample dsB\t38\t13\t0.342105\t0.212124\t0.501079\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tFP003− G1− · Sample dsB\t49\t25\t0.510204\t0.374676\t0.644249\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsB\t54\t27\t0.5\t0.371146\t0.628854\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\tNA\tNA"
+ },
+ "class_shares_over_hits_on_two_chromosomes": {
+  "result": {
+   "cells": [
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:1|dsA",
+     "value": 0.42391304347826086,
+     "lo": 0.32797984904074834,
+     "hi": 0.5259455797635852,
+     "n": 92,
+     "k": 39,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:0|dsA",
+     "value": 0.4175824175824176,
+     "lo": 0.3216129812076078,
+     "hi": 0.5202283381213286,
+     "n": 91,
+     "k": 38,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsA",
+     "value": 0.48148148148148145,
+     "lo": 0.3539397274661188,
+     "hi": 0.6114829980187293,
+     "n": 54,
+     "k": 26,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:1|dsB",
+     "value": 0.5176470588235295,
+     "lo": 0.4129754550090092,
+     "hi": 0.6207925632093186,
+     "n": 85,
+     "k": 44,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:0|dsB",
+     "value": 0.4367816091954023,
+     "lo": 0.337425457881576,
+     "hi": 0.5414844567895196,
+     "n": 87,
+     "k": 38,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:fp-class|runA|class_011|*|chrS",
+     "group": "sel:na|dsB",
+     "value": 0.5,
+     "lo": 0.3711458304022563,
+     "hi": 0.6288541695977437,
+     "n": 54,
+     "k": 27,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:1|dsA",
+     "value": 0.34782608695652173,
+     "lo": 0.25837759483406253,
+     "hi": 0.44947326277460486,
+     "n": 92,
+     "k": 32,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:0|dsA",
+     "value": 0.2857142857142857,
+     "lo": 0.2030621447604496,
+     "hi": 0.3857252854947848,
+     "n": 91,
+     "k": 26,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:na|dsA",
+     "value": 0.2619047619047619,
+     "lo": 0.15302640287832983,
+     "hi": 0.4106873070577196,
+     "n": 42,
+     "k": 11,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:1|dsB",
+     "value": 0.36470588235294116,
+     "lo": 0.27029319054247747,
+     "hi": 0.4708186697836776,
+     "n": 85,
+     "k": 31,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:0|dsB",
+     "value": 0.4367816091954023,
+     "lo": 0.337425457881576,
+     "hi": 0.5414844567895196,
+     "n": 87,
+     "k": 38,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    },
+    {
+     "measure": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "group": "sel:na|dsB",
+     "value": 0.2647058823529412,
+     "lo": 0.14601190677211745,
+     "hi": 0.43117141282944665,
+     "n": 34,
+     "k": 9,
+     "low": false,
+     "method": "wilson",
+     "enrich": null,
+     "enrichLo": null,
+     "enrichHi": null,
+     "cmp": null,
+     "cmpLo": null,
+     "cmpHi": null
+    }
+   ],
+   "groups": [
+    {
+     "id": "sel:1|dsA",
+     "title": "FP003+ · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:0|dsA",
+     "title": "FP003− · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:na|dsA",
+     "title": "Not covered · Sample dsA",
+     "color": "#2563eb",
+     "dataset": "dsA"
+    },
+    {
+     "id": "sel:1|dsB",
+     "title": "FP003+ · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:0|dsB",
+     "title": "FP003− · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    },
+    {
+     "id": "sel:na|dsB",
+     "title": "Not covered · Sample dsB",
+     "color": "#dc2626",
+     "dataset": "dsB"
+    }
+   ],
+   "measures": [
+    {
+     "id": "sel:fp-class|runA|class_011|*|chrS",
+     "label": "FP011 bound",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    },
+    {
+     "id": "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|",
+     "label": "G1 carried",
+     "kind": "share",
+     "unit": "share of reads",
+     "source": "selection",
+     "enrichment": true,
+     "windowed": false,
+     "note": "the selected class's per-read state, as Combinations counts it",
+     "baseline": null,
+     "method": "wilson"
+    }
+   ],
+   "tests": {
+    "sel:fp-class|runA|class_011|*|chrS": {
+     "stat": 2.9092680494001124,
+     "df": 5,
+     "p": 0.7139716704082565,
+     "q": 0.7139716704082565,
+     "method": "chi2"
+    },
+    "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|": {
+     "stat": 7.070398287872601,
+     "df": 5,
+     "p": 0.21545713051152038,
+     "q": 0.43091426102304076,
+     "method": "chi2"
+    }
+   },
+   "reference": "sel:1|dsA",
+   "boundsBp": 260,
+   "seed": 1,
+   "resamples": 1000,
+   "hits": [
+    {
+     "id": "h1",
+     "label": "Hit 1",
+     "chrom": "chrS",
+     "from": 990,
+     "to": 1250
+    },
+    {
+     "id": "h2",
+     "label": "Hit 2",
+     "chrom": "chrT",
+     "from": 990,
+     "to": 1250
+    }
+   ]
+  },
+  "groups": [
+   {
+    "id": "sel:1|dsA",
+    "title": "FP003+ · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsA",
+    "title": "FP003− · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsA",
+    "title": "Not covered · Sample dsA",
+    "color": "#2563eb",
+    "dataset": "dsA",
+    "match": [
+     {
+      "dataset": "dsA",
+      "panelKey": "sel:dsA",
+      "cluster": 2
+     }
+    ]
+   },
+   {
+    "id": "sel:1|dsB",
+    "title": "FP003+ · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 0
+     }
+    ]
+   },
+   {
+    "id": "sel:0|dsB",
+    "title": "FP003− · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 1
+     }
+    ]
+   },
+   {
+    "id": "sel:na|dsB",
+    "title": "Not covered · Sample dsB",
+    "color": "#dc2626",
+    "dataset": "dsB",
+    "match": [
+     {
+      "dataset": "dsB",
+      "panelKey": "sel:dsB",
+      "cluster": 2
+     }
+    ]
+   }
+  ],
+  "counts": {
+   "dsA": {
+    "0": 91,
+    "1": 92,
+    "na": 77
+   },
+   "dsB": {
+    "0": 87,
+    "1": 85,
+    "na": 68
+   }
+  },
+  "measures": [
+   "sel:fp-class|runA|class_011|*|chrS",
+   "sel:nuc-geometry|browser:nuc-geometry:p1|geometry:G1|"
+  ],
+  "plan": {
+   "groupIdx": [
+    0
+   ],
+   "mode": "first",
+   "classes": [
+    "FP003",
+    "FP011",
+    "G1"
+   ]
+  },
+  "tsv": "measure\tsource\tunit\tgroup\tn_reads\tmembers\tvalue\tlo95\thi95\tinterval\tenrichment\tenrich_lo95\tenrich_hi95\tvs_reference\tvs_ref_lo95\tvs_ref_hi95\tfew_reads\ttest_p\ttest_q\nFP011 bound\tselection\tshare of reads\tFP003+ · Sample dsA\t92\t39\t0.423913\t0.32798\t0.525946\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tFP003− · Sample dsA\t91\t38\t0.417582\t0.321613\t0.520228\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsA\t54\t26\t0.481481\t0.35394\t0.611483\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tFP003+ · Sample dsB\t85\t44\t0.517647\t0.412975\t0.620793\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tFP003− · Sample dsB\t87\t38\t0.436782\t0.337425\t0.541484\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nFP011 bound\tselection\tshare of reads\tNot covered · Sample dsB\t54\t27\t0.5\t0.371146\t0.628854\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.713972\t0.713972\nG1 carried\tselection\tshare of reads\tFP003+ · Sample dsA\t92\t32\t0.347826\t0.258378\t0.449473\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tFP003− · Sample dsA\t91\t26\t0.285714\t0.203062\t0.385725\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tNot covered · Sample dsA\t42\t11\t0.261905\t0.153026\t0.410687\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tFP003+ · Sample dsB\t85\t31\t0.364706\t0.270293\t0.470819\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tFP003− · Sample dsB\t87\t38\t0.436782\t0.337425\t0.541484\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914\nG1 carried\tselection\tshare of reads\tNot covered · Sample dsB\t34\t9\t0.264706\t0.146012\t0.431171\twilson\tNA\tNA\tNA\tNA\tNA\tNA\tno\t0.215457\t0.430914"
+ }
+}

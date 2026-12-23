@@ -34,11 +34,22 @@ from services import fiberhmm_runtime as runtime
 
 PYPI_JSON_URL = "https://pypi.org/pypi/fiberhmm/json"
 log = logging.getLogger(__name__)
+# ``_lock`` guards the job, the offer and the last check only, and is held for moments: a status poll never waits for
+# the network or for an activation (audit 63 C-23). ``_check_lock`` serialises PyPI checks (held across the network);
+# ``_change_lock`` serialises changes on disk (activation, revert, restart).
 _lock = threading.Lock()
+_check_lock = threading.Lock()
+_change_lock = threading.Lock()
+_install_seq = 0
 _last: dict | None = None
 _last_at = 0.0
 _offer: dict | None = None
 _job = {"state": "idle"}
+# Cancel for the wheel download of the current install: a new Event per install (``_job['install']`` names it), so a
+# Cancel meant for one install never stops a retry.
+_install_cancel = threading.Event()
+# The wheel download reads and reports in blocks of this size.
+_DOWNLOAD_BLOCK = 64 << 10
 MAX_WHEEL = 128 << 20
 
 
@@ -164,13 +175,29 @@ def urlopen(url: str, timeout: float):
     return _opener().open(url, timeout=timeout)
 
 
-def _read_url(url: str, limit: int) -> bytes:
+def _read_url(url: str, limit: int, progress=None) -> bytes:
+    """The body of ``url`` (at most ``limit`` bytes). ``progress(received, total)`` (total None when the server
+    does not say) hears of each block; it may raise ``UpdateError`` to stop."""
     if not _url_ok(url):
         raise UpdateError("The FiberHMM download must use HTTPS.")
     with urlopen(url, timeout=8) as response:
         if not _url_ok(response.geturl()):
             raise UpdateError("Unsafe FiberHMM download redirect.")
-        data = response.read(limit + 1)
+        if progress is None:
+            data = response.read(limit + 1)
+        else:
+            length = getattr(response, "headers", {}).get("Content-Length") if hasattr(response, "headers") else None
+            total = int(length) if length is not None and str(length).strip().isdigit() else None
+            parts, received = [], 0
+            progress(0, total)
+            while received <= limit:
+                block = response.read(min(_DOWNLOAD_BLOCK, limit + 1 - received))
+                if not block:
+                    break
+                parts.append(block)
+                received += len(block)
+                progress(received, total)
+            data = b"".join(parts)
     if len(data) > limit:
         raise UpdateError("FiberHMM download exceeds its size limit.")
     return data
@@ -241,11 +268,14 @@ def check(*, startup=False, force=False) -> dict:
                             app_settings.load()["fiberhmm"]["source"] == "custom")}
     if app_update.disabled_reason() or (startup and not app_settings.load()["updates"]["check_at_startup"]):
         return {**base, "status": "disabled"}
-    with _lock:
+    with _check_lock:
         now = time.monotonic()
-        ttl = app_update.FAILURE_TTL_S if _last and _last["status"] == "unavailable" else app_update.SUCCESS_TTL_S
-        if not force and _last and now - _last_at < ttl:
-            return {**_last, **base}
+        with _lock:
+            last, last_at = _last, _last_at
+        ttl = app_update.FAILURE_TTL_S if last and last["status"] == "unavailable" else app_update.SUCCESS_TTL_S
+        if not force and last and now - last_at < ttl:
+            return {**last, **base}
+        offer = None
         try:
             current = Version(base["current"] or "0")
             # An overlay installed and selected but not yet running (before the restart) is not offered again. Only
@@ -274,7 +304,7 @@ def check(*, startup=False, force=False) -> dict:
                 candidate = entry
                 break
             available = candidate is not None
-            _offer = candidate if available else None
+            offer = candidate if available else None
             result = {**base, "status": "update_available" if available else "up_to_date",
                       "tested_below": tested_below()}
             if available:
@@ -289,8 +319,10 @@ def check(*, startup=False, force=False) -> dict:
         except Exception as error:
             log.warning("FiberHMM update check failed: %s", error)
             result = {**base, "status": "unavailable"}
-            _offer = None
-        _last, _last_at = result, now
+            offer = None
+        with _lock:
+            _offer = offer
+            _last, _last_at = result, now
         return dict(result)
 
 
@@ -371,24 +403,67 @@ def status() -> dict:
 
 
 def start_install() -> dict:
+    global _install_cancel, _install_seq
     _allow_changes()
     with _lock:
         if _job["state"] == "installing":
-            return dict(_job)
+            # Another request's install: this request joined it, never started it (a Cancel pressed for this request
+            # before it answered must not stop that install; audit 63 e1).
+            return {**_job, "joined": True}
+        if _job["state"] == "reverting":
+            raise UpdateError("Wait for the switch to the bundled FiberHMM to finish.")
+        if _job["state"] == "restarting":
+            # Restart launches its helper outside the job's lock: an install now would be lost when it lands
+            # (or overwritten by its failure; audit 63 o1).
+            raise UpdateError("FiberBrowser is restarting.")
         if not _offer:
             raise UpdateError("Check for a newer FiberHMM first.")
         offer = dict(_offer)
+        _install_seq += 1
+        _install_cancel = threading.Event()
         _job.clear()
-        _job.update(state="installing", version=offer["version"])
-        threading.Thread(target=_install, args=(offer,), daemon=True, name="fiberhmm-update").start()
+        _job.update(state="installing", version=offer["version"], stage="downloading", received=0, total=None,
+                    install=_install_seq)
+        threading.Thread(target=_install, args=(offer, _install_cancel, _install_seq), daemon=True,
+                         name="fiberhmm-update").start()
         return dict(_job)
 
 
-def _install(offer: dict) -> None:
+def cancel_install(install: int | None = None) -> dict:
+    """Stop an install while its wheel downloads or before it is activated (nothing is changed). An install already
+    activating, or none running: nothing happens. ``install`` (its status's ``install``): only that install; a Cancel
+    that arrives after it ended never stops a retry."""
+    with _lock:
+        if install is not None and _job.get("install") != int(install):
+            return dict(_job)
+        if _job.get("state") == "installing" and not _job.get("activating"):
+            _install_cancel.set()
+            _job["cancelling"] = True
+        return dict(_job)
+
+
+class _Cancelled(UpdateError):
+    pass
+
+
+def _install_progress(received: int, total) -> None:
+    """The install's wheel download: bytes into the job (polled by the page), and its Cancel."""
+    if _install_cancel.is_set():
+        raise _Cancelled("FiberHMM update cancelled. Nothing was changed.")
+    with _lock:
+        _job.update(received=int(received), total=total)
+
+
+def _install(offer: dict, cancel_event: threading.Event | None = None, seq: int | None = None) -> None:
     version = offer["version"]
     stage = None
+    cancel_event = cancel_event or _install_cancel
     try:
-        data = _read_url(offer["url"], MAX_WHEEL)
+        data = _read_url(offer["url"], MAX_WHEEL, progress=_install_progress)
+        if cancel_event.is_set():
+            raise _Cancelled("FiberHMM update cancelled. Nothing was changed.")
+        with _lock:
+            _job.update(stage="checking")
         if hashlib.sha256(data).hexdigest() != offer["sha256"]:
             raise UpdateError("FiberHMM SHA-256 mismatch; download rejected.")
         target = overlay_site(version).parent
@@ -399,8 +474,13 @@ def _install(offer: dict) -> None:
         error = runtime.check_overlay(site, version)
         if error:
             raise UpdateError(f"FiberHMM compatibility check failed: {error}")
-        # Recheck overrides after the download, immediately before activation.
+        # Recheck overrides after the download, immediately before activation. From here a Cancel does nothing
+        # (``activating``); the work on disk holds ``_change_lock``, not the job's lock, so status polls answer.
         with _lock:
+            if cancel_event.is_set():
+                raise _Cancelled("FiberHMM update cancelled. Nothing was changed.")
+            _job["activating"] = True
+        with _change_lock:
             _allow_changes()
             if target.exists():
                 error = runtime.check_overlay(target / "site", version)
@@ -437,6 +517,8 @@ def _install(offer: dict) -> None:
             _INSTALLED_THIS_PROCESS.add(version)
             prune()
             outcome = dict(state="ready", version=version, message="FiberHMM update saved. Restart FiberBrowser to use it.")
+    except _Cancelled as error:
+        outcome = dict(state="cancelled", version=version, message=str(error))
     except Exception as error:
         log.warning("FiberHMM update rejected: %s", error)
         outcome = dict(state="needs_app_update" if "needs a newer FiberBrowser" in str(error) else "error",
@@ -445,7 +527,11 @@ def _install(offer: dict) -> None:
         if stage:
             shutil.rmtree(stage, ignore_errors=True)
         with _lock:
+            _job.pop("activating", None)
+            _job.pop("cancelling", None)
             _job.update(outcome)
+            if seq is not None:
+                _job["install"] = seq
 
 
 def prune() -> None:
@@ -471,17 +557,31 @@ def prune() -> None:
 
 def revert() -> dict:
     _allow_changes()
-    with _lock:
-        if _job["state"] == "installing":
-            raise UpdateError("Wait for the FiberHMM installation to finish.")
-        choice = app_settings.load()["fiberhmm"]
-        previous = choice.get("overlay_version") or choice.get("previous_overlay_version", "")
-        app_settings.update("fiberhmm", {"source": "bundled", "overlay_version": "",
-                                         "previous_overlay_version": previous if supported(previous) else ""})
-        prune()
-        _job.clear()
-        _job.update(state="ready", message="Bundled FiberHMM selected. Restart FiberBrowser to use it.")
-        return dict(_job)
+    with _change_lock:
+        with _lock:
+            if _job["state"] in ("installing", "reverting"):
+                raise UpdateError("Wait for the FiberHMM installation to finish.")
+            if _job["state"] == "restarting":
+                raise UpdateError("FiberBrowser is restarting.")
+            # Marked under the job's lock: an install can't start while the settings change (start_install refuses).
+            before = dict(_job)
+            _job.clear()
+            _job.update(state="reverting")
+        try:
+            choice = app_settings.load()["fiberhmm"]
+            previous = choice.get("overlay_version") or choice.get("previous_overlay_version", "")
+            app_settings.update("fiberhmm", {"source": "bundled", "overlay_version": "",
+                                             "previous_overlay_version": previous if supported(previous) else ""})
+            prune()
+        except BaseException:
+            with _lock:
+                _job.clear()
+                _job.update(before)
+            raise
+        with _lock:
+            _job.clear()
+            _job.update(state="ready", message="Bundled FiberHMM selected. Restart FiberBrowser to use it.")
+            return dict(_job)
 
 
 def restart() -> dict:
@@ -490,13 +590,21 @@ def restart() -> dict:
     with _lock:
         if _job["state"] == "restarting":
             return dict(_job)
-        if _job["state"] == "installing":
+        if _job["state"] in ("installing", "reverting"):
+            # A revert mid-way would mark the job ready after the helper launched: a second restart (audit 63 g1).
             raise UpdateError("Wait for the FiberHMM installation to finish.")
-        try:
-            launch_restart()
-        except Exception as error:
-            raise UpdateError(str(error)) from error
+        # Marked before the helper launches, the job's lock released while it runs (it may take minutes): a second
+        # Restart answers "restarting", and status polls and installs never wait on it.
+        before = dict(_job)
         _job.update(state="restarting")
+    try:
+        launch_restart()
+    except Exception as error:
+        with _lock:
+            _job.clear()
+            _job.update(before)
+        raise UpdateError(str(error)) from error
+    with _lock:
         return dict(_job)
 
 

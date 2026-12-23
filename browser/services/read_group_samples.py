@@ -37,7 +37,12 @@ def read_group_samples(dataset) -> list[str]:
     if getattr(dataset, "is_remote", False) or getattr(dataset, "data_type", None) not in ("bam", "bam_livelift"):
         return []
     found: set[str] = set()
-    for path in getattr(dataset, "paths", None) or [getattr(dataset, "path", None)]:
+    raw_paths = (
+        dataset.logical_paths()
+        if hasattr(dataset, "logical_paths")
+        else (getattr(dataset, "paths", None) or [getattr(dataset, "path", None)])
+    )
+    for path in raw_paths:
         if not path:
             continue
         try:

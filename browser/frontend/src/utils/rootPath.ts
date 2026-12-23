@@ -38,6 +38,17 @@ export function rootPath(win: Window | undefined = typeof window === 'undefined'
   return PREFIX_RE.test(trimmed) ? trimmed : '';
 }
 
+/**
+ * Stable deployment namespace prefix for browser-local storage & BroadcastChannel keys.
+ * Empty at site root (preserving existing single-deployment storage keys); non-empty
+ * (`root:<encoded-prefix>`) when served under a sub-path so sibling lab deployments
+ * sharing one origin never collide in IndexedDB, localStorage, or BroadcastChannel.
+ */
+export function deploymentScope(win: Window | undefined = typeof window === 'undefined' ? undefined : window): string {
+  const root = rootPath(win);
+  return root ? `root:${encodeURIComponent(root)}` : '';
+}
+
 function prefixed(path: string, root: string): boolean {
   return path === root || path.startsWith(`${root}/`);
 }

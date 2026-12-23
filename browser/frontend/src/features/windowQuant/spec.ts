@@ -20,13 +20,17 @@ export { isMetaChrom } from '../metaLocus/metaChrom';
  *  when the view moves or across a meta-locus. */
 export interface QuantWindow { chrom: string; from: number; to: number; relative?: boolean }
 
-export type QuantBounds = 'window' | 'region' | 'sites';
-export type QuantComparison = 'clusters' | 'datasets' | 'clusters-datasets' | 'pools';
+/** 'hits': the selected hits (the one selection's features with coordinates, read at compute time; hits.ts), each
+ *  read-hit pair one unit, as a meta-locus's read-site pairs. */
+export type QuantBounds = 'window' | 'region' | 'sites' | 'hits';
+/** 'selection' (3.2 hub Quantify): groups are the combinations of the selected classes (windowQuant/selection.ts). */
+export type QuantComparison = 'clusters' | 'datasets' | 'clusters-datasets' | 'pools' | 'selection';
 export type QuantValue = 'raw' | 'enrichment';
 /** auto: layers take the cluster y-scale's baseline (region by default), shares the pooled share of the groups shown. */
 export type QuantBaseline = 'auto' | 'pooled' | 'rest' | 'reference' | EnrichmentBaseline;
 export type QuantCompare = 'off' | 'diff' | 'log2ratio';
-export type QuantStat = 'mean' | 'area';
+/** mean over the window; 'area' (shown as sum): the value × bp summed over the window; max: the peak of the curve. */
+export type QuantStat = 'mean' | 'area' | 'max';
 export type QuantCi = 'auto' | 'bootstrap' | 'wilson' | 'none';
 export type QuantSort = 'panel' | 'value' | 'enrichment' | 'spread';
 
@@ -35,6 +39,9 @@ export interface QuantSpec {
   measures: string[];
   bounds: QuantBounds;
   comparison: QuantComparison;
+  /** Quantify by selection: the class keys (or short names) the groups come from. Empty: the first selected class,
+   *  carriers against non-carriers; ['*']: every combination of the selected classes. */
+  selectionGroupBy?: string[];
   /** The reference group (an id of the result's groups); null: the first group. */
   reference: string | null;
   /** Raw (the measure's own scale) or enrichment over a baseline. */
@@ -68,12 +75,19 @@ export interface QuantSpec {
   /** Layers: the reads the panel's curves were computed from (same reads, filters and spans), or a fresh seeded sample
    *  (readCap per dataset). A panel without curves for this view uses the fresh sample. */
   readSource: 'panel' | 'fetch';
+  /** A footprint / NFR family not listed in a named window: its own window (its family span: one box per feature), or
+   *  the named windows like any measure. */
+  familyWindows: 'own' | 'shared';
   /** Footprint and NFR family shares: of the family run's evaluated reads that the view shows now ('current', owner
    *  decision 6: Quantify uses the current view's reads), or of every read the run evaluated ('run'). */
   familyReads: 'current' | 'run';
   /** Footprint size band (bp, [from, to)) of the size-band measure. */
   sizeFrom: number;
   sizeTo: number;
+  /** Bounds 'hits': each read counted once over the union of the hits it covers, instead of once per read-hit pair. */
+  hitUnion: boolean;
+  /** Bounds 'hits': at most this many hits (selection order); the rest are left out and the header says so. */
+  hitCap: number;
   chart: 'bar' | 'line';
   view: 'chart' | 'table';
   sort: QuantSort;
@@ -82,7 +96,7 @@ export interface QuantSpec {
 export const DEFAULT_QUANT_SPEC: QuantSpec = Object.freeze({
   measures: [], bounds: 'window', comparison: 'clusters', reference: null, value: 'raw', baseline: 'auto', form: 'log2',
   stat: 'mean', compare: 'off', ci: 'auto', resamples: 1000, bootSeed: null, test: 'chi2', adjust: 'bh', minReads: 20,
-  readCap: 10000, seed: 1, flankFraction: 0.1, layerUnits: 'curve', readSource: 'panel', familyReads: 'current', sizeFrom: 0, sizeTo: 90, chart: 'bar', view: 'chart', sort: 'panel',
+  readCap: 10000, seed: 1, flankFraction: 0.1, layerUnits: 'curve', readSource: 'panel', familyWindows: 'own', familyReads: 'current', sizeFrom: 0, sizeTo: 90, hitUnion: false, hitCap: 200, chart: 'bar', view: 'chart', sort: 'panel',
 }) as QuantSpec;
 
 const pick = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (typeof v === 'string' && (opts as readonly string[]).includes(v) ? v as T : d);
@@ -94,13 +108,14 @@ export function normalizeQuantSpec(raw: unknown): QuantSpec {
   const ff = typeof r.flankFraction === 'number' && Number.isFinite(r.flankFraction) ? Math.min(0.45, Math.max(0.02, r.flankFraction)) : d.flankFraction;
   return {
     measures: Array.isArray(r.measures) ? [...new Set(r.measures.filter((m): m is string => typeof m === 'string' && m.length > 0 && m.length < 400))].slice(0, 64) : [],
-    bounds: pick(r.bounds, ['window', 'region', 'sites'] as const, d.bounds),
-    comparison: pick(r.comparison, ['clusters', 'datasets', 'clusters-datasets', 'pools'] as const, d.comparison),
+    bounds: pick(r.bounds, ['window', 'region', 'sites', 'hits'] as const, d.bounds),
+    comparison: pick(r.comparison, ['clusters', 'datasets', 'clusters-datasets', 'pools', 'selection'] as const, d.comparison),
+    ...normalizeSelectionGroupBy(r.selectionGroupBy),
     reference: typeof r.reference === 'string' && r.reference ? r.reference : null,
     value: pick(r.value, ['raw', 'enrichment'] as const, d.value),
     baseline: pick(r.baseline, ['auto', 'pooled', 'rest', 'reference', 'region', 'flank', 'dataset'] as const, d.baseline),
     form: pick(r.form, ['percent', 'ratio', 'log2'] as const, d.form),
-    stat: pick(r.stat, ['mean', 'area'] as const, d.stat),
+    stat: r.stat === 'sum' ? 'area' : pick(r.stat, ['mean', 'area', 'max'] as const, d.stat),
     compare: pick(r.compare, ['off', 'diff', 'log2ratio'] as const, d.compare),
     ci: pick(r.ci, ['auto', 'bootstrap', 'wilson', 'none'] as const, d.ci),
     resamples: int(r.resamples, 50, 10000, d.resamples),
@@ -113,12 +128,22 @@ export function normalizeQuantSpec(raw: unknown): QuantSpec {
     flankFraction: ff,
     layerUnits: pick(r.layerUnits, ['curve', 'exact'] as const, d.layerUnits),
     readSource: pick(r.readSource, ['panel', 'fetch'] as const, d.readSource),
+    familyWindows: pick(r.familyWindows, ['own', 'shared'] as const, d.familyWindows),
     familyReads: pick(r.familyReads, ['current', 'run'] as const, d.familyReads),
     ...(() => { const a = int(r.sizeFrom, 0, 100000, d.sizeFrom), b = int(r.sizeTo, 1, 100000, d.sizeTo); return a < b ? { sizeFrom: a, sizeTo: b } : { sizeFrom: d.sizeFrom, sizeTo: d.sizeTo }; })(),
+    hitUnion: r.hitUnion === true,
+    hitCap: int(r.hitCap, 1, 5000, d.hitCap),
     chart: pick(r.chart, ['bar', 'line'] as const, d.chart),
     view: pick(r.view, ['chart', 'table'] as const, d.view),
     sort: pick(r.sort, ['panel', 'value', 'enrichment', 'spread'] as const, d.sort),
   };
+}
+
+/** Quantify by selection's grouping (kept only when given: an older spec stays as it was). */
+function normalizeSelectionGroupBy(v: unknown): { selectionGroupBy?: string[] } {
+  if (!Array.isArray(v)) return {};
+  const keys = [...new Set(v.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length < 400))].slice(0, 8);
+  return keys.length ? { selectionGroupBy: keys } : {};
 }
 
 export function normalizeQuantWindow(raw: unknown): QuantWindow | null {
@@ -135,8 +160,10 @@ export function normalizeQuantWindow(raw: unknown): QuantWindow | null {
 /** The bounds a quantification uses: the window when one is set on this chromosome and asked for, else the view. */
 export function effectiveBounds(spec: Pick<QuantSpec, 'bounds'>, window: QuantWindow | null, view: { chrom: string; start: number; end: number },
   anchor: { pos: number; strand: '+' | '-' } | null = null):
-  { from: number; to: number; kind: 'window' | 'region' | 'sites'; windowMissing: boolean } {
+  { from: number; to: number; kind: 'window' | 'region' | 'sites' | 'hits'; windowMissing: boolean } {
   const whole = { from: Math.round(view.start), to: Math.round(view.end) };
+  // The selected hits: the intervals themselves come from hits.ts (selectionHits); the single bounds is the view.
+  if (spec.bounds === 'hits') return { ...whole, kind: 'hits', windowMissing: false };
   if (spec.bounds === 'sites') return { ...whole, kind: 'sites', windowMissing: false };
   if (spec.bounds === 'region') return { ...whole, kind: 'region', windowMissing: false };
   const g = windowGenomic(window, view.chrom, anchor);
@@ -168,4 +195,52 @@ export function windowGenomic(w: QuantWindow | null, chrom: string, anchor: { po
 export function relText(from: number, to: number): string {
   const f = (v: number) => (v > 0 ? `+${v.toLocaleString('en-US')}` : v < 0 ? `−${Math.abs(v).toLocaleString('en-US')}` : '0');
   return `${f(from)} to ${f(to)} bp`;
+}
+
+// ------------------------------------------------------------------ named windows ("one for each feature")
+
+/** Window colours: a categorical palette kept apart from the layer colours (Nuc green, TF magenta, accessibility
+ *  orange), so a box and its bars never read as a layer. */
+export const WINDOW_PALETTE = ['#2563eb', '#b45309', '#7c3aed', '#0e7490', '#be123c', '#4d7c0f', '#92400e', '#475569'] as const;
+
+export type WindowStat = 'mean' | 'sum' | 'max';
+
+/** A named window: its span (genome bp, or relative to the axis anchor), the measures it quantifies (none listed: every
+ *  measure not given a window of its own), its statistic and its colour. */
+export interface NamedWindow extends QuantWindow {
+  id: string;
+  name: string;
+  measures: string[];
+  stat: WindowStat;
+  color: string;
+}
+
+export const statOfWindow = (s: WindowStat): QuantStat => (s === 'sum' ? 'area' : s);
+
+export function nextWindowColor(used: readonly string[]): string {
+  return WINDOW_PALETTE.find(c => !used.includes(c)) ?? WINDOW_PALETTE[used.length % WINDOW_PALETTE.length];
+}
+
+export function normalizeNamedWindow(raw: unknown, i = 0, used: string[] = []): NamedWindow | null {
+  const w = normalizeQuantWindow(raw);
+  if (!w) return null;
+  const r = raw as Record<string, unknown>;
+  const color = typeof r.color === 'string' && /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : nextWindowColor(used);
+  return { ...w, id: typeof r.id === 'string' && r.id ? r.id.slice(0, 40) : `w${i + 1}`, name: typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 60) : `Window ${i + 1}`,
+    measures: Array.isArray(r.measures) ? [...new Set(r.measures.filter((m): m is string => typeof m === 'string' && !!m))].slice(0, 64) : [],
+    stat: r.stat === 'sum' || r.stat === 'max' ? r.stat : 'mean', color };
+}
+
+export function normalizeNamedWindows(raw: unknown): NamedWindow[] {
+  const out: NamedWindow[] = [];
+  for (const [i, x] of (Array.isArray(raw) ? raw : []).slice(0, 16).entries()) {
+    const w = normalizeNamedWindow(x, i, out.map(o => o.color));
+    if (w && !out.some(o => o.id === w.id)) out.push(w);
+  }
+  return out;
+}
+
+/** "−40 to −20 bp" (relative) or "47,515,100–47,515,300" (genome). */
+export function windowSpanText(w: Pick<QuantWindow, 'from' | 'to' | 'relative'>): string {
+  return w.relative ? relText(w.from, w.to) : `${w.from.toLocaleString('en-US')}–${w.to.toLocaleString('en-US')}`;
 }

@@ -67,7 +67,8 @@ test.describe('s3:// against a local S3-compatible server', () => {
   }
 
   async function openRemoteUrlForm(page: Page) {
-    await page.getByTestId('settings-rail-file').click();
+    await page.getByTestId('settings-rail-toggle').click();
+    await page.getByTestId('settings-tab-file').click();
     await page.getByTestId('settings-search-input').fill('endpoint');
     const anchor = page.getByTestId('settings-sidebar').locator('[data-setting-id="file.remote-url"]');
     await expect(anchor).toBeVisible();
@@ -126,7 +127,8 @@ test.describe('s3:// against a local S3-compatible server', () => {
       proc = await startServer(DEMO_FIXTURE.bamPath, port, { extraArgs: ['--catalog', catalog] });
       const base = proc.baseUrl;
       await open(page, base);
-      await page.getByTestId('settings-rail-file').click();
+      await page.getByTestId('settings-rail-toggle').click();
+      await page.getByTestId('settings-tab-file').click();
       const sidebar = page.getByTestId('settings-sidebar');
       const groupRow = (name: string) => sidebar.locator('div', { has: page.getByTitle(name, { exact: true }) })
         .filter({ has: page.locator('input[type="checkbox"]') }).last();

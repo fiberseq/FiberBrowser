@@ -114,6 +114,8 @@ export interface ClusterPreparationSample {
   /** Exact read/analysis IDs that belonged to the initial displayed_only_v1 fit
    * (excludes any later dynamic pan additions). */
   fitted_read_ids?: string[];
+  /** Whether a read filter (panel or notebook) was active when this displayed_only_v1 fit was created (Round 44 M6). */
+  filtered_at_fit?: boolean;
 }
 
 export interface ClusterResponse {
@@ -124,6 +126,10 @@ export interface ClusterResponse {
   filtered_read_ids: string[];
   performance_sampling?: { used: number; total: number };
   preparation_sampling?: ClusterPreparationSample;
+  analysis_capped?: boolean;
+  eligible_read_count?: number;
+  peak_covering_read_count?: number;
+  analysis_read_count?: number;
 }
 
 export interface GeneSearchResponse {
@@ -756,6 +762,9 @@ export interface PanelConfig {
   datasetId: string | null;      // which dataset this panel shows (null for analysis panels)
   subTracks: SubTrackConfig[];   // ordered sub-tracks (only used when contentType === 'dataset')
   collapsed: boolean;            // hidden/collapsed
+  /** A pop-out (3.2 pop-outs, DESIGN_POPOUT_CHECKPOINTS §1): the dataset id it was popped out of. Only a field for now:
+   *  the minimized-panels bar labels such a panel "pop-out of <source>". Saved with the panels in sessions. */
+  popOutOf?: string;
   heightFraction?: number;       // relative height when stacked (default: equal)
   widthFraction?: number;        // fraction of row width (0-1), default = 1/N
   stateKey?: string;             // key for per-panel state (clusters, filters, sort). Defaults to datasetId. Set on duplicate for independent state.

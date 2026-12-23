@@ -36,7 +36,7 @@ export function useNativeLattice(datasetId:string,chrom:string,start:number,end:
   useEffect(()=>{
     setReadyKey('');setData(null);setMessage('');
     if(!enabled||!ids.length)return;
-    const controller=new AbortController();setMessage('Loading native opportunity lattice…');
+    const controller=new AbortController();setMessage('Loading readable sites…');
     const timer=setTimeout(()=>{getNativeLattice({dataset_id:datasetId,chrom,start,end,read_ids:ids,read_identities:identities,chemistry},controller.signal)
       .then(value=>{if(!controller.signal.aborted){setData(value);setReadyKey(key);
         setMessage(`Native lattice · ${chemistry} · ${Object.keys(value.reads).length}/${ids.length} displayed reads have observations`);}})

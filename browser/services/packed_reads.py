@@ -1,11 +1,13 @@
 """Lossless, bounded-block storage for completed read cohorts."""
 from __future__ import annotations
 
+import array
 import pickle
 import zlib
 from bisect import bisect_right
 from collections.abc import Sequence
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import numpy as np
 from services.background_work import checkpoint
@@ -22,6 +24,14 @@ bounded_analysis = ContextVar('bounded_analysis', default=False)
 
 # Keep 256-row worker messages while decoding selected rows in smaller frames.
 _READ_CHUNK_ROWS = 16
+# Uncompressed pickle sentinel for local worker IPC when blocks are unpacked immediately (not retained).
+_RAW_BLOCK_TAG = "__fb_raw_block__"
+_METADATA_KEYS = (
+    'id', 'analysis_id', 'library_id', 'record_sha256', 'alignment_occurrence',
+    'live_lift', 'reference_start', 'reference_end', 'alignment_spans', 'sv',
+    'sv_evidence', 'aligned_blocks', 'sv_segments', 'sequence_span', 'sv_alignments', 'supplementary',
+    'file_chrom', 'meta', 'source_id',
+)
 
 
 def _encode_block(reads):
@@ -29,7 +39,68 @@ def _encode_block(reads):
                  for i in range(0, len(reads), _READ_CHUNK_ROWS))
 
 
+def _encode_blocks_parallel(reads, block_size: int):
+    """Encode blocks, overlapping GIL-releasing zlib compression across threads for large cohorts."""
+    n = len(reads)
+    if n < block_size * 8:
+        blocks = []
+        for i in range(0, n, block_size):
+            checkpoint()
+            blocks.append(_encode_block(reads[i:i + block_size]))
+        return tuple(blocks)
+    compress = zlib.compress
+
+    def _compress_block(raw_parts):
+        return tuple(compress(part, 1) for part in raw_parts)
+
+    # Overlap GIL-releasing zlib compression with main-thread pickling using a bounded
+    # in-flight window so cancellation stops promptly without draining queued blocks.
+    from collections import deque
+    from concurrent.futures import TimeoutError as FuturesTimeoutError
+
+    max_workers = 4
+    max_in_flight = max_workers + 2
+    blocks = []
+    in_flight = deque()
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+
+    def _drain_one():
+        fut = in_flight.popleft()
+        while True:
+            checkpoint()
+            try:
+                blocks.append(fut.result(timeout=0.05))
+                return
+            except FuturesTimeoutError:
+                continue
+
+    try:
+        for i in range(0, n, block_size):
+            checkpoint()
+            while len(in_flight) >= max_in_flight:
+                _drain_one()
+            chunk_end = min(i + block_size, n)
+            raw_parts = tuple(
+                pickle.dumps(reads[j:min(j + _READ_CHUNK_ROWS, chunk_end)], protocol=5)
+                for j in range(i, chunk_end, _READ_CHUNK_ROWS)
+            )
+            in_flight.append(pool.submit(_compress_block, raw_parts))
+        while in_flight:
+            _drain_one()
+    except BaseException:
+        for fut in in_flight:
+            fut.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+    return tuple(blocks)
+
+
 def _iter_block(block):
+    if isinstance(block, tuple) and len(block) == 2 and block[0] == _RAW_BLOCK_TAG:
+        yield from pickle.loads(block[1])
+        return
     for part in block if isinstance(block, tuple) else (block,):
         yield from pickle.loads(zlib.decompress(part))
 
@@ -59,32 +130,59 @@ def compact_read_bounds(read, viewport_start=None, viewport_end=None, include=No
     load of just those layers, or the display picks another sample of the same view (3.0.0 audit LOW-2).
     """
     lo = hi = None
-    groups = [intervals for name, intervals in read_geometry_groups(read) if include is None or include(name)]
-    for group in groups:
+    for name, group in read_geometry_groups(read):
+        if include is not None and not include(name):
+            continue
+        if not group:
+            continue
         if type(group) is IntColumn and group.width is not None and group.width >= 2:
             # Read row format 2: the same extent from the column's array.
             arr = group.array
             starts, ends = arr[:, 0], arr[:, 1]
+            a, b = int(starts.min()), int(ends.max())
             if viewport_start is not None:
-                keep = (ends > viewport_start) & (starts < viewport_end)
-                starts, ends = starts[keep], ends[keep]
-            if len(starts):
-                a, b = int(starts.min()), int(ends.max())
-                if lo is None or a < lo:
-                    lo = a
-                if hi is None or b > hi:
-                    hi = b
+                if b <= viewport_start or a >= viewport_end:
+                    continue
+                if a < viewport_start or b > viewport_end:
+                    keep = (ends > viewport_start) & (starts < viewport_end)
+                    if not keep.any():
+                        continue
+                    a, b = int(starts[keep].min()), int(ends[keep].max())
+            if lo is None or a < lo:
+                lo = a
+            if hi is None or b > hi:
+                hi = b
             continue
-        for interval in group:
-            if len(interval) < 2:
-                continue
-            start, end = int(interval[0]), int(interval[1])
-            if viewport_start is not None and (end <= viewport_start or start >= viewport_end):
-                continue
-            if lo is None or start < lo:
-                lo = start
-            if hi is None or end > hi:
-                hi = end
+        if viewport_start is None:
+            for interval in group:
+                if len(interval) < 2:
+                    continue
+                start = interval[0]
+                end = interval[1]
+                if type(start) is not int:
+                    start = int(start)
+                if type(end) is not int:
+                    end = int(end)
+                if lo is None or start < lo:
+                    lo = start
+                if hi is None or end > hi:
+                    hi = end
+        else:
+            for interval in group:
+                if len(interval) < 2:
+                    continue
+                start = interval[0]
+                end = interval[1]
+                if type(start) is not int:
+                    start = int(start)
+                if type(end) is not int:
+                    end = int(end)
+                if end <= viewport_start or start >= viewport_end:
+                    continue
+                if lo is None or start < lo:
+                    lo = start
+                if hi is None or end > hi:
+                    hi = end
     return None if lo is None else (lo, hi)
 
 
@@ -106,6 +204,90 @@ def _merge_sorted(intervals):
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
+    return merged
+
+
+def _merge_group_spans(group):
+    """Merged ``(start, end)`` spans of one geometry group's positive intervals, or None if empty.
+
+    Uses a single-pass inline merge when the group is already sorted by start (the standard loader output),
+    falling back to ``sorted`` + ``_merge_sorted`` for unsorted inputs or ``IntColumn`` arrays."""
+    if not group:
+        return None
+    if type(group) is IntColumn and group.width is not None and group.width >= 2:
+        arr = group.array
+        n = arr.shape[0]
+        if n == 0:
+            return None
+        if n == 1:
+            s0 = int(arr[0, 0])
+            e0 = int(arr[0, 1])
+            return ((s0, e0),) if e0 > s0 else None
+        merged = None
+        prev_s = None
+        cur_s = cur_e = 0
+        for s, e in arr[:, :2].tolist():
+            if e <= s:
+                continue
+            if prev_s is None:
+                prev_s = cur_s = s
+                cur_e = e
+            elif s >= prev_s:
+                prev_s = s
+                if s <= cur_e:
+                    if e > cur_e:
+                        cur_e = e
+                else:
+                    if merged is None:
+                        merged = [(cur_s, cur_e)]
+                    else:
+                        merged.append((cur_s, cur_e))
+                    cur_s, cur_e = s, e
+            else:
+                own = _positive_spans(group)
+                return tuple((a, b) for a, b in _merge_sorted(own)) if own else None
+        if prev_s is None:
+            return None
+        if merged is None:
+            return ((cur_s, cur_e),)
+        merged.append((cur_s, cur_e))
+        return tuple(merged)
+    merged = None
+    prev_s = None
+    cur_s = cur_e = 0
+    for iv in group:
+        if len(iv) < 2:
+            continue
+        s = iv[0]
+        e = iv[1]
+        if type(s) is not int:
+            s = int(s)
+        if type(e) is not int:
+            e = int(e)
+        if e <= s:
+            continue
+        if prev_s is None:
+            prev_s = cur_s = s
+            cur_e = e
+        elif s >= prev_s:
+            prev_s = s
+            if s <= cur_e:
+                if e > cur_e:
+                    cur_e = e
+            else:
+                if merged is None:
+                    merged = [(cur_s, cur_e)]
+                else:
+                    merged.append((cur_s, cur_e))
+                cur_s, cur_e = s, e
+        else:
+            own = _positive_spans(group)
+            return tuple((a, b) for a, b in _merge_sorted(own)) if own else None
+    if prev_s is None:
+        return None
+    if merged is None:
+        return ((cur_s, cur_e),)
+    merged.append((cur_s, cur_e))
     return merged
 
 
@@ -141,7 +323,7 @@ class PackedReads(Sequence):
     block_size = 256
     selection_bytes = 64 * 1024 ** 2
 
-    def __init__(self, reads, *, display_index=True):
+    def __init__(self, reads, *, display_index=True, parallel=True):
         self._length = len(reads)
         # Index while these dictionaries are already decoded. A pan must not
         # decompress the entire neighborhood to discover its overlapping rows.
@@ -149,11 +331,13 @@ class PackedReads(Sequence):
         self._bounds = self._display_index.bounds if display_index else _read_bounds_array(reads)
         self._read_ids = None if display_index else tuple(str(r.get("analysis_id") or r.get("id", "")) for r in reads)
         self._qnames = None if display_index else tuple(str(r.get("id", "")) for r in reads)
-        blocks = []
-        for i in range(0, len(reads), self.block_size):
-            checkpoint()
-            blocks.append(_encode_block(reads[i:i + self.block_size]))
-        self._blocks = tuple(blocks)
+        if parallel:
+            self._blocks = _encode_blocks_parallel(reads, self.block_size)
+        else:
+            self._blocks = tuple(
+                _encode_block(reads[i:i + self.block_size])
+                for i in range(0, len(reads), self.block_size)
+            )
         self._lock = threading.RLock()
         self._decoded = OrderedDict()
         from services.byte_cache import ByteCache, retained_size
@@ -314,6 +498,16 @@ class PackedReads(Sequence):
                 self._decoded[key] = chunk
             return chunk, inner
 
+    def seed_selected(self, raw_reads, indices) -> None:
+        """Pre-populate the bounded selection cache from raw rows before releasing them."""
+        if not self._selection_budget or not indices:
+            return
+        n = len(raw_reads)
+        with self._lock:
+            for idx in indices:
+                if 0 <= idx < n:
+                    self._selected[idx] = raw_reads[idx]
+
     def take(self, indices):
         """Expand only frames containing selected rows and retain those rows."""
         result = {}
@@ -341,11 +535,11 @@ class PackedReads(Sequence):
         return chunk[inner]
 
 
-def pack_reads(reads, *, display_index=True):
+def pack_reads(reads, *, display_index=True, parallel=True):
     """Small samples stay as objects; deep completed cohorts use compact blocks."""
     if isinstance(reads, PackedReads) or len(reads) < 4096:
         return reads
-    return PackedReads(reads, display_index=display_index)
+    return PackedReads(reads, display_index=display_index, parallel=parallel)
 
 
 class ReadDisplayIndex:
@@ -356,11 +550,21 @@ class ReadDisplayIndex:
     coverage and spanning, the only geometry used to choose display rows.
     """
     def __init__(self, reads):
-        segments, bounds, metadata, group_segments = [], [], [], []
+        seg_buf = array.array('q')
+        gseg_buf = array.array('q')
+        bounds_buf = array.array('q')
+        metadata = []
         group_names: dict[str, int] = {}
         split_off_anchor = []
         has_nested_primary = False
-        empty = (np.iinfo(np.int64).max, np.iinfo(np.int64).min)
+        has_signal = False
+        empty_lo = int(np.iinfo(np.int64).max)
+        empty_hi = int(np.iinfo(np.int64).min)
+        seg_append = seg_buf.append
+        gseg_append = gseg_buf.append
+        bounds_append = bounds_buf.append
+        meta_append = metadata.append
+        gnames_setdefault = group_names.setdefault
         for index, read in enumerate(reads):
             if not index & 255:
                 checkpoint()
@@ -380,17 +584,60 @@ class ReadDisplayIndex:
                                 has_nested_primary = True
                                 break
                             prev_end = end_val
-            intervals = []
+            if "signal" in read:
+                has_signal = True
+            cover_s = cover_e = None
+            extra = None
+            has_any = False
             for name, group in read_geometry_groups(read):
-                own = _positive_spans(group)
-                if not own:
+                g_merged = _merge_group_spans(group)
+                if not g_merged:
                     continue
-                gid = group_names.setdefault(name, len(group_names))
-                group_segments.extend((index, start, end, gid) for start, end in _merge_sorted(own))
-                intervals.extend(own)
-            merged = _merge_sorted(sorted(intervals))
-            segments.extend((index, start, end) for start, end in merged)
-            bounds.append((merged[0][0], merged[-1][1]) if merged else empty)
+                gid = gnames_setdefault(name, len(group_names))
+                for start, end in g_merged:
+                    gseg_append(index)
+                    gseg_append(start)
+                    gseg_append(end)
+                    gseg_append(gid)
+                if not has_any:
+                    has_any = True
+                    if len(g_merged) == 1:
+                        cover_s, cover_e = g_merged[0]
+                    else:
+                        extra = list(g_merged)
+                elif extra is not None:
+                    extra.extend(g_merged)
+                else:
+                    for start, end in g_merged:
+                        if extra is not None:
+                            extra.append((start, end))
+                        elif start >= cover_s and end <= cover_e:
+                            continue
+                        elif start <= cover_e and end >= cover_s:
+                            if start < cover_s:
+                                cover_s = start
+                            if end > cover_e:
+                                cover_e = end
+                        else:
+                            extra = [(cover_s, cover_e), (start, end)]
+            if not has_any:
+                bounds_append(empty_lo)
+                bounds_append(empty_hi)
+            elif extra is None:
+                seg_append(index)
+                seg_append(cover_s)
+                seg_append(cover_e)
+                bounds_append(cover_s)
+                bounds_append(cover_e)
+            else:
+                extra.sort()
+                merged = _merge_sorted(extra)
+                for start, end in merged:
+                    seg_append(index)
+                    seg_append(start)
+                    seg_append(end)
+                bounds_append(merged[0][0])
+                bounds_append(merged[-1][1])
             sv_alns = read.get('sv_alignments') or ()
             if len(sv_alns) > 1:
                 rs, re_ = read.get('reference_start'), read.get('reference_end')
@@ -399,19 +646,16 @@ class ReadDisplayIndex:
                     if isinstance(as_, int) and isinstance(ae_, int) and ae_ > as_:
                         if not (isinstance(rs, int) and isinstance(re_, int) and as_ == rs and ae_ == re_):
                             split_off_anchor.append((index, as_, ae_))
-            metadata.append({key: read[key] for key in
-                ('id', 'analysis_id', 'library_id', 'record_sha256', 'alignment_occurrence',
-                 'live_lift', 'reference_start', 'reference_end', 'alignment_spans', 'sv',
-                 'sv_evidence', 'aligned_blocks', 'sv_segments', 'sequence_span', 'sv_alignments', 'supplementary',
-                 'file_chrom', 'meta', 'source_id') if key in read})
-        self.segments = np.asarray(segments, dtype=np.int64).reshape(-1, 3)
+            meta_append({key: read[key] for key in _METADATA_KEYS if key in read})
+        self.segments = np.frombuffer(seg_buf, dtype=np.int64).reshape(-1, 3).copy()
         # The same geometry per group (merged within it), for a request showing only some (see overlapping).
-        self.group_segments = np.asarray(group_segments, dtype=np.int64).reshape(-1, 4)
+        self.group_segments = np.frombuffer(gseg_buf, dtype=np.int64).reshape(-1, 4).copy()
         self.group_names = group_names
-        self.bounds = np.asarray(bounds, dtype=np.int64).reshape(-1, 2)
+        self.bounds = np.frombuffer(bounds_buf, dtype=np.int64).reshape(-1, 2).copy()
         self.metadata = metadata
         self.has_nested_primary = has_nested_primary
         self.split_off_anchor = np.asarray(split_off_anchor, dtype=np.int64).reshape(-1, 3)
+        self.has_signal_annotations = has_signal
         from services.byte_cache import retained_size
         self.retained_bytes = (
             self.segments.nbytes + self.group_segments.nbytes + self.split_off_anchor.nbytes
@@ -460,6 +704,7 @@ class ReadDisplayIndex:
         result.split_off_anchor = (
             np.concatenate(split_off_anchor) if split_off_anchor else np.empty((0, 3), dtype=np.int64)
         )
+        result.has_signal_annotations = any(getattr(index, 'has_signal_annotations', False) for index in indexes)
         from services.byte_cache import retained_size
         result.retained_bytes = (
             result.segments.nbytes + result.split_off_anchor.nbytes + retained_size(metadata) + 256
@@ -584,9 +829,15 @@ class PackedReadBuilder:
 
     def flush(self):
         if self.pending:
+            sink = packed_block_sink.get()
+            display = packed_display.get()
+            if sink is not None and not display:
+                # Worker streaming to parent for immediate unpack: skip bounds/retained_size/zlib overhead.
+                sink((_RAW_BLOCK_TAG, pickle.dumps(self.pending, protocol=5)))
+                self.pending.clear()
+                return
             self.read_ids.extend(str(r.get("analysis_id") or r.get("id", "")) for r in self.pending)
             self.qnames.extend(str(r.get("id", "")) for r in self.pending)
-            display = packed_display.get()
             if display:
                 # Whole-file blocks already arrive in physical record order.
                 # The hash-partitioned analysis path still keeps its sort key.
@@ -600,7 +851,6 @@ class PackedReadBuilder:
             size = retained_size(self.pending)
             self.expanded_reserve = max(self.expanded_reserve, size)
             block = _encode_block(self.pending)
-            sink = packed_block_sink.get()
             if sink is not None:
                 sink((block, index, size) if display else block)
             else:

@@ -594,3 +594,39 @@ def test_other_tests_see_at_least_a_standard_machine(monkeypatch):
     from services import performance
     _small_machine(monkeypatch)
     assert performance.machine_hardware() == {'total_memory_bytes': 16 * GIB, 'cores': 8}
+
+
+def test_custom_performance_mode_persists_clamps_and_releases_caches(client, tmp_path, monkeypatch):
+    path = tmp_path / 'app_custom.json'
+    monkeypatch.setenv('FIBERBROWSER_APP_SETTINGS', str(path))
+    resp = client.post('/api/app/performance', json={
+        'mode': 'custom',
+        'custom': {
+            'sample_target': 6000,
+            'max_working_reads': 15000,
+            'decode_workers': 4,
+            'bam_threads': 4,
+            'prefetch_multiplier': 15,
+            'cache_budget_mib': 2048,
+            'all_reads_display_cap': 3500,
+            'molecule_memory_mib': 128,
+        },
+    })
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body['mode'] == 'custom'
+    assert body['sample_target'] == 6000
+    assert body['max_working_reads'] == 15000
+    assert body['prefetch_multiplier'] == 15
+    assert body['all_reads_display_cap'] == 3500
+    assert body['molecule_memory_bytes'] == 128 * 1024 * 1024
+    assert '"mode": "custom"' in path.read_text()
+    # Unknown custom key rejected with 422.
+    bad = client.post('/api/app/performance', json={'mode': 'custom', 'custom': {'bogus_key': 1}})
+    assert bad.status_code == 422
+    # Release caches endpoint clears retained caches cleanly.
+    rel = client.post('/api/app/performance/release_caches')
+    assert rel.status_code == 200, rel.text
+    assert rel.json()['mode'] == 'custom'
+    # Restore standard without persisting.
+    client.post('/api/app/performance', json={'mode': 'standard', 'persist': False})

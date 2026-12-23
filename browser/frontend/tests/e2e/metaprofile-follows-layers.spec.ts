@@ -9,9 +9,10 @@
  *
  * Pinned to the tracked NAPA demo BAM (chr19:47514000-47518000).
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -79,7 +80,7 @@ test('the default metaprofile and the cluster Default profile follow the layers 
   await expect.poll(() => shownSources(page)).toContain(layer!);
 
   // The Tracks cart shows it following.
-  await panelButton(page, 'track-browser').click();
+  await openRailTile(page, 'track-browser');
   const cart = page.locator('[data-panel-content-type="track-browser"]');
   // The seeded track's row (not the "+ Metaprofile" add button).
   await cart.getByRole('button', { name: /^\s*Metaprofile\s*metaprofile\b/ }).first().click();
@@ -88,7 +89,7 @@ test('the default metaprofile and the cluster Default profile follow the layers 
 
   // Cluster: the Profiles tab draws the layer under Default.
   await cluster(page);
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.locator('[data-analysis-tab="profiles"]').click();
   await expect(panel.getByTestId('cluster-profile-channel-default')).toHaveAttribute('aria-pressed', 'true');

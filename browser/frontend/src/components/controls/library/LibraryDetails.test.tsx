@@ -456,3 +456,95 @@ describe('LibraryDetails graph lift', () => {
     expect(container.textContent).not.toContain('Graph lift');
   });
 });
+
+describe('LibraryDetails re-call: CpG mask (DddA)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const ddda = (id: string, rerun: boolean): LibraryEntry => ({
+    ...entry(id), rerun: rerun ? 'rerun-required' : null, chemistry: { key: 'ddda', declared: true, enzyme: 'ddda' },
+  } as LibraryEntry);
+  const dddaPlan = (id: string, chosen: string | null, choices: string[] | null): RecallPlan => ({
+    ...planFor(id), enzyme: 'ddda',
+    settings: { source: 'outputs.json', labels: chosen ? [`CpG mask ${chosen}`] : [], regions_recorded: true,
+      cpg_mask: { recorded: 'unmethylated-only', chosen, choices } },
+  });
+  const render = async (e: LibraryEntry) => {
+    api.get.mockImplementation(async () => ({ entry: e }));
+    await act(async () => root.render(
+      <LibraryDetails entry={e} groups={[]} fiberhmmVersion="3.3.0"
+        onOpen={() => {}} onChanged={() => {}} onAddToGroup={() => {}} />));
+  };
+  const q = (testId: string) => container.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+  const select = async (testId: string, value: string) => {
+    const el = q(testId) as HTMLSelectElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.resetAllMocks();
+  });
+
+  it('a DddA BAM without advisories can be re-called; other chemistries keep Re-call in the advisories box', async () => {
+    await render(ddda('D', false));
+    expect(q('library-advisories')).toBeNull();
+    expect(q('library-recall-ddda')).not.toBeNull();
+    expect(q('library-recall')!.textContent).toBe('Re-call with FiberHMM 3.3.0');
+    await render({ ...entry('B'), rerun: null } as LibraryEntry);
+    expect(q('library-recall-ddda')).toBeNull();
+    expect(q('library-recall')).toBeNull();
+    await render(ddda('E', true));  // with advisories: the one Re-call stays in their box
+    expect(q('library-recall-ddda')).toBeNull();
+    expect(q('library-advisories')!.contains(q('library-recall'))).toBe(true);
+  });
+
+  it('shows the mask, plans again with the one chosen, and starts with it', async () => {
+    await render(ddda('D', false));
+    api.recall.mockResolvedValueOnce({ success: true, plan: dddaPlan('D', null, ['unmethylated-only', 'methylated-only', 'off']) });
+    await act(async () => q('library-recall')!.click());
+    expect((q('library-recall-cpg-mask') as HTMLSelectElement).value).toBe('unmethylated-only');
+    expect(q('library-recall-cpg')!.textContent).toContain('as the original run');
+
+    api.recall.mockResolvedValueOnce({ success: true, plan: dddaPlan('D', 'off', ['unmethylated-only', 'methylated-only', 'off']) });
+    await select('library-recall-cpg-mask', 'off');
+    expect(api.recall).toHaveBeenLastCalledWith('D', { dry_run: true, cpg_mask_policy: 'off' });
+    expect((q('library-recall-cpg-mask') as HTMLSelectElement).value).toBe('off');
+    expect(q('library-recall-cpg')!.textContent).toContain('the original used unmethylated-only');
+    expect(q('library-recall-cpg-mask-help')!.textContent).toBe('Off: every CpG counts. For organisms without CpG methylation, such as Drosophila.');
+
+    api.recall.mockResolvedValueOnce({ success: true, job: { id: 'job-1' } });
+    await act(async () => q('library-recall')!.click());
+    expect(api.recall).toHaveBeenLastCalledWith('D', expect.objectContaining({ plan_id: 'plan-D', cpg_mask_policy: 'off' }));
+
+    // Choosing the original's mask again plans without a choice.
+    await render(ddda('F', false));
+    api.recall.mockResolvedValueOnce({ success: true, plan: dddaPlan('F', 'off', ['unmethylated-only', 'methylated-only', 'off']) });
+    await act(async () => q('library-recall')!.click());
+    api.recall.mockResolvedValueOnce({ success: true, plan: dddaPlan('F', null, ['unmethylated-only', 'methylated-only', 'off']) });
+    await select('library-recall-cpg-mask', 'unmethylated-only');
+    expect(api.recall).toHaveBeenLastCalledWith('F', { dry_run: true });
+  });
+
+  it('Off is disabled with a note when this FiberHMM cannot turn the mask off; no control for other chemistries', async () => {
+    await render(ddda('D', false));
+    api.recall.mockResolvedValueOnce({ success: true, plan: dddaPlan('D', null, ['unmethylated-only', 'methylated-only']) });
+    await act(async () => q('library-recall')!.click());
+    const off = (q('library-recall-cpg-mask') as HTMLSelectElement).querySelector('option[value="off"]') as HTMLOptionElement;
+    expect(off.disabled).toBe(true);
+    expect(q('library-recall-cpg-mask-needs')!.textContent).toBe('Off needs a FiberHMM with --no-use-m5c.');
+
+    await render(entry('B'));
+    api.recall.mockResolvedValueOnce({ success: true, plan: planFor('B') });
+    await act(async () => q('library-recall')!.click());
+    expect(q('library-recall-cpg')).toBeNull();
+  });
+});

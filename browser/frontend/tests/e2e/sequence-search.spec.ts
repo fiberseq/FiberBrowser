@@ -12,10 +12,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { DEMO_FIXTURE, expect, panelButton, pickRandomPort, startServer, stopServer, type ServerProcess } from './fixtures/server';
+import { DEMO_FIXTURE, expect, pickRandomPort, startServer, stopServer, type ServerProcess } from './fixtures/server';
 // Not the server fixture's `test` (its page would start a second, default server): this spec runs its own.
 import { test } from './fixtures/nativeDialogs';
 import { PYTHON } from './fixtures/syntheticData';
+import { openRailTile, showRailTile } from './fixtures/panelActions';
 
 const REPO_ROOT = path.resolve(path.dirname(DEMO_FIXTURE.bamPath), '..', '..', '..');
 const SHOTS = process.env.FB_SEQSEARCH_SHOTS?.trim();
@@ -74,8 +75,8 @@ test('paste a sequence in the locus box, find it, click a hit, see it highlighte
   const status = await (await page.request.get(`${server!.baseUrl}/api/sequence_search/status`)).json();
   expect(status).toMatchObject({ searchable: true, genome_loaded: true });
 
-  // The Tools launcher is there too.
-  await expect(panelButton(page, 'sequence-search')).toHaveCount(1);
+  // The Tools launcher is there too (Tools starts folded: its strip shows it).
+  await expect(await showRailTile(page, 'sequence-search')).toHaveCount(1);
 
   // Pasted DNA in the locus box offers the search; Enter runs it.
   const box = page.getByTestId('location-search-input');
@@ -132,7 +133,7 @@ test('paste a sequence in the locus box, find it, click a hit, see it highlighte
 
 test('a bad query is refused in the panel, and the Tools launcher opens it', async ({ page }) => {
   await open(page);
-  await panelButton(page, 'sequence-search').click();
+  await openRailTile(page, 'sequence-search');
   await expect(page.getByTestId('sequence-search')).toBeVisible();
   await page.getByTestId('seqsearch-input').fill('ACGTACGTACGTXX');
   await expect(page.getByTestId('seqsearch-parse-error')).toContainText('Not DNA');

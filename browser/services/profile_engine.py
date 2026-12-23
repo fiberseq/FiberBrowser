@@ -26,7 +26,7 @@ def range_counts(starts: Sequence[int], ends: Sequence[int], region_width: int) 
     width = max(0, int(region_width))
     if width <= 0:
         return np.zeros(0, dtype=np.int32)
-    if not starts:
+    if len(starts) == 0:
         return np.zeros(width, dtype=np.int32)
 
     start_array = np.clip(np.asarray(starts, dtype=np.int64), 0, width)
@@ -45,7 +45,7 @@ def range_counts(starts: Sequence[int], ends: Sequence[int], region_width: int) 
 def point_counts(positions: Sequence[int], region_width: int) -> np.ndarray:
     """Marks per base over [0, region_width) (positions must lie inside)."""
     counts = np.zeros(region_width, dtype=np.int32)
-    if positions:
+    if len(positions) > 0:
         np.add.at(counts, np.asarray(positions, dtype=np.int64), 1)
     return counts
 

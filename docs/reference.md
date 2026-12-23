@@ -276,7 +276,7 @@ python browser.py --catalog catalog.json --public   # read-only web deployment
 |------|---------------|
 | Top bar | **Open** (its arrow: Open from Library, Load by path / URL, Connect to cluster, Process raw data, Data quality), **Save**, **Export** (a figure) and **Data** (Export data…); **Undo**, **Redo** and the history ▾; **Linked / Per panel**; chromosome selector, location box and zoom/pan controls; **Contacts** (when a contact map is loaded); the magnifier (command palette, Cmd/Ctrl+K); the **⋮** menu (reset view, analysis details, keyboard shortcuts, quit — quit not shown on `--public`). Settings open from the side rail at the right edge. |
 | Operations toolbar | Groups **Reads**, **Layers**, **Peaks** (its button is **Scan**), **Cluster**, **Sort**, **Filter**, **Highlight**, **Quality**; each action has its own colour. Click a group's name, or the arrow beside its button, to open all its controls inline in the row; folded, hover it to see its current values. A group stays open, remembered across reloads, until you click it again (several may be open; they wrap onto a second line when the row is full). **Layers** starts open. Groups that don't fit the window go to **More** at the end of the row. The reads keep at least half the window: while the open groups would leave them less, the least used show folded (still open) until there is room, and at very large UI sizes the top bar and toolbar are drawn smaller (never below 100%); in a narrow window or at a large UI size the File buttons show their icons only. |
-| Rail | At the right edge: the four settings icons (each opens one settings page; click it again to close), then one coloured tile per analysis panel in three groups, **Analyze**, **View**, **Tools** (hover a tile for its name; the tiles scroll when the window is short), then minimized datasets. **Settings › Reads & Display › Analysis panels: Strip (classic)** puts the panels in a strip of buttons above the reads instead (panels that don't fit wait under **More**). Each analysis panel can sit beside the reads or be pinned to the side, into a drawer over the reads that can be resized and whose tabs can pop out (see the [guide](guide.md#side-panels-and-the-drawer)). |
+| Rail | At the right edge: the four settings icons (each opens one settings page; click it again to close), then one coloured tile per analysis panel in groups, **Find**, **Reads**, **Variants**, **Compare**, **Data**, **View**, **Tools** (hover a tile for its name; the tiles scroll when the window is short). Click a group's header to fold it to a strip of its tiles' colours, and click the strip to unfold it; folds are remembered on this computer, not in sessions. Compare (shown only with a contact map), View and Tools start folded (Data too in a window under 960 px), and a group with an open panel stays unfolded (**Settings › Reads & Display › Keep the open panel's rail group unfolded**). Then minimized datasets. Tutorial has no tile: it opens from the **⋮** menu, **Help › Tutorial** in the app, and ⌘K. **Settings › Reads & Display › Analysis panels: Strip (classic)** puts the panels in a strip of buttons above the reads instead (panels that don't fit wait under **More**). Each analysis panel can sit beside the reads or be pinned to the side, into a drawer over the reads that can be resized and whose tabs can pop out (see the [guide](guide.md#side-panels-and-the-drawer)). |
 | Track area | Axis, metaprofiles, peaks, genes, sequence, one read panel per dataset, and signal/annotation/contact/co-accessibility tracks. |
 | Sidebar | Settings, one page per rail icon (below), with a search across all four. |
 
@@ -285,7 +285,7 @@ python browser.py --catalog catalog.json --public   # read-only web deployment
 Each read panel has a header with its dataset name, its read count, a drag
 grip (⋮⋮) to move it, and a **⋯** menu: **Expand to full view**, **Add a
 copy**, **Stack below …** / **Side by side**, **Compare haplotypes…**,
-**Tracks in this panel…**, **Minimize** (to a tile at the bottom of the rail, or a button in the classic strip)
+**Tracks in this panel…**, **Minimize** (to a label in the minimized-panels bar below the datasets)
 and **Close dataset** (**Close panel** for a copy). New datasets and copies open
 side by side. In **Per panel** navigation each panel has its own location
 bar, with **Match** to bring the other panels on its genome there. DAF-seq
@@ -313,30 +313,34 @@ selected or shown reads).
 
 ## Panels
 
-The rail shows these panels (or the classic strip, if chosen). Click a tile to open or close its panel. Panels
+The rail shows these panels in its groups (or the classic strip, if chosen); see [Screen layout](#screen-layout). Click a tile to open or close its panel. Panels
 can be maximized, minimized, moved and duplicated, and every chart has
 PNG/SVG/PDF save buttons.
 
 | Group | Panel | Tabs | Opens with |
 |-------|-------|------|------------|
-| Analyze | **Clusters** | Overview; Charts (Profiles, Composition — Bar, Pie or Line — Projection — a t-SNE map by default, with **Export table** — and Differences, with rules); click cluster names above a chart to pick clusters; Saved; **Footprint sizes → Plots** opens Size enrichment or V-plot per cluster (or per dataset, without clusters) in Plots | **Detail** in the **Cluster** group, or click the cluster bar; the footprint size plots also from the read menu (**Footprint size enrichment here**) and ⌘K, both in Plots |
-| Analyze | **Footprints** | Classes, Saved, Co-occupancy | Cmd/Ctrl+click a footprint |
-| Analyze | **Transcription** | Filters, Distribution, Co-occur, Pol II COM | Cmd/Ctrl+click a gene |
-| Analyze | **Read Stats** | Summary, Table, Distributions | Shift+click a read |
-| Analyze | **Contacts** | Map, Compare regions, Settings (with a contact map); Compare loci, Compare haplotypes (without one) | In the rail once a `.cool`/`.mcool` is loaded. Haplotype comparison is also in **Regions**. |
-| Analyze | **NFRs** | NFRs, NFR pairs | Its tile in the rail. Runs FiberHMM's `fiberhmm-nfr` on the view: NFR variants and their prevalence, which NFRs open together, motifs at each NFR ([Motifs at NFR variants](lab/workflows/nfr-motifs.md)). |
-| Analyze | **Synchronise regions** | — | Its tile in the rail: oriented maps of several regions, matched-region groups, pooled scans and co-clustering across them. |
-| Analyze | **Insertion lens** | — (with **Identify**) | **Open insertion lens** in the read menu, or **Open this insertion in the lens** on the SV row. The chromatin inside a large insertion; Identify gives candidate TE families and genome copies ([Identify](identify.md)). |
-| Analyze | **Variants** | SNPs, Combinations, SVs | Its tile in the rail. SNPs and small indels in view, the reads grouped by their alleles (or HP tags), SVs; split the reads into panels by allele, combination or SV ([guide](guide.md#variants)). |
+| Find | **Feature hub** | Overview; Find: Footprint classes, NFR families, Nucleosomes, State rules; Sets: All feature sets; Compare: Combinations, Associate; Apply: Overlay; the selection tray in the full window. Docked beside the reads: a Footprints · NFRs · Nucleosomes · State rules · Sets · Compare strip | Its tile in the rail; **H** or **Hub** in the workspace toggle (full window); ⌘K **Feature hub**; ⌘K **Footprints**, **NFRs** or **Nucleosomes** open their Find tab ([Feature hub workspace](workflows/hub-workspace.md), [Feature hub and scans](workflows/feature-hub.md)) |
+| Find | **Clusters** | Overview; Charts (Profiles, Composition — Bar, Pie or Line — Projection — a t-SNE map by default, with **Export table** — and Differences, with rules); click cluster names above a chart to pick clusters; Saved; **Footprint sizes → Plots** opens Size enrichment or V-plot per cluster (or per dataset, without clusters) in Plots | **Detail** in the **Cluster** group, or click the cluster bar; the footprint size plots also from the read menu (**Footprint size enrichment here**) and ⌘K, both in Plots |
+| Reads | **Read Stats** | Summary, Table, Distributions | Shift+click a read |
+| Variants | **Variants** | SNPs, Combinations, SVs | Its tile in the rail. SNPs and small indels in view, the reads grouped by their alleles (or HP tags), SVs; split the reads into panels by allele, combination or SV ([guide](guide.md#variants)). |
+| Variants | **Insertion lens** | — (with **Identify**) | **Open insertion lens** in the read menu, or **Open this insertion in the lens** on the SV row. The chromatin inside a large insertion; Identify gives candidate TE families and genome copies ([Identify](identify.md)). |
+| Compare | **Contacts** | Map, Compare regions, Settings (with a contact map); Compare loci, Compare haplotypes (without one) | In the rail once a `.cool`/`.mcool` is loaded. Haplotype comparison is also in **Regions**. |
+| Find | **Synchronise regions** | — | Its tile in the rail (Find group): oriented maps of several regions, matched-region groups, pooled scans and co-clustering across them. |
 | Workspace | **Plots** | Plot, Gallery | **P**, or **Plots** at the top of the icon strip on the right; ⌘K **Open Plots**; **Open in Plots** in the Clusters, Footprints, Read Stats and Peak panels. Co-accessibility is a plot type here ([Plots](workflows/plots.md)) |
-| View | **Tracks** | — | Add files, JASPAR motifs, sequences; **Browse hubs** (UCSC, ENCODE, ChIP-Atlas); **+ Metaprofile**; **+ Combined track** |
-| View | **Library** | — | Your datasets, runs and watched folders ([The Library](workflows/library.md)) |
+| Data | **Tracks** | — | Add files, JASPAR motifs, sequences; **Browse hubs** (UCSC, ENCODE, ChIP-Atlas); **+ Metaprofile**; **+ Combined track** |
+| Data | **Library** | — | Your datasets, runs and watched folders ([The Library](workflows/library.md)) |
+| Data | **Layout** | Layout | Dataset merge, link groups, renaming |
+| Data | **Regions** | Regions, Map, Compare haplotypes | **Regions**: saved regions in categories (**Save view**, **Scan regions**, **Import BED**, **Export BED**, N / Shift+N to step through a category). **Map**: whole-chromosome or circular map, **Load plasmid map…**, **Open plasmid dataset…**. [Haplotype comparison](workflows/haplotype-comparison.md) |
 | View | **Labeling** | Rules, Quality | How footprints are coloured; quality filters |
 | View | **Rules** | Peaks, Cluster, Sort, Filter | Reusable peak, cluster, sort and filter rules |
-| View | **Layout** | Layout | Dataset merge, link groups, renaming |
-| View | **Regions** | Regions, Map, Compare haplotypes | **Regions**: saved regions in categories (**Save view**, **Scan regions**, **Import BED**, **Export BED**, N / Shift+N to step through a category). **Map**: whole-chromosome or circular map, **Load plasmid map…**, **Open plasmid dataset…**. [Haplotype comparison](workflows/haplotype-comparison.md) |
 | Tools | **Primers** | Design (Standard PCR, 3C, 4C), Order list, Capture | Needs the reference FASTA. **Capture** collects regions for capture-probe design. Hidden on `--public` servers |
-| Tools | **Tutorial** | Guided tour, Copilot | See the [User guide](guide.md) and [Copilot](copilot.md) |
+| Help | **Tutorial** | Guided tour, Copilot | The **⋮** menu, **Help › Tutorial** in the app, or ⌘K (no rail tile). See the [User guide](guide.md) and [Copilot](copilot.md) |
+
+Footprints (Classes, Saved, Co-occupancy), NFRs (NFRs, NFR pairs; runs FiberHMM's `fiberhmm-nfr` on the view, see
+[Motifs at NFR variants](lab/workflows/nfr-motifs.md)) and Nucleosomes have no rail tiles in 3.2: they are the Feature
+hub's Find tabs, with the same contents (Cmd/Ctrl+click a footprint opens Footprint classes). The Transcription panel
+was removed in 3.2; Find › State rules labels per-read states at genes' TSSs and TESs instead, and Cmd/Ctrl+click a
+gene opens it.
 
 Peak-detection rules are in **Rules → Peaks**. Preview features (the
 insert-expanded panels, the meta-locus) carry a **Preview** badge; see
@@ -407,11 +411,12 @@ to the palette too.
 | R | Reset view: clear clustering, filters, excluded reads and selections |
 | N / Shift+N | Next / previous saved region of the current category (Regions) |
 | P | Plots workspace: open it, or go back to the browser |
+| H | Feature hub workspace: open it, or go back to the browser |
 | Shift+drag a ruler | Highlight a region (with **Highlight** on, a plain drag does too) |
 | Cmd/Ctrl+B | Show / hide the settings sidebar |
 | 1–9 | Focus cluster by number |
 | 0 | Clear cluster focus |
-| Escape | In Plots: back to the browser. Otherwise: clear peak selection and cluster focus |
+| Escape | In Plots or the Feature hub workspace: back to the browser. Otherwise: clear peak selection and cluster focus |
 | S | Scan for accessibility peaks |
 | [ / ] | Decrease / increase read row height |
 | Shift+scroll over reads | Change read row height |
@@ -432,6 +437,6 @@ to the palette too.
 | Cmd/Ctrl+click a footprint | Analyse that spot in **Footprints**; Cmd/Ctrl+click more to add them |
 | Click a peak | Select it for clustering; Cmd/Ctrl+click adds more |
 | Drag on the Custom row of the Peaks track | Draw your own peak |
-| Click a gene | Select it for **Transcription**; Shift+click adds or removes genes; Cmd/Ctrl+click selects it and opens **Transcription** |
+| Click a gene | Select it; Shift+click adds or removes genes; Cmd/Ctrl+click selects it and opens the Feature hub's **State rules** tab |
 | Click a colour in the cluster bar beside the reads | Select that cluster and open **Clusters**; Shift or Cmd/Ctrl+click adds or removes clusters |
 | Paste a read name in a location box | Go to the read and highlight it (several names: comma separated) |

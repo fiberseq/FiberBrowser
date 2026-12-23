@@ -42,8 +42,11 @@ describe('performance mode application', () => {
     expect(readExpansionDiagnostics().budget).toBe(16 * 1024 ** 2);
     applyPerformanceInfo(info('high'));
     expect(getCanvasRenderScale()).toBe(2);
-    expect(useBrowserStore.getState().allReadsDisplayCap).toBe(2000);
+    expect(useBrowserStore.getState().allReadsDisplayCap).toBe(5000);
     expect(performanceModeTitle()).toContain('High performance');
+    applyPerformanceInfo({ ...info('standard'), mode: 'custom', all_reads_display_cap: 3500 });
+    expect(useBrowserStore.getState().allReadsDisplayCap).toBe(3500);
+    expect(performanceModeTitle()).toBe('Performance mode: Custom (Standard).');
   });
 
   it('shows the effective mode when Auto is selected', () => {
@@ -58,5 +61,5 @@ it('applies the initial mode before reads without a redundant refresh', async ()
   await initializePerformanceMode();
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(useBrowserStore.getState().refreshGeneration).toBe(generation);
-  expect(useBrowserStore.getState().allReadsDisplayCap).toBe(2000);
+  expect(useBrowserStore.getState().allReadsDisplayCap).toBe(5000);
 });

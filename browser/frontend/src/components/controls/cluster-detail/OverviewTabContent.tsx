@@ -12,6 +12,7 @@ import { AnalysisButton } from '../shared';
 import { useBrowserStore } from '../../../stores/browserStore';
 import { seedHistoryBaseline } from '../../../stores/historySlice';
 import { UNASSIGNED_CLUSTER_ID, getClusterColor, getClusterLabel } from '../../tracks/ReadTrack';
+import { useClusterPopoutStore } from '../../../features/clusterPopout/popOutStore';
 import { GripVertical, Split } from '../../ui/Icons';
 import type { MergedClusterInfo } from '../../../stores/clusterMergeLog';
 import { useLayerColorVersion } from '../../../features/layerColours/state';
@@ -268,6 +269,20 @@ export function OverviewTabContent({
             </AnalysisButton>
           )}
           <AnalysisButton
+            onClick={() => {
+              const panels = useBrowserStore.getState().panels;
+              const invoked = panels.find(p => p.contentType === 'dataset' && p.datasetId && datasetIds.includes(p.stateKey ?? p.datasetId));
+              useClusterPopoutStore.getState().openPicker({ invokedPanelId: invoked?.id ?? null, clusterIds: [...selectedUnion] });
+            }}
+            data-testid="cluster-overview-popout-selected"
+            theme="blue"
+            variant="primary"
+            className="px-1.5 py-0"
+            title="Pop selected clusters out as first-class dataset panels"
+          >
+            Pop out…
+          </AnalysisButton>
+          <AnalysisButton
             onClick={handleMergeSelected}
             disabled={selectedCount < 2 || refillHolds}
             data-copilot-anchor="cluster-merge-button"
@@ -437,6 +452,20 @@ export function OverviewTabContent({
                   ({counts.join('/')})
                 </span>
               )}
+              <button
+                type="button"
+                data-testid={`cluster-card-popout-${cluster}`}
+                onClick={e => {
+                  e.stopPropagation();
+                  const panels = useBrowserStore.getState().panels;
+                  const invoked = panels.find(p => p.contentType === 'dataset' && p.datasetId && datasetIds.includes(p.stateKey ?? p.datasetId));
+                  useClusterPopoutStore.getState().openPicker({ invokedPanelId: invoked?.id ?? null, clusterIds: [cluster] });
+                }}
+                className="ml-auto flex-shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-gray-600 hover:border-blue-400 hover:text-blue-700 dark:border-white/10 dark:bg-gray-800 dark:text-gray-300 dark:hover:border-blue-400 dark:hover:text-blue-300"
+                title={`Pop out ${getClusterLabel(cluster, true)} as a dataset…`}
+              >
+                Pop out
+              </button>
             </div>
             {onSplitBack && (mergedInto?.[cluster]?.length ?? 0) > 0 && (
               <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400" data-testid={`cluster-merged-in-${cluster}`}>

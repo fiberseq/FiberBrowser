@@ -6,7 +6,9 @@ JupyterState, DAFCState, and DAF-C models.
 
 import os
 import bisect
+import threading
 import urllib.parse
+from collections import OrderedDict
 from typing import Optional, List, Dict, Any
 from enum import Enum
 from pydantic import BaseModel
@@ -83,6 +85,7 @@ class CigarCoordMapper:
         '_aligned_ends',
         '_aligned_offsets',
         '_aligned_arrays',
+        '_q_arrays',
         'large_indels',
     )
 
@@ -91,7 +94,10 @@ class CigarCoordMapper:
         query_starts = []
         ref_starts = []
         ref_offsets = []
-        insertions = []
+        insertions = set()
+        aligned_starts = []
+        aligned_ends = []
+        aligned_offsets = []
         # Indel ops of >= 10 bp (and N skips), (op, ref_pos, length, query_pos):
         # what services/sv_events.py needs for SV events, gathered on this walk
         # instead of a second one (D/I ops that long are rare).
@@ -103,16 +109,21 @@ class CigarCoordMapper:
         mapped_range_idx = -1
 
         for op, length in cigartuples or []:
-            if op in (0, 7, 8):  # M, =, X
+            if op == 0 or op == 7 or op == 8:  # M, =, X
                 offset = ref_pos - query_pos
+                q_end = query_pos + length
                 query_starts.append(query_pos)
-                query_ends.append(query_pos + length)
+                query_ends.append(q_end)
                 ref_starts.append(ref_pos)
                 ref_offsets.append(offset)
+                if length > 0 and ref_pos >= 0:
+                    aligned_starts.append(query_pos)
+                    aligned_ends.append(q_end)
+                    aligned_offsets.append(offset)
                 mapped_range_count += 1
                 mapped_range_idx = len(query_ends) - 1
                 ref_pos += length
-                query_pos += length
+                query_pos = q_end
             elif op == 1:  # I - insertion
                 if length >= 10:
                     large.append((1, ref_pos, length, query_pos))
@@ -120,7 +131,7 @@ class CigarCoordMapper:
                 query_ends.append(query_pos + length)
                 ref_starts.append(ref_pos)
                 ref_offsets.append(0)
-                insertions.append(len(query_ends) - 1)
+                insertions.add(len(query_ends) - 1)
                 query_pos += length
             elif op == 2:  # D - deletion
                 if length >= 10:
@@ -152,13 +163,12 @@ class CigarCoordMapper:
         self._query_ends = query_ends
         self._ref_starts = ref_starts
         self._ref_offsets = ref_offsets
-        self._insertions = set(insertions)
-        aligned = [i for i, start in enumerate(ref_starts)
-                   if start >= 0 and i not in self._insertions and query_starts[i] < query_ends[i]]
-        self._aligned_starts = [query_starts[i] for i in aligned]
-        self._aligned_ends = [query_ends[i] for i in aligned]
-        self._aligned_offsets = [ref_offsets[i] for i in aligned]
+        self._insertions = insertions
+        self._aligned_starts = aligned_starts
+        self._aligned_ends = aligned_ends
+        self._aligned_offsets = aligned_offsets
         self._aligned_arrays = None  # numpy copies of the three, built on first batched use
+        self._q_arrays = None  # numpy copies of query-interval tables, built on first batched use
         self.large_indels = large
 
     def query_to_ref(self, query_pos):
@@ -215,6 +225,70 @@ class CigarCoordMapper:
         if ref_start is None or ref_end is None:
             ref_start, ref_end = self.aligned_query_interval_to_ref(query_start, query_end)
         return ref_start, ref_end
+
+    def footprint_to_ref_batch(self, starts_arr, lengths_arr):
+        """Batched equivalent of ``footprint_to_ref(s, s + l - 1)`` for int64 arrays.
+
+        Intervals whose start and end both land in aligned CIGAR blocks are projected
+        in numpy; any interval touching a soft clip, insertion, or past-end boundary
+        delegates to exact scalar ``footprint_to_ref``."""
+        n = len(starts_arr)
+        if n == 0:
+            return [], []
+        if not self._query_ends:
+            return [None] * n, [None] * n
+        q_ends = starts_arr + lengths_arr - 1
+        simple_offset = self._simple_offset
+        if simple_offset is not None:
+            s0 = self._simple_query_start
+            s1 = self._simple_query_end
+            fast = (starts_arr >= s0) & (starts_arr < s1)
+            r_s = starts_arr + simple_offset
+            r_e = np.minimum(q_ends, s1 - 1) + simple_offset + 1
+            if bool(fast.all()):
+                return r_s.tolist(), r_e.tolist()
+            out_s = r_s.tolist()
+            out_e = r_e.tolist()
+            for i in np.flatnonzero(~fast).tolist():
+                out_s[i], out_e[i] = self.footprint_to_ref(int(starts_arr[i]), int(q_ends[i]))
+            return out_s, out_e
+
+        q_arrays = self._q_arrays
+        if q_arrays is None:
+            m = len(self._query_ends)
+            is_ins = np.zeros(m, dtype=np.bool_)
+            if self._insertions:
+                is_ins[list(self._insertions)] = True
+            q_arrays = self._q_arrays = (
+                np.asarray(self._query_ends, dtype=np.int64),
+                np.asarray(self._ref_starts, dtype=np.int64),
+                np.asarray(self._ref_offsets, dtype=np.int64),
+                is_ins,
+            )
+        q_ends_c, r_starts_c, r_offs_c, is_ins_c = q_arrays
+        m = len(q_ends_c)
+        si = np.searchsorted(q_ends_c, starts_arr, side='right')
+        ei = np.searchsorted(q_ends_c, q_ends, side='right')
+        in_b = (si < m) & (ei < m)
+        si_c = np.minimum(si, m - 1)
+        ei_c = np.minimum(ei, m - 1)
+        fast = (
+            in_b
+            & (r_starts_c[si_c] != -1)
+            & (r_starts_c[ei_c] != -1)
+            & (~is_ins_c[si_c])
+            & (~is_ins_c[ei_c])
+        )
+        r_s = starts_arr + r_offs_c[si_c]
+        r_e = q_ends + r_offs_c[ei_c] + 1
+        r_e = np.where(r_e <= r_s, r_s + 1, r_e)
+        if bool(fast.all()):
+            return r_s.tolist(), r_e.tolist()
+        out_s = r_s.tolist()
+        out_e = r_e.tolist()
+        for i in np.flatnonzero(~fast).tolist():
+            out_s[i], out_e[i] = self.footprint_to_ref(int(starts_arr[i]), int(q_ends[i]))
+        return out_s, out_e
 
     def query_interval_to_ref(self, query_start, query_end):
         """Map an inclusive query interval to half-open reference coordinates."""
@@ -345,7 +419,16 @@ class Dataset:
         # How the stored clustering's features were built (feature rules,
         # subnucleosomal threshold), so later passes can rebuild them the same way.
         self.cluster_feature_settings = None
+        self.cluster_model = None
         self.cluster_preparation_sampling = None
+        self.cluster_is_preview = False
+        self.cluster_fit_sampled = False
+        self.read_pool = None
+        self._portable_molecule_groups = []
+        self._pool_materializer = None
+        self._pool_materialize_lock = threading.RLock()
+        self._paths: list[str] = []
+        self._path: str = ""
         self.sorted_indices = None
         self.color = None
         self.is_remote = False
@@ -366,27 +449,27 @@ class Dataset:
         }
 
         if isinstance(path, list):
-            self.paths = path
-            self.path = path[0] if path else ''
-            self.label = label or f"{len(path)} files"
+            self._paths = list(path)
+            self._path = self._paths[0] if self._paths else ''
+            self.label = label or f"{len(self._paths)} files"
         else:
-            self.paths = [path]
-            self.path = path
+            self._paths = [path] if path else []
+            self._path = path or ''
             if is_url(path):
                 self.is_remote = True
                 parsed = urllib.parse.urlparse(path)
                 filename = os.path.basename(parsed.path)
                 self.label = label or filename or 'Remote file'
             else:
-                self.label = label or os.path.basename(path.rstrip('/'))
+                self.label = label or os.path.basename(str(path).rstrip('/'))
 
-        if any(is_url(p) for p in self.paths):
+        if any(is_url(p) for p in self._paths):
             self.is_remote = True
 
         if data_type:
             self.data_type = data_type
-        elif len(self.paths) == 1:
-            p = self.paths[0]
+        elif len(self._paths) == 1:
+            p = self._paths[0]
             data_format = detect_data_format(p)
             if data_format == 'bam':
                 self.data_type = 'bam'
@@ -397,10 +480,58 @@ class Dataset:
             else:
                 self.data_type = 'unknown'
         else:
-            if all(detect_data_format(p) == 'bam' for p in self.paths):
+            if self._paths and all(detect_data_format(p) == 'bam' for p in self._paths):
                 self.data_type = 'bam'
             else:
                 self.data_type = 'bigbed'
+
+    @property
+    def paths(self):
+        materializer = self._pool_materializer
+        if materializer is not None and not self._paths:
+            # Invoke materializer without holding a dataset-local lock across state_lock
+            # so lock_order (STATE -> leaf) is strictly preserved and concurrent close / Follow
+            # commits resolve atomically inside ensure_pool_materialized.
+            mat_paths = list(materializer() or [])
+            if mat_paths and not self._paths and self._pool_materializer is materializer:
+                self._paths = mat_paths
+                self._path = mat_paths[0]
+                self._pool_materializer = None
+        return self._paths
+
+    @paths.setter
+    def paths(self, value):
+        self._paths = list(value) if value is not None else []
+        if self._paths:
+            self._pool_materializer = None
+
+    @property
+    def path(self):
+        if self._pool_materializer is not None and not self._paths:
+            paths = self.paths
+            return paths[0] if paths else ""
+        return self._path
+
+    @path.setter
+    def path(self, value):
+        self._path = value
+
+    def peek_paths(self) -> list[str]:
+        """Return already-materialized paths without triggering lazy read-pool materialization."""
+        return list(self._paths)
+
+    def logical_paths(self) -> list[str]:
+        """Return materialized paths if present, else the pool's underlying native source_paths."""
+        if self._paths:
+            return list(self._paths)
+        pool = getattr(self, "read_pool", None)
+        if isinstance(pool, dict) and pool.get("source_paths"):
+            return list(pool["source_paths"])
+        return []
+
+    def is_unmaterialized_pool(self) -> bool:
+        """True when this read-pool dataset has not materialized its private subset BAM yet."""
+        return bool(self._pool_materializer is not None and not self._paths)
 
     def get_reads(self, chrom, start, end, spanning=True, chrom_map=None, contig_links=None, hide_uncalled=None,
                   include_duplicates=None, include_qcfail=None):
@@ -471,18 +602,59 @@ class Dataset:
         from services.nuc.store import nuc_identity, patch_labels_identity, regularity_identity
         from services.read_group_samples import sample_keys
         import hashlib
-        mg_raw = getattr(self, "molecule_groups", None) or ()
-        if isinstance(mg_raw, _Mapping):
-            mg_ident = tuple(sorted((str(k), str(v)) for k, v in mg_raw.items()))
+        pool = getattr(self, "read_pool", None)
+        is_pool = isinstance(pool, dict)
+        pool_sig = (
+            (pool.get("membership_digest"), pool.get("generation"))
+            if is_pool
+            else ()
+        )
+        # Never expose private read-pool scratch BAM paths in chemistry_metadata or molecule_groups.
+        chem_meta = self.chemistry_metadata
+        if is_pool and isinstance(chem_meta, dict):
+            import copy
+            from services.read_pools import is_read_pool_path
+            chem_meta = copy.deepcopy(chem_meta)
+            if isinstance(chem_meta.get("files"), list):
+                src_paths = list(pool.get("source_paths") or [])
+                lib_indices = list(pool.get("library_indices") or [])
+                sanitized_files = []
+                for idx, entry in enumerate(chem_meta["files"]):
+                    if isinstance(entry, dict):
+                        fcopy = dict(entry)
+                        if is_read_pool_path(fcopy.get("path")):
+                            src_idx = lib_indices[idx] if idx < len(lib_indices) else idx
+                            if 0 <= src_idx < len(src_paths):
+                                fcopy["path"] = src_paths[src_idx]
+                            else:
+                                fcopy.pop("path", None)
+                        sanitized_files.append(fcopy)
+                    else:
+                        sanitized_files.append(entry)
+                chem_meta["files"] = sanitized_files
+        public_mol_groups = (
+            [list(g) for g in (getattr(self, "_portable_molecule_groups", []) or [])]
+            if is_pool
+            else getattr(self, "molecule_groups", [])
+        )
+        id_paths = (
+            list(pool.get("source_paths") or []) if is_pool and pool.get("source_paths")
+            else self.logical_paths() if is_pool
+            else self.paths
+        )
+        id_mol_groups = public_mol_groups if is_pool else (getattr(self, "molecule_groups", None) or ())
+        if isinstance(id_mol_groups, _Mapping):
+            mg_ident = tuple(sorted((str(k), str(v)) for k, v in id_mol_groups.items()))
         else:
-            mg_ident = tuple(tuple(p) if isinstance(p, (list, tuple)) else (str(p),) for p in mg_raw)
+            mg_ident = tuple(tuple(p) if isinstance(p, (list, tuple)) else (str(p),) for p in id_mol_groups)
         return {
             # A live-lift dataset's settings are part of what its reads are (lift_key): client caches follow them.
             # So are nucleosome calls computed for its records (services/nuc): their layers join the rows.
-            "source_identity": hashlib.sha256(repr((file_identity(self.paths),
+            # Pop-out read pools include their membership digest and generation so caches follow refreshes.
+            "source_identity": hashlib.sha256(repr((file_identity(id_paths),
                                                     mg_ident,
                                 getattr(self, "joint_dedup", "off"), *(lift_identity(self)),
-                                *nuc_identity(self, regularity=False))).encode()).hexdigest(),
+                                *nuc_identity(self, regularity=False), *pool_sig)).encode()).hexdigest(),
             # Regularity tiles and patches computed for a view change only rows carrying nucreg or nucpatch: read
             # requests naming those layers add this to the source identity; nothing else reloads for them.
             "regularity_identity": _regularity_key(regularity_identity(self)),
@@ -490,11 +662,12 @@ class Dataset:
             "patch_labels_identity": patch_labels_identity(self),
             "id": self.id,
             "label": self.label,
-            "path": self.path,
-            "paths": self.paths,
+            # Private materialized read-pool scratch BAM paths are never exposed as user files.
+            "path": "" if is_pool else self.path,
+            "paths": [] if is_pool else self.paths,
             "color": self.color,
             "data_type": self.data_type,
-            "molecule_groups": getattr(self, "molecule_groups", []),
+            "molecule_groups": public_mol_groups,
             "joint_dedup": getattr(self, "joint_dedup", "off"),
             "is_remote": self.is_remote,
             "layer_type": self.layer_type,
@@ -506,7 +679,7 @@ class Dataset:
             "consensus_chemistry": self.consensus_chemistry,
             # Legacy name of consensus_chemistry (older frontends and sessions).
             "family_scan_chemistry": self.consensus_chemistry,
-            "chemistry_metadata": self.chemistry_metadata,
+            "chemistry_metadata": chem_meta,
             # Its BAM read groups' samples as opaque keys: a native dataset is matched with the lifted dataset of its
             # sample (the names stay on the server).
             "sample_keys": sample_keys(self),
@@ -516,6 +689,8 @@ class Dataset:
             **({"live_lift": self.live_lift.to_dict()} if getattr(self, "live_lift", None) is not None else {}),
             # Opened by that live-lift dataset's linked source view (shown only there; no panel of its own on a reload).
             **({"lift_source_of": self.lift_source_of} if getattr(self, "lift_source_of", None) else {}),
+            # A cluster pop-out dataset's provenance, membership digest, counts, and follow/freeze state.
+            **({"read_pool": dict(pool)} if isinstance(pool, dict) else {}),
             # Fields a plugin pack attaches to a dataset of its own (plugins/packs.py): name -> value.
             **{k: v for k, v in (getattr(self, "pack_fields", None) or {}).items() if v},
         }
@@ -543,6 +718,7 @@ class WorkingSet:
         # A sampled display load (services/read_sampling.py): kept and total counts.
         self.sampling = None
         self._read_by_id = None
+        self._sv_summary_memo = OrderedDict()
         from services.byte_cache import shared_cache
         self._interval_table_cache = shared_cache()
 

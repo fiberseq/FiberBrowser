@@ -139,6 +139,10 @@ def browser_feature_states(state, source, feature):
         raise ValueError('Restore this browser hit in the hub before using its states')
     chrom, start, end = hit['chrom'], int(hit['start']), int(hit['end'])
     spec = hit.get('stateSpec') or {}
+    if spec.get('kind') == 'state-rule':
+        # A State rules hit (one state at one anchor): the rule set's engine on the working set (or its precomputed layer).
+        from services.state_rules_runtime import hub_states
+        return hub_states(state, hit)
     if spec.get('kind') == 'nuc-geometry':
         # A nucleosome panel's shared geometry: the panel's own analysis (cached), the scan's state mapping.
         from services.nuc.nucgeo import geometry_record_states
@@ -184,6 +188,14 @@ def browser_feature_states(state, source, feature):
             from services.bam_tags import record_passes_call_rule, record_passes_read_policy
             from utils.chrom import resolve_reference_name
             keyer = _Keyer(state, ds, dict(enumerate(dataset.paths)))
+            # The decoder judges the records' flags again: the request's, never its defaults (a duplicate shown is
+            # decoded), and with Spanning reads only and the browser's view given, a record must span the view, as
+            # the read track's (merge audit 63 Codex 321 r2 #17).
+            from services.signal_evidence import request_include_duplicates, request_include_qcfail, request_spanning
+            from services.feature_states import _VIEW, _same_chrom
+            flags = dict(include_duplicates=request_include_duplicates(), include_qcfail=request_include_qcfail())
+            view = _VIEW.get() if request_spanning() else None
+            span = (int(view['start']), int(view['end'])) if view and _same_chrom(view.get('chrom'), chrom) else None
             for i, path in enumerate(dataset.paths):
                 with pysam.AlignmentFile(path, 'rb') as bam:
                     name = resolve_reference_name(chrom, bam.references)
@@ -208,7 +220,9 @@ def browser_feature_states(state, source, feature):
                         if (read.is_unmapped or read.is_secondary or not record_passes_read_policy(read)
                                 or (hidden is not None and hidden(read)) or not record_keeps_signal(read, provenance)
                                 or not record_passes_call_rule(read)
-                                or (gap_gone and gap_record_key(read) in gap_gone)):
+                                or (gap_gone and gap_record_key(read) in gap_gone)
+                                or (span is not None and (read.reference_start > span[0]
+                                                          or (read.reference_end or 0) < span[1]))):
                             continue
                         key = keyer.key(i, read.query_name, f'{digest}:{occ}')
                         decoded = read
@@ -218,7 +232,8 @@ def browser_feature_states(state, source, feature):
                             decoded = pysam.AlignedSegment.fromstring(read.to_string(), bam.header)
                             decoded.flag &= ~0x800
                         matrix = read_alleles([decoded], name, max(0, start - 1), max(end, start + 1) + 1,
-                            [dict(id=feature['id'], pos=start, kind=spec.get('variantKind', 'snv'), length=spec.get('length', 1))])
+                            [dict(id=feature['id'], pos=start, kind=spec.get('variantKind', 'snv'), length=spec.get('length', 1))],
+                            **flags)
                         code = int(matrix.codes[0, 0]) if len(matrix.names) else MISSING
                         if code in (MISSING, N):
                             value = '.'

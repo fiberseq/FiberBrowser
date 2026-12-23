@@ -71,7 +71,10 @@ def test_version_comes_from_browser_version_py():
 
 def test_entry_points():
     project = _toml()["project"]
-    assert project["scripts"] == {"fiberbrowser": "fiberbrowser.cli:main"}
+    assert project["scripts"] == {
+        "fiberbrowser": "fiberbrowser.cli:main",
+        "fiberbrowser-mcp": "fiberbrowser.mcp_server:main",
+    }
     assert project["gui-scripts"] == {"fiberbrowser-app": "fiberbrowser.cli:app_main"}
     assert project["optional-dependencies"]["app"] == ["pywebview>=5.0"]
 

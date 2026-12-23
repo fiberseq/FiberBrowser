@@ -10,13 +10,13 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test, expect } from './fixtures/server';
+import { test as base, expect } from './fixtures/server';
+import { openHubSection, pinHubFlag } from './fixtures/panelActions';
 import { makeSyntheticData } from './fixtures/syntheticData';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASE = 128_602_000;
 const DIR = mkdtempSync(path.join(os.tmpdir(), 'fiberbrowser-e2e-assoc-'));
-process.env.FIBERBROWSER_SCAN_CACHE_DIR = path.join(DIR, 'scan_cache');
 
 const data = makeSyntheticData({
   modules: ['fiberhmm.scan', 'fiberhmm.assoc'],
@@ -33,7 +33,15 @@ for name, seed in (('assoc_a.bam', 3), ('assoc_b.bam', 11)):
   outputs: [path.join(DIR, 'assoc_a.bam'), path.join(DIR, 'assoc_b.bam')],
 });
 const bams = data.paths;
-test.use({ fixtureBam: bams?.[0] ?? 'demo' });
+// Two variants: the hub workspace flag off (the 3.1.1 docked hub, which still ships) and on (3.2: Sets and Compare).
+// Each has its own scan cache, as the single test had (the server reads the folder when it starts, after fixtureBam).
+const variant = (title: string) => (title.endsWith('(hub flag on)') ? 'on' : 'off');
+const test = base.extend({
+  fixtureBam: async ({}, use, info) => {
+    process.env.FIBERBROWSER_SCAN_CACHE_DIR = path.join(DIR, `scan_cache_${variant(info.title)}`);
+    await use(bams?.[0] ?? 'demo');
+  },
+});
 
 const store = <T,>(page: import('@playwright/test').Page, fn: (s: any) => T) =>
   page.evaluate(src => (new Function('s', `return (${src})(s)`))((window as any).__FIBERBROWSER_STORE__.getState()), fn.toString()) as Promise<T>;
@@ -53,7 +61,7 @@ async function settings(page: import('@playwright/test').Page, perm: string, boo
   await builder.locator('label', { hasText: 'Bootstrap' }).locator('input').fill(boot);
 }
 
-test('feature hub association: builder, job, results, cancel, session restore', async ({ page, server }, info) => {
+for (const hubFlag of [false, true]) test(`feature hub association: builder, job, results, cancel, session restore (hub flag ${hubFlag ? 'on' : 'off'})`, async ({ page, server }, info) => {
   test.skip(!bams, data.skipReason);
   test.setTimeout(600_000);
   const errors: string[] = [];
@@ -65,6 +73,8 @@ test('feature hub association: builder, job, results, cancel, session restore', 
     localStorage.clear();
     sessionStorage.clear();
   });
+  // (localStorage is the context's: the fresh page below keeps the pinned flag.)
+  await pinHubFlag(page, hubFlag);
   await page.setViewportSize({ width: 1500, height: 1100 });
   const added = await (await page.request.post(`${server.baseUrl}/api/datasets/add`, { data: { path: bams![1], label: 'Dataset B' } })).json();
   expect(added.success).toBe(true);
@@ -76,6 +86,9 @@ test('feature hub association: builder, job, results, cancel, session restore', 
     s.openAnalysisPanel('feature-hub');
   }, [BASE + 1_000, BASE + 52_000]);
   await expect(page.getByTestId('hub-panel')).toBeVisible();
+  // The scan header is on Hits (flag off, the default tab) or Sets (flag on: the hub opens on a Find tab).
+  await openHubSection(page, 'sets');
+  await expect(page.getByTestId('hub-panel')).toHaveAttribute('data-hub-mode', hubFlag ? 'docked' : 'classic');
 
   // A live scan of the view (fp, nfr), quick settings.
   await page.getByTestId('hub-scan').click();
@@ -90,8 +103,8 @@ test('feature hub association: builder, job, results, cancel, session restore', 
   await expect(page.getByTestId('hub-job')).toHaveAttribute('data-state', 'complete', { timeout: 360_000 });
   await expect(page.locator('[data-testid=hub-set-row][data-type="fp.class"]').first()).toBeVisible();
 
-  // The Associate tab: presets name what each question needs; the unit follows the mode.
-  await page.locator('button[data-analysis-tab=assoc]').filter({ hasText: 'Associate' }).first().click();
+  // The Associate tab (flag on: in Compare's strip): presets name what each question needs; the unit follows the mode.
+  await openHubSection(page, 'assoc');
   await expect(page.getByTestId('assoc-tab')).toBeVisible();
   await expect(page.getByTestId('assoc-preset-q1')).toContainText('nucleosome scan');
   await page.getByTestId('assoc-mode').selectOption('M1');
@@ -176,7 +189,8 @@ test('feature hub association: builder, job, results, cancel, session restore', 
   });
   await fresh.goto(server.baseUrl);
   await fresh.waitForFunction(() => (window as any).__FIBERBROWSER_STORE__?.getState().datasets.length >= 2, null, { timeout: 60_000 });
-  await fresh.getByTestId('settings-rail-file').click();
+  await fresh.getByTestId('settings-rail-toggle').click();
+  await fresh.getByTestId('settings-tab-file').click();
   const imported = fresh.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await fresh.getByTestId('restore-session-file-input').setInputFiles(sessionPath);
   expect((await (await imported).json()).success).toBe(true);

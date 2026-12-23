@@ -48,6 +48,7 @@ export function splitWeakSvs<T extends { support: number; putative?: number; amb
 
 export function SvTab({ datasetId: chosen, params, duplicates }: { datasetId: string; params: SnpParams; duplicates: boolean }) {
   useSplitPanelStore(s => s.reads);
+  // (Hide read: the listing's target and identity carry it, Codex 32 r3 #3)
   useReadActionsStore(s => s.excludedReadIds);
   // After "Split into panels" the SVs of all the reads the split was made from (scanTarget.ts svSourcePanel): the
   // selected Reference panel has no carriers, and insert-expanded Carriers are a dataset without the insertion.

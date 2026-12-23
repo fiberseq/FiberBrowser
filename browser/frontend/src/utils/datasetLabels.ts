@@ -1,7 +1,7 @@
 import type { Dataset } from '../types/dataset';
 import { datasetAccessibilityNote } from './layerColors';
 
-type DatasetLabelSource = Pick<Partial<Dataset>, 'id' | 'label' | 'path' | 'paths' | 'sample' | 'available_layers' | 'layer_type'>;
+type DatasetLabelSource = Pick<Partial<Dataset>, 'id' | 'label' | 'path' | 'paths' | 'sample' | 'available_layers' | 'layer_type' | 'read_pool'>;
 
 const DATASET_EXTENSIONS = [
   '.recalled.bam',
@@ -87,6 +87,17 @@ export function getDatasetHoverLabel(
 
 function datasetHoverText(dataset: DatasetLabelSource): string {
   const label = dataset.label || dataset.id || 'Dataset';
+  if (dataset.read_pool) {
+    const rp = dataset.read_pool;
+    const modeText = rp.mode === 'follow'
+      ? (rp.follow_status === 'paused' ? 'Follow (paused)' : 'Follow')
+      : 'Frozen';
+    const counts = rp.refill_count > 0
+      ? `${rp.count.toLocaleString()} reads (${rp.fit_count.toLocaleString()} fitted + ${rp.refill_count.toLocaleString()} refilled)`
+      : `${rp.count.toLocaleString()} reads`;
+    const origin = `${rp.origin.chrom}:${rp.origin.start.toLocaleString()}-${rp.origin.end.toLocaleString()}`;
+    return `${label}\nPop-out (${modeText}) · ${counts}\nOrigin: ${origin}`;
+  }
   const paths = dataset.paths?.length ? dataset.paths : dataset.path ? [dataset.path] : [];
   if (paths.length === 0) return dataset.sample && dataset.sample !== label ? `${label}\nSample: ${dataset.sample}` : label;
 

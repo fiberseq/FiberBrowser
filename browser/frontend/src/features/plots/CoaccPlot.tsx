@@ -132,10 +132,15 @@ export function CoaccPlot({ plot, target, pending, width, sampleSeed, settingsKe
   wanted?: { chrom: string; start: number; end: number } | null;
 }) {
   const dark = useBrowserStore(s => s.darkMode);
-  // The reads the panel counted: the targeted panels' cluster focus and read filters (per dataset).
+  // The reads the panel counted: the targeted panels' cluster focus, read filters, and menu-hidden reads (per dataset).
   const scope = useCoaccScope();
   const scopeByDataset = scope.effectiveReadIdsByDataset;
-  const scopeSig = useMemo(() => (scopeByDataset ? JSON.stringify(Object.entries(scopeByDataset).map(([k, v]) => [k, v.length, v.slice(0, 3), v.slice(-3)])) : null), [scopeByDataset]);
+  const structByDataset = scope.effectiveReadScopesByDataset;
+  const scopeSig = useMemo(() => {
+    const flatSig = scopeByDataset ? Object.entries(scopeByDataset).map(([k, v]) => [k, v.length, v.slice(0, 3), v.slice(-3)]) : null;
+    if (!flatSig && !structByDataset) return null;
+    return JSON.stringify({ flat: flatSig, struct: structByDataset ?? null });
+  }, [scopeByDataset, structByDataset]);
   const [refresh, setRefresh] = useState(0);
   const genesRaw = useLocusGenes(target.chrom, target.start, target.end, target.genome ?? null);
   const genes = useMemo(() => genesRaw.map(g => ({ start: g.start, end: g.end, name: g.name || g.id, strand: g.strand })), [genesRaw]);
@@ -166,10 +171,18 @@ export function CoaccPlot({ plot, target, pending, width, sampleSeed, settingsKe
       setLoading(true);
       setError(null);
       const scoped = (ids: string[]) => {
-        if (!scopeByDataset) return {};
         const by: Record<string, string[]> = {};
-        for (const id of ids) if (scopeByDataset[id]) by[id] = scopeByDataset[id];
-        return Object.keys(by).length ? { readIdsByDataset: by } : {};
+        if (scopeByDataset) {
+          for (const id of ids) if (scopeByDataset[id]) by[id] = scopeByDataset[id];
+        }
+        const stBy: Record<string, import('../../utils/panelDisplayScope').PanelScope> = {};
+        if (structByDataset) {
+          for (const id of ids) if (structByDataset[id]) stBy[id] = structByDataset[id];
+        }
+        return {
+          ...(Object.keys(by).length ? { readIdsByDataset: by } : {}),
+          ...(Object.keys(stBy).length ? { readScopesByDataset: stBy } : {}),
+        };
       };
       const opts = (ids: string[]) => ({ datasetIds: ids, normalization: plot.coacc.normalization, minCoverage: plot.coacc.minCoverage, signalType: plot.coacc.signalType,
         ...(plot.coacc.layer ? { layer: plot.coacc.layer } : {}), ...scoped(ids),

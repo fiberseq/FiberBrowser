@@ -1095,11 +1095,53 @@ _c(id="st_primers_fail", category="troubleshoot_stuck", command="primer design k
 
 _c(id="st_slow", category="troubleshoot_stuck", command="everything is really slow",
    phrasings=["panning feels sluggish"], context=V_HG38_TP53,
-   reference=plan("Draw fewer reads",
+   reference=plan("Adjust Performance mode or draw fewer reads",
+                  ex("toolbar-performance-mode", "Switch Performance mode (or tune Custom / Release caches) from the top bar."),
                   ex("read-display-mode", "Sample draws a subset of reads instead of all of them."),
                   ex("read-window-setting", "A smaller read window keeps wide views fast.")),
-   expect={"anchor_alts": [["read-display-mode", "read-window-setting", "zoom-in", "read-display-settings"]],
+   expect={"anchor_alts": [["toolbar-performance-mode", "read-display-mode", "read-window-setting", "zoom-in", "read-display-settings"]],
+           "allowed_anchors": ["toolbar-performance-mode", "read-display-mode", "read-window-setting", "read-display-settings"],
            "no_try_it": True})
+
+# ── 3.2 feature eval cases ─────────────────────────────────────────
+
+_c(id="wf_32_cluster_popout", category="teach_workflow",
+   command="can I split one cluster out as a separate dataset?",
+   phrasings=["extract a cluster into a standalone dataset", "pop out my focused cluster"],
+   context=V_DM6_2R,
+   reference=plan("Pop out a cluster",
+                  tr("scan-peaks-button", "Click Scan to find peaks.", "peaks_scanned", skip_if="has_peaks"),
+                  tr("peaks-track", "Select a peak.", "peak_selected", skip_if="has_selected_peak"),
+                  tr("cluster-button", "Click Cluster.", "clustered", skip_if="has_clusters"),
+                  ex("cluster-popout", "Click Pop out to open the cluster as its own dataset.", requires="has_clusters")),
+   expect={"key_anchors": ["cluster-popout"],
+           "allowed_anchors": ["scan-peaks-button", "peaks-track", "cluster-button", "clusters-overview", "popout-tree"],
+           "try_it": ["clustered"]})
+
+_c(id="where_32_popout_tree", category="teach_where",
+   command="where do I reopen a closed popped-out cluster?",
+   phrasings=["find the pop-out tree", "reopen a closed pop-out"],
+   context=V_DM6_2R,
+   reference=plan("Pop-out tree in Data & Sessions",
+                  {"type": "open_sidebar", "section": "file"},
+                  ex("popout-tree", "Open Data & Sessions > Pop-out tree to reopen closed pop-outs or organize them.")),
+   expect={"key_anchors": ["popout-tree"], "allowed_anchors": ["sidebar-data"], "no_try_it": True})
+
+_c(id="wf_32_checkpoints", category="teach_workflow",
+   command="how do I save or restore a workspace checkpoint?",
+   phrasings=["how do I open the checkpoints drawer", "make a checkpoint snapshot of this workspace"],
+   context=V_HG38_MYC,
+   reference=plan("Use Checkpoints in the top bar",
+                  ex("checkpoints-button", "Click Checkpoints beside Undo/Redo to save, compare, restore, or branch checkpoints.")),
+   expect={"key_anchors": ["checkpoints-button"], "allowed_anchors": ["save-session", "undo", "history-timeline"], "no_try_it": True})
+
+_c(id="wf_32_performance_mode", category="teach_workflow",
+   command="how do I switch performance mode or make a custom preset?",
+   phrasings=["change performance mode", "how do I release caches"],
+   context=V_HG38_TP53,
+   reference=plan("Performance mode pill",
+                  ex("toolbar-performance-mode", "Click the Performance mode pill in the top bar for Auto, High, Standard, Low, Custom, and Release caches.")),
+   expect={"key_anchors": ["toolbar-performance-mode"], "allowed_anchors": ["read-display-settings", "read-display-mode"], "no_try_it": True})
 
 # ═════════════════════════════════════════════════════════════════════
 # 9. Off-topic

@@ -15,6 +15,8 @@ export interface QuantCardInput {
   result: QuantResult;
   spec: QuantSpec;
   window: QuantWindow | null;
+  /** The named windows quantified (several boxes). */
+  windows?: import('./spec').NamedWindow[];
   bounds: QuantRecord['bounds'];
   axis?: QuantRecord['axis'];
   anchor?: QuantRecord['anchor'];
@@ -25,6 +27,8 @@ export interface QuantCardInput {
   genome: string | null;
   /** The origin words ("Clusters › Profiles", "Metaprofile track"). */
   origin: string;
+  /** Bounds 'hits': the hits quantified (stored in the card). */
+  hits?: QuantRecord['hits'];
 }
 
 export const QUANT_PLOT_ID = 'window-quant';
@@ -37,11 +41,11 @@ export function quantPlotSpec(input: QuantCardInput): PlotSpec {
     pinned: { chrom: input.bounds.chrom, start: input.bounds.from, end: input.bounds.to, genome: input.genome },
     sampling: { mode: 'random', n: input.spec.readCap, seed: input.spec.seed },
     supplied: { origin: input.origin, x0: 0, dx: 1, xLabel: 'group', yLabel: input.yLabel, measures: input.measures,
-      quant: { spec: input.spec, window: input.window, bounds: input.bounds, ...(input.axis ? { axis: input.axis } : {}), ...(input.anchor ? { anchor: input.anchor } : {}) } },
+      quant: { spec: input.spec, window: input.window, ...(input.windows?.length ? { windows: input.windows } : {}), ...(input.hits?.length ? { hits: input.hits } : {}), bounds: input.bounds, ...(input.axis ? { axis: input.axis } : {}), ...(input.anchor ? { anchor: input.anchor } : {}) } },
   };
 }
 
-export const quantRequestKey = (input: QuantCardInput): string => JSON.stringify({ kind: 'fiberbrowser.window_quant.v1', bounds: input.bounds, spec: input.spec,
+export const quantRequestKey = (input: QuantCardInput): string => JSON.stringify({ kind: 'fiberbrowser.window_quant.v1', bounds: input.bounds, spec: input.spec, ...(input.hits?.length ? { hits: input.hits.map(h => [h.chrom, h.from, h.to]) } : {}),
   hash: hashText(JSON.stringify(input.result.cells.map(c => [c.measure, c.group, c.value, c.lo, c.hi, c.n, c.enrich, c.cmp]))) });
 
 function record(input: QuantCardInput): GalleryEntry | null {

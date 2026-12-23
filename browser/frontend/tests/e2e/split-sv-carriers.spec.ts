@@ -296,10 +296,14 @@ test.describe('two SVs at once', () => {
     const svRows = page.getByTestId('variants-sv');
     await expect.poll(() => svRows.count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
     await expect(page.locator('[data-testid="variants-sv-combo"][data-selected="0"]')).toBeVisible();
-    const before = (await svRows.nth(1).boundingBox())!.y;
+    // Measured inside the Variants panel: the toolbar above may wrap a row when the selection bar appears in its
+    // Cluster group (3.2: Min footprints takes room in the Filter group), which moves the whole page, not the list.
+    const panel = page.locator('[data-panel-content-type="variants"]').first();
+    const inPanel = async () => (await svRows.nth(1).boundingBox())!.y - (await panel.boundingBox())!.y;
+    const before = await inPanel();
     await svRows.nth(0).getByTestId('variants-sv-name').click();
     await expect(page.locator('[data-testid="variants-sv-combo"][data-selected="1"]')).toBeVisible();
-    expect(Math.abs((await svRows.nth(1).boundingBox())!.y - before)).toBeLessThan(1);
+    expect(Math.abs((await inPanel()) - before)).toBeLessThan(1);
     await svRows.nth(0).getByTestId('variants-sv-name').click();
     await expect(page.locator('[data-testid="variants-sv-combo"][data-selected="0"]')).toBeVisible();
     await expect.poll(() => store(page, s => s.selectedFeatures.length)).toBe(0);
@@ -327,8 +331,8 @@ test.describe('two SVs at once', () => {
     await svTrack.click({ position: { x: xAt(INS_POS) - box.x, y: box.height / 2 }, modifiers: ['Shift'] });
     await expect.poll(() => store(page, s => s.selectedFeatures.map((f: any) => f.kind + ':' + f.id.split(':')[0]))).toEqual(['sv:D', 'sv:I']);
     // The main toolbar's Cluster group shows them (the feature chip).
-    const clusterGroup = await groupControls(page, 'cluster');
-    const chip = clusterGroup.getByTestId('feature-selection-chip');
+    // (the class selection bar sits in the group's always-visible action slot, beside Cluster)
+    const chip = page.getByTestId('feature-selection-chip');
     await expect(chip).toBeVisible();
     await expect(chip.getByTestId('feature-selection-names')).toContainText('DEL 1.5k, INS 400');
     await expect(chip.getByTestId('feature-sv-group')).toBeVisible();

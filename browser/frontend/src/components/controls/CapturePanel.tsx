@@ -152,9 +152,9 @@ export function CapturePanel({ isFullView, embedded = false }: Props) {
         downloadText('capture_regions.tsv', [header, ...lines].join('\n') + '\n');
       } else if (exportFormat === 'fasta' || exportFormat === 'probe-tsv') {
         const { entries, failures } = await fetchCaptureSequences(
-          captureRegions.map(r => ({ name: r.name, chrom: r.chrom, ...padded(r) })),
-          // Regions longer than one sequence request are fetched in pieces.
-          getSequenceChunked,
+          captureRegions.map(r => ({ name: r.name, chrom: r.chrom, ...padded(r), reference: r.reference })),
+          // Regions longer than one sequence request are fetched in pieces, under each region's own reference.
+          (chrom, start, end, reference) => getSequenceChunked(chrom, start, end, null, reference ?? null),
           (i, n) => setExportProgress(`Fetching ${i + 1}/${n}...`),
         );
         if (failures.length > 0) {

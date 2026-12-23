@@ -14,7 +14,8 @@ import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { DEMO_FIXTURE, expect, test, type ServerFixture, panelButton, TEST_PANEL_LAUNCHER } from './fixtures/server';
+import { DEMO_FIXTURE, expect, test, type ServerFixture, TEST_PANEL_LAUNCHER } from './fixtures/server';
+import { openRailTile, showRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -237,13 +238,14 @@ test('Open from Library: beside Load a file on the intro screen, and in the anal
       await expect(page.getByTestId('analysis-strip-more')).toHaveAttribute('title', /Library, Tracks/);
     }
   } else {
-    // The rail: the Library tile right after Tracks (PanelRail.railLaunchers).
+    // The rail: the Library tile right after Tracks in Data (PanelRail.railLaunchers; Data may start folded).
+    await showRailTile(page, 'track-browser');
     const tiles = await page.locator('[data-testid="panel-rail-launchers"] [data-rail-tile]').evaluateAll(els =>
       els.map(el => el.getAttribute('data-testid')));
     expect(tiles[tiles.indexOf('panel-rail-track-browser') + 1]).toBe('panel-rail-library');
   }
   const panelsBefore = await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().panels.length);
-  await panelButton(page, 'library').click();
+  await openRailTile(page, 'library');
   await expect(dialog).toBeVisible();
   expect(await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().panels.length)).toBe(panelsBefore);
   await page.keyboard.press('Escape');

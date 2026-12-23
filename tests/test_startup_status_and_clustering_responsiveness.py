@@ -1,6 +1,6 @@
 """Regression tests for startup /api/status non-blocking & bounded probing,
 SV summary multi-segment performance parity, background full-set read priority,
-and non-blocking in-memory BAM header circularity checks.
+and scoped terminal-gap checking during cluster pop-out materialization.
 """
 from __future__ import annotations
 
@@ -478,17 +478,29 @@ def test_background_full_set_does_not_block_analysis_yield_to_reads(tmp_path, mo
     asyncio.run(run_scenario())
 
 
-def test_signal_bam_screen_applies_uses_in_memory_header_without_shared_bam_lease(tmp_path):
-    """_screen_applies checks contig circularity from an in-memory BAM header without blocking on a held shared BAM lease."""
+def test_materialize_read_pool_scopes_terminal_gap_check_to_fetched_members(tmp_path, monkeypatch):
+    """Pop-out materialization checks terminal gaps only on fetched member records and never blocks on shared BAM leases."""
+    import services.signal_bam_input as signal_bam_input
     from services.bam_handles import discard_bam_handle, get_bam_handle
-    from services.signal_bam_input import _screen_applies
+    from services.read_policy import ReadPolicy
+    from services.read_pools import materialize_read_pool_bams
 
+    monkeypatch.setenv("FIBERBROWSER_READ_POOL_DIR", str(tmp_path / "pools"))
     bam_path = tmp_path / "source.bam"
-    _write_called_bam(bam_path, n_reads=10, chrom="chr1", chrom_len=100_000, start=10_000)
+    names = _write_called_bam(bam_path, n_reads=80, chrom="chr1", chrom_len=100_000, start=10_000)
+    chosen = names[:3]
 
-    with pysam.AlignmentFile(str(bam_path), "rb") as af:
-        header = af.header
-        records = list(af.fetch("chr1", 10_000, 12_500))
+    state = BrowserState(None)
+    state.add_dataset("src", str(bam_path), label="Source")
+
+    seen_calls: list[dict] = []
+    real_gap = signal_bam_input.terminal_gap_rejected
+
+    def spy_gap(path, chrom, start, end, threshold, records=None, min_fp_quality=0, **kwargs):
+        seen_calls.append({"records_is_none": records is None, "n_records": len(records) if records is not None else None})
+        return real_gap(path, chrom, start, end, threshold, records=records, min_fp_quality=min_fp_quality, **kwargs)
+
+    monkeypatch.setattr(signal_bam_input, "terminal_gap_rejected", spy_gap)
 
     lease_held = threading.Event()
     release_lease = threading.Event()
@@ -510,12 +522,26 @@ def test_signal_bam_screen_applies_uses_in_memory_header_without_shared_bam_leas
     try:
         assert lease_held.wait(timeout=5.0)
         with ThreadPoolExecutor(max_workers=1) as pool:
-            assert pool.submit(_screen_applies, str(bam_path), "chr1", None, header).result(timeout=2.0) is True
-            assert pool.submit(_screen_applies, str(bam_path), "chr1", records).result(timeout=2.0) is True
+            fut = pool.submit(
+                materialize_read_pool_bams,
+                state,
+                source_paths=[str(bam_path)],
+                windows=[{"chrom": "chr1", "start": 10_000, "end": 12_500}],
+                member_ids=chosen,
+                policy=ReadPolicy.capture(state),
+            )
+            result = fut.result(timeout=3.0)
     finally:
         release_lease.set()
         holder.join(timeout=5.0)
         discard_bam_handle(str(bam_path))
+
+    assert result["reads"] == 3
+    assert result["matched_members"] == sorted(chosen)
+    assert seen_calls, "expected terminal_gap_rejected to be invoked"
+    assert all(not c["records_is_none"] and c["n_records"] == 3 for c in seen_calls), (
+        f"terminal_gap_rejected scanned whole window instead of 3 member records: {seen_calls}"
+    )
 
 
 def test_ma_tag_spec_fast_path_matches_full_rules():
@@ -561,11 +587,13 @@ def test_ma_tag_spec_fast_path_matches_full_rules():
 
 def test_speedup_long_ops_register_in_server_activity_registry(tmp_path, monkeypatch):
     """Combined merge invariant: bounded initial-position probes (owner + singleflight follower wait),
-    vectorized SV summary, and low-priority background full-set queue waits
+    vectorized SV summary, low-priority background full-set queue waits, and pop-out materialization
     all register phase/progress in ServerActivityRegistry and clear cleanly."""
     import services.background_work as BW
     import services.random_window as rw
     from services.bam_handles import discard_bam_handle
+    from services.read_policy import ReadPolicy
+    from services.read_pools import materialize_read_pool_bams
     from services.server_activity import get_registry, track_activity
     from services.sv_events import sv_summary_for_reads
 
@@ -687,6 +715,28 @@ def test_speedup_long_ops_register_in_server_activity_registry(tmp_path, monkeyp
         t1.join(timeout=5.0)
         t2.join(timeout=5.0)
     assert observed_slot_wait, "expected queued low_priority worker_slot to report waiting_on_lock"
+    assert reg.snapshot(all_states=True) == []
+
+    # 4. Pop-out materialization registers popout_materialize with total read count and clears cleanly.
+    monkeypatch.setenv("FIBERBROWSER_READ_POOL_DIR", str(tmp_path / "pools_act"))
+    pool_snaps: list[list[dict]] = []
+    import services.signal_bam_input as sbi
+    real_gap = sbi.terminal_gap_rejected
+
+    def spy_gap(*args, **kwargs):
+        pool_snaps.append(reg.snapshot(all_states=True))
+        return real_gap(*args, **kwargs)
+
+    monkeypatch.setattr(sbi, "terminal_gap_rejected", spy_gap)
+    res = materialize_read_pool_bams(
+        state,
+        source_paths=[str(bam_path)],
+        windows=[{"chrom": "chr1", "start": 20_000, "end": 22_500}],
+        member_ids=names[:5],
+        policy=ReadPolicy.capture(state),
+    )
+    assert res["reads"] == 5
+    assert pool_snaps and any(a["kind"] == "popout_materialize" and a["total"] == 5 and a["unit"] == "reads" for a in pool_snaps[0]), pool_snaps
     assert reg.snapshot(all_states=True) == []
 
 
@@ -878,6 +928,54 @@ def test_background_executor_submit_failure_cleans_flight_and_activity(monkeypat
     assert not BW.in_flight(key)
     after_ids = {a["id"] for a in reg.snapshot(all_states=True)}
     assert after_ids - before_ids == set()
+
+
+def test_reused_popout_artifact_retained_under_build_lock(tmp_path, monkeypatch):
+    """Reusing an artifact with retain_ref=True protects it when another pop-out
+    holding the prior ref closes before the new pool registers."""
+    import os
+    from services.read_policy import ReadPolicy
+    from services.read_pools import (
+        ReadPoolRecord,
+        materialize_read_pool_bams,
+        register_pool_record,
+        release_pool,
+    )
+
+    monkeypatch.setenv("FIBERBROWSER_READ_POOL_DIR", str(tmp_path / "pools_ref"))
+    bam_path = tmp_path / "src_ref.bam"
+    names = _write_called_bam(bam_path, n_reads=12, chrom="chr1", chrom_len=50_000, start=10_000)
+    state = BrowserState(None)
+    state.add_dataset("src", str(bam_path), label="Src")
+    policy = ReadPolicy.capture(state)
+    win = [{"chrom": "chr1", "start": 10_000, "end": 12_500}]
+
+    mat1 = materialize_read_pool_bams(state, [str(bam_path)], win, names[:4], policy=policy, retain_ref=True)
+    rec1 = ReadPoolRecord(
+        dataset_id="p1", metadata={}, members=frozenset(names[:4]), starting_members=frozenset(names[:4]),
+        fit_members=frozenset(names[:4]), windows=win, source_paths=[str(bam_path)], source_fingerprints={},
+        materialized_dir=mat1["dir"], materialized_paths=mat1["paths"], artifact_key=mat1["artifact_key"],
+        source_policy=policy.as_dict(),
+    )
+    register_pool_record(state, rec1, transfer_artifact_ref=True)
+
+    # Reuse artifact for p2 with retain_ref=True, then close p1 BEFORE registering p2.
+    mat2 = materialize_read_pool_bams(state, [str(bam_path)], win, names[:4], policy=policy, retain_ref=True)
+    assert mat2["reused"] is True
+    release_pool(state, "p1")
+    assert os.path.isdir(mat2["dir"]) and all(os.path.isfile(p) for p in mat2["paths"])
+
+    rec2 = ReadPoolRecord(
+        dataset_id="p2", metadata={}, members=frozenset(names[:4]), starting_members=frozenset(names[:4]),
+        fit_members=frozenset(names[:4]), windows=win, source_paths=[str(bam_path)], source_fingerprints={},
+        materialized_dir=mat2["dir"], materialized_paths=mat2["paths"], artifact_key=mat2["artifact_key"],
+        source_policy=policy.as_dict(),
+    )
+    register_pool_record(state, rec2, transfer_artifact_ref=True)
+    assert os.path.isdir(mat2["dir"])
+    # Closing p2 now drops the last ref and removes the cache dir cleanly.
+    release_pool(state, "p2")
+    assert not os.path.exists(mat2["dir"])
 
 
 def test_buffered_prefetch_runs_as_speculative_not_foreground(tmp_path, monkeypatch):

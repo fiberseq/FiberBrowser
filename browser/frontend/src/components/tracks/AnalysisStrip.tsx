@@ -1,4 +1,5 @@
 import { META_HIDDEN_PANELS, isMetaChrom } from '../../features/metaLocus/metaChrom';
+import { useRetiredFindTiles } from '../../features/hub/findParams';
 import { PreviewBadge } from '../ui/PreviewBadge';
 import { usePreviewsEnabled } from '../../utils/previewFeatures';
 import { useState, useRef, useEffect, useMemo, type CSSProperties } from 'react';
@@ -12,6 +13,7 @@ import {
   getGroupedAnalysisPanels,
 } from '../../plugins/registry';
 import type { GroupedPlugins } from '../../plugins/registry';
+import { RAIL_GROUP_ORDER } from '../../plugins/railGroups';
 import { PanelIcon } from '../ui/panelIcons';
 import { ChevronDown, ChevronRight, Library, Sliders } from '../ui/Icons';
 import { DatasetPanel } from '../controls/DatasetPanel';
@@ -55,10 +57,11 @@ export interface StripItem {
 }
 
 /**
- * The strip's entries in order. The Library (local only) sits right before
- * Tracks, at the head of the View group, so the two read as a pair; with the
- * View group hidden it follows the Analyze panels. It is an ordinary entry: it
- * goes to More like the panels when the strip is short.
+ * The strip's entries in order, in the rail's groups (a divider between groups).
+ * The Library (local only) sits right before Tracks, at the head of the Data
+ * group, so the two read as a pair; with the Data group hidden it starts a
+ * group of its own where Data would be. It is an ordinary entry: it goes to
+ * More like the panels when the strip is short.
  */
 export function buildStripItems(groups: GroupedPlugins[], libraryAvailable: boolean): StripItem[] {
   const items: StripItem[] = groups.flatMap((group, gi) => group.plugins.map((plugin, pi) => ({
@@ -73,15 +76,17 @@ export function buildStripItems(groups: GroupedPlugins[], libraryAvailable: bool
   })));
   if (!libraryAvailable) return items;
   const library: StripItem = { kind: 'library', key: 'library', label: 'Library', color: LIBRARY_CHIP_COLOR, group: null, separator: false };
-  const viewStart = items.findIndex(item => item.group === 'view');
-  if (viewStart >= 0) {
+  const dataStart = items.findIndex(item => item.group === 'data');
+  if (dataStart >= 0) {
     // Library · Tracks: the Library takes over the group's divider.
-    library.separator = items[viewStart].separator;
-    items[viewStart] = { ...items[viewStart], separator: false };
-    items.splice(viewStart, 0, library);
+    library.separator = items[dataStart].separator;
+    items[dataStart] = { ...items[dataStart], separator: false };
+    items.splice(dataStart, 0, library);
     return items;
   }
-  const at = items.filter(item => item.group === 'analysis').length;
+  // Where Data would be: after the groups before it in the rail's order.
+  const before = new Set<string>(RAIL_GROUP_ORDER.slice(0, RAIL_GROUP_ORDER.indexOf('data')));
+  const at = items.filter(item => item.group && before.has(item.group)).length;
   library.separator = at > 0;
   if (at < items.length) items[at] = { ...items[at], separator: true };
   items.splice(at, 0, library);
@@ -104,6 +109,7 @@ export function AnalysisStrip() {
   // Contacts only makes sense once a contact map (.cool/.mcool) is loaded.
   const dafcLoaded = useDafcStore(s => s.dafcLoaded);
   usePreviewsEnabled();  // re-render when Settings → Show preview features flips (the Preview panels' buttons)
+  useRetiredFindTiles();  // ... and when the hub workspace flag retires the Find panels' buttons (3.2)
   const contactPanelOpen = panels.some(panel => panel.contentType === 'contact-map');
   const needsData = (contentType: string) => contentType === 'contact-map' && !dafcLoaded && !contactPanelOpen;
   // The meta-locus: panels that need a real genome position are not offered (features/metaLocus).

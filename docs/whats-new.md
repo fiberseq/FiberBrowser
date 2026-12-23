@@ -1,12 +1,111 @@
-# What's new in 3.1
+# What's new in 3.2
 
 [← Docs index](index.md) · [Changelog](../CHANGELOG.md)
 
-FiberBrowser 3.1 adds the **Plots** workspace, opens a BED file as a pooled
-**meta-locus**, and brings live lift, graph mode, the Feature hub, the
-Nucleosomes panel and sequence search. It needs **FiberHMM 3.2.2** or later, which the
-apps and the pip install bring with them. Coming from 3.0? Read
-[What's changed since 3.0](#whats-changed-since-30) first.
+FiberBrowser 3.2 brings the **Feature hub** workspace (with **State rules**
+replacing the Transcription panel), **Cluster pop-outs** and the **Pop-out
+tree**, durable **Checkpoints**, a one-click toolbar **Performance mode**
+switcher with a **Custom** preset, fast displayed-reads clustering with
+on-demand refill, an SV display floor for deep loci, and **FiberHMM 3.3**
+support (including the DddA CpG mask toggle).
+
+## Feature hub workspace and State rules
+
+Press **H** (or **Hub** in the workspace toggle) to open the full-window
+**Feature hub** beside Browser and Plots, or dock it beside the reads.
+**Footprints**, **NFRs**, **Nucleosomes**, and **State rules** now live in its
+**Find** section; **Sets** lists every discovered feature set; **Compare**
+brings together **Combinations**, **Differential**, **Quantify** (with
+multiple named windows), and **Associate**; and **Apply** hosts **Overlay**.
+
+- Right-click any footprint class, NFR variant, or nucleosome regularity
+  geometry above the reads to select it into the shared selection bar and hub
+  selection tray.
+- **State rules** (`Find › State rules`) replaces the Transcription panel with
+  portable JSON rule sets evaluated at TSSs, TESs, picked genes, or BED sites.
+- The right panel rail is now grouped into foldable sections, and **Min
+  footprints** lives directly in the toolbar with live hidden-read counts.
+- Need the classic 3.1 layout during migration? Toggle **Settings › Reads &
+  Display › Feature hub workspace** off (or pass `?hub_workspace=0`).
+
+Read [Feature hub workspace](workflows/hub-workspace.md).
+
+## Cluster pop-outs and the Pop-out tree
+
+Any cluster—or set of clusters—can now be popped out as its own restricted
+dataset (**Clusters → Pop out** or the cluster card button) so you can browse,
+re-cluster, call variants, or quantify it independently alongside other
+datasets.
+
+- **Full-pool refill:** Popping out from a displayed-reads fit automatically
+  refills all matching molecules from the full working set (just like **Hide
+  others**).
+- **Freeze or Follow:** Keep a fixed snapshot (**Freeze**) or follow future
+  refreshes (**Follow**); linked twins stay paired across datasets.
+- **Pop-out tree:** **Data & Sessions › Pop-out tree** tracks every open and
+  closed pop-out with folders, notes, window names, lazy reopen, undoable trim,
+  and portable **Save tree… / Open tree…** JSON files (authoritative read-ID
+  lists, no saved BAMs).
+
+## Checkpoints and projects
+
+Click **Checkpoints** next to Undo/Redo in the top bar to save named,
+versioned workspace checkpoints, compare any two checkpoints, restore exact
+state (including completed cluster refills without re-running assignment), or
+branch into a new line of analysis. Automatic safety checkpoints guard
+destructive operations, and v3 sessions can bundle checkpoints for sharing or
+archiving.
+
+## Performance modes, Custom preset, and deep-locus speed
+
+- **One-click Performance mode pill** in the top bar switches between **Auto**,
+  **High**, **Standard**, **Low**, and **Custom**, with a **Release caches**
+  button to free memory immediately.
+- **Custom preset** exposes granular controls for sample target, working-read
+  cap, decode workers, BAM threads, cache budgets, All-mode display cap, and
+  in-RAM molecule buffer.
+- **Displayed-reads clustering** fits the displayed cohort immediately and
+  refills from the full working set on demand when you focus (**Hide others**)
+  or pop out a cluster. Panning preserves cluster focus.
+- **SV display floor** hides rare single-read SVs on deep loci so the
+  **Differences** row stays readable.
+
+Read [Navigation and speed](workflows/navigation-speed.md).
+
+## FiberHMM 3.3 and DddA CpG mask
+
+With FiberHMM 3.3, the run wizard, Library re-call, and Find classes expose
+the **DddA CpG mask** (including **Off** for organisms without CpG methylation
+such as *Drosophila*) and read `MA`-only BAMs cleanly.
+
+## AI Assistants: Built-in MCP Server (Recommended) & Dual-Mode Local Copilot
+
+- **Built-in MCP server (`fiberbrowser mcp` — recommended way to use AI)**:
+  zero-dependency stdio MCP server so **Google Antigravity (`agy`)**,
+  **OpenAI Codex**, **Claude**, or **Cursor** connect straight to your running
+  browser using your existing subscription (**no extra API keys**). Gives the
+  assistant eyes and hands on your live locus: rendered single-molecule view
+  PNGs (`capture_view_image`), quantitative nucleosome + TF-footprint hotspot
+  digests (`get_locus_summary`, `quantify_region`), and live browser actions
+  (navigation, peak scanning, clustering, pop-outs, checkpoints). Open
+  **Tutorial › Copilot › Connect AI (MCP)** (or press `⌘K` → *Connect
+  Antigravity / Codex*) for 1-click copy snippets pre-filled with your exact
+  executable path.
+- **Floating Ask Copilot bubble (`⌘J` / `Ctrl+J`)**: optional offline local
+  assistant you can summon anywhere in the browser—in **Guide me** mode it
+  closes automatically and starts an interactive spotlight walkthrough on the
+  controls; in **Run actions** mode it previews validated browser actions with
+  1-click Run and Undo, powered by a freshly trained dual-mode 4-bit (`q4`)
+  local model with 1-click MLX setup.
+
+Read [AI Assistant via MCP](mcp.md) and [Local Copilot](copilot.md).
+
+---
+
+## Earlier highlights from 3.1
+
+FiberBrowser 3.1 added the **Plots** workspace, **Meta-locus**, **Live lift**,
+**Differences**, **Graph mode**, **Nucleosomes**, and **Find sequence**.
 
 Live lift, graph mode and the meta-locus are **Preview** features: the app marks
 them with a Preview badge, and they are on by default. Live lift needs

@@ -16,7 +16,7 @@ import { APP_COMMANDS, APP_COMMAND_INFO, hasAppCommand, runAppCommand, type AppC
 import { KEYBOARD_SHORTCUTS, shortcutForCommand } from './shortcuts';
 import { allSettings } from './settingsRegistry';
 import { settingPath, type SettingDef } from './settingsCatalog';
-import { getGroupedAnalysisPanels, findOpenAnalysisPanel } from '../plugins/registry';
+import { getGroupedAnalysisPanels, findOpenAnalysisPanel, retiredPanelPaletteHidden } from '../plugins/registry';
 import { useBrowserStore } from '../stores/browserStore';
 import { rankItems, type MatchFields } from './search/fuzzy';
 import { runFromPalette, SEARCH_SCORE, type SearchGroup } from './search/providers';
@@ -81,7 +81,9 @@ function commandItems(): PaletteItem[] {
 
 function panelItems(): PaletteItem[] {
   const panels = useBrowserStore.getState().panels;
-  return getGroupedAnalysisPanels().flatMap(group => group.plugins.map(plugin => {
+  // Every panel, the Help menu's too (Tutorial has no tile but opens from here).
+  // A removed panel (Transcription, 3.2) has no item; a moved one (Footprints → the hub's tab) keeps its item.
+  return getGroupedAnalysisPanels({ launchers: 'all' }).flatMap(group => group.plugins.filter(p => !retiredPanelPaletteHidden(p.contentType)).map(plugin => {
     const open = Boolean(findOpenAnalysisPanel(panels, plugin.contentType));
     return {
       id: `panel:${plugin.contentType}`,

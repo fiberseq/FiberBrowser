@@ -84,6 +84,29 @@ reference, scratch HOME), with `FIBERBROWSER_E2E_SHOTS` set to an output folder:
 
 Compress them as the capture scripts do (1600 px wide, 256 colours).
 
+## Feature hub workspace set (3.2)
+
+`capture-hub-screenshots.mjs` takes the eleven pictures of the
+[Feature hub workspace](../workflows/hub-workspace.md) page on the bundled NAPA
+demo. Start a server with a scratch HOME, the demo BAM and a local FASTA with
+chr19 (nothing is downloaded), then:
+
+```bash
+python browser.py -b browser/data/demo/napa_ddda.bam -f hg38.fa -p PORT --no-token --no-open --copilot off
+node browser/frontend/scripts/capture-hub-screenshots.mjs --base-url http://127.0.0.1:PORT
+```
+
+The server needs FiberHMM's consensus module: the script runs Find classes on
+the demo view and right-clicks two classes on the class track; the Nucleosomes
+shot runs the nucleosome analysis, and State rules runs on two neutral genes it
+adds to the view. NFR families needs the analysis features pack. No file dialog
+opens. `--only` takes shot names (`rail-groups`, `tutorial-menu`,
+`class-menu`, `selection-bar`, `hub-overview`, `find-footprints`, `find-nfrs`,
+`find-nucleosomes`, `state-rules`, `hub-sets`, `hub-combinations`,
+`hub-associate`, `hub-overlay`, `hub-tray`, `hub-docked`);
+`--raw DIR` keeps the uncompressed pictures. A failed shot prints `FAILED`
+and the exit status is 1.
+
 ## Images used by each page
 
 The table includes existing images so a reviewer can check each complete page.
@@ -99,6 +122,7 @@ New files remain pending until the coordinator captures them.
 | [differences.md](../workflows/differences.md) | [pangenome/differences-row.png](pangenome/differences-row.png)<br>[pangenome/differences-expanded.png](pangenome/differences-expanded.png)<br>[pangenome/differences-menu.png](pangenome/differences-menu.png)<br>[pangenome/differences-table.png](pangenome/differences-table.png)<br>[pangenome/differences-inspector.png](pangenome/differences-inspector.png)<br>[pangenome/differences-comparison.png](pangenome/differences-comparison.png)<br>[pangenome/differences-comparison-inspector.png](pangenome/differences-comparison-inspector.png)<br>[pangenome/differences-native-inspector.png](pangenome/differences-native-inspector.png)<br>[pangenome/differences-lens.png](pangenome/differences-lens.png) |
 | [structural-variants.md](../workflows/structural-variants.md) | [pangenome/sv-tab.png](pangenome/sv-tab.png)<br>[pangenome/sv-row-menu.png](pangenome/sv-row-menu.png)<br>[pangenome/sv-highlight.png](pangenome/sv-highlight.png)<br>[pangenome/sv-settings.png](pangenome/sv-settings.png) |
 | [graph-mode.md](../workflows/graph-mode.md) | [graph/graph-mode-host.png](graph/graph-mode-host.png)<br>[graph/graph-mode-strips.png](graph/graph-mode-strips.png)<br>[graph/graph-mode-menu.png](graph/graph-mode-menu.png)<br>[graph/graph-mode-joined.png](graph/graph-mode-joined.png)<br>[graph/graph-mode-popout.png](graph/graph-mode-popout.png)<br>[graph/graph-mode-site-sort.png](graph/graph-mode-site-sort.png)<br>[graph/graph-mode-cluster.png](graph/graph-mode-cluster.png)<br>[graph/graph-mode-not-a-carrier.png](graph/graph-mode-not-a-carrier.png)<br>[graph/graph-mode-handoff.png](graph/graph-mode-handoff.png) |
+| [hub-workspace.md](../workflows/hub-workspace.md) | [feature-hub/rail-groups.png](feature-hub/rail-groups.png)<br>[feature-hub/tutorial-menu.png](feature-hub/tutorial-menu.png)<br>[feature-hub/class-menu.png](feature-hub/class-menu.png)<br>[feature-hub/selection-bar.png](feature-hub/selection-bar.png)<br>[feature-hub/workspace-overview.png](feature-hub/workspace-overview.png)<br>[feature-hub/find-footprints.png](feature-hub/find-footprints.png)<br>[feature-hub/find-nfrs.png](feature-hub/find-nfrs.png)<br>[feature-hub/find-nucleosomes.png](feature-hub/find-nucleosomes.png)<br>[feature-hub/state-rules.png](feature-hub/state-rules.png)<br>[feature-hub/workspace-sets.png](feature-hub/workspace-sets.png)<br>[feature-hub/workspace-combinations.png](feature-hub/workspace-combinations.png)<br>[feature-hub/workspace-associate.png](feature-hub/workspace-associate.png)<br>[feature-hub/workspace-overlay.png](feature-hub/workspace-overlay.png)<br>[feature-hub/tray.png](feature-hub/tray.png)<br>[feature-hub/workspace-docked.png](feature-hub/workspace-docked.png) |
 | [feature-hub.md](../workflows/feature-hub.md) | [feature-hub/hub-panel.png](feature-hub/hub-panel.png)<br>[feature-hub/scan-dialog.png](feature-hub/scan-dialog.png)<br>[feature-hub/hub-paging.png](feature-hub/hub-paging.png)<br>[feature-hub/lifted-hits.png](feature-hub/lifted-hits.png)<br>[feature-hub/lifted-hits-graph.png](feature-hub/lifted-hits-graph.png)<br>[feature-hub/cluster-regions.png](feature-hub/cluster-regions.png)<br>[feature-hub/assoc-builder.png](feature-hub/assoc-builder.png)<br>[feature-hub/assoc-no-contrast.png](feature-hub/assoc-no-contrast.png)<br>[feature-hub/overlay-profile.png](feature-hub/overlay-profile.png)<br>[feature-hub/overlay-carriers.png](feature-hub/overlay-carriers.png) |
 | [plots.md](../workflows/plots.md) | [plots/workspace.png](plots/workspace.png)<br>[plots/metaprofile-bands.png](plots/metaprofile-bands.png)<br>[plots/vplot.png](plots/vplot.png)<br>[plots/size-histogram-random.png](plots/size-histogram-random.png)<br>[plots/heatmap-bed.png](plots/heatmap-bed.png)<br>[plots/co-accessibility.png](plots/co-accessibility.png)<br>[plots/summary-clusters.png](plots/summary-clusters.png)<br>[plots/compare-summary.png](plots/compare-summary.png)<br>[plots/multi-source.png](plots/multi-source.png)<br>[plots/summary-bars.png](plots/summary-bars.png)<br>[plots/gallery.png](plots/gallery.png) |
 | [meta-locus.md](../workflows/meta-locus.md) | [meta-locus/open-menu.png](meta-locus/open-menu.png)<br>[meta-locus/dialog.png](meta-locus/dialog.png)<br>[meta-locus/clustered.png](meta-locus/clustered.png) |

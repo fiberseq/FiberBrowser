@@ -14,6 +14,7 @@ import { PreviewBadge } from '../../components/ui/PreviewBadge';
 import { ALT_ALLELE_PREVIEW } from '../altAllele/preview';
 import { openAltAllelePanel } from '../altAllele/altAllelePanel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDatasetHiddenJson } from './datasetHidden';
 import { useShallow } from 'zustand/react/shallow';
 import { useBrowserStore } from '../../stores/browserStore';
 import { readPolicyKeyOf } from '../../utils/readPolicyKey';
@@ -263,7 +264,28 @@ export function InsertionLensPanel() {
   const policyKey = useBrowserStore(readPolicyKeyOf);
   const conflictOptions = useBrowserStore(s => s.svConflictOptions);
   const conflictOptionsKey = JSON.stringify(conflictOptions);
-  const dupParam = { include_duplicates: String(showDuplicateReads), include_qcfail: String(showQcFailReads), conflict_options: conflictOptionsKey };
+  // Hide read (any panel of the lens's dataset; merge audit 63 Codex 321 r2 #6): in the request, so in its identity.
+  const hiddenReads = useDatasetHiddenJson(target?.datasetId);
+  // (and the seek's dataset: the cluster it opens is ranked without them, Codex 32 r3 #13)
+  const seekHidden = useDatasetHiddenJson(state && isSeek(state) ? state.datasetId : null);
+  // (with Spanning reads only, the seek's dataset view: a pan re-asks, a pending answer of the old view is dropped;
+  // Codex 321 r3 #17)
+  const seekView = useBrowserStore(s => {
+    if (!state || !isSeek(state) || !s.spanningOnly) return '';
+    const v = datasetPanelView(s, state.datasetId);
+    return `${v.chrom}:${Math.floor(v.start)}-${Math.ceil(v.end)}`;
+  });
+  // Spanning reads only: the lens reads the molecules spanning the dataset's panel view (audit 63 M2 #7).
+  const spanningOnly = useBrowserStore(s => Boolean(s.spanningOnly));
+  const spanView = useBrowserStore(useShallow(s => {
+    if (!target || !spanningOnly) return { chrom: '', start: 0, end: 0 };
+    const v = datasetPanelView(s, target.datasetId);
+    return { chrom: v.chrom, start: Math.floor(v.start), end: Math.ceil(v.end) };
+  }));
+  const viewParam: Record<string, string> = spanningOnly && target && spanView.chrom === target.chrom && spanView.end > spanView.start
+    ? { view_start: String(spanView.start), view_end: String(spanView.end) } : {};
+  const dupParam = { include_duplicates: String(showDuplicateReads), include_qcfail: String(showQcFailReads), conflict_options: conflictOptionsKey, ...viewParam,
+    ...(hiddenReads ? { hidden_reads: hiddenReads } : {}) };
   const fetchKey = target ? lensParams(target, dupParam).toString() : '';
   const requestIdentity = JSON.stringify(target?.workspace ? [target.workspace, target.flank, refreshGeneration, policyKey] : [fetchKey, refreshGeneration, policyKey]);
   const [loadedResponse, setLoadedResponse] = useState<{ identity: string; data: LensResponse } | null>(null);
@@ -286,6 +308,8 @@ export function InsertionLensPanel() {
   const [listDataset, setListDataset] = useState<string>('');
   const listDatasetId = listDataset || target?.datasetId || bamDatasets[0]?.id || '';
   const { chrom: viewChrom, start: viewStart, end: viewEnd, genome: viewGenome } = useBrowserStore(useShallow(s => datasetPanelView(s, listDatasetId)));
+  // The list's carriers follow Hide read in the listed dataset too (merge audit 63 Codex 321 r2 #6).
+  const listHidden = useDatasetHiddenJson(listDatasetId);
   // Identify: a dot on its tab when a result arrived while it was out of sight.
   const identifyKey = response && target ? lensIdentifyKey(response, target.datasetId, target.genome) : '';
   const identifyEntry = useIdentifyStore(s => (identifyKey ? s.entries[identifyKey] : undefined));
@@ -330,10 +354,17 @@ export function InsertionLensPanel() {
     if (!state || !isSeek(state)) return;
     let cancelled = false;
     const controller = new AbortController();
+    // (the reads the lens reads: the duplicate / QC-fail toggles, Hide read, and with Spanning reads only the molecules
+    // spanning the dataset's panel view, never the ±300 bp search window; merge audit 63 Codex 32 r3 #9, #13)
+    const bs = useBrowserStore.getState();
+    const pv = datasetPanelView(bs, state.datasetId);
     const params = new URLSearchParams({
       conflict_options: conflictOptionsKey,
       chrom: state.chrom, start: String(Math.max(0, Math.round(state.pos - 300))), end: String(Math.round(state.pos + 300)),
       ...(state.genome ? { panel_genome: state.genome } : {}), dataset_id: state.datasetId, min_len: '50',
+      include_duplicates: String(Boolean(bs.showDuplicateReads)), include_qcfail: String(Boolean(bs.showQcFailReads)),
+      ...(bs.spanningOnly && pv.chrom === state.chrom && pv.end > pv.start ? { view_start: String(Math.floor(pv.start)), view_end: String(Math.ceil(pv.end)) } : {}),
+      ...(seekHidden ? { hidden_reads: seekHidden } : {}),
     });
     setLoading(true);
     setError(null);
@@ -351,7 +382,7 @@ export function InsertionLensPanel() {
       })
       .catch(err => { if (!cancelled) { setLoading(false); setError(String(err?.message ?? err)); } });
     return () => { cancelled = true; controller.abort(); };
-  }, [state, conflictOptionsKey]);
+  }, [state, conflictOptionsKey, policyKey, seekHidden, seekView]);
 
   // The lens data. Anchor and reverse are view options: no refetch. Duplicates
   // follow the panels' setting, as "Split by this SV" does (same reads).
@@ -391,6 +422,10 @@ export function InsertionLensPanel() {
       conflict_options: conflictOptionsKey,
       chrom: viewChrom, start: String(Math.max(0, Math.round(viewStart))), end: String(Math.round(viewEnd)),
       ...(viewGenome ? { panel_genome: viewGenome } : {}), dataset_id: listDatasetId, min_len: span > 200_000 ? '500' : '50',
+      ...(listHidden ? { hidden_reads: listHidden } : {}),
+      // (the lens's reads: the duplicate / QC-fail toggles; Spanning judged on this view; merge audit 63 Codex 32 r3 #9)
+      include_duplicates: String(showDuplicateReads), include_qcfail: String(showQcFailReads),
+      ...(spanningOnly ? { view_start: String(Math.max(0, Math.round(viewStart))), view_end: String(Math.round(viewEnd)) } : {}),
     });
     const show = (res: ClustersResponse) => {
       if (!res.success) { setClusterError(res.error || 'Could not list insertions'); return; }
@@ -406,7 +441,8 @@ export function InsertionLensPanel() {
       { keep: res => Boolean(res?.success), ttlMs: fresh ? -1 : undefined })
       .then(res => { if (!signal?.aborted) show(res); })
       .catch(err => { if (!signal?.aborted && !isAbortError(err)) setClusterError(String(err?.message ?? err)); });
-  }, [listDatasetId, viewGenome, viewChrom, viewStart, viewEnd, refreshGeneration, conflictOptionsKey, policyKey]);
+  }, [listDatasetId, viewGenome, viewChrom, viewStart, viewEnd, refreshGeneration, conflictOptionsKey, policyKey, listHidden,
+    showDuplicateReads, showQcFailReads, spanningOnly]);
 
   const readsReady = useViewReadsReady();
   // Refresh asks again for this view (through the effect, so a view left meanwhile aborts it too).

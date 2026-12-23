@@ -9,6 +9,7 @@ import { useGenomeCheckStore } from '../stores/genomeCheckStore';
 export async function resetRegistryAnnotation(genomeId: string): Promise<{ success: boolean; error?: string }> {
   try {
     const res = await resetAnnotation(genomeId);
+    if (res.cancelled) return { success: false, error: 'Cancelled. The loaded annotation was not changed.' };
     if (!res.success) return { success: false, error: res.gtf_error || `Could not load ${genomeId}'s annotation` };
     return { success: true };
   } catch (e) {

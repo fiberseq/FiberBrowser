@@ -99,7 +99,7 @@ function Row({ entry, draggable, onDragStart, onDrop }: {
  * Kept by the server (services/recent_genomes.py), so every port and browser sees the same list.
  */
 export function RecentGenomes() {
-  const { pinned, recent, max, loaded, error, refresh, clear, reorder } = useRecentGenomesStore();
+  const { pinned, recent, max, loaded, error, genesNotice, loadGenes, opening, refresh, clear, reorder } = useRecentGenomesStore();
   const refreshGeneration = useBrowserStore(s => s.refreshGeneration);
   const [dragKey, setDragKey] = useState<string | null>(null);
   useEffect(() => { void refresh(); }, [refresh, refreshGeneration]);
@@ -136,7 +136,15 @@ export function RecentGenomes() {
           {recent.map(e => <Row key={e.key} entry={e} />)}
         </div>
       )}
-      {error && <div className="px-1 text-[11px] text-red-500" role="alert">{error}</div>}
+      {genesNotice && (
+        <div className="rounded border border-amber-300 bg-amber-50 px-1.5 py-1 text-[11px] text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+          role="status" data-testid="recent-genomes-genes-notice">
+          <div><b>Switched to {genesNotice.genome}.</b> Its sequence is loaded; its genes are not loaded ({genesNotice.reason}).</div>
+          <button type="button" disabled={opening !== null} onClick={() => { void loadGenes(); }} data-testid="recent-genomes-load-genes"
+            className="mt-0.5 rounded border border-amber-400 px-1.5 hover:bg-amber-100 disabled:opacity-50 dark:hover:bg-amber-900">Load genes</button>
+        </div>
+      )}
+      {error && !genesNotice && <div className="px-1 text-[11px] text-red-500" role="alert">{error}</div>}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 pt-0.5 text-[11px] text-ink-secondary">
         <label className="inline-flex items-center gap-1" title="How many recent genomes are listed (pinned ones are always listed)"
           {...settingAnchor(RECENT_GENOME_SETTINGS.max)}>

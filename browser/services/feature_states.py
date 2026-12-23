@@ -23,6 +23,42 @@ from __future__ import annotations
 
 MAX_FEATURES = 16
 
+# Whose reads a footprint class's states cover: 'current' (default), the run's names the read filters keep now; 'run',
+# every read the run evaluated (Quantify's "Family shares over: Run", 3.1.4 owner decision 6 / audit 63 B-M6; merge
+# audit 63 Codex r1 #3). Hide read is the caller's, in either.
+import contextvars as _cv
+_POPULATION = _cv.ContextVar('feature_states_population', default='current')
+POPULATIONS = ('current', 'run')
+# The browser's view {chrom, start, end} when the request has Spanning reads only on: the reads shown are the ones
+# spanning it (the read track's rule; merge audit 63 Codex r1 #7). None: no view, Spanning not applied (as State rules
+# without a view).
+_VIEW = _cv.ContextVar('feature_states_view', default=None)
+
+
+def _valid_view(view):
+    return (isinstance(view, dict) and view.get('chrom') is not None
+            and str(view.get('start', '')).lstrip('-').isdigit() and str(view.get('end', '')).lstrip('-').isdigit())
+
+
+from contextlib import contextmanager as _contextmanager
+
+
+@_contextmanager
+def states_view(view):
+    """The browser's Spanning view for feature states read inside (Differential, association: their requests carry it;
+    None or invalid: unchanged)."""
+    token = _VIEW.set(dict(view)) if _valid_view(view) else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _VIEW.reset(token)
+
+
+def _same_chrom(a, b) -> bool:
+    norm = lambda c: str(c)[3:] if str(c).lower().startswith('chr') else str(c)
+    return norm(a) == norm(b)
+
 
 def _class_provider(state, source, feature):
     return _class_states(state, source, feature)
@@ -87,6 +123,29 @@ def _collapse(per_name):
     return out
 
 
+def _shown_names(state, dataset, chrom, job, names):
+    """Which of the run's read ``names`` the read filters keep over its region (None: no working set to ask). Asked by
+    name, so the working set is never sampled down (max_working_reads) and a shown read is never left out."""
+    if not hasattr(state, 'build_working_set'):
+        return None
+    region = ((job.get('result') or {}).get('manifest') or {}).get('region') or {}
+    lo, hi = int(region.get('start', 0) or 0), int(region.get('end', 0) or 0)
+    if hi <= lo:
+        return None
+    from services.signal_evidence import request_spanning
+    view = _VIEW.get()
+    if request_spanning() and view and _same_chrom(view.get('chrom'), chrom):
+        # Spanning reads only: the run's reads that span the view (asked over the view itself, never the padded
+        # run region, so a read ending inside the view is not shown).
+        lo, hi = int(view['start']), int(view['end'])
+        reads = state.build_working_set(dataset, chrom, lo, hi, read_ids=list(names), include_layers=False,
+                                        include_methylation=False, spanning=True).reads or []
+    else:
+        reads = state.build_working_set(dataset, chrom, lo, hi, read_ids=list(names), include_layers=False,
+                                        include_methylation=False).reads or []
+    return {str(r.get('id')) for r in reads if r.get('id')} | {str(r.get('analysis_id')) for r in reads if r.get('analysis_id')}
+
+
 def _class_states(state, job_id, feature):
     """{(dataset, name): state} for one footprint class of a Find classes run in its dataset."""
     from services.consensus_workflow import _session, recaller_tier, stage_index
@@ -118,6 +177,11 @@ def _class_states(state, job_id, feature):
             return '1' if rid in members.get(0, ()) else '0' if rid in eligible.get(0, ()) else '.'
         per = {(dataset, key): value for key, value in record_states(reads, evaluate).items()}
         return per, [dataset], None, None
+    # The reads the view shows now (3.1.3's read filters): a run's names a later, stricter filter hides are not
+    # evaluated ('.'), so a selection quantified after the filters changed counts only the reads shown.
+    shown = _shown_names(state, dataset, chrom, job, names) if _POPULATION.get() != 'run' else None
+    if shown is not None:
+        names = [n for n in names if n in shown]
     members, eligible = class_occupancy(state, dataset, chrom, [{'id': n} for n in names], [group])
     per = {}
     for n in names:
@@ -125,12 +189,27 @@ def _class_states(state, job_id, feature):
     return per, [dataset], None, None
 
 
-def feature_states(state, features):
+def feature_states(state, features, population: str = 'current', view=None):
     """States of up to MAX_FEATURES features per read (name, or record key for lifted datasets) and dataset.
+    ``population``: 'current' (the reads the read filters keep now) or 'run' (a Find classes run's every evaluated
+    read; see _POPULATION).
 
     Returns ``{features: [{kind, source, id, dataset_id, datasets, label, members, evaluated}],
     by_dataset: {dataset: {read: '10.'}}}``; a read is listed for every dataset where some feature knows it.
     """
+    if population not in POPULATIONS:
+        raise ValueError(f"population is one of {', '.join(POPULATIONS)}")
+    if view is not None and not _valid_view(view):
+        raise ValueError('view is {chrom, start, end}')
+    token = _POPULATION.set(population)
+    try:
+        with states_view(view):       # (no view given: the caller's, if it set one)
+            return _feature_states(state, features)
+    finally:
+        _POPULATION.reset(token)
+
+
+def _feature_states(state, features):
     feats = _clean(features)
     columns, info = [], []
     for f in feats:
@@ -150,6 +229,11 @@ def feature_states(state, features):
                          members=members, evaluated=evaluated))
     keys = sorted({key for states in columns for key in states})
     by_dataset = {}
+    for f in info:
+        # Every dataset a feature applies to is listed, also with no read evaluated there (audit 63 e4): a panel whose
+        # reads all lie outside the feature's reach filters to nothing, never stays unfiltered.
+        for dataset in f.get('datasets') or ():
+            by_dataset.setdefault(dataset, {})
     for dataset, name in keys:
         by_dataset.setdefault(dataset, {})[name] = ''.join(states.get((dataset, name), '.') for states in columns)
     return dict(features=info, by_dataset=by_dataset,

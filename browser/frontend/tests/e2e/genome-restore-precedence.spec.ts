@@ -147,7 +147,7 @@ async function geneNames(baseUrl: string, chrom: string, start: number, end: num
 
 async function openGenomePage(page: Page) {
   const sidebar = page.getByTestId('settings-sidebar');
-  if (!(await sidebar.isVisible().catch(() => false))) await page.getByTestId('settings-rail-genome').click();
+  if (!(await sidebar.isVisible().catch(() => false))) { await page.getByTestId('settings-rail-toggle').click(); await page.getByTestId('settings-tab-genome').click(); }
   await expect(page.getByTestId('settings-sidebar-title')).toHaveText('Reference & Tracks');
   await page.evaluate(() => {
     for (const id of ['genome.reference', 'genome.online']) {

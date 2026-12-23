@@ -12,8 +12,8 @@
  * `tf` layer then correctly matches no reads. That, not a regression, was the
  * 2026-09-29 audit's "Filter reads not applied" failure.
  */
-import { test, expect, panelButton } from './fixtures/server';
-import { clickPanelAction } from './fixtures/panelActions';
+import { test, expect } from './fixtures/server';
+import { clickPanelAction, openRailTile, toggleTutorial } from './fixtures/panelActions';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
 
@@ -85,7 +85,7 @@ test.describe('1.0 workflows', () => {
     await page.getByRole('button', { name: 'Edit filters…' }).click();
     await expect(page.locator('[data-panel-content-type="colormap"]')).toBeVisible();
     // Labeling left the Rules panel.
-    await panelButton(page, 'cluster-features').click();
+    await openRailTile(page, 'cluster-features');
     await expect(page.locator('[data-panel-content-type="cluster-features"] [data-analysis-tab="labeling"]')).toHaveCount(0);
   });
 
@@ -156,7 +156,7 @@ test.describe('1.0 workflows', () => {
 
   test('+ Add source takes a typed motif sequence into the same track', async ({ server, page }) => {
     await openAt(page, server);
-    await panelButton(page, 'track-browser').click();
+    await openRailTile(page, 'track-browser');
     await page.getByRole('button', { name: '+ Combined track' }).click();
     const count = () => getState(page, s => s.compositeTracks.length);
     const tracksBefore = await count();
@@ -173,15 +173,17 @@ test.describe('1.0 workflows', () => {
     await expect(page.getByTestId('history-timeline')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('history-timeline')).toHaveCount(0);
-    await panelButton(page, 'history').click();
+    await toggleTutorial(page);
     await expect(page.locator('[data-panel-content-type="history"]')).not.toContainText('Timeline');
   });
 
   test('in a narrow window side panels stay beside the reads at a usable width and the row scrolls', async ({ server, page }) => {
     await openAt(page, server, 1100, 700);
-    for (const id of ['dataset-layout', 'primer-design', 'history']) {
-      await panelButton(page, id).click();
+    for (const id of ['dataset-layout', 'primer-design']) {
+      await openRailTile(page, id);
     }
+    // Tutorial has no tile (3.2): the ⋮ menu opens it.
+    await toggleTutorial(page, { viaMenu: true });
     // Usability round 1 (docking policy): three side panels and the reads don't fit at 1100 px, and nothing goes to
     // a drawer by itself: each keeps a usable width and the row scrolls sideways; the last opened is scrolled into view.
     await expect(page.getByTestId('analysis-overlay')).toHaveCount(0);
@@ -196,7 +198,7 @@ test.describe('1.0 workflows', () => {
     // A strip chip of a panel out of view scrolls it into view (it doesn't close it).
     await scroller.evaluate(el => { el.scrollLeft = el.scrollWidth; });
     await page.waitForTimeout(300);
-    await panelButton(page, 'dataset-layout').click();
+    await openRailTile(page, 'dataset-layout');
     await expect(page.locator('[data-panel-content-type="dataset-layout"]')).toBeInViewport({ ratio: 0.9 });
     // The reads keep their minimum beside the side panels.
     const reads = (await page.locator('[data-copilot-track="reads"]').first().boundingBox())!;
@@ -205,7 +207,7 @@ test.describe('1.0 workflows', () => {
 
   test('a panel pinned to the side slides over the reads in a wide window, and reopens pinned', async ({ server, page }) => {
     await openAt(page, server, 1600, 900);
-    await panelButton(page, 'history').click();
+    await toggleTutorial(page);
     const readsWidth = async () => (await page.locator('[data-copilot-track="reads"]').first().boundingBox())!.width;
     // Docked beside the reads: the reads share the row.
     expect(await readsWidth()).toBeLessThan(1200);
@@ -216,9 +218,9 @@ test.describe('1.0 workflows', () => {
     // Pinned: the reads take the whole width under the drawer.
     await expect.poll(readsWidth).toBeGreaterThan(1400);
     // Closed and reopened, it comes back pinned; Undo docks it beside the reads again.
-    await panelButton(page, 'history').click();
+    await toggleTutorial(page);
     await expect(page.locator('[data-panel-content-type="history"]')).toHaveCount(0);
-    await panelButton(page, 'history').click();
+    await toggleTutorial(page);
     await expect(overlay.locator('[data-panel-content-type="history"]')).toBeVisible();
     await page.getByTestId('panel-dock-toggle-history').click();
     await expect(page.getByTestId('analysis-overlay')).toHaveCount(0);

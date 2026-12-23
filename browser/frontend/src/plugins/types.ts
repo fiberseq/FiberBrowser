@@ -1,7 +1,13 @@
 import type { ComponentType } from 'react';
 
-/** 'tracks' is the old name for 'view' and is shown there. */
-export type AnalysisPanelGroup = 'analysis' | 'view' | 'tracks' | 'tools';
+/** The launcher groups (rail layout A, 3.2): each a folding group of the rail, in this order. */
+export type RailGroupKey = 'find' | 'reads' | 'variants' | 'compare' | 'data' | 'view' | 'tools';
+
+/**
+ * A panel's launcher group. The 3.1 names still work for packs written for 3.1: 'analysis' lands in Find and
+ * 'tracks' in Data ('view' and 'tools' keep their names). No group: Other (plugins/railGroups).
+ */
+export type AnalysisPanelGroup = RailGroupKey | 'analysis' | 'tracks';
 
 export interface AnalysisPanelProps {
   isFullView?: boolean;
@@ -21,7 +27,9 @@ export interface AnalysisPanelPlugin {
   description?: string;                         // tooltip text
   singleton?: boolean;                          // default true — only one instance allowed
   shortLabel?: string;                          // compact label for strip buttons
-  group?: AnalysisPanelGroup;                   // grouping in AnalysisStrip
+  group?: AnalysisPanelGroup;                   // launcher group (rail, strip, eye menu); none: Other
+  /** Where its launcher is: 'rail' (default: a tile in its group) or 'help' (no tile; the Help menu and ⌘K open it). */
+  launcher?: 'rail' | 'help';
   stripOrder?: number;                          // position within its group (unset: after, in registration order)
   hostOnly?: boolean;                           // needs the host machine (BLAST, local LLM): hidden on public servers
   minUsableWidth?: number;                      // narrower than this, the panel offers Maximize instead (default 240px)

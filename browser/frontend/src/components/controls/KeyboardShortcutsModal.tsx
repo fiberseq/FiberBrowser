@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { KEYBOARD_SHORTCUTS, SHORTCUT_CATEGORIES } from '../../utils/shortcuts';
 import { Search, X } from '../ui/Icons';
 import { openCommandPalette } from '../../utils/commandPaletteStore';
+import { openCopilotBubble } from '../../utils/copilotBubbleStore';
 
 const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
 
@@ -26,6 +27,13 @@ export function KeyboardShortcutsModal({ open, onClose }: Props) {
         e.stopPropagation();
         onClose();
         openCommandPalette();
+      }
+      // ⌘J / Ctrl+J from here: on to the floating Copilot quick-ask bubble.
+      else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        openCopilotBubble();
       }
     };
     window.addEventListener('keydown', handler, true);

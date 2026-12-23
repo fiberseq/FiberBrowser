@@ -16,6 +16,7 @@ count; outputs.json then has basecalled_bam, basecall and settings.basecaller
 Environment:
   FAKE_PIPELINE_MODE    ok (default) | fail | noaligner | crash | nodorado
   FAKE_PIPELINE_STEP_S  seconds per step (default 0.2)
+  FAKE_PIPELINE_NO_M5C  1: no --use-m5c/--no-use-m5c (so the DddA CpG mask cannot be turned off)
 """
 from __future__ import annotations
 
@@ -51,7 +52,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--primary", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--prob-threshold", type=int, default=None)
     p.add_argument("--min-mapq", type=int, default=None)
-    p.add_argument("--use-m5c", action=argparse.BooleanOptionalAction, default=None)
+    if os.environ.get("FAKE_PIPELINE_NO_M5C") != "1":  # 1: a pipeline without --use-m5c/--no-use-m5c
+        p.add_argument("--use-m5c", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--cpg-mask-policy", choices=["unmethylated-only", "methylated-only"],
                    default="unmethylated-only")
     p.add_argument("--alignments", default=None)

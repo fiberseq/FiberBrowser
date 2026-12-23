@@ -220,6 +220,10 @@ def _empty_context(owner_state=None):
     # view. Loading a FASTA must not reset machine budgets or Auto's browser tier.
     ctx = BrowserState(None, reference_only=True)
     object.__setattr__(ctx, '_panel_context', True)  # its lock is a context lock (services/lock_order)
+    # R19-M01: Private loading context starts at generation 1 until admitted into the live owning
+    # workspace under state_lock(owner); mark as staged candidate during off-lock loading so
+    # owner-generation headers (e.g. gen >= 2) do not spuriously reject off-lock loading.
+    object.__setattr__(ctx, '_is_staged_candidate', True)
     owner = owner_state if owner_state is not None else _pending_activity_owner.get()
     if owner is not None:
         object.__setattr__(ctx, '_activity_owner', owner)
@@ -286,6 +290,9 @@ def _load_registry(genome_id: str):
     ctx = _empty_context()
     with allow_shared_writes():
         result = load_genome_blocking(ctx, genome_id, info)
+    if result.get('cancelled'):
+        # Cancelled during its sequence or its annotation: nothing is attached (a half-loaded context is dropped).
+        raise _Cancelled('Cancelled: nothing was attached')
     if not result.get('success') and result.get('needs_confirmation'):
         # Its FASTA is over the download warning size (a caller that asks: services/http_download.download_policy).
         raise NeedsConfirmation(genome_id, info.get('name') or genome_id, dict(result.get('download') or {}))
@@ -300,36 +307,117 @@ def _load_registry(genome_id: str):
         # Its annotation is over the download warning size and was not confirmed: the context has the sequence
         # only, says so (``annotation_pending``), and the next attachment (the confirmed retry) finishes it.
         ctx._panel_genome_spec['annotation_pending'] = dict(result.get('download') or {})
+    elif result.get('gtf_error') and getattr(ctx, 'gtf_data', None) is None:
+        # R20-H09: Record default annotation failure explicitly so session_restore & strict checks never lose it silently!
+        ctx._panel_genome_spec['annotation_error'] = str(result['gtf_error'])
     return ctx
 
 
-def _resume_annotation(ctx, genome_id: str) -> None:
-    """Finish the annotation of a registry context that waited for a download confirmation, in place (the
-    request's download policy decides: confirmed, it downloads; else it is asked for again). The sequence is not
-    loaded again; the context's reference lock (load_genome_blocking) keeps its readers off a half-load."""
-    from services.genome_loading import load_genome_blocking
+def _stage_annotation_for_context(state, ctx, genome_id: str) -> dict:
+    """Stage the annotation of a registry context that waited for confirmation completely OFF-LOCK (R19-H02).
+
+    NEVER mutates ``ctx`` before owning-workspace admission under ``state_lock(state)``!
+    Returns a staged annotation bundle for atomic, guarded installation inside ``attach()``.
+    """
+    from services import download_progress
+    from services.genome_loading import (
+        _stage_registry_annotation_off_lock,
+        reference_lock,
+        state_lock,
+    )
     from services.genome_registry import GENOME_REGISTRY
     from services.runtime import allow_shared_writes
-    owner = _pending_activity_owner.get()
-    if owner is not None:
-        object.__setattr__(ctx, '_activity_owner', owner)
-    with allow_shared_writes():
-        result = load_genome_blocking(ctx, genome_id, GENOME_REGISTRY[genome_id])
-    spec = getattr(ctx, '_panel_genome_spec', None)
-    if isinstance(spec, dict):
-        if result.get('needs_confirmation'):
-            spec['annotation_pending'] = dict(result.get('download') or {})
-            spec.pop('annotation_error', None)
-        elif result.get('gtf_loaded') and getattr(ctx, 'gtf_data', None) is not None:
-            spec.pop('annotation_pending', None)
-            spec.pop('annotation_error', None)
-            spec['default_gtf_path'] = getattr(ctx, 'gtf_path', None)
-        else:
-            # The confirmed download or its parsing failed: the annotation still waits (a later retry may load it),
-            # and the attachment says why instead of reporting the genome complete.
-            spec['annotation_error'] = str(result.get('gtf_error') or f'Could not load the {genome_id} annotation')
-            from services.genome_loading import set_pending_annotation
-            set_pending_annotation(ctx, genome_id)
+    from services.server_activity import track_activity
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        check_request_generation,
+        workspace_reference_rev,
+    )
+
+    info = GENOME_REGISTRY[genome_id]
+    is_staged = bool(getattr(state, '_is_staged_candidate', False))
+    from contextlib import nullcontext
+    with (nullcontext() if is_staged else state_lock(state)):
+        if not is_staged:
+            check_request_generation(state, context='Resume panel genome annotation')
+            assert_workspace_not_publishing(state, context='Resume panel genome annotation')
+        with reference_lock(ctx):
+            pre_ref_rev = workspace_reference_rev(ctx)
+            init_ref_id = (
+                getattr(ctx, 'current_genome', None),
+                getattr(ctx, 'fasta_path', None),
+                id(getattr(ctx, 'fasta', None)),
+            )
+    owner = _pending_activity_owner.get() or state
+    with track_activity("genome_load", f"Loading annotation for {info.get('name') or genome_id}…", state=owner, phase="loading gene annotations"), \
+            download_progress.tracking(genome_id, label=info.get("name")), \
+            allow_shared_writes():
+        gtf_data, gtf_cache_path, ann_res = _stage_registry_annotation_off_lock(genome_id, info)
+    if ann_res.get('cancelled'):
+        raise _Cancelled('Cancelled: the annotation was not loaded')
+    return {
+        '_staged_annotation_resume': True,
+        'target_ctx': ctx,
+        'genome_id': genome_id,
+        'pre_ref_rev': pre_ref_rev,
+        'init_ref_id': init_ref_id,
+        'gtf_data': gtf_data,
+        'gtf_cache_path': gtf_cache_path,
+        'ann_res': ann_res,
+    }
+
+
+def _apply_staged_annotation_locked(state, staged: dict) -> None:
+    """Install a staged annotation resume under ``state_lock(state) -> reference_lock(ctx) -> _LOCK`` (R19-H02)."""
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.genome_loading import reference_lock, set_pending_annotation
+    from services.workspace_generation import (
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        workspace_reference_rev,
+    )
+
+    ctx = staged['target_ctx']
+    genome_id = staged['genome_id']
+    ann_res = staged['ann_res']
+    gtf_data = staged['gtf_data']
+    gtf_cache_path = staged['gtf_cache_path']
+    with reference_lock(ctx):
+        with _LOCK:
+            if contexts(state).get(genome_id) is not ctx:
+                raise _NeedsContext(genome_id)
+            cur_ref_id = (
+                getattr(ctx, 'current_genome', None),
+                getattr(ctx, 'fasta_path', None),
+                id(getattr(ctx, 'fasta', None)),
+            )
+            if workspace_reference_rev(ctx) != staged['pre_ref_rev'] or cur_ref_id != staged['init_ref_id']:
+                raise CheckpointRefusalError(
+                    'reference_changed',
+                    f'Panel genome {genome_id} changed while its annotation was loading; refusing stale install.',
+                    status_code=409,
+                    category='conflict',
+                )
+            spec = getattr(ctx, '_panel_genome_spec', None)
+            if ann_res.get('needs_confirmation'):
+                if isinstance(spec, dict):
+                    spec['annotation_pending'] = dict(ann_res.get('download') or {})
+                    spec.pop('annotation_error', None)
+            elif ann_res.get('gtf_loaded') and gtf_data is not None:
+                ctx.gtf_data = gtf_data
+                ctx.gtf_path = gtf_cache_path
+                set_pending_annotation(ctx, None)
+                if isinstance(spec, dict):
+                    spec.pop('annotation_pending', None)
+                    spec.pop('annotation_error', None)
+                    spec['default_gtf_path'] = gtf_cache_path
+                bump_workspace_reference_rev(ctx)
+                bump_workspace_reference_rev(state)
+                bump_workspace_mutation_rev(state)
+            else:
+                if isinstance(spec, dict):
+                    spec['annotation_error'] = str(ann_res.get('gtf_error') or f'Could not load the {genome_id} annotation')
+                set_pending_annotation(ctx, genome_id)
 
 
 def _load_fasta_context(fasta_path: str, gtf_path: Optional[str]):
@@ -418,9 +506,32 @@ def attach(state, dataset_ids: list[str], *, genome_id: Optional[str] = None,
 
     ``key``: the key to use for a FASTA or contigs reference (a session's
     own, so its panels find it again), unless another reference has it."""
-    # Loading a reference (a registry download, a FASTA, a header) happens before the registry lock: _LOCK is
+    # Loading a reference (a registry download, a FASTA, a header) happens before the locks: _LOCK is
     # process-wide and every session's dataset removal / prune waits on it, so it is held only for bookkeeping.
+    from contextlib import nullcontext
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.genome_loading import state_lock
+    from services.genome_registry import GENOME_REGISTRY as _GENOME_REGISTRY  # noqa: F401 - pre-import off-lock
+    from services.workspace_generation import (
+        WorkspaceReplacedError,
+        assert_workspace_not_publishing,
+        check_request_generation,
+        is_workspace_publishing,
+        workspace_generation,
+    )
+    is_staged = bool(getattr(state, '_is_staged_candidate', False))
     key_hint, force = key, False
+    detached: list = []
+    # R20-H07: Capture original generation and dataset identities under state_lock BEFORE staging
+    # and preserve them across retries (NEVER overwrite with post-retry generation!).
+    with (nullcontext() if is_staged else state_lock(state)):
+        if not is_staged:
+            check_request_generation(state, context='Attach panel genome')
+            assert_workspace_not_publishing(state, context='Attach panel genome')
+        init_gen = workspace_generation(state)
+        _init_ds_map = getattr(state, 'datasets', {}) or {}
+        init_datasets = {d: _init_ds_map.get(d) for d in (dataset_ids or [])}
+    attach_gen = init_gen
     while True:
         try:
             prepared = _prepare_context(state, dataset_ids, genome_id=genome_id, fasta_path=fasta_path,
@@ -429,24 +540,90 @@ def attach(state, dataset_ids: list[str], *, genome_id: Optional[str] = None,
             # Nothing attached: the caller asks the user and retries with the download confirmed.
             return {'success': False, 'genome': None, 'main': False, 'loci': {}, 'needs_confirmation': True,
                     'name': asked.name, 'download': asked.download}
-        with _LOCK:
-            try:
-                key, main = _attach_locked(state, dataset_ids, genome_id=genome_id, fasta_path=fasta_path,
-                                           gtf_path=gtf_path, contigs=contigs, key_hint=key_hint, prepared=prepared)
-            except _NeedsContext:
-                # The context it saw went away before this commit (its last dataset detached): load it again,
-                # outside the lock, and retry. Never loaded under _LOCK.
-                force = True
-                continue
-            info = None if main else _context_info(key, contexts(state)[key])
-            break
+        except _Cancelled as cancelled:
+            # The user cancelled the download: nothing more is attached or changed.
+            return {'success': False, 'genome': None, 'main': False, 'loci': {}, 'cancelled': True,
+                    'error': str(cancelled)}
+        detached = []
+        unused_prepared = None
+        try:
+            with (nullcontext() if is_staged else state_lock(state)):
+                if not is_staged:
+                    check_request_generation(state, context='Attach panel genome')
+                    assert_workspace_not_publishing(state, context='Attach panel genome')
+                    cur_gen = workspace_generation(state)
+                    if cur_gen != init_gen:
+                        if prepared is not None and not isinstance(prepared, dict):
+                            unused_prepared = prepared
+                        raise WorkspaceReplacedError(init_gen, cur_gen, 'Attach panel genome: workspace was replaced while staging.')
+                # R20-H07: Validate ALL admission prerequisites (dataset existence & object identity,
+                # valid genome_id) BEFORE modifying shared context annotations or owner revisions!
+                if not dataset_ids:
+                    if prepared is not None and not isinstance(prepared, dict):
+                        unused_prepared = prepared
+                    raise ValueError('No dataset given')
+                cur_datasets = getattr(state, 'datasets', {}) or {}
+                if not is_staged:
+                    for d in dataset_ids:
+                        if init_datasets.get(d) is not None and cur_datasets.get(d) is not init_datasets[d]:
+                            if prepared is not None and not isinstance(prepared, dict):
+                                unused_prepared = prepared
+                            raise CheckpointRefusalError(
+                                'workspace_mutated',
+                                f'Dataset {d!r} was removed or replaced while panel genome was staging.',
+                                status_code=409,
+                                category='conflict',
+                            )
+                missing_now = [d for d in dataset_ids if d not in cur_datasets]
+                if missing_now:
+                    if prepared is not None and not isinstance(prepared, dict):
+                        unused_prepared = prepared
+                    raise KeyError(f"Dataset not found: {', '.join(missing_now)}")
+                if genome_id and genome_id not in _GENOME_REGISTRY:
+                    if prepared is not None and not isinstance(prepared, dict):
+                        unused_prepared = prepared
+                    raise KeyError(f'Unknown genome: {genome_id}')
+                if isinstance(prepared, dict) and prepared.get('_staged_annotation_resume'):
+                    if genome_id != getattr(state, 'current_genome', None):
+                        try:
+                            _apply_staged_annotation_locked(state, prepared)
+                        except _NeedsContext:
+                            force = True
+                            continue
+                    prepared_ctx = None
+                else:
+                    prepared_ctx = prepared
+                    if prepared_ctx is not None and hasattr(prepared_ctx, '__dict__'):
+                        prepared_ctx.__dict__.pop('_is_staged_candidate', None)
+                with _LOCK:
+                    try:
+                        key, main = _attach_locked(
+                            state, dataset_ids, genome_id=genome_id, fasta_path=fasta_path,
+                            gtf_path=gtf_path, contigs=contigs, key_hint=key_hint, prepared=prepared_ctx,
+                            detached_out=detached,
+                        )
+                    except _NeedsContext:
+                        # The context it saw went away before this commit (its last dataset detached): load it again,
+                        # outside the lock, and retry. Never loaded under _LOCK.
+                        force = True
+                        continue
+                    attach_gen = init_gen
+                    info = None if main else _context_info(key, contexts(state)[key])
+                    break
+        except BaseException:
+            if unused_prepared is not None:
+                _close_panel_handles([unused_prepared])
+            raise
+    _close_panel_handles(detached)
     loci = _loci(state, None if main else key, dataset_ids, span) if span else {}
     if not main:
-        with _LOCK:
-            remembered = start_loci(state)
-            for dataset_id, locus in loci.items():
-                if assignments(state).get(dataset_id) == key:
-                    remembered[dataset_id] = {'key': key, 'locus': dict(locus)}
+        with (nullcontext() if is_staged else state_lock(state)):
+            if is_staged or (workspace_generation(state) == attach_gen and not is_workspace_publishing(state)):
+                with _LOCK:
+                    remembered = start_loci(state)
+                    for dataset_id, locus in loci.items():
+                        if assignments(state).get(dataset_id) == key:
+                            remembered[dataset_id] = {'key': key, 'locus': dict(locus)}
     out = {'success': True, 'genome': info, 'main': main, 'loci': loci}
     if info and info.get('annotation_error'):
         out['annotation_error'] = info['annotation_error']
@@ -456,6 +633,10 @@ def attach(state, dataset_ids: list[str], *, genome_id: Optional[str] = None,
         out.update(needs_confirmation=True, download=dict(info['annotation_pending']),
                    name=spec.get('name') or info.get('label') or key)
     return out
+
+
+class _Cancelled(Exception):
+    """The registry download was cancelled (Cancel on the download card, or a client's progress callback)."""
 
 
 class _NeedsContext(Exception):
@@ -477,13 +658,13 @@ def _prepare_context(state, dataset_ids, *, genome_id, fasta_path, gtf_path, con
             if existing is not None and not force and not _annotation_pending(existing):
                 return None
         if existing is not None and not force:
-            # Its annotation waited for a confirmation: finished in place (outside the registry lock).
+            # R19-H02: Stage annotation completely OFF-LOCK without mutating `existing` in place;
+            # installation happens under state_lock(state) -> reference_lock(existing) -> _LOCK!
             tok = _pending_activity_owner.set(state)
             try:
-                _resume_annotation(existing, genome_id)
+                return _stage_annotation_for_context(state, existing, genome_id)
             finally:
                 _pending_activity_owner.reset(tok)
-            return None
         tok = _pending_activity_owner.set(state)
         try:
             return _load_registry(genome_id)
@@ -504,7 +685,8 @@ def _prepare_context(state, dataset_ids, *, genome_id, fasta_path, gtf_path, con
     return None
 
 
-def _attach_locked(state, dataset_ids, *, genome_id, fasta_path, gtf_path, contigs, key_hint, prepared=None):
+def _attach_locked(state, dataset_ids, *, genome_id, fasta_path, gtf_path, contigs, key_hint,
+                   prepared=None, detached_out: Optional[list] = None):
     datasets = getattr(state, 'datasets', {}) or {}
     missing = [d for d in dataset_ids if d not in datasets]
     if missing:
@@ -518,9 +700,20 @@ def _attach_locked(state, dataset_ids, *, genome_id, fasta_path, gtf_path, conti
             raise KeyError(f'Unknown genome: {genome_id}')
         if genome_id == getattr(state, 'current_genome', None):
             # It is the main genome: the datasets simply follow it.
+            changed_any = False
             for dataset_id in dataset_ids:
-                assignments(state).pop(dataset_id, None)
-            prune(state)
+                if assignments(state).pop(dataset_id, None) is not None:
+                    changed_any = True
+            if detached_out is not None:
+                _dropped, det = prune(state, defer_close=True)
+                detached_out.extend(det)
+            else:
+                prune(state)
+            if changed_any:
+                # R18-H01: Removing a custom panel-genome assignment mutates reference mapping!
+                from services.workspace_generation import bump_workspace_mutation_rev, bump_workspace_reference_rev
+                bump_workspace_mutation_rev(state)
+                bump_workspace_reference_rev(state)
             return None, True
         key = genome_id
         if key not in ctxs or (prepared is not None and _annotation_pending(ctxs[key])):
@@ -550,7 +743,14 @@ def _attach_locked(state, dataset_ids, *, genome_id, fasta_path, gtf_path, conti
         raise ValueError('Say which reference: genome_id, fasta_path or contigs')
     for dataset_id in dataset_ids:
         assignments(state)[dataset_id] = key
-    prune(state)
+    if detached_out is not None:
+        _dropped, det = prune(state, defer_close=True)
+        detached_out.extend(det)
+    else:
+        prune(state)
+    from services.workspace_generation import bump_workspace_mutation_rev, bump_workspace_reference_rev
+    bump_workspace_mutation_rev(state)
+    bump_workspace_reference_rev(state)
     return key, False
 
 
@@ -571,18 +771,47 @@ def _loci(state, key: Optional[str], dataset_ids: list[str], span: int) -> dict:
     return out
 
 
+def _close_panel_handles(detached: list) -> None:
+    for handle in detached:
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:
+                pass
+
+
 def detach(state, dataset_ids: list[str]) -> dict:
-    with _LOCK:
-        for dataset_id in dataset_ids:
-            assignments(state).pop(dataset_id, None)
-        dropped = prune(state)
-        return {'success': True, 'dropped': dropped}
+    from contextlib import nullcontext
+    from services.genome_loading import state_lock
+    from services.workspace_generation import (
+        assert_workspace_not_publishing,
+        bump_workspace_mutation_rev,
+        bump_workspace_reference_rev,
+        check_request_generation,
+    )
+    is_staged = bool(getattr(state, '_is_staged_candidate', False))
+    with (nullcontext() if is_staged else state_lock(state)):
+        if not is_staged:
+            check_request_generation(state, context='Detach panel genome')
+            assert_workspace_not_publishing(state, context='Detach panel genome')
+        with _LOCK:
+            for dataset_id in dataset_ids:
+                assignments(state).pop(dataset_id, None)
+            dropped, detached = prune(state, defer_close=True)
+            bump_workspace_mutation_rev(state)
+            bump_workspace_reference_rev(state)
+    _close_panel_handles(detached)
+    return {'success': True, 'dropped': dropped}
 
 
-def prune(state) -> list[str]:
-    """Close the references no dataset uses any more (frees their memory)."""
+def prune(state, *, defer_close: bool = False):
+    """Detach the references no dataset uses any more.
+
+    When ``defer_close=True``, returns ``(dropped, detached_handles)`` WITHOUT closing native
+    FASTA handles so callers holding ``state_lock(state)`` close them strictly outside locks (R14-M06).
+    """
+    detached: list = []
     with _LOCK:
-        used = set(assignments(state).values())
         datasets = getattr(state, 'datasets', {}) or {}
         for dataset_id in list(assignments(state)):
             if dataset_id not in datasets:
@@ -601,32 +830,42 @@ def prune(state) -> list[str]:
             dropped.append(key)
             handle = getattr(ctx, 'fasta', None)
             if handle is not None:
-                try:
-                    handle.close()
-                except Exception:
-                    pass
-        return dropped
+                ctx.fasta = None
+                detached.append(handle)
+    if defer_close:
+        return dropped, detached
+    _close_panel_handles(detached)
+    return dropped
 
 
-def release_main_genome(state) -> list[str]:
+def release_main_genome(state, *, defer_close: bool = False):
     """The main genome is now a registry genome some datasets had as their own:
-    they use the main one, and that second copy is closed."""
+    they use the main one, and that second copy is closed.
+
+    When ``defer_close=True``, returns ``(released, detached_contexts)`` without closing file handles
+    so callers holding ``state_lock(state)`` can close handles strictly outside the lock (R16-M04).
+    """
+    detached: list = []
     with _LOCK:
         current = getattr(state, 'current_genome', None)
         if not current:
-            return []
+            return ([], []) if defer_close else []
         released = [d for d, k in assignments(state).items() if k == current]
         for dataset_id in released:
             assignments(state).pop(dataset_id, None)
-        prune(state)
-        return released
+        _dropped, detached = prune(state, defer_close=True)
+    if defer_close:
+        return released, detached
+    _close_panel_handles(detached)
+    return released
 
 
 def clear(state) -> None:
     """Forget every own reference (a session import replaces them)."""
     with _LOCK:
         assignments(state).clear()
-        prune(state)
+        _dropped, detached = prune(state, defer_close=True)
+    _close_panel_handles(detached)
 
 
 def payload(state) -> dict:
@@ -736,7 +975,22 @@ def track_reference_warning(state, name: str, contigs: dict) -> Optional[str]:
 # Sessions
 # ---------------------------------------------------------------------------
 
-def session_export(state, portable=lambda p: p) -> Optional[dict]:
+def snapshot_panel_gtf_paths_locked(state) -> dict[str, str]:
+    """Pure in-memory snapshot of live panel context local GTF paths for off-lock identity hashing (R20-H09)."""
+    out: dict[str, str] = {}
+    ctxs = contexts(state)
+    if not assignments(state) or not ctxs:
+        return out
+    for key, ctx in ctxs.items():
+        if getattr(ctx, 'gtf_data', None) is None:
+            continue
+        gp = getattr(ctx, 'gtf_path', None)
+        if isinstance(gp, str) and gp and '://' not in gp:
+            out[str(key)] = gp
+    return out
+
+
+def session_export(state, portable=lambda p: p, *, include_strict_metadata: bool = False) -> Optional[dict]:
     ctxs = contexts(state)
     if not assignments(state) or not ctxs:
         return None
@@ -754,6 +1008,8 @@ def session_export(state, portable=lambda p: p) -> Optional[dict]:
         # Registry defaults are downloaded on restore; only overrides need a file path.
         if annotation and annotation != spec.get('default_gtf_path'):
             source['gtf_path'] = annotation
+        if include_strict_metadata:
+            source['has_gtf'] = bool(getattr(ctx, 'gtf_data', None) is not None)
         source['circular_chroms'] = dict(getattr(ctx, 'circular_chroms', None) or {})
         for name in ('fasta_path', 'gtf_path'):
             if source.get(name):
@@ -815,13 +1071,23 @@ def session_restore(state, saved: Any) -> dict:
                 raise ValueError('no reference recorded')
             restored_key = assignments(state).get(dataset_ids[0])
             ctx = contexts(state).get(restored_key)
+            if not result.get('success'):
+                failed.append({'genome': key, 'datasets': dataset_ids,
+                               'error': str(result.get('error') or 'could not attach panel genome')})
+                continue
             if ctx is not None:
                 annotation = source.get('gtf_path')
                 from services.genome_loading import reference_lock
                 gtf = None
                 if annotation and annotation != getattr(ctx, 'gtf_path', None):
                     from services.gene_annotations import load_gtf
-                    gtf = load_gtf(annotation)        # parsed outside the context's lock
+                    try:
+                        gtf = load_gtf(annotation)    # parsed outside the context's lock
+                    except Exception as exc:
+                        # The reference is attached (kept): only its saved annotation failed. Reported as such,
+                        # never as a failed restore of an assignment that stands (audit 63 e6).
+                        failed.append({'genome': key, 'datasets': dataset_ids, 'attached': True,
+                                       'error': f'attached without its saved annotation: {exc}'})
                 with reference_lock(ctx):
                     if gtf is not None:
                         ctx.gtf_data = gtf
@@ -829,6 +1095,25 @@ def session_restore(state, saved: Any) -> dict:
                     if isinstance(source.get('circular_chroms'), dict):
                         ctx.circular_chroms = dict(source['circular_chroms'])
                         ctx.refresh_circular_chrom_flags()
+                # R20-H09: Report missing/failed default registry annotation explicitly instead of
+                # silently succeeding with failed=[].
+                if not annotation and getattr(ctx, 'gtf_data', None) is None:
+                    reg_gid = source.get('genome_id')
+                    reg_expects_gtf = False
+                    if reg_gid and source.get('has_gtf') is not False:
+                        from services.genome_registry import GENOME_REGISTRY
+                        reg_info = GENOME_REGISTRY.get(reg_gid) or {}
+                        reg_expects_gtf = bool(reg_info.get('gtf_url') or reg_info.get('gtf_urls'))
+                    if result.get('annotation_error') or result.get('needs_confirmation') or source.get('has_gtf') is True or reg_expects_gtf:
+                        failed.append({
+                            'genome': key,
+                            'datasets': dataset_ids,
+                            'attached': True,
+                            'error': str(
+                                result.get('annotation_error')
+                                or ('default gene annotation requires download confirmation' if result.get('needs_confirmation') else 'attached without its expected gene annotation')
+                            ),
+                        })
             restored += len(dataset_ids) if result.get('success') else 0
             _restore_start_loci(state, saved.get('loci'), dataset_ids)
         except Exception as exc:

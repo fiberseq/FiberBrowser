@@ -4,7 +4,8 @@ import { useBrowserStore } from '../stores/browserStore';
 import type { LayerQualityFilter } from '../types';
 import { readPolicyKeyOf } from '../utils/readPolicyKey';
 import { normalizeQualityFilterLayers } from '../utils/layerAliases';
-import { adoptIntoStore, explicitWrites, joinReadSetting, onServerReadSettings, settingsWrite, useExplicitWrites } from './readSettingsJoin';
+import { adoptIntoStore, explicitWrites, joinReadSetting, onServerReadSettings, readSettingsRestoreEpoch, settingsWrite, useExplicitWrites } from './readSettingsJoin';
+import { getWorkspaceGeneration } from '../features/checkpoints/workspaceGeneration';
 
 /** The quality filters the server confirmed it applies (``key``: the synced settings; ``revision``: counts the
  *  confirmations that changed the server's settings). Reads keyed on the settings (the graph panel) reload on the
@@ -57,14 +58,21 @@ export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boo
 
   const send = (sendKey: string) => {
     synced.current = sendKey;
+    const originEpoch = readSettingsRestoreEpoch();
+    const originGen = getWorkspaceGeneration();
     useConfirmedQualityFilters.setState(s => ({ pending: s.pending + 1 }));
-    const write = () => settingsWrite('/api/quality_filters', { filters: JSON.parse(sendKey) });
+    const write = () => settingsWrite('/api/quality_filters', { filters: JSON.parse(sendKey) }, {
+      restoreEpoch: originEpoch,
+      workspaceGeneration: originGen,
+    });
     const sent = writeChain.then(write, write);
     writeChain = sent.catch(() => undefined);
     sent.then(response => {
+      if (response.status === 409 || readSettingsRestoreEpoch() !== originEpoch) return null;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.json();
     }).then(body => {
+      if (!body || readSettingsRestoreEpoch() !== originEpoch) return;
       // This also covers the first sync: child tracks may have started their
       // reads before the parent's effect invalidated the cache generation.
       if (synced.current !== sendKey) return;
@@ -72,6 +80,7 @@ export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boo
       useConfirmedQualityFilters.setState(s => ({ key: sendKey, revision: s.revision + (changed ? 1 : 0), failed: null }));
       if (changed) useBrowserStore.getState().triggerRefresh();
     }).catch(error => {
+      if (readSettingsRestoreEpoch() !== originEpoch) return;
       console.error('Failed to sync quality filters:', error);
       useConfirmedQualityFilters.setState({ failed: String(error?.message ?? error) });
     }).finally(() => {
@@ -84,7 +93,7 @@ export function useQualityFilterSync(filters: LayerQualityFilter[], enabled: boo
   // confirmed revision moves on whenever the workspace changed (``invalidate``), even back to this page's filters.
   useEffect(() => onServerReadSettings((server, invalidate) => {
     const filters = server.quality_filters?.filters;
-    if (!Array.isArray(filters) || joining.current || synced.current === null) return false;
+    if (!Array.isArray(filters) || (!server._restored && (joining.current || synced.current === null))) return false;
     const adopted: LayerQualityFilter[] = normalizeQualityFilterLayers(filters.map(f => ({
       layer: String(f.layer ?? '*'), qualityName: String(f.quality_name ?? 'nq'),
       minValue: Number(f.min_value) || 0, enabled: true,

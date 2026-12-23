@@ -1,4 +1,5 @@
 import { registerGraphHubProvider } from './hubProvider';
+import { registerGraphQuantState } from './carriers/store';
 /**
  * The graph-view panel type (DESIGN_GRAPH_PANEL.md §1): `contentType: 'graph-view'`, not a singleton, opened from
  * its rail tile or the strip with no dataset. A Preview feature until the graph helper ships for every platform
@@ -35,6 +36,7 @@ export function registerGraphPanel(): void {
   if (done) return;
   done = true;
   registerGraphHubProvider();
+  registerGraphQuantState();
   registerPreviewFeature({
     id: GRAPH_VIEW_PREVIEW,
     label: 'Graph view',
@@ -57,7 +59,7 @@ export function registerGraphPanel(): void {
     component: LazyGraphPanel,
     icon: GraphView,
     description: 'Paths of a pangenome graph package around a target locus, on the graph\'s own ruler (no BAM needed)',
-    group: 'view',
+    group: 'variants',
     singleton: false,
     hostOnly: true,
     minUsableWidth: 280,
@@ -66,9 +68,10 @@ export function registerGraphPanel(): void {
     sizeToContent: true,
     opens: 'stack-below-reads',
     preview: GRAPH_VIEW_PREVIEW,
-    sessionKeys: ['panels[].graphView', 'graphSelection', 'graphInspect'],
+    sessionKeys: ['panels[].graphView', 'graphSelection', 'graphInspect', 'graphQuant'],
     apiEndpoints: ['/api/graph/status', '/api/graph/subgraph', '/api/graph/requests/{id}', '/api/graph/read_bindings',
-      '/api/graph/reads', '/api/graph/sequence', '/api/graph/differences', '/api/graph/cluster', '/api/graph/cluster/assign', '/api/graph/sort_site'],
+      '/api/graph/reads', '/api/graph/sequence', '/api/graph/differences', '/api/graph/cluster', '/api/graph/cluster/assign', '/api/graph/sort_site',
+      '/api/graph/features', '/api/graph/carriers', '/api/graph/quantify'],
   });
   declareContribution('panelFields', 'graphView');
   declareContribution('panelFields', 'graphSiteSort');

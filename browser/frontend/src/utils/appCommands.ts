@@ -4,6 +4,9 @@ import { closePlots, openPlots, toggleFeatureHub, workspaceOpen } from '../featu
 import { hubWorkspaceEnabled } from '../features/plots/hubWorkspaceFlag';
 import { openCoaccPlot } from '../features/plots/coaccEntry';
 import { openMetaLocusDialog } from '../features/metaLocus/metaLocusStore';
+import { useClusterPopoutStore } from '../features/clusterPopout/popOutStore';
+import { useCheckpointStore } from '../stores/checkpointStore';
+import { checkpointsEnabledHere } from '../features/checkpoints/summary';
 import { META_LOCUS_PREVIEW } from '../features/metaLocus/preview';
 import { previewHidden } from './previewFeatures';
 /**
@@ -32,8 +35,10 @@ import { isLabServerPage, labInfo, labRunsAvailable } from './labServer';
 import { showLoadByPath } from './loadByPath';
 import { startTutorialTour } from './tourLauncher';
 import { openUpdateDialog, updatesAvailableHere } from '../components/appUpdate/appUpdateStore';
+import { openWhatsNewPopup } from '../components/onboarding/WhatsNewPopup';
 import { receiveNativeDrop } from './nativeDrop';
 import { closeCommandPalette, openCommandPalette, useCommandPaletteStore } from './commandPaletteStore';
+import { closeCopilotBubble, openCopilotBubble, requestOpenCopilotMcp, useCopilotBubbleStore } from './copilotBubbleStore';
 import { openOverlayState } from '../hooks/useKeyboardShortcuts';
 import { resetViewUndoably } from './resetView';
 import { highlightSelectedPeaks, highlightView } from './highlightActions';
@@ -65,10 +70,15 @@ export const APP_COMMANDS = [
   'copy-link',
   // built in (BUILTIN_COMMANDS below)
   'command-palette',
+  'ask-copilot',
+  'connect-mcp',
+  'whats-new',
   'settings',
   'toggle-sidebar',
   'undo',
   'redo',
+  'open-checkpoints',
+  'save-checkpoint',
   'zoom-in',
   'zoom-out',
   'back',
@@ -110,6 +120,7 @@ export const APP_COMMANDS = [
   'export-projection-table',
   'cluster-neighbourhoods',
   'sort-by-projection',
+  'pop-out-clusters',
   'co-occupancy',
   'footprint-size-enrichment',
   'footprint-vplot',
@@ -179,6 +190,18 @@ export const APP_COMMAND_INFO: Record<AppCommandName, AppCommandInfo | null> = {
   'toggle-sidebar': { label: 'Show or hide the settings sidebar', keywords: ['sidebar', 'settings', 'panel'] },
   undo: { label: 'Undo', keywords: ['back', 'revert'] },
   redo: { label: 'Redo', keywords: ['again'] },
+  'open-checkpoints': {
+    label: 'Open Checkpoints',
+    detail: 'View, restore, compare, and branch named experiment checkpoints (C)',
+    keywords: ['checkpoints', 'snapshots', 'experiments', 'restore', 'branch', 'compare'],
+    available: () => checkpointsEnabledHere(),
+  },
+  'save-checkpoint': {
+    label: 'Save checkpoint…',
+    detail: 'Capture an immutable snapshot of the current experiment (Shift+C)',
+    keywords: ['checkpoint', 'snapshot', 'save experiment', 'bookmark state'],
+    available: () => checkpointsEnabledHere(),
+  },
   'zoom-in': { label: 'Zoom in', keywords: ['magnify', 'closer'] },
   'zoom-out': { label: 'Zoom out', keywords: ['wider', 'further'] },
   back: { label: 'Back (previous locus)', keywords: ['history', 'previous', 'navigation'] },
@@ -222,6 +245,19 @@ export const APP_COMMAND_INFO: Record<AppCommandName, AppCommandInfo | null> = {
   'toggle-footprints': { label: 'Show or hide the Footprints panel', keywords: ['footprint analysis', 'classes'] },
   'toggle-clusters': { label: 'Show or hide the Clusters panel', keywords: ['cluster detail', 'profiles'] },
   'toggle-tutorial': { label: 'Show or hide the Tutorial panel', keywords: ['tour', 'help', 'copilot'] },
+  'ask-copilot': { label: 'Ask Copilot (floating guide bubble)', keywords: ['copilot', 'ai', 'help', 'how do i', 'walkthrough', 'guide', 'assistant', 'bubble'] },
+  'connect-mcp': {
+    label: 'Connect Antigravity (agy) / Codex / Claude (MCP)…',
+    detail: 'Use your existing AI subscription with live visual + quantitative read access — no API key needed',
+    keywords: ['mcp', 'antigravity', 'agy', 'gemini', 'codex', 'claude', 'cursor', 'frontier', 'ai', 'copilot', 'interpret', 'reads'],
+    available: () => !isPublic(),
+  },
+  'whats-new': {
+    label: 'What’s new in FiberBrowser 3.2…',
+    detail: 'Brief 3-step tour of MCP AI integration, cluster pop-outs, checkpoints, and performance presets',
+    keywords: ['whats new', 'release', '3.2', 'tour', 'onboarding', 'mcp', 'update', 'highlights'],
+    available: () => !isPublic(),
+  },
   'appearance-light': { label: 'Light appearance', keywords: ['theme', 'light mode', 'day', 'colors'] },
   'appearance-dark': { label: 'Dark appearance', keywords: ['theme', 'dark mode', 'night', 'colors'] },
   'start-tour': { label: 'Start the guided tour', keywords: ['tutorial', 'help', 'walkthrough', 'demo'] },
@@ -290,6 +326,13 @@ export const APP_COMMAND_INFO: Record<AppCommandName, AppCommandInfo | null> = {
     label: 'Sort reads by projection (t-SNE)',
     detail: 'Sort › By projection: reads in the order of the t-SNE map',
     keywords: ['projection', 't-sne', 'tsne', 'order', 'sort', 'map'],
+    disabledReason: () => (hasClusters() ? null : NEEDS_CLUSTERS),
+  },
+  'pop-out-clusters': {
+    label: 'Pop out clusters as dataset…',
+    detail: 'Turn one or more clusters into first-class dataset panels (Follow or Freeze)',
+    keywords: ['pop out', 'pop-out', 'cluster', 'clusters', 'dataset', 'split', 'subset', 'follow', 'freeze'],
+    available: () => !isPublic(),
     disabledReason: () => (hasClusters() ? null : NEEDS_CLUSTERS),
   },
   'co-occupancy': {
@@ -396,6 +439,16 @@ export const BUILTIN_COMMANDS: Partial<Record<AppCommandName, AppCommandHandler>
   'toggle-sidebar': () => { useBrowserStore.getState().toggleSidebar(); return true; },
   undo: () => historyStep('undo'),
   redo: () => historyStep('redo'),
+  'open-checkpoints': () => {
+    if (!checkpointsEnabledHere()) return false;
+    useCheckpointStore.getState().openDrawer();
+    return true;
+  },
+  'save-checkpoint': () => {
+    if (!checkpointsEnabledHere()) return false;
+    useCheckpointStore.getState().openSaveForm();
+    return true;
+  },
   'zoom-in': () => { useBrowserStore.getState().zoomIn(); return true; },
   'zoom-out': () => { useBrowserStore.getState().zoomOut(); return true; },
   back: () => { useBrowserStore.getState().goBack(); return true; },
@@ -452,6 +505,20 @@ export const BUILTIN_COMMANDS: Partial<Record<AppCommandName, AppCommandHandler>
   'toggle-footprints': () => toggleAnalysisPanel('footprint-analysis'),
   'toggle-clusters': () => toggleAnalysisPanel('cluster-detail'),
   'toggle-tutorial': () => toggleAnalysisPanel('history'),
+  'connect-mcp': () => {
+    if (isPublic()) return false;
+    requestOpenCopilotMcp();
+    const s = useBrowserStore.getState();
+    if (!findOpenAnalysisPanel(s.panels, 'history')) {
+      s.openAnalysisPanel('history');
+    }
+    return true;
+  },
+  'whats-new': () => {
+    if (isPublic()) return false;
+    openWhatsNewPopup(0);
+    return true;
+  },
   'appearance-light': () => setAppearance(false),
   'appearance-dark': () => setAppearance(true),
   'start-tour': () => { startTutorialTour(); return true; },
@@ -461,6 +528,14 @@ export const BUILTIN_COMMANDS: Partial<Record<AppCommandName, AppCommandHandler>
     if (useCommandPaletteStore.getState().open) { closeCommandPalette(); return true; }
     if (typeof document !== 'undefined' && openOverlayState().modal) return false;
     openCommandPalette();
+    return true;
+  },
+  // As Cmd/Ctrl+J in the page: toggles the floating quick-ask Copilot dialog bubble.
+  'ask-copilot': () => {
+    if (useBrowserStore.getState().publicMode) return false;
+    if (useCopilotBubbleStore.getState().open) { closeCopilotBubble(); return true; }
+    if (typeof document !== 'undefined' && openOverlayState().modal) return false;
+    openCopilotBubble();
     return true;
   },
   'reset-view': () => { resetViewUndoably(); return true; },
@@ -506,6 +581,11 @@ export const BUILTIN_COMMANDS: Partial<Record<AppCommandName, AppCommandHandler>
   },
   // The Sort group's "By projection (t-SNE)", as if chosen there and run.
   'sort-by-projection': () => (hasClusters() ? runAppCommand('sort-reads', { by: 'projection' }) : false),
+  'pop-out-clusters': () => {
+    if (!hasClusters() || isPublic()) return false;
+    useClusterPopoutStore.getState().openPicker();
+    return true;
+  },
   'co-occupancy': () => openCoOccupancy(),
   'open-plots': () => openPlots(),
   'open-coaccessibility': () => (hasDatasets() ? openCoaccPlot() : false),

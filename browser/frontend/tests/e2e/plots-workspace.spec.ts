@@ -4,13 +4,14 @@
  * browser moves on; the plot has one working card (Current), nothing in the Gallery until Keep; name and Keep it;
  * save the session, restore it, and the Gallery comes back; Open goes back to where the plot was made and draws it
  * from its stored data; Re-run makes a new plot on the current view (no new Gallery card); the strip's box edge zooms;
- * H opens the Feature hub full window (experimental flag on). Settings changes and pans never add Gallery cards.
+ * H opens the Feature hub full window (on by default in 3.2). Settings changes and pans never add Gallery cards.
  *
  * Pinned to the tracked NAPA demo BAM (chr19:47514000-47518000).
  */
 import { readFileSync } from 'node:fs';
 import { test, expect, DEMO_FIXTURE } from './fixtures/server';
 import type { Page, Request } from '@playwright/test';
+import { pinHubFlag } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -25,8 +26,9 @@ async function openDemo(page: Page, baseUrl: string, hubWorkspace = true) {
     sessionStorage.clear();
     sessionStorage.setItem('fiberhmm_welcome_dismissed', '1');
   });
-  // The full-window hub is experimental (off by default): the main test turns it on; the last test checks it off.
-  if (hubWorkspace) await page.addInitScript(() => { localStorage.setItem('fiberbrowser_experimental_hub_workspace', 'true'); });
+  // The full-window hub is on by default (3.2); the last test checks the 3.2.x escape hatch (off). Pinned both ways, so
+  // a hub-off run (FIBERBROWSER_E2E_HUB_FLAG=0) still tests the hub here.
+  await pinHubFlag(page, hubWorkspace);
   await page.goto(baseUrl);
   await page.waitForLoadState('networkidle');
   await page.evaluate((r: typeof REGION) => {
@@ -73,9 +75,10 @@ test('P → build a size plot → pan, it follows → pin, it stays → save and
   await expect(ws.getByTestId('plots-where-view')).toHaveCount(0);
   await ws.getByTestId('plots-more-options').click();
   await ws.getByTestId('plots-where-view').click();
-  await expect(ws.getByTestId('plots-type-nuc-spacing')).toBeDisabled();
-  // Differential features is its own type (Compare keeps A − B and log2 ratio).
-  await expect(ws.getByTestId('plots-type-differential')).toBeEnabled();
+  // Nucleosome spacing is no builder type (3.2): the Nucleosomes panel's Open in Plots sends it.
+  await expect(ws.getByTestId('plots-type-nuc-spacing')).toHaveCount(0);
+  // Differential features moved to the Feature hub (3.2, Compare › Differential): no Type pill here.
+  await expect(ws.getByTestId('plots-type-differential')).toHaveCount(0);
   expect(sizesBody(await first)).toMatchObject({ group_by: 'all', layer: 'all_footprints', mode: 'span', normalization: 'row' });
   const plot = ws.getByTestId('plots-size-plot');
   await expect(plot).toHaveAttribute('data-state', 'current', { timeout: 90_000 });
@@ -224,7 +227,7 @@ test('P → build a size plot → pan, it follows → pin, it stays → save and
   expect(errors).toEqual([]);
 });
 
-test('the full-window Feature hub is hidden by default: no Hub toggle, no H, no ⌘K entry; the docked panel works as before', async ({ server, page }) => {
+test('the escape hatch (hub workspace off, 3.2.x): no Hub toggle, no H, no ⌘K entry; the docked panel works as before', async ({ server, page }) => {
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));

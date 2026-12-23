@@ -37,6 +37,7 @@ REQUIRED_SERVER_LONG_OPS: dict[str, tuple[str, str]] = {
     "clustering fit": ("services/clustering_endpoint.py", "cluster_fit"),
     "matched-view clustering": ("services/matched_view_clustering.py", "cluster_fit"),
     "refill pass": ("services/clustering_endpoint.py", "refill"),
+    "pop-out materialization": ("services/read_pools.py", "popout_materialize"),
     "sort reads": ("services/filtering_endpoint.py", "sort_reads"),
     "BAM subset export": ("routers/read_stats.py", "export"),
     "lifted BAM export": ("routers/lift.py", "export"),

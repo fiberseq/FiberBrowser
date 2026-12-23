@@ -187,6 +187,8 @@ def shift_compact_read(read: dict, offset: int, reference_offset: Optional[int] 
         if spans:
             out["alignment_spans"] = [[int(lo) + reference_offset, int(hi) + reference_offset] for lo, hi in spans]
     out["intervals"] = [shift_interval(iv, offset) for iv in read.get("intervals") or []]
+    if read.get("source_intervals") is not None:
+        out["source_intervals"] = [shift_interval(iv, offset) for iv in read["source_intervals"]]
     for key in ("methyl", "methyl_m6a", "methyl_m5c"):
         if key in read:
             out[key] = [int(pos) + offset for pos in read.get(key) or []]
@@ -326,7 +328,8 @@ def merge_compact_reads_by_id(reads: Iterable[dict]) -> list[dict]:
                 scalars.setdefault(name, value)
         if scalars:
             target[SCALARS_KEY] = scalars
-        for read in sorted(parts, key=_read_position_sort_key):
+        ordered = sorted(parts, key=_read_position_sort_key)
+        for read in ordered:
             if read.get("duplicate"):
                 target["duplicate"] = True
             if read.get("fire_quality_source"):
@@ -356,7 +359,7 @@ def merge_compact_reads_by_id(reads: Iterable[dict]) -> list[dict]:
                         dest["quality_names"] = layer.get("quality_names")
                     if layer.get("quality_source"):
                         dest["quality_source"] = layer["quality_source"]
-                    for meta_key in ("circular_ids", "annotation_names", "source_intervals"):
+                    for meta_key in ("circular_ids", "annotation_names"):
                         if layer.get(meta_key):
                             dest.setdefault(meta_key, []).extend(layer.get(meta_key) or [])
                     for meta_key in ("scan_overlay", "source_layer", "draw_style", "scale", "params_digest", "nuc_live", "lk", "pg"):
@@ -368,8 +371,32 @@ def merge_compact_reads_by_id(reads: Iterable[dict]) -> list[dict]:
                         old = dest.get("reach")
                         dest["reach"] = ([min(int(old[0]), int(reach[0])), max(int(old[1]), int(reach[1]))]
                                          if old else [int(reach[0]), int(reach[1])])
+        _merge_sources(target, ordered)
         result.append(target)
     return result
+
+
+def _merge_sources(target: dict, parts: list) -> None:
+    """Whole spans (``source_intervals``, State rules' working set) stay parallel to the merged calls: joined when
+    every part carries its own for that list, else left out (the read is then evaluated on the cut calls and
+    counted). A call cut at the seam keeps one whole span on each side; State rules read it once (audit 63 e9)."""
+    def joined(lists):
+        # a part with no calls in the list (an annotation-only tail) needs no spans
+        if any(ivs and (src is None or len(src) != len(ivs)) for ivs, src in lists):
+            return None
+        return [list(v) for _ivs, src in lists for v in (src or [])]
+
+    primary = joined([(p.get("intervals") or [], p.get("source_intervals")) for p in parts])
+    if primary is not None and any(p.get("intervals") for p in parts):
+        target["source_intervals"] = primary
+    for name, dest in (target.get("layers") or {}).items():
+        lists = [((p.get("layers") or {})[name].get("intervals") or [], (p.get("layers") or {})[name].get("source_intervals"))
+                 for p in parts if name in (p.get("layers") or {})]
+        merged = joined(lists)
+        if merged is not None and merged:
+            dest["source_intervals"] = merged
+        else:
+            dest.pop("source_intervals", None)
 
 
 # ── Origin-spanning alignments (SAM circular representation) ────────────────
@@ -494,6 +521,13 @@ def concat_compact_read_parts(parts: list[dict]) -> dict:
                 values.extend(part.get(key) or [])
         if present:
             out[key] = values
+    # The primary calls' whole spans (State rules' working set) stay parallel
+    # to ``intervals``: joined only when every part carries its own.
+    out.pop("source_intervals", None)
+    if all(not part.get("intervals") or (part.get("source_intervals") is not None
+                                          and len(part["source_intervals"]) == len(part["intervals"]))
+           for part in parts):
+        out["source_intervals"] = [src for part in parts for src in part.get("source_intervals") or []]
     layers: dict = {}
     for part in parts:
         for name, layer in (part.get("layers") or {}).items():

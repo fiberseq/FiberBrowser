@@ -12,6 +12,7 @@ import { useDatasetActions } from '../../../hooks/useDatasetActions';
 import { useBrowserStore } from '../../../stores/browserStore';
 import { DafRunSidebarSection } from '../daf-run/DafRunEntryPoints';
 import { LibrarySidebarSection } from '../library/LibraryHost';
+import { PopoutTreeSection } from '../../../features/popoutTree/PopoutTreeSection';
 import { SHOW_REMOTE_URL_EVENT, takeRemoteUrlRequest } from '../../../utils/loadByPath';
 
 interface FileSectionProps {
@@ -82,6 +83,16 @@ export function FileSection({ onCopyLink, linkCopied }: FileSectionProps) {
         persist
       >
         <DatasetSection />
+      </SidebarSubSection>
+
+      <SidebarSubSection
+        id="file.popout_tree"
+        label="Pop-out tree"
+        helpText="Lineage and history of cluster pop-out datasets: switch views, navigate, organize, trim, save and reopen"
+        defaultOpen
+        persist
+      >
+        <PopoutTreeSection />
       </SidebarSubSection>
 
       <SessionExportSettings

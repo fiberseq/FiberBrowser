@@ -174,8 +174,11 @@ async def load_gtf_endpoint(path: str = Query(...),
     state=Depends(get_state)):
     """Load a GTF or GFF3 annotation file.
 
-    Runs GTF parsing in a thread pool to avoid blocking the event loop.
+    Runs GTF parsing in a thread pool outside workspace/reference locks, and revalidates
+    workspace generation, project epoch, and active reference before publishing (R15-H10).
     """
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
 
     original_path = path
     path = normalize_local_path(path)
@@ -187,7 +190,32 @@ async def load_gtf_endpoint(path: str = Query(...),
 
     try:
         from services.gene_annotations import load_gtf
+        from services.genome_loading import reference_write_lock, state_lock
         from services.server_activity import track_activity
+        from services.workspace_generation import (
+            assert_workspace_not_publishing,
+            bump_workspace_mutation_rev,
+            bump_workspace_reference_rev,
+            check_request_generation,
+            workspace_generation,
+            workspace_project_epoch,
+            workspace_reference_rev,
+        )
+
+        def _snapshot_preconditions():
+            with state_lock(state):
+                check_request_generation(state, context="Load GTF")
+                assert_workspace_not_publishing(state, context="Load GTF")
+                return (
+                    workspace_generation(state),
+                    workspace_project_epoch(state),
+                    workspace_reference_rev(state),
+                    getattr(state, "current_genome", None),
+                    getattr(state, "fasta_path", None),
+                    id(getattr(state, "fasta", None)),
+                )
+
+        init_gen, init_epoch, init_ref_rev, init_genome, init_fasta_path, init_fasta_id = await asyncio.to_thread(_snapshot_preconditions)
 
         def _load():
             with track_activity("gtf_load", "Loading gene annotations…", state=state, phase="parsing GTF"):
@@ -196,19 +224,54 @@ async def load_gtf_endpoint(path: str = Query(...),
         gtf_data = await asyncio.to_thread(_load)   # parsed outside the reference lock
 
         def publish():
-            from services.genome_loading import reference_lock
-            with reference_lock(state):
+            with reference_write_lock(state):
+                check_request_generation(state, context="Load GTF")
+                assert_workspace_not_publishing(state, context="Load GTF")
+                cur_gen = workspace_generation(state)
+                if cur_gen != init_gen:
+                    raise WorkspaceReplacedError(
+                        init_gen,
+                        cur_gen,
+                        "Workspace was replaced while loading GTF annotations.",
+                    )
+                cur_epoch = workspace_project_epoch(state)
+                if cur_epoch != init_epoch:
+                    raise CheckpointRefusalError(
+                        "project_switched",
+                        "Workspace project changed while loading GTF annotations.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                if (
+                    workspace_reference_rev(state) != init_ref_rev
+                    or getattr(state, "current_genome", None) != init_genome
+                    or getattr(state, "fasta_path", None) != init_fasta_path
+                    or id(getattr(state, "fasta", None)) != init_fasta_id
+                ):
+                    raise CheckpointRefusalError(
+                        "reference_changed",
+                        "Active reference or annotation changed while loading GTF annotations.",
+                        status_code=409,
+                        category="conflict",
+                    )
                 state.gtf_data = gtf_data
                 state.gtf_path = path
-        await asyncio.to_thread(publish)
+                bump_workspace_mutation_rev(state)
+                bump_workspace_reference_rev(state)
+                return len(state.gtf_data.get("transcripts", [])) if state.gtf_data is not None else 0
+
+        gene_count = await asyncio.to_thread(publish)
         from services.recent_genomes import record
         await asyncio.to_thread(record, state)   # the annotation now paired with the loaded FASTA
-        gene_count = len(state.gtf_data.get("transcripts", [])) if state.gtf_data is not None else 0
         return {
             "success": True,
             "message": f"Loaded {gene_count} genes from {os.path.basename(path)}",
-            "gene_count": gene_count
+            "gene_count": gene_count,
         }
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -351,9 +414,28 @@ async def remove_track(track_idx: int,
 @router.delete("/api/gtf")
 async def remove_gtf(state=Depends(get_state)):
     """Remove loaded GTF annotations"""
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError
+
     def clear():
-        from services.genome_loading import reference_lock
-        with reference_lock(state):
+        from services.genome_loading import reference_write_lock
+        from services.workspace_generation import (
+            assert_workspace_not_publishing,
+            bump_workspace_mutation_rev,
+            bump_workspace_reference_rev,
+            check_request_generation,
+        )
+        with reference_write_lock(state):
+            check_request_generation(state, context="Remove GTF")
+            assert_workspace_not_publishing(state, context="Remove GTF")
             state.gtf_data = None
-    await asyncio.to_thread(clear)
+            state.gtf_path = None
+            bump_workspace_mutation_rev(state)
+            bump_workspace_reference_rev(state)
+    try:
+        await asyncio.to_thread(clear)
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
     return {"success": True, "message": "GTF annotations removed"}

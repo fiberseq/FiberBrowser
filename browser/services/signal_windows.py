@@ -2,7 +2,8 @@
 
 These small arrays include reads hidden by call, signal and duplicate filters.
 Complete indexed fetches, including disjoint edge ranges, can jointly cover a
-nearby view without another scan. Interrupted and partitioned loads never publish.
+nearby view without another scan. Interrupted loads never publish; partitioned
+worker loads merge their disjoint shares only once every worker completes.
 """
 from array import array
 from contextvars import ContextVar
@@ -27,10 +28,11 @@ def _identity(path):
 
 
 class SignalWindow:
-    def __init__(self, path, chrom, start, end, *, regions=None, source=None):
+    def __init__(self, path, chrom, start, end, *, regions=None, source=None, partition=None):
         self.path, self.chrom, self.start, self.end = str(path), chrom, start, end
         self.regions = tuple((left, right) for left, right in regions) if regions is not None else ((start, end),)
         self.source = source
+        self.partition = tuple(partition) if partition is not None else None
         self.identity = _identity(path)
         self.max_records = min(1_000_000, _windows.max_bytes // 24)
         self.enabled = self.identity is not None and self.max_records > 0
@@ -41,14 +43,15 @@ class SignalWindow:
         self.uncalled = array("B")
         # Whole-fiber footprint calls (bam_tags.footprint_call_count), capped at 65535.
         self.fp_calls = array("H")
+        self._order = array("I") if self.partition is not None else None
 
-    def append(self, read, evidence, *, called=True, footprint_calls=0):
+    def append(self, read, evidence, *, called=True, footprint_calls=0, order_index=None):
         if not self.enabled:
             return
         if len(self.starts) >= self.max_records:
             # Genome-scale analysis cannot accumulate an unbounded sidecar.
             self.enabled = False
-            self.starts = self.ends = self.status = self.structure = self.duplicates = self.qcfail = self.chimeras = self.uncalled = self.fp_calls = None
+            self.starts = self.ends = self.status = self.structure = self.duplicates = self.qcfail = self.chimeras = self.uncalled = self.fp_calls = self._order = None
             return
         self.starts.append(read.reference_start)
         self.ends.append(read.reference_end)
@@ -60,6 +63,8 @@ class SignalWindow:
         self.chimeras.append(bool(getattr(read, "is_qcfail", False) and read.has_tag("xc") and read.get_tag("xc") == "strand_swap"))
         self.uncalled.append(not called)
         self.fp_calls.append(min(65535, max(0, int(footprint_calls or 0))))
+        if self._order is not None:
+            self._order.append(int(order_index) if order_index is not None else len(self._order))
 
     def finish(self):
         if not self.enabled or self.identity != _identity(self.path):
@@ -70,17 +75,63 @@ class SignalWindow:
             values = np.frombuffer(getattr(self, name), dtype=dtype)
             values.flags.writeable = False
             setattr(self, name, values)
+        if self._order is not None:
+            order_vals = np.frombuffer(self._order, dtype=np.uint32)
+            order_vals.flags.writeable = False
+            self._order = order_vals
         self.retained_bytes = sum(getattr(self, name).nbytes for name in
                                   ("starts", "ends", "status", "structure", "duplicates", "qcfail", "chimeras", "uncalled", "fp_calls")) + 1024
         sink = signal_window_sink.get()
         if sink is not None:
             sink(self)
-        else:
+        elif self.partition is None:
             self.publish()
+
+    @classmethod
+    def merge_partitions(cls, windows):
+        """Combine complete disjoint hash-partition windows ``(0, W)..(W-1, W)`` into one publishable window."""
+        if not windows:
+            return None
+        first = windows[0]
+        part = first.partition
+        if part is None or len(part) != 2 or part[1] < 2:
+            return None
+        total_parts = int(part[1])
+        seen = {}
+        for w in windows:
+            if (not w.enabled or w.partition is None or len(w.partition) != 2
+                    or int(w.partition[1]) != total_parts
+                    or w.identity != first.identity or w.chrom != first.chrom
+                    or w.start != first.start or w.end != first.end or w.regions != first.regions):
+                return None
+            seen[int(w.partition[0])] = w
+        if len(seen) != total_parts or any(i not in seen for i in range(total_parts)):
+            return None
+        ordered = [seen[i] for i in range(total_parts)]
+        total_n = sum(len(w.starts) for w in ordered)
+        if total_n > first.max_records:
+            return None
+        merged = cls(first.path, first.chrom, first.start, first.end,
+                     regions=first.regions, source=first.source, partition=None)
+        if not merged.enabled or merged.identity != first.identity:
+            return None
+        perm = None
+        if total_n > 1 and all(getattr(w, "_order", None) is not None for w in ordered):
+            perm = np.argsort(np.concatenate([w._order for w in ordered]), kind="stable")
+        fields = ("starts", "ends", "status", "structure", "duplicates", "qcfail", "chimeras", "uncalled", "fp_calls")
+        for name in fields:
+            vals = np.concatenate([getattr(w, name) for w in ordered])
+            if perm is not None:
+                vals = vals[perm]
+            vals.flags.writeable = False
+            setattr(merged, name, vals)
+        merged._order = None
+        merged.retained_bytes = sum(getattr(merged, name).nbytes for name in fields) + 1024
+        return merged
 
     def publish(self):
         """Publish a completed local/worker fetch only if its source still matches."""
-        if not self.enabled or self.identity != _identity(self.path):
+        if not self.enabled or self.partition is not None or self.identity != _identity(self.path):
             return
         for name in ('starts', 'ends', 'status', 'structure', 'duplicates', 'qcfail', 'chimeras', 'uncalled', 'fp_calls'):
             getattr(self, name).flags.writeable = False

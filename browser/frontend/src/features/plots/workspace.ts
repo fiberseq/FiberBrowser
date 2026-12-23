@@ -5,7 +5,7 @@
  *
  * Keys (hooks/useKeyboardShortcuts, never while typing or behind a dialog):
  * P toggles Plots, H toggles the Feature hub, Esc in a workspace goes back to the browser.
- * The full-window hub is experimental (hubWorkspaceFlag, off by default): while it is off, 'hub' is never set and H is unbound.
+ * The full-window hub is on by default (3.2); only the escape hatch (hubWorkspaceFlag off, ?hub_workspace=0) unsets it: then 'hub' is never set and H is unbound.
  */
 import { create } from 'zustand';
 import { useBrowserStore } from '../../stores/browserStore';

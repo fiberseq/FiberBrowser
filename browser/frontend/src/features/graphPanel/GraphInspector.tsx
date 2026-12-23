@@ -6,6 +6,8 @@
  * placement); otherwise the selection is a graph-derived observation with a provisional identity. Read rows appear
  * only with a read binding. Opened by right-click → Inspect or ⌘/Ctrl-click on the graph; never by a plain click.
  */
+import { featureRefFromSelection, runCarrierAction } from './carriers/actions';
+import { openGraphQuantFor } from './carriers/menu';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useBrowserStore } from '../../stores/browserStore';
@@ -213,6 +215,10 @@ export function GraphInspector({ selection: sel }: { selection: GraphSelection }
       <div className="mt-2 flex flex-wrap gap-3">
         {sel.target && target && graphOpen && !problem && <button type="button" className="underline" data-testid="graph-inspector-focus"
           onClick={() => navigateGraph(sel.panelId, { contig: sel.contig, ...focusWindow(sel.target!, target.size) })}>Focus the target {sel.target.end === sel.target.start ? 'boundary' : 'span'}</button>}
+        {featureRefFromSelection(sel) && !problem && <>
+          <button type="button" className="underline" data-testid="graph-inspector-quantify" onClick={() => openGraphQuantFor(sel, sel.panelId)}>Quantify</button>
+          <button type="button" className="underline" data-testid="graph-inspector-select-carriers" onClick={() => { void runCarrierAction('select', featureRefFromSelection(sel)!); }}>Select carriers</button>
+        </>}
       </div>
       {placements.length > 0 && !problem && <>
         <h4 className="mt-2 font-semibold">Source spans{[...byPath.values()].some(v => v.length > 1) ? ' (more than one placement: choose one)' : ''}</h4>

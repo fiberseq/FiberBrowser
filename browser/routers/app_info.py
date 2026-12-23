@@ -16,6 +16,7 @@ device; services/public_mode_guard.py, services/lab/auth.py, services/remote_acc
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from state.dependencies import get_state
@@ -33,16 +34,25 @@ def get_performance(state=Depends(get_state)):
 @router.post("/api/app/performance")
 def set_performance(request: PerformanceModeRequest, state=Depends(get_state)):
     from services import app_settings
-    from services.performance import apply_machine_mode, effective_mode, machine_hardware
+    from services.performance import apply_machine_mode, clean_custom_overrides, effective_mode, machine_hardware
     mode = request.mode
     tier = request.browser_tier
+    hardware = machine_hardware()
     try:
-        effective_mode(mode, machine_hardware(), tier)
+        custom = clean_custom_overrides(request.custom, hardware) if mode == 'custom' else {}
+        effective_mode(mode, hardware, tier, custom)
         if request.persist:
-            app_settings.update('performance', {'mode': mode})
-        return apply_machine_mode(state, mode, tier)
+            app_settings.update('performance', {'mode': mode, 'custom': custom})
+        return apply_machine_mode(state, mode, tier, custom=custom)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.post("/api/app/performance/release_caches")
+def release_performance_caches(state=Depends(get_state)):
+    from services.performance import diagnostics, release_caches
+    release_caches(state)
+    return diagnostics(state)
 
 
 def _info() -> dict:
@@ -219,7 +229,8 @@ async def open_download():
 @router.get("/api/app/fiberhmm/update")
 async def fiberhmm_update_status():
     from services import fiberhmm_update
-    return fiberhmm_update.status()
+    # Off the event loop (audit 63 C-23): the job's lock is short-held, but a poll must never stall other requests.
+    return await asyncio.to_thread(fiberhmm_update.status)
 
 
 @router.post("/api/app/fiberhmm/install")
@@ -229,6 +240,16 @@ async def install_fiberhmm():
         return await asyncio.to_thread(fiberhmm_update.start_install)
     except fiberhmm_update.UpdateError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/api/app/fiberhmm/install/cancel")
+async def cancel_fiberhmm_install(install: Optional[int] = None):
+    """Stop the install while its wheel downloads or before it is activated: nothing is changed. Polled status
+    (``GET .../fiberhmm/update``) then says ``cancelled``."""
+    from services import fiberhmm_update
+    # Off the event loop: an activation in progress holds the updater's lock (the cancel then waits for it).
+    # ``install``: the install the Cancel was pressed for (its status's ``install``); a retry is left alone.
+    return await asyncio.to_thread(fiberhmm_update.cancel_install, install)
 
 
 @router.post("/api/app/fiberhmm/revert")

@@ -1,4 +1,5 @@
 import { openCoaccPlot } from '../features/plots/coaccEntry';
+import { hubWorkspaceEnabled } from '../features/plots/hubWorkspaceFlag';
 /**
  * The app's own data exports, registered once (utils/dataExportRegistry.ts).
  * Files made from the store are made here (utils/dataExportActions.ts, shared
@@ -321,10 +322,13 @@ export function registerBuiltinDataExports(): void {
     run: () => { openCoaccPlot(); },
   });
   registerDataExport({
+    // 3.2: the Transcription panel was removed; this opens Find › State rules (the retired panel type's opener). With
+    // the 3.2.x escape hatch (hub workspace off) it opens the Transcription panel, as in 3.1.
     id: 'transcription', group: 'analysis', order: 30, action: 'open',
-    title: 'Transcription states', format: 'TSV · JSON · Python',
-    description: 'Opens Transcription: per read pause, PIC and elongating calls for the genes picked.',
-    available: ({ state }) => needs(state.selectedGenes.length > 0, 'Pick genes in Transcription first'),
+    title: 'Per-read states', format: 'TSV · JSON · Python',
+    description: 'Opens the Feature hub\'s State rules: its Export TSV saves the share of reads in each state per anchor and dataset.',
+    available: ({ state }) => (hubWorkspaceEnabled() ? needs(state.datasets.length > 0, 'Open a dataset first')
+      : needs(state.selectedGenes.length > 0, 'Pick genes in Transcription first')),
     run: ({ state }) => openPanelForExport(state, 'transcription-state'),
   });
   registerDataExport({

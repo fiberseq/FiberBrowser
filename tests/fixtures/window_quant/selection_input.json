@@ -1,0 +1,22 @@
+{
+ "_doc": "Quantify by selection (comparison 'selection'): each case takes a Combinations case's refs and states (tests/fixtures/class_combinations/input.json, by name) and a grouping. windowQuant/pythonTwinGolden.test.ts writes selection_golden.json with the browser engine (FIBERBROWSER_WRITE_QUANT_GOLDEN=1); tests/test_window_quant_twin.py checks services/window_quant_selection.py against it. measures: class short names (null: the default, the classes not grouped on).",
+ "cases": [
+  {"name": "first_class_carriers_two_datasets", "combo": "fp_two_datasets_geometry_matched", "groupBy": [], "notCovered": "separate", "maxK": 6, "measures": null,
+   "spec": {"test": "chi2", "ci": "auto"}},
+  {"name": "every_combination_measures_given", "combo": "fp_two_datasets_geometry_matched", "groupBy": ["*"], "notCovered": "separate", "maxK": 6, "measures": ["FP011"],
+   "spec": {"compare": "diff"}},
+  {"name": "class_by_short_name_not_covered_left_out", "combo": "fp_class_missing_in_one_dataset", "groupBy": ["FP007"], "notCovered": "exclude", "maxK": 6, "measures": null,
+   "spec": {"test": "g", "value": "enrichment", "baseline": "pooled", "form": "ratio"}},
+  {"name": "nfr_and_class_one_dataset_reference", "combo": "nfr_variant_and_class_one_dataset", "groupBy": [], "notCovered": "separate", "maxK": 6, "measures": null,
+   "spec": {"compare": "log2ratio", "reference": "sel:0|dsA"}},
+  {"name": "three_datasets_geometry_grouped", "combo": "three_datasets_one_without_density", "groupBy": ["G5"], "notCovered": "separate", "maxK": 6, "measures": null,
+   "spec": {"adjust": "none", "minReads": 5}},
+  {"name": "two_classes_grouped_third_measured", "combo": "fp_two_datasets_geometry_matched", "groupBy": ["FP003", "G1"], "notCovered": "separate", "maxK": 6, "measures": null,
+   "spec": {"ci": "wilson", "test": "off"}},
+  {"name": "class_shares_over_hits_on_two_chromosomes", "combo": "fp_two_datasets_geometry_matched", "groupBy": [], "notCovered": "separate", "maxK": 6, "measures": null,
+   "spec": {"bounds": "hits", "test": "chi2", "ci": "wilson"},
+   "_why": "selected classes on chrS; hits h1 (chrS) and h2 (chrT) have the same numbers: a class counts only at h1, so n is one unit per read (h1), not two",
+   "hits": [{"id": "h1", "label": "Hit 1", "chrom": "chrS", "from": 990, "to": 1250},
+            {"id": "h2", "label": "Hit 2", "chrom": "chrT", "from": 990, "to": 1250}]}
+ ]
+}

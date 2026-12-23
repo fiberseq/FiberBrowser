@@ -10,6 +10,7 @@ import { readFileSync } from 'fs';
 import { test, expect, panelButton } from './fixtures/server';
 import type { Page } from '@playwright/test';
 import type { ServerFixture } from './fixtures/server';
+import { openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -88,7 +89,7 @@ test('clicking a dot focuses its cluster in the read panel; Unmerge toggles; ses
 
   // Clusters › Overview › Map (Profiles + map side by side in a wide panel).
   const projection = page.waitForResponse(res => res.url().includes('/api/cluster_projection'), { timeout: 90_000 });
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.getByRole('button', { name: 'Overview', exact: true }).click();
   await panel.getByTestId('cluster-overview-mode').getByRole('button', { name: 'Map', exact: true }).click();
@@ -156,7 +157,8 @@ test('clicking a dot focuses its cluster in the read panel; Unmerge toggles; ses
   const fresh = await page.context().newPage();
   fresh.on('pageerror', e => errors.push(e.message));
   await openAt(fresh, server);
-  await fresh.getByTestId('settings-rail-file').click();
+  await fresh.getByTestId('settings-rail-toggle').click();
+  await fresh.getByTestId('settings-tab-file').click();
   const fileInput = fresh.getByTestId('restore-session-file-input');
   const imported = fresh.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await fileInput.setInputFiles(sessionPath);

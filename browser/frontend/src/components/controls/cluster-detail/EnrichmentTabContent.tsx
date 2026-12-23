@@ -1,4 +1,5 @@
 import { useEffect, useRef, useMemo, useCallback, useState } from 'react';
+import { HubDifferentialLink } from '../../../features/hub/HubDifferentialLink';
 import { ChartMaximizeButton } from '../../charts/ChartMaximizeButton';
 import { ChartSaveButton } from '../../charts/ChartSaveButton';
 import type { ColorRule } from '../../../types';
@@ -566,6 +567,7 @@ export function EnrichmentTabContent({
         </div>
       </div>
       <ClusterPickChips clusters={clusterData} picks={picks} testId="differences-picks" />
+      <HubDifferentialLink pickKeys={pickKeys} picked={picks.picked} />
       <div className="relative group">
         <canvas
           ref={canvasRef}

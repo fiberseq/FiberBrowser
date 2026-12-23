@@ -69,9 +69,14 @@ def _bam_options(state, bam_path, chrom, kwargs):
     from services.read_edge_cache import edge_fetch_regions
     if edge_fetch_regions.get() is not None:
         kwargs['fetch_regions'] = edge_fetch_regions.get()
+    if unclipped_spans.get():
+        kwargs['keep_source_spans'] = True
     return kwargs
 
 
+# Set by an analysis that reads every call whole (State rules, audit 63 e8): its reads keep each call's reference span
+# unclipped by the region (``source_intervals``, primary and layers). Its own cache entry (working_sets.read_load_token).
+unclipped_spans: ContextVar[bool] = ContextVar("unclipped_spans", default=False)
 # Set by a view's full set built after its first paint (compact_all ``background=true``): its reads
 # are decoded on this many decode worker processes, whatever the view's depth. The view's datasets
 # share the configured decode workers (0: off).
@@ -119,6 +124,48 @@ def _named_offsets(bam_path, chrom, start, end, kwargs, scoped):
         return None
 
 
+def _record_cluster_sample_extents(scoped, cluster_sample, bam_path, start: int, end: int, reads,
+                                   *, record_kept: bool = True) -> None:
+    """Populate sampler kept/skipped alignment extents after a named/parallel cluster-sample decode.
+
+    ``path_totals`` was counted over the clustering sample's own viewport ``[cluster_sample.start, cluster_sample.end)``,
+    whereas ``start..end`` here may be a wider broad-prefetch window containing it. Anchor kept counts and synthetic
+    skipped extents to the sample's viewport so ``sampling_info`` over that viewport reports exact totals."""
+    cs_start = int(getattr(cluster_sample, "start", 0) or 0)
+    cs_end = int(getattr(cluster_sample, "end", 0) or 0)
+    if cs_end > cs_start and start <= cs_start and end >= cs_end:
+        ext_start, ext_end = cs_start, cs_end
+    else:
+        ext_start, ext_end = start, end
+    kept = 0
+    kept_span = 0
+    for r in reads:
+        rs = r.get("reference_start")
+        re_ = r.get("reference_end")
+        if isinstance(rs, int) and isinstance(re_, int):
+            if record_kept:
+                scoped.kept(rs, re_)
+            if rs < ext_end and re_ > ext_start:
+                kept += 1
+                if rs <= ext_start and re_ >= ext_end:
+                    kept_span += 1
+    path_total = path_span = None
+    for p, pt, ps in getattr(cluster_sample, "path_totals", ()) or ():
+        if p == bam_path:
+            path_total, path_span = pt, ps
+            break
+    if path_total is None:
+        path_total = int(getattr(cluster_sample, "total", 0) or 0)
+        path_span = 0
+    skip_total = max(0, path_total - kept)
+    skip_span = min(skip_total, max(0, path_span - kept_span))
+    for _ in range(skip_span):
+        scoped.skip(ext_start, ext_end)
+    non_span_end = min(ext_end, ext_start + 1) if ext_end > ext_start else ext_end
+    for _ in range(skip_total - skip_span):
+        scoped.skip(ext_start, non_span_end)
+
+
 def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
     """Load BAM compact reads without routing through server compatibility wrappers."""
     kwargs = _bam_options(state, bam_path, chrom, kwargs)
@@ -127,11 +174,12 @@ def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
     from services.background_work import is_interactive_read, is_speculative_read
     from services.read_stream import is_prefetch
     from services.packed_reads import bounded_analysis
-    from services.read_sampling import active_sampler
+    from services.read_sampling import active_sampler, named_decode
     from services.cluster_sample import cluster_sample_scope
     speculative = is_prefetch() or is_speculative_read()
     fp_workers = first_paint_on_workers.get()
     scoped = active_sampler()
+    cluster_sample = cluster_sample_scope.get()
     if (fp_workers > 1 and workers > 1 and not speculative and scoped is not None and scoped.only_ids is not None and scoped.exact_ids
             and scoped.max_records is None and os.path.isfile(bam_path) and not kwargs.get('circular')
             and not bounded_analysis.get() and not _bam_requires_wrap(bam_path, chrom, kwargs)):
@@ -139,16 +187,22 @@ def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
         from services.parallel_reads import parallel_bam_reads
         options = {key: value for key, value in kwargs.items() if key != 'bam_handle_getter'}
         options['_only_ids'] = sorted(scoped.only_ids)
+        if _named_decode_active():
+            options['_named_decode'] = True
+            offsets = _named_offsets(bam_path, chrom, start, end, kwargs, scoped)
+            if offsets is not None:
+                options['_named_offsets'] = offsets
         return parallel_bam_reads(bam_path, chrom, start, end, options, min(workers, fp_workers), capacity=workers,
                                   estimated_total=len(scoped.only_ids))
+    named_active = _named_decode_active()
     if (scoped is not None and scoped.only_ids is not None and scoped.max_records is None and workers > 1
             and not speculative
-            and len(scoped.only_ids) >= NAMED_PARALLEL_MIN_IDS and _named_decode_active()
+            and len(scoped.only_ids) >= NAMED_PARALLEL_MIN_IDS and (named_active or cluster_sample is not None)
             and not _live_nuc_outputs(bam_path, kwargs)
             and os.path.isfile(bam_path) and not kwargs.get('circular') and not bounded_analysis.get()
             and not _bam_requires_wrap(bam_path, chrom, kwargs)):
-        # A large named load (a cluster refill's visible clusters): the same named decode, split by name across
-        # worker processes (each passes over the other records on their names).
+        # A large named load (a cluster refill's visible clusters or a deep cluster preparation sample):
+        # the same named decode, split by name across worker processes.
         from services.parallel_reads import parallel_bam_reads
         options = {key: value for key, value in kwargs.items() if key != 'bam_handle_getter'}
         options.update(_only_ids=sorted(scoped.only_ids), _raw_aliases=sorted(scoped.raw_aliases or ()),
@@ -156,20 +210,35 @@ def build_direct_bam_reads(state, bam_path, chrom, start, end, **kwargs):
         offsets = _named_offsets(bam_path, chrom, start, end, kwargs, scoped)
         if offsets is not None:
             options['_named_offsets'] = offsets
-        return parallel_bam_reads(bam_path, chrom, start, end, options, workers, capacity=workers,
-                                  estimated_total=len(scoped.only_ids))
+        reads = parallel_bam_reads(bam_path, chrom, start, end, options, workers, capacity=workers,
+                                   estimated_total=len(scoped.only_ids))
+        if cluster_sample is not None and not named_active:
+            _record_cluster_sample_extents(scoped, cluster_sample, bam_path, start, end, reads)
+        return reads
     # Sampled first views still decompress every fetched BAM record. htslib's
     # bounded native threads accelerate that work without changing the sample.
     # Keep the reader request-local: pooled files must not leave one idle native
     # thread pool per BAM in the shared handle cache.
-    if ((is_interactive_read() or cluster_sample_scope.get() is not None) and not is_prefetch()
-            and active_sampler() is not None and active_sampler().level > 0
-            and config.get('bam_threads', 1) > 1 and os.path.isfile(bam_path)
-            and kwargs.get('bam_handle_getter') is get_bam_handle):
-        from services.bam_handles import transient_bam_handle
-        with transient_bam_handle(bam_path, threads=config['bam_threads']) as bam:
-            kwargs['bam_handle_getter'] = lambda path: bam if path == bam_path else get_bam_handle(path)
-            return build_compact_reads_from_bam(bam_path, chrom, start, end, **kwargs)
+    if ((is_interactive_read() or cluster_sample is not None) and not is_prefetch()
+            and scoped is not None and scoped.level > 0
+            and os.path.isfile(bam_path)):
+        use_named_cs = (cluster_sample is not None and not named_active
+                        and scoped.only_ids is not None and not bounded_analysis.get())
+        named_tok = named_decode.set(True) if use_named_cs else None
+        try:
+            if config.get('bam_threads', 1) > 1 and kwargs.get('bam_handle_getter') is get_bam_handle:
+                from services.bam_handles import transient_bam_handle
+                with transient_bam_handle(bam_path, threads=config['bam_threads']) as bam:
+                    kwargs['bam_handle_getter'] = lambda path: bam if path == bam_path else get_bam_handle(path)
+                    reads = build_compact_reads_from_bam(bam_path, chrom, start, end, **kwargs)
+            else:
+                reads = build_compact_reads_from_bam(bam_path, chrom, start, end, **kwargs)
+        finally:
+            if named_tok is not None:
+                named_decode.reset(named_tok)
+        if use_named_cs:
+            _record_cluster_sample_extents(scoped, cluster_sample, bam_path, start, end, reads, record_kept=False)
+        return reads
     on_workers = full_set_on_workers.get()
     if (workers > 1 and not bounded_analysis.get()
             and (on_workers or full_working_set_parallel.get() or not is_interactive_read())

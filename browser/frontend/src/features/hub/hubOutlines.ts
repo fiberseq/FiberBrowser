@@ -14,6 +14,8 @@ import { mainGenomeKey } from '../../utils/regionNavigation';
 import { displaySpan, inThisGenome, regionOf } from './frames';
 import type { HubSelected } from './hubState';
 import { hitSelectionEntry } from './hubState';
+import { clickHubEntry, hubSelection } from './hubSelectionStore';
+import { hubOutlinesEntry } from './selectionModel';
 import { scanSets, useHubData } from './hubData';
 
 export const HUB_OUTLINE_KIND = 'hub';
@@ -43,13 +45,8 @@ export function hubHitTargetsFor(s: BrowserState, selected: HubSelected[], avail
   const out: AnalysisOutline[] = [];
   for (const h of hits) {
     const isSelected = selected.some(x => x.setId === h.setId && x.hitId === h.hitId);
-    const clickable = { selected: isSelected, onSelect: (additive: boolean) => {
-      useBrowserStore.getState().setFeatureHub(cur => {
-        const has = cur.selected.some(x => x.setId === h.setId && x.hitId === h.hitId);
-        return { selected: additive ? has ? cur.selected.filter(x => x.setId !== h.setId || x.hitId !== h.hitId) : [...cur.selected, h]
-          : has && cur.selected.length === 1 ? [] : [h] };
-      });
-    } };
+    // A click selects the hit in the one selection (selectedFeatures, HUB_32 P2).
+    const clickable = { selected: isSelected, onSelect: (additive: boolean) => clickHubEntry(h, additive) };
     const label = h.label || h.typeId;
     const t = displaySpan(h);
     if (t) {
@@ -88,7 +85,7 @@ export function installHubOutlines(): void {
   let lastHits: unknown = null;
   let lastHidden: unknown = null;
   const sync = (s: BrowserState) => {
-    const selected = s.featureHub?.selected ?? [];
+    const selected = hubSelection(s);
     const data = useHubData.getState();
     if (selected === last && s.panels === lastPanels && s.datasets === lastDatasets && data === lastHits && s.featureHub.ui.hiddenSets === lastHidden) return;
     lastHits = data;
@@ -99,7 +96,9 @@ export function installHubOutlines(): void {
     const sets = [...scanSets(data.scans).map(set => ({ ...set, source: { kind: 'inline' as const, hits: data.hits[set.setId]?.hits ?? [] } })), ...data.providers];
     const available = sets.filter(set => !s.featureHub.ui.hiddenSets.includes(set.setId)).flatMap(set => set.source.kind === 'inline'
       ? set.source.hits.map(h => hitSelectionEntry(set, h)) : []);
-    const next = hubOutlinesFor(s, selected);
+    // The selection's own tracks mark what they draw (class tracks, NFR and geometry tracks): the hub outlines only
+    // the rest, so no box covers a track's selected class (one selection, HUB_32 P2).
+    const next = hubOutlinesFor(s, selected.filter(hubOutlinesEntry));
     useAnalysisRegionStore.getState().setHitTargets(HUB_OUTLINE_KIND, hubHitTargetsFor(s, selected, available).filter(o => !o.selected));
     const cur = useAnalysisRegionStore.getState().outlines[HUB_OUTLINE_KIND] ?? [];
     if (!next.length && !cur.length) return;

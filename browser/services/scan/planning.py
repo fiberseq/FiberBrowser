@@ -37,6 +37,10 @@ class ScanPlanError(ValueError):
     """A scan request that cannot be planned (no FiberHMM scan engine, unsupported datasets, bad scope)."""
 
 
+
+import threading as _threading
+_RESOLVE_LOCK = _threading.Lock()
+
 def scan_engine():
     """FiberHMM's scan package, configured the way inference is (paired source first), or a clear error."""
     from services.fiberhmm_runtime import configure_fiberhmm_runtime
@@ -352,7 +356,10 @@ def _build_plan(state, request: dict) -> dict:
         peaks.setdefault('row_rule', 'records')
         params = {**params, 'peaks': peaks}
     try:
-        resolved_mods = resolve_modules(modules, params, dict(raw_policy.get('caps') or {}))
+        # One at a time: the first resolve imports FiberHMM's module code (NFR imports scikit-learn), and two plan
+        # requests importing it at once in worker threads fail on a partially initialised module.
+        with _RESOLVE_LOCK:
+            resolved_mods = resolve_modules(modules, params, dict(raw_policy.get('caps') or {}))
     except ValueError as error:
         raise ScanPlanError(str(error)) from None
     # Each module scans into its own cache directory, so a module subset never rewrites another module's

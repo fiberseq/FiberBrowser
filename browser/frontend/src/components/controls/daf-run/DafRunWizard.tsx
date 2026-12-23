@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { helpNodes, helpPlain } from '../../../utils/helpText';
 import {
   cancelGenomeDownload, getGenomeDownload, getGenomeDownloadSize, getPipelineStatus, scanReads, startGenomeDownload,
   submitRun, validateRun,
@@ -14,6 +15,7 @@ import {
   genomeDownloadText, hintText, sampleNameError, sampleOutdir, samplesFromScan, stepIssues, type WizardState, type WizardStep,
 } from '../../../utils/dafRun';
 import { useDafRunStore } from './dafRunStore';
+import { CpgMaskControl } from './CpgMaskControl';
 import { confirmLargeDownload, formatDownloadSize } from '../../../utils/downloadSize';
 
 const AUTO_OPEN_KEY = 'fiberbrowser.dafRun.autoOpen';
@@ -66,9 +68,9 @@ async function droppedReadFiles(items: DataTransferItemList | null, files: FileL
 const INPUT = 'text-[12px] px-2 py-1 border rounded bg-white dark:bg-gray-900 dark:border-gray-600 dark:text-gray-200 min-w-0';
 const BUTTON = 'px-2.5 py-1 rounded border text-[12px] border-gray-300 dark:border-white/15 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-white/10 disabled:opacity-40';
 
-function TriSelect({ value, onChange, testId }: { value: TriState; onChange: (v: TriState) => void; testId?: string }) {
+function TriSelect({ value, onChange, testId, disabled }: { value: TriState; onChange: (v: TriState) => void; testId?: string; disabled?: boolean }) {
   return (
-    <select className={INPUT} value={value} onChange={e => onChange(e.target.value as TriState)} data-testid={testId}>
+    <select className={INPUT} value={value} disabled={disabled} onChange={e => onChange(e.target.value as TriState)} data-testid={testId}>
       <option value="auto">Automatic (default)</option>
       <option value="on">On</option>
       <option value="off">Off</option>
@@ -107,10 +109,10 @@ export function DoradoLine({ dorado, checking, onCheck, compact = false }: {
 function OptionRow({ label, help, children }: { label: string; help: string; children: React.ReactNode }) {
   return (
     <label className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)] items-center gap-2 text-[12px]">
-      <span className="text-gray-700 dark:text-gray-200" title={help}>{label}</span>
+      <span className="text-gray-700 dark:text-gray-200" title={helpPlain(help)}>{label}</span>
       <span className="flex flex-col gap-0.5 min-w-0">
         {children}
-        <span className="text-[11px] text-gray-400">{help}</span>
+        <span className="text-[11px] text-gray-400">{helpNodes(help)}</span>
       </span>
     </label>
   );
@@ -893,14 +895,14 @@ export function DafRunWizard() {
                   <option value="collapse">Collapse to one read per cluster</option>
                 </select>
               </OptionRow>
-              <OptionRow label="SNP screen" help="Find recurrent C→T/G→A SNPs and mask them from deamination calls (automatic when coverage allows).">
+              <OptionRow label="Find and mask SNPs" help="Find sites where most reads carry a C→T or G→A change (a SNP, not a deamination) and leave them out of calling. Automatic when coverage allows.">
                 <TriSelect value={state.options.snp_screen} onChange={v => setOption('snp_screen', v)} testId="daf-run-opt-snp" />
               </OptionRow>
-              <OptionRow label="SNP mask (BED)" help="Your own SNP sites to mask (optional).">
+              <OptionRow label="Your SNP sites (BED)" help="Optional: a BED file of known SNP sites to leave out of calling.">
                 <input className={INPUT} value={state.options.snp_mask} onChange={e => setOption('snp_mask', e.target.value)} placeholder="/path/to/snps.bed" data-testid="daf-run-opt-snp-mask" />
               </OptionRow>
-              <OptionRow label="Chimera filter" help="Skip strand-swap chimeras (C→T in one part of a read, G→A in another).">
-                <label className="flex items-center gap-1.5"><input type="checkbox" checked={state.options.chimera_filter} onChange={e => setOption('chimera_filter', e.target.checked)} data-testid="daf-run-opt-chimera" /> Filter chimeras (default)</label>
+              <OptionRow label="Flag chimeric reads" help="Reads with C→T changes in one part and G→A in another (strand-swap chimeras) are kept in the BAM, marked, and not called. Untick to turn the check off and call every read.">
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={state.options.chimera_filter} onChange={e => setOption('chimera_filter', e.target.checked)} data-testid="daf-run-opt-chimera" /> Flag, keep uncalled (default)</label>
               </OptionRow>
               </>}
               <OptionRow label="Alignments" help="Which alignment records to keep and call: a read's primary and supplementary alignments (both sides of a split read; FiberHMM 3.0's default), the primary alignment only, or all of them.">
@@ -910,7 +912,7 @@ export function DafRunWizard() {
                   <option value="all">All alignments</option>
                 </select>
               </OptionRow>
-              <OptionRow label="ML threshold" help="Minimum modification probability (0-255) for MM/ML input; blank = the chemistry's default. Binary DAF input ignores it.">
+              <OptionRow label="Modification probability cutoff" help="For reads with modification probabilities (MM/ML tags): the lowest probability, 0–255, counted as a mark. Blank uses the chemistry's default; DAF reads read from the sequence ignore it.">
                 <input
                   type="number"
                   min={0}
@@ -922,7 +924,7 @@ export function DafRunWizard() {
                   data-testid="daf-run-opt-ml"
                 />
               </OptionRow>
-              <OptionRow label="Minimum MAPQ" help="Alignments below this mapping quality are not called. Always passed to FiberHMM as --min-mapq (0: no MAPQ filter).">
+              <OptionRow label="Minimum mapping quality" help="Alignments below this mapping quality (MAPQ) are not called. 0 calls every alignment. `--min-mapq`">
                 <input
                   type="number"
                   min={0}
@@ -935,8 +937,8 @@ export function DafRunWizard() {
                 />
               </OptionRow>
               {NUC_RECALL_ENZYMES.includes(state.enzyme as Enzyme) && (
-                <OptionRow label="Nucleosome recall" help={TOPOLOGY_HELP}>
-                  <select className={INPUT} value={state.options.nuc_recall_policy ?? 'conservative'} title={TOPOLOGY_HELP}
+                <OptionRow label="Nucleosome calling" help={TOPOLOGY_HELP}>
+                  <select className={INPUT} value={state.options.nuc_recall_policy ?? 'conservative'} title={helpPlain(TOPOLOGY_HELP)}
                     onChange={e => setOption('nuc_recall_policy', e.target.value as NonNullable<PipelineOptions['nuc_recall_policy']>)}
                     data-testid="daf-run-opt-nuc-recall">
                     <option value="conservative">Conservative (default)</option>
@@ -946,14 +948,24 @@ export function DafRunWizard() {
               )}
               {state.enzyme === 'ddda' && (
                 <>
-                  <OptionRow label="CpG-aware recall (DddA)" help="Exclude CpG observations outside unmethylated islands from footprint recall (on by default for DddA).">
-                    <TriSelect value={state.options.use_m5c} onChange={v => setOption('use_m5c', v)} testId="daf-run-opt-m5c" />
+                  <OptionRow label="CpG mask (DddA)" help="Which CpGs DddA calling leaves out. DddA cannot mark methylated CpGs, so in mammals they would look like footprints.">
+                    <CpgMaskControl className={INPUT}
+                      value={state.options.use_m5c === 'off' ? 'off' : state.options.cpg_mask_policy ?? 'unmethylated-only'}
+                      policies={status?.cpg_mask_policies}
+                      onChange={v => {
+                        // Off is FiberHMM's --no-use-m5c; a policy undoes it.
+                        setOption('cpg_mask_policy', v);
+                        if (v === 'off') setOption('use_m5c', 'off');
+                        else if (state.options.use_m5c === 'off') setOption('use_m5c', 'auto');
+                      }}
+                      testId="daf-run-opt-cpg-mask" />
                   </OptionRow>
-                  <OptionRow label="CpG masking policy" help="Keep CpGs only inside unmethylated islands (default), or mask only methylated spans.">
-                    <select className={INPUT} value={state.options.cpg_mask_policy} onChange={e => setOption('cpg_mask_policy', e.target.value as PipelineOptions['cpg_mask_policy'])}>
-                      <option value="unmethylated-only">Unmethylated-only (default)</option>
-                      <option value="methylated-only">Methylated-only</option>
-                    </select>
+                  <OptionRow label="CpG mask switch (DddA)" help={state.options.cpg_mask_policy === 'off'
+                    ? 'Off, as the CpG mask above: every CpG counts.'
+                    : 'Turns the CpG mask above on or off for every calling step. Automatic: on for DddA. `--use-m5c / --no-use-m5c`'}>
+                    <TriSelect value={state.options.cpg_mask_policy === 'off' ? 'off' : state.options.use_m5c}
+                      onChange={v => setOption('use_m5c', v)} testId="daf-run-opt-m5c"
+                      disabled={state.options.cpg_mask_policy === 'off'} />
                   </OptionRow>
                 </>
               )}

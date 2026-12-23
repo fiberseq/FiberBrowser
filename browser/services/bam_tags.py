@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import array
 import json
 import re
 from typing import Dict, List, Optional
+
+import numpy as np
 
 from services.diagnostics import env_flag_enabled, log_if_enabled
 
@@ -46,14 +49,26 @@ _CALL_GROUPS = ("nuc", "msp", "tf")
 def ma_head_strand_index(head: str) -> int:
     """Position of an MA section head's strand character: the first ``+``, ``-`` or ``.`` (FiberHMM 3.2.0's
     ``parse_ma_tag`` split), -1 when it has none."""
-    return next((i for i, c in enumerate(head) if c in "+-."), -1)
+    p = head.find("+")
+    m = head.find("-")
+    d = head.find(".")
+    if p >= 0:
+        if m >= 0 and m < p:
+            p = m
+        if d >= 0 and d < p:
+            p = d
+        return p
+    if m >= 0:
+        return d if (d >= 0 and d < m) else m
+    return d
 
 
 # One interval token as FiberHMM's parse_ma_tag reads it (``int(start)``-``int(length)``); empty tokens are skipped.
 # Python's int() also takes digit groups joined by single underscores (1_000).
 _MA_INT = r"\d+(?:_\d+)*"
 _MA_BODY_RE = re.compile(rf"(?:\s*\+?{_MA_INT}\s*-\s*[+-]?{_MA_INT}\s*)?(?:,(?:\s*\+?{_MA_INT}\s*-\s*[+-]?{_MA_INT}\s*)?)*")
-_MA_DIGITS = str.maketrans("", "", "0123456789")
+# 1..18 digits per integer guarantees signed int64 fits with zero overflow risk in np.fromstring.
+_MA_PLAIN_BODY_RE = re.compile(r"\A\d{1,17}-\d{1,17}(?:,\d{1,17}-\d{1,17})*\Z", re.ASCII)
 
 
 def _ma_body_is_spec(body: str) -> bool:
@@ -61,9 +76,8 @@ def _ma_body_is_spec(body: str) -> bool:
     falling back to ``_MA_BODY_RE.fullmatch`` for whitespace, signs, underscores, or empty tokens."""
     if not body:
         return True
-    if body[0] != "-" and body[-1] != "-" and ",-" not in body and "-," not in body:
-        if body.translate(_MA_DIGITS) == "-," * body.count(",") + "-":
-            return True
+    if _MA_PLAIN_BODY_RE.match(body) is not None:
+        return True
     return _MA_BODY_RE.fullmatch(body) is not None
 
 
@@ -224,8 +238,142 @@ def record_footprint_qualities(read, legacy_frame=None) -> Optional[list]:
     return None
 
 
+def _read_ma_only(read, ma_frame=None, family_contracts=None):
+    """Fetch only the active MA (else Ma) string and its frame/contracts without reading AQ or AN.
+    Returns ``(ma_str, tag_frame, contracts)`` or None when the read has neither MA nor Ma."""
+    has_tag = getattr(read, "has_tag", None)
+    if not callable(has_tag):
+        return None
+    has_ma = has_tag("MA")
+    has_ma_lo = has_tag("Ma")
+    if not has_ma and not has_ma_lo:
+        return None
+    if ma_frame is None:
+        ma_frame, header_contracts = _record_ma_context(read)
+        family_contracts = header_contracts if family_contracts is None else family_contracts
+    if has_ma:
+        ma_val = read.get_tag("MA")
+        if has_ma_lo and not ma_tag_is_spec(str(ma_val)):
+            return read.get_tag("Ma"), MA_ALL_MOLECULAR, family_contracts
+        return ma_val, ma_frame, family_contracts
+    return read.get_tag("Ma"), MA_ALL_MOLECULAR, family_contracts
+
+
+def _fast_ma_nuc_eval(read, ma_str, tag_frame, family_contracts, *, threshold: int = 0):
+    """Fast single-pass MA nuc evaluator for ``min_fp_quality == 0``.
+
+    Returns ``(called, count)`` when decided cleanly from a spec MA tag carrying a non-empty
+    ``nuc`` section on a fast-path CIGAR shape, or None to fall back to the general path.
+    When ``threshold > 0``, stops counting early once ``count >= threshold`` and returns
+    ``(True, 0)`` immediately when total ``nuc`` intervals < ``threshold`` (exact because
+    mapped count <= total nuc intervals).
+    """
+    if not isinstance(ma_str, str):
+        return None
+    from services.gap_screen import _cigar_fast_mapped_shape, _sections
+    try:
+        sections = _sections(ma_str)
+    except Exception:
+        return None
+    if sections is None:
+        return None
+    read_length = getattr(read, "query_length", 0) or 0
+    is_reverse = bool(getattr(read, "is_reverse", False))
+    group_frame = ma_group_frame(tag_frame)
+    contracts = family_contracts or {}
+    spec_by_name: Dict[str, str] = {}
+    nuc_sections = []
+    total_nuc = 0
+    has_nuc = False
+    for name, strand, qualspec, body, _base, calls in sections:
+        if not name or spec_by_name.setdefault(name, qualspec) != qualspec:
+            continue
+        if name == "nuc":
+            has_nuc = True
+            if calls > 0:
+                molecular = (
+                    group_frame.is_molecular(name, strand)
+                    or contracts.get(name, {}).get("coordinates") == CONSENSUS_MOLECULAR_COORDINATES
+                )
+                nuc_sections.append((body, calls, bool(molecular and is_reverse and read_length)))
+                total_nuc += calls
+    if not has_nuc or total_nuc == 0:
+        return None
+    if threshold > 0 and total_nuc < threshold:
+        return True, 0
+    shape = _cigar_fast_mapped_shape(read)
+    if shape is None:
+        return None
+    aligned_blocks, first, last = shape
+    leading_clip = first > 0
+    count = 0
+    if threshold > 0:
+        for body, calls, flip in nuc_sections:
+            for token in body.split(","):
+                dash = token.find("-")
+                q_start = int(token[:dash]) - 1
+                length = int(token[dash + 1:])
+                if flip:
+                    q_start = read_length - (q_start + length)
+                end = q_start + length - 1
+                if first <= q_start < last:
+                    count += 1
+                    if count >= threshold:
+                        return True, count
+                elif aligned_blocks == 1:
+                    if end >= q_start and q_start < last and end >= first:
+                        count += 1
+                        if count >= threshold:
+                            return True, count
+                elif q_start < first:
+                    if (end >= q_start and end >= first) if leading_clip else True:
+                        count += 1
+                        if count >= threshold:
+                            return True, count
+        return True, count
+
+    import numpy as np
+    for body, calls, flip in nuc_sections:
+        if calls >= 6:
+            arr = np.fromstring(body.replace("-", ","), dtype=np.int64, sep=",").reshape(-1, 2)
+            starts = arr[:, 0] - 1
+            lengths = arr[:, 1]
+            if flip:
+                starts = read_length - (starts + lengths)
+            in_span = (starts >= first) & (starts < last)
+            n_in = int(in_span.sum())
+            count += n_in
+            if n_in < len(starts):
+                rem_s = starts[~in_span]
+                rem_l = lengths[~in_span]
+                rem_e = rem_s + rem_l - 1
+                if aligned_blocks == 1:
+                    count += int(((rem_e >= rem_s) & (rem_s < last) & (rem_e >= first)).sum())
+                else:
+                    before = rem_s < first
+                    if leading_clip:
+                        count += int((before & (rem_e >= rem_s) & (rem_e >= first)).sum())
+                    else:
+                        count += int(before.sum())
+        else:
+            for token in body.split(","):
+                dash = token.find("-")
+                q_start = int(token[:dash]) - 1
+                length = int(token[dash + 1:])
+                if flip:
+                    q_start = read_length - (q_start + length)
+                end = q_start + length - 1
+                if first <= q_start < last:
+                    count += 1
+                elif aligned_blocks == 1:
+                    count += end >= q_start and q_start < last and end >= first
+                elif q_start < first:
+                    count += (end >= q_start and end >= first) if leading_clip else 1
+    return True, int(count)
+
+
 def record_passes_call_rule(read, hide_uncalled=None, min_footprints=None, min_fp_quality=None,
-                            legacy_frame=None) -> bool:
+                            legacy_frame=None, *, ma_frame=None, family_contracts=None) -> bool:
     """Min footprints on one BAM record, for paths that read records themselves (not through the compact loader or
     a working set): kept unless the uncalled-read rule is on and the record has no footprint calls
     (``read_has_footprint_calls``), or it has fewer footprint calls than the threshold (``record_footprint_count``).
@@ -245,8 +393,9 @@ def record_passes_call_rule(read, hide_uncalled=None, min_footprints=None, min_f
     if min_fp_quality is None:
         from services.signal_evidence import request_min_fp_quality
         min_fp_quality = request_min_fp_quality()
-    if (int(min_fp_quality or 0) > 0 and not getattr(read, "is_qcfail", False)
-            and _quality_empties_legacy_record(read, int(min_fp_quality), legacy_frame)):
+    q_floor = int(min_fp_quality or 0)
+    if (q_floor > 0 and not getattr(read, "is_qcfail", False)
+            and _quality_empties_legacy_record(read, q_floor, legacy_frame)):
         # Footprint quality before any threshold shortcut (audit 63 B-H4): the loader drops a legacy record whose
         # every footprint call falls below it, at any Min footprints ("All reads" included).
         return False
@@ -254,14 +403,61 @@ def record_passes_call_rule(read, hide_uncalled=None, min_footprints=None, min_f
         return True
     if getattr(read, "is_qcfail", False) or getattr(read, "is_supplementary", False):
         return True
+    if q_floor == 0 and callable(getattr(read, "has_tag", None)):
+        ma_only = _read_ma_only(read, ma_frame, family_contracts)
+        if ma_only is not None:
+            fast = _fast_ma_nuc_eval(read, ma_only[0], ma_only[1], ma_only[2], threshold=threshold)
+            if fast is not None:
+                return fast[1] >= threshold if threshold > 0 else fast[0]
+        else:
+            # No MA/Ma tag: check legacy ns/nl or as/al directly without invoking MA screens.
+            starts, lengths = interval_tag_pair(read, "ns", "nl")
+            if starts is not None:
+                if len(starts):
+                    if threshold <= 0:
+                        return True
+                    if len(starts) < threshold:
+                        return False
+                    return _mapped_legacy_count(read, starts, lengths, record_legacy_frame(read, legacy_frame)) >= threshold
+                # Empty ns/nl pair: footprint_call_count is 0 (never falls through to as/al complement),
+                # while read_has_footprint_calls still checks non-empty as/al for threshold <= 0.
+                if threshold > 0:
+                    return False
+                msp_starts, _msp_lengths = interval_tag_pair(read, "as", "al")
+                if msp_starts is not None and len(msp_starts):
+                    return True
+                return not hide_uncalled
+            msp_starts, msp_lengths = interval_tag_pair(read, "as", "al")
+            if msp_starts is not None and len(msp_starts):
+                if threshold <= 0:
+                    return True
+                from services.compact_read_loader import msp_complement
+                comp_starts, comp_lengths = msp_complement(msp_starts, msp_lengths, getattr(read, "query_length", 0) or 0)
+                return _mapped_legacy_count(read, comp_starts, comp_lengths, record_legacy_frame(read, legacy_frame)) >= threshold
+            return not hide_uncalled and threshold <= 0
     from services.gap_screen import footprints_at_least
-    if threshold > 0 and footprints_at_least(read, threshold, int(min_fp_quality or 0)):
+    if threshold > 0 and footprints_at_least(read, threshold, q_floor):
         return True     # proven without the full count (enough nuc calls inside the aligned span)
     if not read_has_footprint_calls(read):
         return not hide_uncalled and threshold <= 0   # as the loaders: 0 calls fall to a threshold too
     if threshold <= 0:
         return True
-    return record_footprint_count(read, min_fp_quality, legacy_frame) >= threshold
+    return record_footprint_count(read, q_floor, legacy_frame) >= threshold
+
+
+def record_is_legacy_quality_gated(read) -> bool:
+    """A record whose footprints are legacy ns/nl calls only, with qualities (no MA tag): the compact loader drops it
+    when no call reaches a footprint quality (``_quality_empties_legacy_record``). Compact SV entries carry it so
+    the rule holds there too (merge audit 63 Codex 321 r1 #4)."""
+    if not callable(getattr(read, "has_tag", None)):
+        return False
+    try:
+        if read.has_tag("MA") or read.has_tag("Ma"):
+            return False
+        starts, _lengths = interval_tag_pair(read, "ns", "nl")
+        return starts is not None and bool(len(starts)) and read.has_tag("nq")
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def _quality_empties_legacy_record(read, min_fp_quality: int, legacy_frame=None) -> bool:
@@ -427,8 +623,13 @@ def footprint_call_count(read, legacy_frame=None, ma_frame=None, family_contract
     TF-only record). 0 for an uncalled record. ``legacy_frame``: the file's legacy-tag frame
     (``services.legacy_frame.bam_legacy_frame_for``; default: decided per read)."""
     try:
+        ma_only = _read_ma_only(read, ma_frame, family_contracts)
+        if ma_only is not None:
+            fast = _fast_ma_nuc_eval(read, ma_only[0], ma_only[1], ma_only[2], threshold=0)
+            if fast is not None:
+                return fast[1]
         from services.compact_read_loader import msp_complement
-        arrays = record_ma_call_arrays(read, ma_frame, family_contracts)
+        arrays = record_ma_call_arrays(read, ma_frame, family_contracts) if ma_only is not None else {}
         read_length = getattr(read, "query_length", 0) or 0
         if "nuc" in arrays:
             return _mapped_legacy_count(read, arrays["nuc"][0], arrays["nuc"][1], legacy_frame, seq_frame=True)
@@ -443,20 +644,78 @@ def footprint_call_count(read, legacy_frame=None, ma_frame=None, family_contract
             comp_starts, comp_lengths = msp_complement(msp_starts, msp_lengths, read_length)
             return _mapped_legacy_count(read, comp_starts, comp_lengths, legacy_frame)
         from services.compact_read_loader import ma_footprint_count
-        for tag in ("MA", "Ma"):
-            # A rejected MA beside an Ma: the Ma's calls (as read_has_footprint_calls and the loaders take them).
-            if read.has_tag(tag) and (tag == "Ma" or not read.has_tag("Ma") or ma_tag_is_spec(str(read.get_tag(tag)))):
-                return ma_footprint_count(read.get_tag(tag))
+        if ma_only is not None:
+            return ma_footprint_count(ma_only[0])
     except (KeyError, ValueError, TypeError, AttributeError):
         pass
     return 0
 
 
-def footprint_call_summary(read, legacy_frame=None) -> tuple[bool, int]:
+def footprint_call_summary(read, legacy_frame=None, *, ma_frame=None, family_contracts=None) -> tuple[bool, int]:
     """``(called, footprint calls)``: ``read_has_footprint_calls`` and, for a called
     record, ``footprint_call_count`` (0 for an uncalled one)."""
-    called = read_has_footprint_calls(read)
-    return called, (footprint_call_count(read, legacy_frame) if called and callable(getattr(read, "has_tag", None)) else 0)
+    if not callable(getattr(read, "has_tag", None)):
+        return True, 0
+    ma_only = _read_ma_only(read, ma_frame, family_contracts)
+    if ma_only is not None:
+        fast = _fast_ma_nuc_eval(read, ma_only[0], ma_only[1], ma_only[2], threshold=0)
+        if fast is not None:
+            return fast
+        called = read_has_footprint_calls(read)
+        return called, (footprint_call_count(read, legacy_frame, ma_frame, family_contracts) if called else 0)
+    # No MA/Ma tag: check legacy ns/nl and as/al directly in one pass.
+    try:
+        starts, lengths = interval_tag_pair(read, "ns", "nl")
+        if starts is not None:
+            if len(starts):
+                return True, _mapped_legacy_count(read, starts, lengths, legacy_frame)
+            msp_starts, _msp_lengths = interval_tag_pair(read, "as", "al")
+            return bool(msp_starts is not None and len(msp_starts)), 0
+        msp_starts, msp_lengths = interval_tag_pair(read, "as", "al")
+        if msp_starts is not None and len(msp_starts):
+            from services.compact_read_loader import msp_complement
+            comp_starts, comp_lengths = msp_complement(msp_starts, msp_lengths, getattr(read, "query_length", 0) or 0)
+            return True, _mapped_legacy_count(read, comp_starts, comp_lengths, legacy_frame)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        pass
+    return False, 0
+
+
+def footprint_call_check(read, min_footprints: int, legacy_frame=None, *, ma_frame=None, family_contracts=None) -> tuple[bool, bool]:
+    """Fast ``(called, few_footprints)`` for ``signal_counts``: stops counting once ``min_footprints``
+    mapped calls are confirmed (and skips counting entirely when ``min_footprints <= 0``)."""
+    if not callable(getattr(read, "has_tag", None)):
+        return True, False
+    if min_footprints <= 0:
+        return read_has_footprint_calls(read), False
+    ma_only = _read_ma_only(read, ma_frame, family_contracts)
+    if ma_only is not None:
+        fast = _fast_ma_nuc_eval(read, ma_only[0], ma_only[1], ma_only[2], threshold=min_footprints)
+        if fast is not None:
+            return fast[0], (fast[1] < min_footprints)
+        called = read_has_footprint_calls(read)
+        if not called:
+            return False, False
+        return True, footprint_call_count(read, legacy_frame, ma_frame, family_contracts) < min_footprints
+    try:
+        starts, lengths = interval_tag_pair(read, "ns", "nl")
+        if starts is not None:
+            if len(starts):
+                if len(starts) < min_footprints:
+                    return True, True
+                return True, _mapped_legacy_count(read, starts, lengths, legacy_frame) < min_footprints
+            msp_starts, _msp_lengths = interval_tag_pair(read, "as", "al")
+            if msp_starts is not None and len(msp_starts):
+                return True, True
+            return False, False
+        msp_starts, msp_lengths = interval_tag_pair(read, "as", "al")
+        if msp_starts is not None and len(msp_starts):
+            from services.compact_read_loader import msp_complement
+            comp_starts, comp_lengths = msp_complement(msp_starts, msp_lengths, getattr(read, "query_length", 0) or 0)
+            return True, _mapped_legacy_count(read, comp_starts, comp_lengths, legacy_frame) < min_footprints
+    except (KeyError, ValueError, TypeError, AttributeError):
+        pass
+    return False, False
 
 
 def _header_declares_coord_molecular(hdr: dict) -> bool:
@@ -1557,13 +1816,14 @@ def _daf_mismatches_from_md(read, region_start, region_end):
         return None
     if not isinstance(md, str) or not cigar or not sequence or reference < 0:
         return None
-    segments, deletions = [], []
+    segments = []
+    deletions = []
     md_length = query = 0
     for op, length in cigar:
         if length <= 0:
             return None
         if op in (0, 7, 8):  # M, =, X
-            segments.append((md_length, md_length + length, query, reference))
+            segments.append((md_length, md_length + length, query - md_length, reference - md_length))
             md_length += length
             query += length
             reference += length
@@ -1582,17 +1842,28 @@ def _daf_mismatches_from_md(read, region_start, region_end):
             return None
     if query != len(sequence):
         return None
-    events, md_deletions = [], []
-    position = segment_index = text_end = 0
-    for match in _MD_TOKEN.finditer(md):
-        if match.start() != text_end:
-            return None
-        text_end = match.end()
-        token = match.group()
-        if token[0].isdigit():
+    tokens = _MD_TOKEN.findall(md)
+    if sum(map(len, tokens)) != len(md):
+        return None
+    events = []
+    md_deletions = []
+    seq_upper = sequence.upper()
+    n_segments = len(segments)
+    position = 0
+    segment_index = 0
+    if n_segments:
+        seg_lo, seg_hi, seg_q_off, seg_r_off = segments[0]
+    else:
+        seg_lo = seg_hi = seg_q_off = seg_r_off = 0
+    has_deletions = bool(deletions)
+    for token in tokens:
+        c0 = token[0]
+        if '0' <= c0 <= '9':
             position += int(token)
             continue
-        if token[0] == '^':
+        if c0 == '^':
+            if not has_deletions:
+                return None
             deletion_end = position + len(token) - 1
             if md_deletions and md_deletions[-1][1] == position:
                 md_deletions[-1] = (md_deletions[-1][0], deletion_end)
@@ -1600,24 +1871,23 @@ def _daf_mismatches_from_md(read, region_start, region_end):
                 md_deletions.append((position, deletion_end))
             position = deletion_end
             continue
-        while segment_index < len(segments) and position >= segments[segment_index][1]:
+        while position >= seg_hi:
             segment_index += 1
-        if segment_index == len(segments):
+            if segment_index >= n_segments:
+                return None
+            seg_lo, seg_hi, seg_q_off, seg_r_off = segments[segment_index]
+        if position < seg_lo:
             return None
-        lo, hi, query_start, ref_start = segments[segment_index]
-        if position < lo:
-            return None
-        offset = position - lo
-        ref_position = ref_start + offset
+        ref_position = seg_r_off + position
         if region_start <= ref_position < region_end:
-            ref_base = token.upper()
-            read_base = sequence[query_start + offset].upper()
-            if ref_base == 'C' and read_base == 'T':
-                events.append([int(ref_position - region_start), 1])
-            elif ref_base == 'G' and read_base == 'A':
-                events.append([int(ref_position - region_start), 0])
+            if c0 == 'C' or c0 == 'c':
+                if seq_upper[seg_q_off + position] == 'T':
+                    events.append([ref_position - region_start, 1])
+            elif c0 == 'G' or c0 == 'g':
+                if seq_upper[seg_q_off + position] == 'A':
+                    events.append([ref_position - region_start, 0])
         position += 1
-    if text_end != len(md) or position != md_length or md_deletions != deletions:
+    if position != md_length or md_deletions != deletions:
         return None
     return events
 
@@ -1833,49 +2103,231 @@ def _ma_query_arrays(parsed):
     return starts, ends
 
 
+def _aq_to_numpy(aq_values):
+    """Zero-copy 1-D numpy view of AQ bytes when backed by a buffer (e.g. pysam array.array('B'))."""
+    if aq_values is None or isinstance(aq_values, (int, float, bool, str)):
+        return None
+    if isinstance(aq_values, np.ndarray):
+        return aq_values if aq_values.ndim == 1 else None
+    if isinstance(aq_values, (bytes, bytearray, memoryview)):
+        return np.frombuffer(aq_values, dtype=np.uint8)
+    if isinstance(aq_values, array.array):
+        return np.asarray(memoryview(aq_values))
+    try:
+        arr = np.asarray(aq_values, dtype=np.int64)
+        return arr if arr.ndim == 1 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _parse_plain_intervals_np(body: str):
+    """Parse a validated plain ``start-length,...`` body directly into int64 (starts, ends, lengths) arrays."""
+    arr = np.fromstring(body.replace("-", ","), dtype=np.int64, sep=",").reshape(-1, 2)
+    starts = arr[:, 0] - 1
+    lengths = arr[:, 1]
+    ends = starts + lengths
+    return starts, ends, lengths
+
+
+class ParsedMA:
+    """Single-parse validated MA/AQ/AN tag context shared across ``ma_call_arrays``,
+    ``parse_ma_aq_tags_into_layers``, ``ma_footprint_query_spans``, and ``ma_footprint_call_extent``."""
+
+    __slots__ = (
+        "ma_str", "aq_values", "an_str", "group_frame",
+        "sections", "has_call_group", "_aq_np", "_aq_np_ready",
+        "_section_arrays",
+    )
+
+    def __init__(self, ma_str: str, aq_values, an_str, group_frame, sections, has_call_group: bool):
+        self.ma_str = ma_str
+        self.aq_values = aq_values
+        self.an_str = an_str
+        self.group_frame = group_frame
+        self.sections = sections  # list of (section_index, name, strand, qualspec, body, is_plain)
+        self.has_call_group = has_call_group
+        self._aq_np = None
+        self._aq_np_ready = False
+        self._section_arrays: Dict[int, tuple] = {}
+
+    def aq_numpy(self):
+        if not self._aq_np_ready:
+            self._aq_np = _aq_to_numpy(self.aq_values)
+            self._aq_np_ready = True
+        return self._aq_np
+
+    def section_count(self, body: str, is_plain: bool) -> int:
+        if is_plain:
+            return body.count(",") + 1
+        if not body:
+            return 0
+        return sum(1 for t in body.split(",") if t.strip() and "-" in t)
+
+    def section_arrays(self, section_index: int, body: str, is_plain: bool):
+        """Return ``(ann_count, starts_np, ends_np, lengths_np, parsed_or_None)`` cached per section."""
+        hit = self._section_arrays.get(section_index)
+        if hit is not None:
+            return hit
+        if is_plain:
+            starts, ends, lengths = _parse_plain_intervals_np(body)
+            res = (len(starts), starts, ends, lengths, None)
+        else:
+            ann_count, parsed = ma_intervals(body)
+            if parsed:
+                n = len(parsed)
+                safe_limit = 10**17
+                if any(abs(iv[0]) >= safe_limit or abs(iv[1]) >= safe_limit or abs(iv[2]) >= safe_limit for iv in parsed):
+                    res = (ann_count, None, None, None, parsed)
+                    self._section_arrays[section_index] = res
+                    return res
+                try:
+                    starts = np.fromiter((iv[0] for iv in parsed), dtype=np.int64, count=n)
+                    ends = np.fromiter((iv[1] for iv in parsed), dtype=np.int64, count=n)
+                    lengths = np.fromiter((iv[2] for iv in parsed), dtype=np.int64, count=n)
+                except OverflowError:
+                    res = (ann_count, None, None, None, parsed)
+                    self._section_arrays[section_index] = res
+                    return res
+            else:
+                empty = np.zeros(0, dtype=np.int64)
+                starts = ends = lengths = empty
+            res = (ann_count, starts, ends, lengths, parsed)
+        self._section_arrays[section_index] = res
+        return res
+
+
+def parse_ma_context(ma_str, aq_values=None, an_str=None, tags_are_molecular=False) -> Optional[ParsedMA]:
+    """Validate an MA/Ma tag once and index its sections for reuse across call and layer parsers."""
+    if not ma_str or not isinstance(ma_str, str):
+        return None
+    pieces = ma_str.split(";")
+    if len(pieces) < 2:
+        return None
+    try:
+        int(pieces[0])
+    except ValueError:
+        return None
+    sections = []
+    has_call_group = False
+    plain_match = _MA_PLAIN_BODY_RE.match
+    full_match = _MA_BODY_RE.fullmatch
+    for section_index, part in enumerate(pieces[1:]):
+        if not part:
+            continue
+        head, colon, body = part.partition(":")
+        if not colon:
+            return None
+        strand_idx = ma_head_strand_index(head)
+        if strand_idx < 0:
+            return None
+        is_plain = bool(body) and (plain_match(body) is not None)
+        if not is_plain and body and full_match(body) is None:
+            return None
+        name = head[:strand_idx]
+        strand = head[strand_idx]
+        qualspec = head[strand_idx + 1:]
+        if not has_call_group and name in _CALL_GROUPS and (is_plain or body.strip(",")):
+            has_call_group = True
+        sections.append((section_index, name, strand, qualspec, body, is_plain))
+    return ParsedMA(ma_str, aq_values, an_str, ma_group_frame(tags_are_molecular), sections, has_call_group)
+
+
+class _MappedSpans:
+    """Array-backed mapped span container for ``_ma_region_plan`` / ``_ma_fast_section``; lazily materializes
+    an index dict only if the scalar fallback loop runs."""
+
+    __slots__ = ("keep", "left", "right", "_dict")
+
+    def __init__(self, keep, left, right):
+        self.keep = keep
+        self.left = left
+        self.right = right
+        self._dict = None
+
+    def __getitem__(self, idx):
+        d = self._dict
+        if d is None:
+            d = self._dict = dict(zip(self.keep.tolist(), zip(self.left.tolist(), self.right.tolist())))
+        return d[idx]
+
+
 class _MASection:
     """One MA section's intervals as the parser walks them: (query start, query end, length, AQ offset, annotation
     name, call index), SEQ frame, sorted by start (reverse reads in molecular coordinates are flipped and re-sorted,
     stably, as before). Tuples are built on access, so intervals outside the view cost nothing."""
 
-    __slots__ = ("parsed", "intervals_str", "aq_base", "n_qual", "names", "ann_base", "flip", "order", "_arrays")
+    __slots__ = (
+        "parsed", "intervals_str", "aq_base", "n_qual", "names", "ann_base",
+        "flip", "order", "_order_np", "_arrays", "_raw_starts", "_raw_ends", "_raw_lengths", "_n",
+    )
 
-    def __init__(self, parsed, intervals_str, aq_base, n_qual, names, ann_base, flip_length):
+    def __init__(self, parsed, intervals_str, aq_base, n_qual, names, ann_base, flip_length,
+                 raw_arrays=None):
         self.parsed, self.intervals_str = parsed, intervals_str
         self.aq_base, self.n_qual, self.names, self.ann_base = aq_base, n_qual, names, ann_base
         self.flip = int(flip_length or 0)
         self._arrays = None
-        if self.flip and parsed:
-            import numpy as np
+        self._order_np = None
+        if raw_arrays is not None:
+            self._raw_starts, self._raw_ends, self._raw_lengths = raw_arrays
+            self._n = len(self._raw_starts)
+        else:
+            self._raw_starts = self._raw_ends = self._raw_lengths = None
+            self._n = len(parsed)
+        if self.flip and self._n:
             _starts, ends = self.query_arrays(raw=True)
-            self.order = np.argsort(self.flip - ends, kind="stable").tolist()
+            flipped = self.flip - ends
+            if self._n > 1 and bool(np.all(flipped[:-1] > flipped[1:])):
+                order_np = np.arange(self._n - 1, -1, -1, dtype=np.int64)
+            else:
+                order_np = np.argsort(flipped, kind="stable")
+            self._order_np = order_np
+            self.order = order_np.tolist()
         else:
             self.order = None
 
     def __len__(self):
-        return len(self.parsed)
+        return self._n
+
+    def _ensure_parsed(self):
+        if self.parsed is None:
+            self.parsed = tuple(zip(
+                self._raw_starts.tolist(),
+                self._raw_ends.tolist(),
+                self._raw_lengths.tolist(),
+                range(self._n),
+            ))
+        return self.parsed
 
     def __getitem__(self, i):
         k = self.order[i] if self.order is not None else i
-        qs, qe, length, ann = self.parsed[k]
+        if self.parsed is not None:
+            qs, qe, length, ann = self.parsed[k]
+        else:
+            qs = int(self._raw_starts[k])
+            qe = int(self._raw_ends[k])
+            length = int(self._raw_lengths[k])
+            ann = k
         if self.flip:
             qs, qe = self.flip - qe, self.flip - qs
         a = self.ann_base + ann
         return (qs, qe, length, self.aq_base + k * self.n_qual, self.names[a] if a < len(self.names) else '', k)
 
     def __iter__(self):
-        return (self[i] for i in range(len(self.parsed)))
+        return (self[i] for i in range(self._n))
 
     def query_arrays(self, raw=False):
         """(query starts, query ends) as int64 arrays in walk order (``raw``: MA order, unflipped)."""
         if raw or self._arrays is None:
-            base = (_ma_query_arrays(self.parsed) if len(self.intervals_str) > 32768
-                    else _cached_ma_query_arrays(self.intervals_str))
+            if self._raw_starts is not None:
+                base = (self._raw_starts, self._raw_ends)
+            else:
+                base = (_ma_query_arrays(self.parsed) if len(self.intervals_str) > 32768
+                        else _cached_ma_query_arrays(self.intervals_str))
             if raw:
                 return base
             if self.flip:
-                import numpy as np
-                order = np.asarray(self.order, dtype=np.int64)
+                order = self._order_np if self._order_np is not None else np.asarray(self.order, dtype=np.int64)
                 starts, ends = base
                 base = (self.flip - ends[order], self.flip - starts[order])
             self._arrays = base
@@ -1886,17 +2338,22 @@ def _ma_aligned_arrays(mapper, intervals):
     """The standard CIGAR mapper's MA interval projection, batched: (indices of the mapped intervals, their
     reference starts, their reference ends) as numpy arrays; None for adapters and short lists (stay scalar)."""
     from models.domain import CigarCoordMapper
-    import numpy as np
 
-    if type(mapper) is not CigarCoordMapper or len(intervals) < 16:
+    is_section = isinstance(intervals, _MASection)
+    if type(mapper) is not CigarCoordMapper:
         return None
+    if not is_section and len(intervals) < 16:
+        return None
+    if is_section and len(intervals) == 0:
+        empty = np.zeros(0, dtype=np.int64)
+        return empty, empty, empty
     if getattr(mapper.aligned_query_interval_to_ref, '__func__', None) is not CigarCoordMapper.aligned_query_interval_to_ref:
         return None
     if not mapper._aligned_starts:
         empty = np.zeros(0, dtype=np.int64)
         return empty, empty, empty
     try:
-        if isinstance(intervals, _MASection):
+        if is_section:
             q0, q1 = intervals.query_arrays()
         else:
             query = np.asarray([(iv[0], iv[1]) for iv in intervals], dtype=np.int64)
@@ -1937,8 +2394,6 @@ def _ma_region_plan(mapper, intervals, region_start: int, region_end: int, keep_
     index, whether any interval maps to a non-empty span). Intervals mapped wholly outside the region are left out
     before the per-interval loop (it would skip them); unmapped ones stay when ``keep_unmapped`` (nucleosome envelope
     groups map them to the nearest aligned base). None: not batched, walk every interval."""
-    import numpy as np
-
     arrays = _ma_aligned_arrays(mapper, intervals)
     if arrays is None:
         return None
@@ -1946,65 +2401,134 @@ def _ma_region_plan(mapper, intervals, region_start: int, region_end: int, keep_
     present = bool(np.any(right > left))
     inside = (right > region_start) & (left < region_end)
     keep = indices[inside]
-    spans = dict(zip(keep.tolist(), zip(left[inside].tolist(), right[inside].tolist())))
+    left_in = left[inside]
+    right_in = right[inside]
     if keep_unmapped and len(indices) < len(intervals):
+        spans = dict(zip(keep.tolist(), zip(left_in.tolist(), right_in.tolist())))
         unmapped = np.setdiff1d(np.arange(len(intervals)), indices, assume_unique=True)
         order = np.union1d(keep, unmapped).tolist()
         for index in unmapped.tolist():
             spans[index] = (None, None)
-    else:
-        order = keep.tolist()
-    return order, spans, present
+        return order, spans, present
+    return keep.tolist(), _MappedSpans(keep, left_in, right_in), present
 
 
 def _aq_array(aq_values, aq_list):
-    import numpy as np
-    try:
-        return np.asarray(aq_values if aq_values is not None else aq_list, dtype=np.int64)
-    except (TypeError, ValueError):
-        return np.asarray(aq_list, dtype=np.int64)
+    arr = _aq_to_numpy(aq_values)
+    if arr is not None:
+        return arr
+    return np.asarray(aq_list if aq_list is not None else [], dtype=np.int64)
 
 
 def _ma_fast_section(section, walk, spans, region_start: int, region_end: int, aq, n_qual: int, keep_source: bool,
-                     edges):
+                     edges, *, skip_here=None, name=None, skipped_in_region=None, skipped_spans=None):
     """The per-interval loop of parse_ma_aq_tags_into_layers for a batched section, in numpy: (intervals, source
     intervals, annotation names, quality columns or None), exactly as the loop builds them. None (use the loop)
     when an interval to walk has no aligned base (envelope groups) or a quality slice would run past the AQ bytes."""
-    import numpy as np
+    if isinstance(spans, _MappedSpans):
+        lo = spans.left
+        hi = spans.right
+        walk_arr = spans.keep
+    else:
+        pairs = [spans[i] for i in walk]
+        if any(p[0] is None for p in pairs):
+            return None
+        n = len(pairs)
+        lo = np.fromiter((p[0] for p in pairs), dtype=np.int64, count=n)
+        hi = np.fromiter((p[1] for p in pairs), dtype=np.int64, count=n)
+        walk_arr = np.asarray(walk, dtype=np.int64)
 
-    pairs = [spans[i] for i in walk]
-    if any(p[0] is None for p in pairs):
-        return None
-    n = len(pairs)
-    lo = np.fromiter((p[0] for p in pairs), dtype=np.int64, count=n)
-    hi = np.fromiter((p[1] for p in pairs), dtype=np.int64, count=n)
+    if len(lo) == 0:
+        return [], [], [], ([[] for _ in range(n_qual)] if n_qual else None)
+
     cs = np.maximum(lo, region_start)
     ce = np.minimum(hi, region_end)
     keep = ce > cs
-    kept_walk = [i for i, k in zip(walk, keep.tolist()) if k]
-    parsed, order, names, ann_base = section.parsed, section.order, section.names, section.ann_base
-    ks = [order[i] for i in kept_walk] if order is not None else kept_walk
-    lengths = [int(parsed[k][2]) for k in ks]
-    n_names = len(names)
-    annotation_names = [str((names[ann_base + parsed[k][3]] if ann_base + parsed[k][3] < n_names else '') or "") for k in ks]
-    intervals = [[a, b, l] for a, b, l in zip((cs[keep] - region_start).tolist(), (ce[keep] - region_start).tolist(), lengths)]
-    sources = ([[a, b, l] for a, b, l in zip((lo[keep] - region_start).tolist(), (hi[keep] - region_start).tolist(), lengths)]
-               if keep_source else [])
-    if not n_qual:
-        return intervals, sources, annotation_names, None
-    starts = section.aq_base + np.asarray(ks, dtype=np.int64) * n_qual
-    if len(starts) and (aq is None or int(starts.max()) + n_qual > len(aq)):
-        return None
-    columns = [aq[starts + c] for c in range(n_qual)] if len(starts) else [np.zeros(0, dtype=np.int64) for _ in range(n_qual)]
-    if edges is not None:
-        left, right = edges
-        if 0 <= left < n_qual and 0 <= right < n_qual:
-            columns[left], columns[right] = columns[right], columns[left]
-    return intervals, sources, annotation_names, [c.tolist() for c in columns]
+    if not bool(keep.any()):
+        return [], [], [], ([[] for _ in range(n_qual)] if n_qual else None)
+
+    dropped_indices = None
+    if skip_here:
+        q0_all, q1_all = section.query_arrays()
+        q0_w = q0_all[walk_arr]
+        q1_w = q1_all[walk_arr]
+        dropped = np.zeros(len(walk_arr), dtype=np.bool_)
+        for s_q0, s_q1 in skip_here:
+            dropped |= (q0_w == s_q0) & (q1_w == s_q1)
+        dropped_kept = keep & dropped
+        if bool(dropped_kept.any()):
+            if skipped_in_region is not None or skipped_spans is not None:
+                dropped_indices = np.flatnonzero(dropped_kept).tolist()
+            keep = keep & (~dropped)
+            if not bool(keep.any()):
+                if dropped_indices:
+                    for idx in dropped_indices:
+                        if skipped_in_region is not None:
+                            skipped_in_region.append(name)
+                        if skipped_spans is not None:
+                            skipped_spans.append([int(cs[idx]), int(ce[idx])])
+                return [], [], [], ([[] for _ in range(n_qual)] if n_qual else None)
+
+    kept_walk = walk_arr[keep]
+    order_np = section._order_np
+    ks_arr = order_np[kept_walk] if order_np is not None else kept_walk
+
+    if n_qual:
+        starts = section.aq_base + ks_arr * n_qual
+        if aq is None or int(starts.max()) + n_qual > len(aq):
+            return None
+        columns = [aq[starts + c] for c in range(n_qual)]
+        if edges is not None:
+            left, right = edges
+            if 0 <= left < n_qual and 0 <= right < n_qual:
+                columns[left], columns[right] = columns[right], columns[left]
+        qual_out = [c.tolist() for c in columns]
+    else:
+        qual_out = None
+
+    if dropped_indices:
+        for idx in dropped_indices:
+            if skipped_in_region is not None:
+                skipped_in_region.append(name)
+            if skipped_spans is not None:
+                skipped_spans.append([int(cs[idx]), int(ce[idx])])
+
+    if section._raw_lengths is not None:
+        lengths = section._raw_lengths[ks_arr].tolist()
+    else:
+        parsed = section.parsed
+        lengths = [int(parsed[k][2]) for k in ks_arr.tolist()]
+
+    names = section.names
+    if names:
+        n_names = len(names)
+        ann_base = section.ann_base
+        if section.parsed is not None:
+            parsed = section.parsed
+            annotation_names = [
+                str((names[ann_base + parsed[k][3]] if ann_base + parsed[k][3] < n_names else '') or "")
+                for k in ks_arr.tolist()
+            ]
+        else:
+            annotation_names = [
+                str((names[ann_base + k] if ann_base + k < n_names else '') or "")
+                for k in ks_arr.tolist()
+            ]
+    else:
+        annotation_names = []
+
+    cs_rel = (cs[keep] - region_start).tolist()
+    ce_rel = (ce[keep] - region_start).tolist()
+    intervals = [[a, b, l] for a, b, l in zip(cs_rel, ce_rel, lengths)]
+    sources = (
+        [[a, b, l] for a, b, l in zip((lo[keep] - region_start).tolist(), (hi[keep] - region_start).tolist(), lengths)]
+        if keep_source else []
+    )
+    return intervals, sources, annotation_names, qual_out
 
 
 def ma_call_arrays(ma_str, aq_values, *, tags_are_molecular=False, read_length: int = 0, is_reverse: bool = False,
-                   family_contracts=None) -> Optional[Dict[str, tuple]]:
+                   family_contracts=None, parsed_ma: Optional[ParsedMA] = None) -> Optional[Dict[str, tuple]]:
     """A record's MA call groups as the legacy tag arrays the read rows are built from, or None when the MA holds no
     call group (``_ma_has_call_group``). Read first, by family: a record whose MA has a nuc group never reads
     ``ns``/``nl``, one whose MA has an msp group never reads ``as``/``al``.
@@ -2016,53 +2540,118 @@ def ma_call_arrays(ma_str, aq_values, *, tags_are_molecular=False, read_length: 
     a later same-name section with another quality spec is skipped (its bytes stepped over). ``nuc`` maps to
     ``ns``/``nl`` (its first quality byte is ``nq``, then ``lq``/``rq``), ``msp`` to ``as``/``al`` (``aq``):
     FiberHMM writes both forms from the same calls."""
-    if not ma_str or not isinstance(ma_str, str) or not _ma_has_call_group(ma_str):
+    if parsed_ma is None:
+        parsed_ma = parse_ma_context(ma_str, aq_values, None, tags_are_molecular)
+    if parsed_ma is None or not parsed_ma.has_call_group:
         return None
-    group_frame = ma_group_frame(tags_are_molecular)
-    try:
-        aq = list(aq_values) if aq_values is not None else []
-    except TypeError:
-        aq = []
+
+    group_frame = parsed_ma.group_frame
+    aq_np = parsed_ma.aq_numpy()
+    aq_len = len(aq_np) if aq_np is not None else 0
     cursor = 0
     spec_by_name: Dict[str, str] = {}
-    out: Dict[str, tuple] = {}
-    for part in ma_str.split(";")[1:]:
-        if ":" not in part:
-            continue
-        type_sig, intervals_str = part.split(":", 1)
-        strand_idx = ma_head_strand_index(type_sig)
-        if strand_idx < 0:
-            continue
-        name, qualspec = type_sig[:strand_idx], type_sig[strand_idx + 1:]
+    # Single-section fast store: name -> (starts_np, lengths_np, q0_np, lq_np, rq_np, have_q) or merged rows list
+    fast_single: Dict[str, tuple] = {}
+    merged_rows: Dict[str, list] = {}
+    contracts = family_contracts or {}
+
+    for section_index, name, strand, qualspec, body, is_plain in parsed_ma.sections:
         n_qual = len(qualspec)
-        if not name:
-            cursor += n_qual * sum(1 for t in intervals_str.split(",") if t.strip() and "-" in t)
+        if not name or spec_by_name.setdefault(name, qualspec) != qualspec:
+            cursor += n_qual * parsed_ma.section_count(body, is_plain)
             continue
-        if spec_by_name.setdefault(name, qualspec) != qualspec:
-            cursor += n_qual * sum(1 for t in intervals_str.split(",") if t.strip() and "-" in t)
+        if name != "nuc" and name != "msp":
+            cursor += n_qual * parsed_ma.section_count(body, is_plain)
             continue
-        _count, parsed = ma_intervals(intervals_str)
-        base, cursor = cursor, cursor + n_qual * len(parsed)
-        if name not in ("nuc", "msp"):
-            continue
-        contract = (family_contracts or {}).get(name, {})
-        molecular = (group_frame.is_molecular(name, type_sig[strand_idx])
-                     or contract.get("coordinates") == CONSENSUS_MOLECULAR_COORDINATES)
+
+        _ann_count, raw_starts, raw_ends, raw_lengths, parsed_fallback = parsed_ma.section_arrays(section_index, body, is_plain)
+        n = len(raw_starts) if raw_starts is not None else len(parsed_fallback)
+        base = cursor
+        cursor += n_qual * n
+
+        molecular = (
+            group_frame.is_molecular(name, strand)
+            or contracts.get(name, {}).get("coordinates") == CONSENSUS_MOLECULAR_COORDINATES
+        )
         flip = bool(molecular and is_reverse and read_length)
-        rows = []
-        for k, (q_start, q_end, length, _ann) in enumerate(parsed):
-            if flip:
-                q_start, q_end = read_length - q_end, read_length - q_start
-            off = base + k * n_qual
-            quals = aq[off:off + n_qual] if n_qual and off + n_qual <= len(aq) else None
-            rows.append((q_start, length, quals))
-        if flip and name == "nuc":
-            # A flipped read's molecular-left edge is its genomic-right edge: lq/rq swap (nq, lq, rq bytes).
-            rows = [(a, l, ([q[0], q[2], q[1], *q[3:]] if q is not None and len(q) >= 3 else q)) for a, l, q in rows]
-        # A second strand section of the same group is the same layer: merged.
-        out[name] = sorted(out.get(name, []) + rows, key=lambda r: r[0])
+
+        if raw_starts is not None and name not in fast_single and name not in merged_rows:
+            if n == 0:
+                fast_single[name] = (raw_starts, raw_lengths, None, None, None, False)
+                continue
+            starts = (read_length - raw_ends) if flip else raw_starts
+            lengths = raw_lengths
+            order = None
+            if n > 1:
+                if bool(np.all(starts[:-1] <= starts[1:])):
+                    order = None
+                elif bool(np.all(starts[:-1] > starts[1:])):
+                    order = slice(None, None, -1)
+                else:
+                    order = np.argsort(starts, kind="stable")
+            if order is not None:
+                starts = starts[order]
+                lengths = lengths[order]
+            have = bool(n_qual and aq_np is not None and base + n * n_qual <= aq_len)
+            q0 = lq = rq = None
+            if have:
+                sec_aq = aq_np[base:base + n * n_qual].reshape(n, n_qual)
+                if order is not None:
+                    sec_aq = sec_aq[order]
+                q0 = sec_aq[:, 0]
+                if name == "nuc" and n_qual >= 3:
+                    if flip:
+                        lq, rq = sec_aq[:, 2], sec_aq[:, 1]
+                    else:
+                        lq, rq = sec_aq[:, 1], sec_aq[:, 2]
+            fast_single[name] = (starts, lengths, q0, lq, rq, have)
+        else:
+            # Rare multi-section same-name group (e.g., nuc+ and nuc-): merge identically to original.
+            if name in fast_single:
+                s0, l0, q0, lq0, rq0, have0 = fast_single.pop(name)
+                if have0 and q0 is not None:
+                    if name == "nuc" and lq0 is not None and rq0 is not None:
+                        prev_rows = list(zip(s0.tolist(), l0.tolist(),
+                                             zip(q0.tolist(), lq0.tolist(), rq0.tolist())))
+                    else:
+                        prev_rows = [(a, b, (c,)) for a, b, c in zip(s0.tolist(), l0.tolist(), q0.tolist())]
+                else:
+                    prev_rows = [(a, b, None) for a, b in zip(s0.tolist(), l0.tolist())]
+                merged_rows[name] = prev_rows
+            aq_list = aq_np.tolist() if aq_np is not None else []
+            rows = []
+            iterable = (
+                zip(raw_starts.tolist(), raw_ends.tolist(), raw_lengths.tolist())
+                if raw_starts is not None
+                else ((iv[0], iv[1], iv[2]) for iv in parsed_fallback)
+            )
+            for k, (q_start, q_end, length) in enumerate(iterable):
+                if flip:
+                    q_start, q_end = read_length - q_end, read_length - q_start
+                off = base + k * n_qual
+                quals = aq_list[off:off + n_qual] if n_qual and off + n_qual <= aq_len else None
+                if flip and name == "nuc" and quals is not None and len(quals) >= 3:
+                    quals = [quals[0], quals[2], quals[1], *quals[3:]]
+                rows.append((q_start, length, quals))
+            merged_rows[name] = sorted(merged_rows.get(name, []) + rows, key=lambda r: r[0])
+
     result: Dict[str, tuple] = {}
-    for name, rows in out.items():
+    for name, (starts, lengths, q0, lq, rq, have) in fast_single.items():
+        if name == "nuc":
+            result["nuc"] = (
+                starts.tolist(),
+                lengths.tolist(),
+                q0.tolist() if have and q0 is not None else None,
+                lq.tolist() if have and lq is not None else None,
+                rq.tolist() if have and rq is not None else None,
+            )
+        else:
+            result["msp"] = (
+                starts.tolist(),
+                lengths.tolist(),
+                q0.tolist() if have and q0 is not None else None,
+            )
+    for name, rows in merged_rows.items():
         starts = [r[0] for r in rows]
         lengths = [r[1] for r in rows]
         have = all(r[2] is not None for r in rows) and bool(rows)
@@ -2075,6 +2664,28 @@ def ma_call_arrays(ma_str, aq_values, *, tags_are_molecular=False, read_length: 
         else:
             result["msp"] = (starts, lengths, first)
     return result
+
+
+_KNOWN_QUAL_NAMES = {
+    ("nuc", 3): ["nq", "lq", "rq"],
+    ("tf", 3): ["tq", "el", "er"],
+    ("nuc_sr", 3): ["q0", "q1", "q2"],
+    ("tf_sr", 3): ["q0", "q1", "q2"],
+    ("tf_sr", 5): ["q0", "q1", "q2", "fi", "fq"],
+    ("tf_consensus", 4): ["tq", "fi", "fq", "op"],
+    ("tf_cross_consensus", 4): ["tq", "fi", "fq", "op"],
+    ("tf_consensus", 5): ["tq", "fi", "fq", "op", "sq"],
+    ("tf_cross_consensus", 5): ["tq", "fi", "fq", "op", "sq"],
+    ("tf_consensus", 6): ["tq", "fi", "fq", "op", "sq", "q0"],
+    ("tf_cross_consensus", 6): ["tq", "fi", "fq", "op", "sq", "q0"],
+    ("msp", 1): ["aq"],
+    ("fp_v2", 1): ["nq"],
+    ("nucsz", 4): ["coarse", "named", "posterior", "z"],
+    ("nucsz", 3): ["coarse", "posterior", "z"],
+    ("nucseg", 3): ["code", "posterior_or_llr10", "q_hat_minus_100_or_count"],
+    ("nucreg", 2): ["score", "period"],
+    ("nucpatch", 3): ["score", "period", "flags"],
+}
 
 
 def parse_ma_aq_tags_into_layers(ma_str: str, aq_values, coord_mapper,
@@ -2091,8 +2702,14 @@ def parse_ma_aq_tags_into_layers(ma_str: str, aq_values, coord_mapper,
                                  skipped_in_region=None,
                                  skipped_spans=None,
                                  present_names=None,
-                                 call_meta=None) -> Dict[str, Dict]:
+                                 call_meta=None,
+                                 keep_source: bool = False,
+                                 parsed_ma: Optional[ParsedMA] = None) -> Dict[str, Dict]:
     """Parse fiberseq MA:Z + AQ:B:C tags into a layers dict.
+
+    ``keep_source``: every layer keeps ``source_intervals`` (each call's whole reference span, unclipped by the
+    region, parallel to ``intervals``), as family layers always do: analyses that must read a call whole whatever
+    region they load (State rules, audit 63 e8) ask for it; the display does not.
 
     By default MA/AQ intervals are treated as SEQ/query-frame offsets, matching
     the legacy ns/nl frame used by unmarked FiberHMM BAMs. If the BAM declares
@@ -2116,15 +2733,14 @@ def parse_ma_aq_tags_into_layers(ma_str: str, aq_values, coord_mapper,
     parallel to its intervals, ``[call_id, mol_start, mol_end)`` with the stable
     ``call_id`` ``"MA<section>:<index>"`` and the call's molecular span.
     """
-    group_frame = ma_group_frame(tags_are_molecular)
-    if not ma_str or not isinstance(ma_str, str):
+    if parsed_ma is None:
+        parsed_ma = parse_ma_context(ma_str, aq_values, an_str, tags_are_molecular)
+    if parsed_ma is None:
         return {}
-    parts = ma_str.split(";")
-    if len(parts) < 2 or not ma_tag_is_spec(ma_str):
-        return {}
+    group_frame = parsed_ma.group_frame
 
-    aq_list = list(aq_values) if include_qualities and aq_values is not None else []
-    aq_array = None  # numpy view of the AQ bytes, made on first use by the batched path
+    aq_list = None  # Built lazily only if the scalar fallback path executes
+    aq_array = parsed_ma.aq_numpy() if (include_qualities and aq_values is parsed_ma.aq_values) else None
     aq_cursor = 0
     annotation_names = (
         [name if name != "." else "" for name in an_str.split(",")]
@@ -2133,43 +2749,10 @@ def parse_ma_aq_tags_into_layers(ma_str: str, aq_values, coord_mapper,
     )
     ann_cursor = 0
     layers: Dict[str, Dict] = {}
-    include_set = set(include_names) if include_names is not None else None
+    include_set = (include_names if isinstance(include_names, (set, frozenset))
+                   else set(include_names)) if include_names is not None else None
     query_interval_to_ref = getattr(coord_mapper, "aligned_query_interval_to_ref", None) or getattr(coord_mapper, "query_interval_to_ref", None)
-
-    known_qual_names = {
-        ("nuc", 3): ["nq", "lq", "rq"],
-        ("tf", 3): ["tq", "el", "er"],
-        ("nuc_sr", 3): ["q0", "q1", "q2"],
-        ("tf_sr", 3): ["q0", "q1", "q2"],
-        ("tf_sr", 5): ["q0", "q1", "q2", "fi", "fq"],
-        # Frozen derivative BAMs use the same byte order as the temporary
-        # consensus overlay projected onto live Browser reads.
-        ("tf_consensus", 4): ["tq", "fi", "fq", "op"],
-        ("tf_cross_consensus", 4): ["tq", "fi", "fq", "op"],
-        # sq: DAF molecule's core protection ceiling for the family (1+LLR*10;
-        # 0 = not DAF). Family-level trusted strand is in the header catalog.
-        ("tf_consensus", 5): ["tq", "fi", "fq", "op", "sq"],
-        ("tf_cross_consensus", 5): ["tq", "fi", "fq", "op", "sq"],
-        # q0: class support, the assigned class's share of the evidence among
-        # all scored classes (x255), written by FiberHMM's class export.
-        ("tf_consensus", 6): ["tq", "fi", "fq", "op", "sq", "q0"],
-        ("tf_cross_consensus", 6): ["tq", "fi", "fq", "op", "sq", "q0"],
-        ("msp", 1): ["aq"],
-        ("fp_v2", 1): ["nq"],
-        # fiberhmm-scan nuc groups (CONTRACTS §11.3, their header declarations): the coarse code (+16 TF),
-        # round(255 x posterior), the z byte (FiberHMM before 3.2.0 wrote a named-class code second: its position
-        # keeps its name and nothing reads it, named classes were removed; nuc/sizebytes.py); the segment / event
-        # code, posterior or 10 x LLR, q-hat - 100 or the event's count.
-        ("nucsz", 4): ["coarse", "named", "posterior", "z"],
-        ("nucsz", 3): ["coarse", "posterior", "z"],
-        ("nucseg", 3): ["code", "posterior_or_llr10", "q_hat_minus_100_or_count"],
-        # nucreg (FiberHMM fiberhmm.nuc.regularity): the score byte (1 + round(clip((log2 SNR + 2) / 10) x 254), 0 =
-        # no score) and the period byte (period - 100, 0 = none).
-        ("nucreg", 2): ["score", "period"],
-        # nucpatch (fiberhmm.nuc.patches): score byte, period byte, flags (bit 0/1 open start/end, 2/3 snapped
-        # start/end in molecular orientation, 4 low regularity)
-        ("nucpatch", 3): ["score", "period", "flags"],
-    }
+    contracts = family_contracts or {}
 
     # One logical MA type may be written as several strand sections (e.g.
     # fiberhmm-merge's deam+/deam-, or ctcf+Q/ctcf-Q). They are one layer:
@@ -2178,46 +2761,19 @@ def parse_ma_aq_tags_into_layers(ma_str: str, aq_values, coord_mapper,
     # skipped (its AQ bytes and AN names are still stepped over).
     spec_by_name: Dict[str, str] = {}
 
-    for section_index, part in enumerate(parts[1:]):
-        if ":" not in part:
-            continue
-        type_sig, intervals_str = part.split(":", 1)
-        strand_idx = ma_head_strand_index(type_sig)
-        if strand_idx < 0:
-            continue
-        name = type_sig[:strand_idx]
-        qualspec = type_sig[strand_idx + 1:]
+    for section_index, name, strand_char, qualspec, intervals_str, is_plain in parsed_ma.sections:
         if not name:
             # A nameless group (FiberHMM reads it, no layer has it): its quality bytes and names are stepped over,
             # so the next group's line up.
-            interval_count = sum(1 for iv_str in intervals_str.split(",") if iv_str.strip() and "-" in iv_str)
+            interval_count = parsed_ma.section_count(intervals_str, is_plain)
             if include_qualities:
                 aq_cursor += len(qualspec) * interval_count
             ann_cursor += interval_count
             continue
-        strand_layer = DEAM_STRAND_LAYERS.get(type_sig[strand_idx]) if name == "deam" else None
+        strand_layer = DEAM_STRAND_LAYERS.get(strand_char) if name == "deam" else None
         want_strand_layer = strand_layer is not None and (include_set is None or strand_layer in include_set)
         n_qual_per = len(qualspec)
-        qual_names = known_qual_names.get(
-            (name, n_qual_per),
-            [f"q{i}" for i in range(n_qual_per)],
-        )
-        # Left/right edge-sharpness byte indices, swapped when molecular-frame
-        # reverse reads are flipped so the renderer's genomic-left/right hold.
-        edge_l_idx = qual_names.index('el') if 'el' in qual_names else (
-            qual_names.index('lq') if 'lq' in qual_names else (
-                qual_names.index('q1') if name in {'nuc_sr', 'tf_sr'} and 'q1' in qual_names else -1
-            )
-        )
-        edge_r_idx = qual_names.index('er') if 'er' in qual_names else (
-            qual_names.index('rq') if 'rq' in qual_names else (
-                qual_names.index('q2') if name in {'nuc_sr', 'tf_sr'} and 'q2' in qual_names else -1
-            )
-        )
 
-        ivs = []
-        layer_intervals = []
-        layer_source_intervals = []
         keep_layer = include_set is None or name in include_set or want_strand_layer
         if keep_layer:
             first_spec = spec_by_name.setdefault(name, qualspec)
@@ -2228,36 +2784,59 @@ def parse_ma_aq_tags_into_layers(ma_str: str, aq_values, coord_mapper,
                 )
                 keep_layer = False
         if not keep_layer:
-            interval_count = sum(
-                1
-                for iv_str in intervals_str.split(",")
-                if iv_str.strip() and "-" in iv_str
-            )
+            interval_count = parsed_ma.section_count(intervals_str, is_plain)
             if include_qualities and n_qual_per > 0:
                 aq_cursor += n_qual_per * interval_count
             ann_cursor += interval_count
             continue
 
-        annotation_count, parsed = ma_intervals(intervals_str)
+        qual_names = _KNOWN_QUAL_NAMES.get((name, n_qual_per))
+        qual_names = list(qual_names) if qual_names is not None else [f"q{i}" for i in range(n_qual_per)]
+
+        annotation_count, raw_starts, raw_ends, raw_lengths, parsed = parsed_ma.section_arrays(
+            section_index, intervals_str, is_plain
+        )
         section_aq, section_ann = aq_cursor, ann_cursor
         ann_cursor += annotation_count
         if include_qualities:
-            aq_cursor += len(parsed) * n_qual_per
+            aq_cursor += (len(raw_starts) if raw_starts is not None else len(parsed)) * n_qual_per
 
         # Molecular -> SEQ frame for reverse reads. Flipping reverses interval
         # order, so re-sort by SEQ start (the qual cursor rides along with each
         # interval, and the el/er swap happens at qual-extraction below) to keep
         # the downstream genomic mapping ascending.
-        contract=(family_contracts or {}).get(name,{})
+        contract = contracts.get(name, {})
         # Per group (MAGroupFrame): m5C groups and consensus layers molecular; others the header rule, a "." group
         # molecular only when the header has no frame evidence.
-        molecular=(group_frame.is_molecular(name, type_sig[strand_idx])
-                   or contract.get('coordinates')==CONSENSUS_MOLECULAR_COORDINATES)
+        molecular = (
+            group_frame.is_molecular(name, strand_char)
+            or contract.get('coordinates') == CONSENSUS_MOLECULAR_COORDINATES
+        )
         flip_molecular_reverse = bool(molecular and is_reverse and read_length)
+        if flip_molecular_reverse:
+            edge_l_idx = qual_names.index('el') if 'el' in qual_names else (
+                qual_names.index('lq') if 'lq' in qual_names else (
+                    qual_names.index('q1') if name in {'nuc_sr', 'tf_sr'} and 'q1' in qual_names else -1
+                )
+            )
+            edge_r_idx = qual_names.index('er') if 'er' in qual_names else (
+                qual_names.index('rq') if 'rq' in qual_names else (
+                    qual_names.index('q2') if name in {'nuc_sr', 'tf_sr'} and 'q2' in qual_names else -1
+                )
+            )
+        else:
+            edge_l_idx = edge_r_idx = -1
+
+        ivs = []
+        layer_intervals = []
+        layer_source_intervals = []
         # (query start, query end, length, AQ offset, annotation name, call index) per interval, in SEQ-frame start
         # order, built only for the intervals the loop walks.
-        parsed_intervals = _MASection(parsed, intervals_str, section_aq, n_qual_per if include_qualities else 0,
-                                      annotation_names, section_ann, read_length if flip_molecular_reverse else 0)
+        parsed_intervals = _MASection(
+            parsed, intervals_str, section_aq, n_qual_per if include_qualities else 0,
+            annotation_names, section_ann, read_length if flip_molecular_reverse else 0,
+            raw_arrays=(raw_starts, raw_ends, raw_lengths) if raw_starts is not None else None,
+        )
 
         query_positions = []
         if not callable(query_interval_to_ref):
@@ -2288,21 +2867,27 @@ def parse_ma_aq_tags_into_layers(ma_str: str, aq_values, coord_mapper,
             walk, aligned_spans = range(len(parsed_intervals)), None
         layer_annotation_names = []
         layer_calls = []
-        keep_source_intervals = "fi" in qual_names
+        keep_source_intervals = keep_source or "fi" in qual_names
         skip_here = skip_query_spans if skip_query_spans and name in skip_span_layers else None
         fast = None
-        if (plan is not None and not skip_here and call_meta is None
+        if (plan is not None and call_meta is None
                 and not (flip_molecular_reverse and name == "nucpatch")):
             if aq_array is None and include_qualities and n_qual_per > 0:
                 aq_array = _aq_array(aq_values, aq_list)
-            fast = _ma_fast_section(parsed_intervals, walk, aligned_spans, region_start, region_end, aq_array,
-                                    n_qual_per if include_qualities else 0, keep_source_intervals,
-                                    (edge_l_idx, edge_r_idx) if flip_molecular_reverse else None)
+            fast = _ma_fast_section(
+                parsed_intervals, walk, aligned_spans, region_start, region_end, aq_array,
+                n_qual_per if include_qualities else 0, keep_source_intervals,
+                (edge_l_idx, edge_r_idx) if flip_molecular_reverse else None,
+                skip_here=skip_here, name=name,
+                skipped_in_region=skipped_in_region, skipped_spans=skipped_spans,
+            )
         if fast is not None:
             layer_intervals, layer_source_intervals, layer_annotation_names, qualities = fast
             if not layer_intervals:
                 continue
         else:
+            if aq_list is None and include_qualities and n_qual_per > 0:
+                aq_list = list(aq_values) if aq_values is not None else []
             for interval_index in walk:
                 query_start, query_end, l, qual_start, ann_name, call_index = parsed_intervals[interval_index]
                 if callable(query_interval_to_ref):

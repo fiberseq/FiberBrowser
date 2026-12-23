@@ -16,6 +16,7 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { registerSavedGeometries } from './savedGeometries';
 import { GEO_TRACK_HEADER, GEO_TRACK_TYPE, GeometryFeatureTrack, geometryTrackHeight, geometryTrackLanes } from './GeometryFeatureTrack';
 import './types';
+import { nucAnalysisIds, type HubFindState } from '../hub/findState';
 
 export const NUCLEOSOME_PANEL = 'nucleosomes';
 const Panel = lazy(() => import('./NucleosomePanel').then(m => ({ default: m.NucleosomePanel })));
@@ -27,7 +28,7 @@ export function registerNucleosomePanel(): void {
   registerAnalysisPanel({
     contentType: NUCLEOSOME_PANEL, label: 'Nucleosomes', shortLabel: 'Nuc',
     // green-700: the nucleosome layers' green, apart from the other tiles.
-    headerColor: '#15803d', component: Panel, icon: NucleosomeIcon, group: 'analysis', stripOrder: 5.5,
+    headerColor: '#15803d', component: Panel, icon: NucleosomeIcon, group: 'find', stripOrder: 5,
     singleton: false, minUsableWidth: 280, bodyLayout: 'fill',
     description: 'Single-fibre nucleosome regularity for every panel side by side (haplotypes, strands, linked loci, graph paths): a continuous score, high- and low-regularity patches and the geometries datasets share, from FiberHMM\'s nucleosome module.',
     sessionKeys: ['panels[].nucleosomes', 'savedNucGeometries'],
@@ -38,7 +39,12 @@ export function registerNucleosomePanel(): void {
   registerGeometryFeatures();
   registerSavedGeometries();
   // A closed panel's geometries leave the hub and the tracks (runs outlive their components while the panel is open).
-  useBrowserStore.subscribe((st, prev) => { if (st.panels !== prev.panels) pruneGeoRuns(st.panels.map(p => p.id)); });
+  // The hub's Nucleosomes analyses (3.2) keep theirs while they are listed, shown or not.
+  useBrowserStore.subscribe((st, prev) => {
+    const find = (st as { featureHub?: { find?: HubFindState } }).featureHub?.find;
+    const prevFind = (prev as { featureHub?: { find?: HubFindState } }).featureHub?.find;
+    if (st.panels !== prev.panels || find?.nucleosomes !== prevFind?.nucleosomes) pruneGeoRuns([...st.panels.map(p => p.id), ...nucAnalysisIds(find)]);
+  });
   registerTrackKind({
     type: GEO_TRACK_TYPE, label: 'Regularity geometries', defaultHeight: geometryTrackHeight(2), minHeight: 18, maxHeight: 240, builtin: true,
     shownWhen: 'after the nucleosome panel finds shared geometries',

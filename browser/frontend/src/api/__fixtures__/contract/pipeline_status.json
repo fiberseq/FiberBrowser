@@ -7,6 +7,11 @@
  },
  "available": true,
  "cores": 16,
+ "cpg_mask_policies": [
+  "unmethylated-only",
+  "methylated-only",
+  "off"
+ ],
  "current_genome": null,
  "default_basecall": {
   "batchsize": null,

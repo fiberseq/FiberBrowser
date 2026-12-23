@@ -68,6 +68,12 @@ export async function clusterAllReads(
     labelSpace?: string;
     /** Number the fit after this reference (utils/referenceFitMatch.ts); the answer's matched_label_space says so. */
     reference?: import('../utils/referenceFitMatch').ClusterReferencePayload | null;
+    /** True for displayed-reads preview passes while full refinement is pending. */
+    isPreview?: boolean;
+    /** Safety-checkpoint protection receipt & originating identity claimed server-side for the fit lifetime (R13-M09). */
+    protectionToken?: string | null;
+    expectedProjectId?: string | null;
+    expectedGeneration?: number | null;
     /** False: compute and stage fit on the server until caller validates and commits via commitStagedClusterFit. */
     publish?: boolean;
     /** Groups multi-round staged fits into one run-bounded server staging slot. */
@@ -116,6 +122,7 @@ export async function clusterAllReads(
   if (options?.preparationSampleCount) body.preparation_sample_count = options.preparationSampleCount;
   if (options?.labelSpace) body.label_space = options.labelSpace;
   if (options?.reference) body.reference = options.reference;
+  if (options?.isPreview) body.is_preview = true;
   if (options?.publish === false) body.publish = false;
   if (options?.stagedRunId) body.staged_run_id = options.stagedRunId;
   if (method === 'graph' && options?.resolution != null) body.resolution = options.resolution;
@@ -138,10 +145,16 @@ export async function clusterAllReads(
   if (clusterFeatureRules && clusterFeatureRules.length > 0) {
     body.cluster_feature_rules = clusterFeatureRules;
   }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (options?.protectionToken) headers['X-FiberBrowser-Protection-Token'] = options.protectionToken;
+  if (options?.expectedProjectId) headers['X-FiberBrowser-Project-Id'] = options.expectedProjectId;
+  if (typeof options?.expectedGeneration === 'number') {
+    headers['X-FiberBrowser-Workspace-Generation'] = String(options.expectedGeneration);
+  }
   return fetchJson(`${API_BASE}/cluster_all?${params}`, {
     signal: options?.signal,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
 }
@@ -474,7 +487,12 @@ export async function clusterMatchedViews(args: {
   sampleSeed?: string;
   subnucleosomalThreshold?: number;
   accessibilityThreshold?: number;
-}, init?: { signal?: AbortSignal }): Promise<MatchedClusterResponse> {
+}, init?: {
+  signal?: AbortSignal;
+  protectionToken?: string | null;
+  expectedProjectId?: string | null;
+  expectedGeneration?: number | null;
+}): Promise<MatchedClusterResponse> {
   const body: Record<string, unknown> = {
     views: args.views,
     mode: args.mode,
@@ -488,9 +506,15 @@ export async function clusterMatchedViews(args: {
   };
   if (args.maxReads) body.max_reads = args.maxReads;
   if (args.sampleSeed) body.sample_seed = args.sampleSeed;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (init?.protectionToken) headers['X-FiberBrowser-Protection-Token'] = init.protectionToken;
+  if (init?.expectedProjectId) headers['X-FiberBrowser-Project-Id'] = init.expectedProjectId;
+  if (typeof init?.expectedGeneration === 'number') {
+    headers['X-FiberBrowser-Workspace-Generation'] = String(init.expectedGeneration);
+  }
   return fetchJson(`${API_BASE}/cluster_matched_views`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
     ...(init?.signal ? { signal: init.signal } : {}),
   });

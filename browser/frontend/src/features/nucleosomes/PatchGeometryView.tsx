@@ -25,6 +25,7 @@ import { geometryRequestBody, isSupersededNuc, nucGeometries } from './api';
 import { holdNucRefresh, isLiveJob, resyncAfterSuperseded, useNucJob } from './nucJob';
 import { seriesIdentity } from './regParams';
 import { keepsGeometriesOutOfView, releaseGeoRun, useNucGeoRuns, type NucGeoRun } from './geoRuns';
+import { nucAnalysisIds, type HubFindState } from '../hub/findState';
 import { dropGeoSelection, geoChrom, reconcileGeoSelection } from './geoHub';
 import { sameChrom } from '../../utils/chromAliases';
 import { SavedGeometries } from './SavedGeometryCard';
@@ -95,14 +96,14 @@ function EdgeControls<P extends { edges: 'snap' | 'grid'; snap_rule: 'open' | 'p
       options={[['snap', 'snapped to nucleosomes'], ['grid', 'tile grid']]}
       title="Tile grid: first window centre − step/2 to last centre + step/2. Snapped: each closed edge moves to a nucleosome boundary next to a spacing break" />
     {p.edges === 'snap' && details && <>
-      <Select label="rule" value={p.snap_rule} testId={`${prefix}-snap-rule`} onChange={v => set({ snap_rule: v } as Partial<P>)}
+      <Select label="edge rule" value={p.snap_rule} testId={`${prefix}-snap-rule`} onChange={v => set({ snap_rule: v } as Partial<P>)}
         options={[['open', 'open linker'], ['period', 'off the period']]}
         title="Open linker: a linker at least the open length (or beyond the outermost footprint). Off the period: dyad spacing off the patch period by more than the tolerance" />
       {p.snap_rule === 'open'
-        ? <NumField label="open ≥" value={p.open_bp} min={1} step={25} testId={`${prefix}-open-bp`} onChange={v => set({ open_bp: Math.round(v) } as Partial<P>)} title="An open linker (bp)" />
-        : <NumField label="tolerance" value={p.tol_frac} min={0.01} max={0.99} step={0.05} testId={`${prefix}-tol-frac`} onChange={v => set({ tol_frac: v } as Partial<P>)} title="Fraction of the period a spacing may be off before it breaks" />}
-      <NumField label="window ±" value={p.search_bp} min={0} step={100} testId={`${prefix}-search-bp`} onChange={v => set({ search_bp: Math.round(v) } as Partial<P>)} title="Breaks are searched within this distance of the grid edge (bp)" />
-      <NumField label="nucleosome ≥" value={p.nuc_min_bp} min={1} step={10} testId={`${prefix}-nuc-min`} onChange={v => set({ nuc_min_bp: Math.round(v) } as Partial<P>)} title="Nucleosome-sized footprints (bp)" />
+        ? <NumField label="open linker ≥ (bp)" value={p.open_bp} min={1} step={25} testId={`${prefix}-open-bp`} onChange={v => set({ open_bp: Math.round(v) } as Partial<P>)} title="An open linker (bp)" />
+        : <NumField label="spacing tolerance" value={p.tol_frac} min={0.01} max={0.99} step={0.05} testId={`${prefix}-tol-frac`} onChange={v => set({ tol_frac: v } as Partial<P>)} title="Fraction of the period a spacing may be off before it breaks" />}
+      <NumField label="search ± (bp)" value={p.search_bp} min={0} step={100} testId={`${prefix}-search-bp`} onChange={v => set({ search_bp: Math.round(v) } as Partial<P>)} title="Breaks are searched within this distance of the grid edge (bp)" />
+      <NumField label="nucleosome ≥ (bp)" value={p.nuc_min_bp} min={1} step={10} testId={`${prefix}-nuc-min`} onChange={v => set({ nuc_min_bp: Math.round(v) } as Partial<P>)} title="Nucleosome-sized footprints (bp)" />
     </>}
   </>;
 }
@@ -112,9 +113,9 @@ function Controls({ p, set, low, setLow, details = true, setDetails }: { p: Para
   details?: boolean; setDetails?: (v: boolean) => void }) {
   return <div className="flex flex-col gap-1.5 text-[11px]" data-testid="nuc-patch-controls">
     <Row label="High regularity" swatch={NUC_PATCH_COLOR} testId="nuc-patch-high-row">
-      <NumField label="start ≥" value={p.enter} step={0.25} testId="nuc-patch-enter" onChange={v => set({ enter: v, extend: Math.min(p.extend, v) })}
+      <NumField label="starts at ≥" value={p.enter} step={0.25} testId="nuc-patch-enter" onChange={v => set({ enter: v, extend: Math.min(p.extend, v) })}
         title="A high-regularity patch needs a window this far above the random-packing median (log2)" />
-      <NumField label="extend ≥" value={p.extend} step={0.25} max={p.enter} testId="nuc-patch-extend" onChange={v => set({ extend: v })}
+      <NumField label="extends while ≥" value={p.extend} step={0.25} max={p.enter} testId="nuc-patch-extend" onChange={v => set({ extend: v })}
         title="and extends over windows at least this far above it (never above the start threshold)" />
       <NumField label="at least" value={p.min_tiles} min={1} max={40} step={1} testId="nuc-patch-min-tiles" onChange={v => set({ min_tiles: Math.round(v) })}
         title="Minimum windows per patch" suffix="windows" />
@@ -126,9 +127,9 @@ function Controls({ p, set, low, setLow, details = true, setDetails }: { p: Para
       <label className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400" title="Also call low-regularity patches: stretches less regular than random packing of the same nucleosomes (the mirror of the high-regularity calls)">
         <input type="checkbox" checked={low != null} data-testid="nuc-patch-low" onChange={e => setLow(e.target.checked ? {} : null)} />call</label>
       {low && <>
-        <NumField label="start ≤" value={low.enter} step={0.25} testId="nuc-patch-low-enter" onChange={v => setLow({ enter: v, extend: Math.max(low.extend, v) })}
+        <NumField label="starts at ≤" value={low.enter} step={0.25} testId="nuc-patch-low-enter" onChange={v => setLow({ enter: v, extend: Math.max(low.extend, v) })}
           title="A low-regularity patch needs a window at most this far relative to the random-packing median (log2; negative: below it)" />
-        <NumField label="extend ≤" value={low.extend} step={0.25} min={low.enter} max={Math.min(p.extend - 0.05, 5)} testId="nuc-patch-low-extend" onChange={v => setLow({ extend: v })}
+        <NumField label="extends while ≤" value={low.extend} step={0.25} min={low.enter} max={Math.min(p.extend - 0.05, 5)} testId="nuc-patch-low-extend" onChange={v => setLow({ extend: v })}
           title="and extends over windows at most this far (never below the start threshold, always below the high extend threshold)" />
         <NumField label="at least" value={low.min_tiles} min={1} max={40} step={1} testId="nuc-patch-low-min-tiles" onChange={v => setLow({ min_tiles: Math.round(v) })}
           title="Minimum windows per low-regularity patch" suffix="windows" />
@@ -263,10 +264,11 @@ export function PatchGeometryView({ series, regParams, cohort = 'overlapping', s
                 seriesDataset: Object.fromEntries(series.map(x => [x.obsId, x.datasetId])), origin: ps.origin ?? null, updatedAt: Date.now() };
               useNucGeoRuns.getState().setRun(run);
               LAST_GEOMETRIES.set(panelId, { key: answerKey, answer: { series: asked, res: r }, run });
-              // Toolbar selections of this panel's geometries follow the new run (its request), or are dropped.
+              // Toolbar selections of this panel's geometries follow the new run (its request); one not found again stays
+              // selected, not available here, when only the reads changed (geoHub.reconcileGeoSelection).
               reconcileGeoSelection(run);
             } else {
-              useNucGeoRuns.getState().dropRun(panelId); if (r.window) dropGeoSelection(panelId);
+              useNucGeoRuns.getState().dropRun(panelId); if (r.window) dropGeoSelection(panelId, request);
               LAST_GEOMETRIES.set(panelId, { key: answerKey, answer: { series: asked, res: r }, run: null });
             }
           }
@@ -294,8 +296,11 @@ export function PatchGeometryView({ series, regParams, cohort = 'overlapping', s
     useNucGeoRuns.getState().dropRun(panelId);
   }, [open, panelId]);
   // Unmounted: dropped unless the panel still shows them (an export lays the panel out of the figure meanwhile).
+  // A hub analysis keeps its run (and last answer) while the hub lists it: another hub tab only unmounts its body;
+  // removing the analysis prunes the run (register.ts pruneGeoRuns).
   useEffect(() => () => {
     if (!panelId) return;
+    if (nucAnalysisIds((useBrowserStore.getState() as { featureHub?: { find?: HubFindState } }).featureHub?.find).includes(panelId)) return;
     releaseGeoRun(panelId, keepsGeometriesOutOfView, useBrowserStore.getState().panels);
     // its last answer is kept only across an export (mounted again for the same request); any other unmount asks again
     if (!useBrowserStore.getState().exportInProgress) LAST_GEOMETRIES.delete(panelId);
@@ -568,6 +573,13 @@ export function PatchGeometryView({ series, regParams, cohort = 'overlapping', s
 
   const off = !open && <p className="text-[11px] text-ink-secondary" data-testid="nuc-patches-off">Patch calling is off. Switch it on under Settings.</p>;
   const allCharts = [...regCharts, ...patchCharts];
+  // The hub's split of Charts (no new computation): Regularity (scores, along the region, score and m6A), Patches
+  // (share in a patch, patch lengths) and Spacing (local repeat length, m6A autocorrelation).
+  const SPACING = new Set(['periods', 'acf']);
+  const chartKey = (n: ReactNode) => (n && typeof n === 'object' && 'key' in n ? String((n as { key: unknown }).key) : '');
+  const splitCharts: ReactNode[] = tab === 'regularity' ? regCharts.filter(n => !SPACING.has(chartKey(n)))
+    : tab === 'spacing' ? regCharts.filter(n => SPACING.has(chartKey(n))) : tab === 'patches' ? patchCharts : [];
+  const splitTable = tab === 'regularity' ? regTable : tab === 'patches' ? patchTable : null;
 
   return <section className="flex flex-col gap-2.5" data-testid="nuc-patches">
     {settingsBox}
@@ -588,6 +600,16 @@ export function PatchGeometryView({ series, regParams, cohort = 'overlapping', s
         <summary className="cursor-pointer list-none text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200">
           <span className="inline-block transition-transform group-open:rotate-90">›</span> Detail tables</summary>
         <div className="mt-1 space-y-2">{regTable}{patchTable}</div>
+      </details>}
+    </>}
+    {(tab === 'regularity' || tab === 'patches' || tab === 'spacing') && <>
+      {tab !== 'patches' && regInfo}
+      {tab === 'patches' && off}
+      {splitCharts.length > 0 && <>{legend}<div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))]" data-testid={`nuc-charts-${tab}`}>{splitCharts}</div></>}
+      {splitTable && <details className="group text-[11px]" data-testid={`nuc-tables-${tab}`}>
+        <summary className="cursor-pointer list-none text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200">
+          <span className="inline-block transition-transform group-open:rotate-90">›</span> Detail table</summary>
+        <div className="mt-1 space-y-2">{splitTable}</div>
       </details>}
     </>}
     {tab === 'site' && <>{off}{assocCard}</>}

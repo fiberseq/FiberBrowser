@@ -385,6 +385,10 @@ registerMeasureSource({ id: 'size-band', label: 'Footprint sizes', order: 15, li
 // ------------------------------------------------------------------ families (hub sets with per-read states)
 // One source of truth with Plots' metaprofile sources: hub/familySources (kinds, ids, hits in view, membership rule).
 export { FAMILY_KINDS, familyMeasureId } from '../hub/familySources';
+/** A family outside the active window's bounds: still quantified in a window of its own (or one that covers it). */
+export const OUTSIDE_BOUNDS = 'Outside the bounds';
+/** Bounds 'hits': a family that overlaps none of the selected hits. */
+export const OUTSIDE_HITS = 'Overlaps none of the selected hits';
 
 const viewOf = (ctx: MeasureContext) => ({ chrom: ctx.view.chrom, start: ctx.view.start, end: ctx.view.end });
 
@@ -401,10 +405,12 @@ export function familyMeasures(ctx: MeasureContext, kind: FamilyKind): MeasureDe
       enrichment: true, windowed: false, available: emptyStep(kind) }];
   }
   return hits.map(h => {
-    const inBounds = h.end > ctx.bounds.from && h.start < ctx.bounds.to;
+    // Over selected hits a family counts at each hit it overlaps (hits.ts); one that overlaps none has no reads here.
+    const inBounds = ctx.hits ? ctx.hits.some(x => x.chrom === ctx.view.chrom && h.end > x.from && h.start < x.to) : h.end > ctx.bounds.from && h.start < ctx.bounds.to;
     return { id: familyMeasureId(h), label: h.label ?? h.hitId, source: kind.source, kind: 'share' as const, unit: 'share of reads', enrichment: true, windowed: false,
-      span: [h.start, h.end] as [number, number],
-      available: inBounds ? true as const : { reason: `Outside the bounds (${h.start.toLocaleString('en-US')}–${h.end.toLocaleString('en-US')})` } };
+      span: [h.start, h.end] as [number, number], spanChrom: h.chrom || ctx.view.chrom,
+      available: inBounds ? true as const : ctx.hits ? { reason: `${OUTSIDE_HITS} (${h.start.toLocaleString('en-US')}–${h.end.toLocaleString('en-US')})` }
+        : { reason: `${OUTSIDE_BOUNDS} (${h.start.toLocaleString('en-US')}–${h.end.toLocaleString('en-US')})`, outsideBounds: true } };
   });
 }
 
@@ -469,7 +475,7 @@ export async function loadFamilies(measures: MeasureDef[], ctx: LoadContext, kin
   const want = measures.map(m => byId.get(m.id)).filter((h): h is HubSelected => !!h);
   const out: Record<string, MeasureData> = {};
   if (!want.length) return out;
-  const membership = await loadFamilyMembership(want);
+  const membership = await loadFamilyMembership(want, (ctx.familyReads ?? 'current') === 'run' ? 'run' : 'current');
   // Owner decision 6 (audit 63 B-M6): a share is over the run's evaluated reads the view shows now (the read track's
   // filters, hidden reads out), so tightening the filters changes it; 'run' keeps every read the run evaluated.
   const current = (ctx.familyReads ?? 'current') === 'current' ? await currentReadIds(ctx) : null;

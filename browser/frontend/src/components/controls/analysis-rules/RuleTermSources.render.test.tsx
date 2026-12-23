@@ -6,6 +6,7 @@ import type { AnalysisFilterRule, AnalysisSortRule } from '../../../types';
 import { AnalysisFilterRulesEditor } from './AnalysisFilterRulesEditor';
 import { AnalysisSortRulesEditor } from './AnalysisSortRulesEditor';
 import { hubHitsSnapshot, layerFreeScope } from './RuleTermSources';
+import { entryRefs } from '../../../features/hub/selectionModel';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,7 +38,7 @@ describe('rule term sources in the editors', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
-    useBrowserStore.setState({ featureHub: { scans: [], ui: {} as never, anchors: [], selected: [] } } as never);
+    useBrowserStore.setState({ featureHub: { scans: [], ui: {} as never, anchors: [], selected: [] }, selectedFeatures: [] } as never);
   });
   afterEach(() => {
     act(() => root.unmount());
@@ -97,7 +98,8 @@ describe('rule term sources in the editors', () => {
   });
 
   it('hub hits snapshot the selection (hits with states only) and count', async () => {
-    useBrowserStore.setState({ featureHub: { scans: [], ui: {} as never, anchors: [], selected: SELECTED } } as never);
+    // The one selection (HUB_32 P2): the hub's hits are refs in selectedFeatures, the hub's view derived from them.
+    useBrowserStore.setState({ selectedFeatures: SELECTED.flatMap(entryRefs) } as never);
     // An occupancy rule: a hub term counts hits, so the metric becomes count.
     const onUpdate = await renderFilter([{ ...layerRule, metric: 'occupancy' }]);
     await change(sourceSelect(), 'feature_hub');

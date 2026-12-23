@@ -49,32 +49,103 @@ def _cluster_state_lock(state) -> threading.Lock:
     return lock
 
 
-def _locked(fn, /, pre_queue_tokens=None, pre_queue_targets=None, **kwargs):
+def _locked(fn, /, _queued_generation=None, _raw_pid=None, _raw_prot=None, pre_queue_tokens=None, pre_queue_targets=None, **kwargs):
+    import secrets as _secrets
     from services.background_work import configure_worker_threads
     configure_worker_threads()
     from services.background_work import checkpoint
-    from services.clustering_endpoint import with_pre_queue_publish_tokens
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.checkpoint_store import CheckpointStore, valid_project_id
+    from services.checkpoints import (
+        _claim_protection_tokens_for_op,
+        _live_mutation_signature_locked,
+        _release_protection_tokens,
+        release_protection_token_for_request,
+    )
+    from services.genome_loading import state_lock
+    from services.workspace_generation import (
+        check_expected_generation,
+        check_request_generation,
+        workspace_generation,
+        workspace_project_epoch,
+        workspace_project_id,
+    )
+    from services.clustering_endpoint import _QUEUED_CLUSTER_GEN, with_pre_queue_publish_tokens
     state = kwargs["state"]
-    lock = _cluster_state_lock(state)
-    if not lock.acquire(blocking=False):
-        from services.server_activity import track_activity, waiting_on_lock
-        req = kwargs.get("req")
-        ds_ids = list(getattr(req, "dataset_ids", None) or ()) if req is not None else []
-        with track_activity("cluster_fit", "Clustering…", state=state, datasets=ds_ids, phase="queued"):
-            with waiting_on_lock("Waiting for another clustering job…"):
-                while not lock.acquire(timeout=0.05):
-                    checkpoint()
+    op_id = f"cluster:{_secrets.token_urlsafe(8)}"
+    claimed_tokens: list = []
+    # Claim any initiating safety-backup protection token BEFORE waiting on the cluster lock
+    # so long-running or queued clustering jobs NEVER let their safety backup expire at 180s (R13-M09)!
     try:
-        checkpoint()
-        with with_pre_queue_publish_tokens(pre_queue_tokens, pre_queue_targets):
-            return fn(**kwargs)
+        if _raw_prot or _raw_pid:
+            with state_lock(state):
+                check_request_generation(state, context="Clustering")
+                if _queued_generation is not None:
+                    check_expected_generation(state, _queued_generation, context="Clustering")
+                live_pid = workspace_project_id(state, create=False)
+                if _raw_pid and live_pid is not None and str(live_pid) != str(_raw_pid).strip():
+                    raise CheckpointRefusalError(
+                        "project_switched",
+                        "Workspace project changed before clustering started.",
+                        status_code=409,
+                        category="conflict",
+                    )
+                live_gen = workspace_generation(state)
+                live_epoch = workspace_project_epoch(state)
+                live_sig = _live_mutation_signature_locked(state)
+            if _raw_prot:
+                prot_pid = str(_raw_pid).strip() if _raw_pid else (str(live_pid) if live_pid else None)
+                if prot_pid and valid_project_id(prot_pid):
+                    pstore = CheckpointStore(prot_pid)
+                    claimed_tokens = _claim_protection_tokens_for_op(
+                        state,
+                        op_id,
+                        pstore,
+                        None,
+                        owner_epoch=live_epoch,
+                        owner_generation=live_gen,
+                        expected_mutation_sig=live_sig,
+                        explicit_token=_raw_prot,
+                        ttl_seconds=None,
+                    )
+        lock = _cluster_state_lock(state)
+        if not lock.acquire(blocking=False):
+            from services.server_activity import track_activity, waiting_on_lock
+            req = kwargs.get("req")
+            ds_ids = list(getattr(req, "dataset_ids", None) or ()) if req is not None else []
+            with track_activity("cluster_fit", "Clustering…", state=state, datasets=ds_ids, phase="queued"):
+                with waiting_on_lock("Waiting for another clustering job…"):
+                    while not lock.acquire(timeout=0.05):
+                        checkpoint()
+        token = _QUEUED_CLUSTER_GEN.set(_queued_generation)
+        try:
+            checkpoint()
+            if _queued_generation is not None:
+                check_expected_generation(state, _queued_generation, context="Queued clustering job")
+            with with_pre_queue_publish_tokens(pre_queue_tokens, pre_queue_targets):
+                return fn(**kwargs)
+        finally:
+            _QUEUED_CLUSTER_GEN.reset(token)
+            lock.release()
     finally:
-        lock.release()
+        if claimed_tokens:
+            _release_protection_tokens(state, claimed_tokens, op_id=op_id)
+        elif _raw_prot:
+            try:
+                release_protection_token_for_request(state, _raw_prot, project_id=_raw_pid)
+            except Exception:
+                pass
 
 
 async def _cluster_state_change(fn, /, request=None, resolve_targets: bool = False, **kwargs):
     """``fn(**kwargs)`` in a worker thread, one cluster-state change at a time per workspace."""
+    from fastapi.responses import JSONResponse
+    from services.checkpoint_schema import CheckpointRefusalError
+    from services.workspace_generation import WorkspaceReplacedError, workspace_generation
     state = kwargs.get("state")
+    queued_gen = workspace_generation(state) if state is not None else None
+    raw_pid = request.headers.get("X-FiberBrowser-Project-Id") if request is not None else None
+    raw_prot = request.headers.get("X-FiberBrowser-Protection-Token") if request is not None else None
     pre_queue_tokens = None
     pre_queue_targets = None
     if state is not None:
@@ -85,19 +156,26 @@ async def _cluster_state_change(fn, /, request=None, resolve_targets: bool = Fal
         pre_queue_tokens, pre_queue_targets = capture_pre_queue_context(
             state, dataset_ids=req_ds_ids, dataset_id=req_ds_id, resolve_targets=resolve_targets,
         )
-    if request is None:
-        return await asyncio.to_thread(
-            _locked, fn, pre_queue_tokens=pre_queue_tokens, pre_queue_targets=pre_queue_targets, **kwargs,
-        )
-    from services.background_work import Cancelled, cancelled_response, run_background
     try:
-        # Stateful fits are never deduplicated; each retains its own cancellation.
-        return await run_background(
-            request, object(), _locked, fn,
-            pre_queue_tokens=pre_queue_tokens, pre_queue_targets=pre_queue_targets, **kwargs,
-        )
-    except Cancelled:
-        return cancelled_response()
+        if request is None:
+            return await asyncio.to_thread(
+                _locked, fn, _queued_generation=queued_gen, _raw_pid=raw_pid, _raw_prot=raw_prot,
+                pre_queue_tokens=pre_queue_tokens, pre_queue_targets=pre_queue_targets, **kwargs
+            )
+        from services.background_work import Cancelled, cancelled_response, run_background
+        try:
+            # Stateful fits are never deduplicated; each retains its own cancellation.
+            return await run_background(
+                request, object(), _locked, fn,
+                _queued_generation=queued_gen, _raw_pid=raw_pid, _raw_prot=raw_prot,
+                pre_queue_tokens=pre_queue_tokens, pre_queue_targets=pre_queue_targets, **kwargs
+            )
+        except Cancelled:
+            return cancelled_response()
+    except WorkspaceReplacedError as exc:
+        return JSONResponse(status_code=409, content=exc.to_response_body())
+    except CheckpointRefusalError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_body())
 CLUSTER_DIAGNOSTICS_ENV = "FIBERBROWSER_CLUSTER_DIAGNOSTICS"
 
 
@@ -270,7 +348,11 @@ async def do_cluster_all(
 
 
 @router.post("/api/cluster_matched_views")
-async def cluster_matched_views(req: MatchedClusterRequest, state=Depends(get_state)):
+async def cluster_matched_views(
+    req: MatchedClusterRequest,
+    request: Request = None,
+    state=Depends(get_state),
+):
     """Cluster two comparison views (e.g. haplotypes) on matched feature domains.
 
     Feature i of one view is matched with feature i of the other; each is
@@ -280,7 +362,12 @@ async def cluster_matched_views(req: MatchedClusterRequest, state=Depends(get_st
     from services.matched_view_clustering import run_matched_views_endpoint
 
     try:
-        return await asyncio.to_thread(run_matched_views_endpoint, state=state, req=req)
+        return await _cluster_state_change(
+            run_matched_views_endpoint,
+            request=request,
+            state=state,
+            req=req,
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -292,10 +379,12 @@ async def do_dissolve_cluster(
     start: int = Query(...),
     end: int = Query(...),
     spanning: bool = Query(False),
+    request: Request = None,
     state=Depends(get_state)):
     """Dissolve a cluster by reassigning its reads to the nearest remaining cluster centroid."""
     return await _cluster_state_change(
         _clustering_endpoint().run_dissolve_cluster_endpoint,
+        request=request,
         state=state,
         req=req,
         chrom=chrom,
@@ -312,10 +401,12 @@ async def do_auto_cull_clusters(
     start: int = Query(...),
     end: int = Query(...),
     spanning: bool = Query(False),
+    request: Request = None,
     state=Depends(get_state)):
     """Auto-cull low-abundance and highly similar clusters by iterative dissolution."""
     return await _cluster_state_change(
         _clustering_endpoint().run_auto_cull_clusters_endpoint,
+        request=request,
         state=state,
         req=req,
         chrom=chrom,
@@ -457,6 +548,7 @@ async def do_cluster(
     min_footprints: Optional[int] = Query(None, description="Min footprints (reads with fewer footprint calls are not clustered; -1: all reads, including uncalled). Absent: the request's, default 5"),
     hide_uncalled: Optional[bool] = Query(None, description="false: Min footprints' \"All reads, including uncalled\" (also asked by min_footprints=-1). Otherwise BAM reads without footprint calls (no MA/Ma nuc/msp/tf group, no ns/nl or as/al arrays) are hidden at every min_footprints"),
     sample_seed: Optional[str] = Query(None),
+    request: Request = None,
     state=Depends(get_state)):
     """Cluster a single dataset (for backwards compatibility).
     
@@ -464,6 +556,7 @@ async def do_cluster(
     """
     return await _cluster_state_change(
         _clustering_endpoint().run_cluster_endpoint,
+        request=request,
         resolve_targets=True,
         state=state,
         req=req,

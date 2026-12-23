@@ -418,6 +418,21 @@ def state_carries_signal(state) -> bool:
 
 def record_signal(read, header=None):
     """Evidence from this record only; never joined by query name or read group."""
+    has_tag = getattr(read, "has_tag", None)
+    if callable(has_tag):
+        bg = read.get_tag("bg") if has_tag("bg") else _ABSENT
+        me = read.get_tag("me") if has_tag("me") else _ABSENT
+        db = read.get_tag("db") if has_tag("db") else _ABSENT
+        if bg is _ABSENT and me is _ABSENT and db is _ABSENT and not header:
+            return {
+                "status": "unknown",
+                "reason": "annotation_unavailable",
+                "p_signal": None,
+                "background_p": None,
+                "opportunities": None,
+                "structure": {"status": "unscored", "reason": "not_assessed", "method": None, "score": None, "p_value": None},
+            }
+        return parse_signal_tags(bg, me, db, header=header)
     def tag(name):
         try:
             return read.get_tag(name)

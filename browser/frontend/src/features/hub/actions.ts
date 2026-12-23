@@ -3,7 +3,8 @@ import { useReadActionsStore } from '../../stores/readActionsStore';
 import { getFeatureStates } from '../../api/features';
 import { addRegionsToCategory } from '../../stores/regionCatalogStore';
 /**
- * The hub's "Use as" actions (DESIGN §6.2) on the hub selection:
+ * The hub's "Use as" actions (DESIGN §6.2) on the hub selection (the one selection's hub view, hubSelectionStore.ts;
+ * callers pass it, or a list of their own: Differential's called features, an association's rows):
  * - anchors: an anchor set (positions, strand, label) saved with the session (association, overlays, sync windows);
  * - cluster regions: the hits in view as the Cluster button's peak regions (each on its kind's layer), then Cluster;
  * - filter: keep the reads in state 1 at any (or every) chosen hit, through /api/features/states (source
@@ -109,7 +110,9 @@ export async function asClusterRegions(selected: HubSelected[], run = true): Pro
     selectedPeaks: store.selectedPeaks, peakModes: store.peakModes };
   seedHistoryBaseline(store, 'Before cluster regions from the feature hub', 'analysis');
   // Cluster's own precedence (utils/clusterTargets.clusterBasis): selected features and an active cluster rule win
-  // over selected peaks, so both make way for the hub's regions.
+  // over selected peaks, so both make way for the hub's regions. With one selection (HUB_32 P2) the hub's hits are
+  // selected features too: they become the selected peaks (the tray's "+N peaks"); undo, or a refusal below, puts
+  // the selection back.
   if (store.selectedFeatures.length) store.setSelectedFeatures([]);
   if (typeof store.clusterPeakMode === 'string' && store.clusterPeakMode.startsWith('cluster_rule:')) {
     useBrowserStore.setState({ clusterPeakMode: 'accessibility' as typeof store.clusterPeakMode });

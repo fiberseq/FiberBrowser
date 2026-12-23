@@ -351,7 +351,7 @@ def _pipeline_default_changes() -> dict:
 
 
 def recall_settings(entry: dict, enzyme: str, help_text: Optional[str],
-                    keep_old: Optional[list[str]] = None) -> dict:
+                    keep_old: Optional[list[str]] = None, cpg_mask_policy: Optional[str] = None) -> dict:
     """The original run's calling settings as fiberhmm-pipeline arguments.
 
     From the run's outputs.json ``settings`` (every effective calling setting),
@@ -365,6 +365,8 @@ def recall_settings(entry: dict, enzyme: str, help_text: Optional[str],
     masked) gets the new default, listed in ``changed_defaults`` with the flag that
     keeps the original behaviour (``keep_old``: the ids to keep). A retired option
     in the recorded fiberhmm-call options is left out and listed in ``rewrites``.
+
+    ``cpg_mask_policy`` (DddA): the CpG mask for the re-call in place of the recorded one (listed in ``cpg_mask``).
     """
     from services import pipeline_inputs as pi
     from services import recall_header as rh
@@ -517,6 +519,23 @@ def recall_settings(entry: dict, enzyme: str, help_text: Optional[str],
     if not daf:
         # DAF-seq's calling options do not apply to Hia5 (the pipeline records them as off): never passed back.
         options.update({k: pi.DEFAULT_OPTIONS[k] for k in pi.DAF_ONLY_OPTIONS})
+    cpg_mask = None
+    if enzyme == "ddda":
+        # A run called with --no-use-m5c (use_m5c false) had the mask off, whatever policy it records.
+        recorded_cpg = ("off" if options.get("use_m5c") in (False, "off") else
+                        options.get("cpg_mask_policy") or pi.CPG_DEFAULT_POLICY)
+        cpg_mask = {"recorded": recorded_cpg, "chosen": None, "choices": pi.cpg_mask_policies(help_text)}
+        if cpg_mask_policy and cpg_mask_policy != recorded_cpg:
+            refusal = pi.cpg_mask_refusal(cpg_mask_policy, cpg_mask["choices"])
+            if refusal:
+                raise RecallError(refusal)
+            options["cpg_mask_policy"] = cpg_mask_policy
+            # Off is --no-use-m5c; a policy turns a recorded --no-use-m5c back to FiberHMM's automatic choice.
+            options["use_m5c"] = "off" if cpg_mask_policy == "off" else (
+                "auto" if options.get("use_m5c") in (False, "off") else options.get("use_m5c"))
+            cpg_mask["chosen"] = cpg_mask_policy
+    elif cpg_mask_policy:
+        raise RecallError(f"The CpG mask is a DddA setting; this BAM is {enzyme}.")
     try:
         recorded_mapq = source == "run record" and options.get("min_mapq") not in (None, "")
         options = pi.normalize_options(options)
@@ -529,6 +548,11 @@ def recall_settings(entry: dict, enzyme: str, help_text: Optional[str],
     except pi.InputError as exc:
         raise RecallError(f"The original run's settings cannot be used for a re-call: {exc}") from exc
     labels = pi.changed_options(options, enzyme)
+    if cpg_mask and cpg_mask["chosen"]:
+        labels = [f"{label} (your choice; the original used {cpg_mask['recorded']})"
+                  if label == f"CpG mask {cpg_mask['chosen']}" else label for label in labels]
+        if cpg_mask["chosen"] == pi.CPG_DEFAULT_POLICY:
+            labels.append(f"CpG mask {pi.CPG_DEFAULT_POLICY} (your choice; the original used {cpg_mask['recorded']})")
     if source == "outputs.json" and chimera_mode != "keep":
         labels.append(f"{chimera_mode} chimeras")
     for label, flag in more:
@@ -549,7 +573,7 @@ def recall_settings(entry: dict, enzyme: str, help_text: Optional[str],
         basecaller = inspect.compact_basecaller(settings["basecaller"], "outputs.json")
     return {"source": source, "options": options, "extra": extra, "labels": labels, "regions": regions,
             "changed_defaults": changed_defaults, "keep_old": sorted(keep), "rewrites": rewrites,
-            "basecaller": basecaller}
+            "basecaller": basecaller, "cpg_mask": cpg_mask}
 
 
 def _reference_for(entry: dict) -> Optional[str]:
@@ -935,11 +959,11 @@ def _plan_id(plan: dict, entry: dict, identity: Optional[dict] = None) -> str:
     what["entry"] = entry.get("id")
     what["reference"] = (plan.get("reference") or {}).get("path")
     what["settings"] = {k: (plan.get("settings") or {}).get(k) for k in ("source", "labels", "changed_defaults",
-                                                                         "keep_old", "rewrites")}
+                                                                         "keep_old", "rewrites", "cpg_mask")}
     header = plan.get("header") or {}
     if header:  # the recorded command, every rewrite of it, and the choices made in the review
         what["header"] = {k: header.get(k) for k in ("command_line", "version", "rewrites", "changed_defaults",
-                                                     "input", "keep_old")}
+                                                     "input", "keep_old", "cpg_mask")}
         what["output_bam"] = plan.get("output_bam")
         what["input_files"] = plan.get("input_files")
     what["inputs"] = [_file_identity(path) for path in _plan_inputs(plan)]
@@ -1122,7 +1146,8 @@ def _confine_header_paths(inputs: list[str], outdir: str, outputs: list[str]) ->
 
 
 def _plan_header_recall(entry: dict, enzyme: str, *, outdir: Optional[str], cores: Optional[int],
-                        input_path: Optional[str], keep_old: Optional[list[str]]) -> dict:
+                        input_path: Optional[str], keep_old: Optional[list[str]],
+                        cpg_mask_policy: Optional[str] = None) -> dict:
     """Re-run the FiberHMM command this BAM's header records, with the current FiberHMM
     and the same tool (see services/recall_header.py)."""
     from services import pipeline_inputs as pi
@@ -1167,7 +1192,8 @@ def _plan_header_recall(entry: dict, enzyme: str, *, outdir: Optional[str], core
         try:
             result = rh.build(tool=tool, cl=found["cl"], ds=found["ds"], table=table, entry_path=entry["path"],
                               enzyme=enzyme, platform=platform, outdir=folder, cores=cores, input_override=input_path,
-                              keep_old=keep_old, indexed=_indexed, call_table=call_table)
+                              keep_old=keep_old, indexed=_indexed, call_table=call_table,
+                              cpg_mask_policy=cpg_mask_policy)
         except rh.CommandError as exc:
             raise RecallError(str(exc), needs_input=exc.needs_input,
                               start_new_run=exc.needs_input is None) from None
@@ -1232,7 +1258,8 @@ def _plan_header_recall(entry: dict, enzyme: str, *, outdir: Optional[str], core
             "header": {"program": tool, "version": found.get("version"), "command_line": found["cl"],
                        "rewrites": result["rewrites"], "changed_defaults": result["changed_defaults"],
                        "input": {**result["input"], "cloud_only": facts["cloud_only"]},
-                       "warnings": warnings, "not_fixed": not_fixed, "keep_old": sorted(set(keep_old or []))},
+                       "warnings": warnings, "not_fixed": not_fixed, "keep_old": sorted(set(keep_old or [])),
+                       "cpg_mask": result.get("cpg_mask")},
             "output_bam": result["output_bam"], "qc_prefix": result["qc_prefix"],
             "input_files": result["input_files"], "advisories_fixed": fixed, "version": version}
     plan["display_command"] = rh.display(tool, result["args"])
@@ -1251,14 +1278,16 @@ def _header_job_args(plan: dict, progress: str) -> list[str]:
 
 
 def plan_recall(entry: dict, *, outdir: Optional[str] = None, cores: Optional[int] = None,
-                input_path: Optional[str] = None, keep_old: Optional[list[str]] = None) -> dict:
+                input_path: Optional[str] = None, keep_old: Optional[list[str]] = None,
+                cpg_mask_policy: Optional[str] = None) -> dict:
     """What "Re-call with FiberHMM <current>" runs for an entry (nothing is started).
 
     With the original run's settings (its outputs.json, else its New DAF-seq run
     record): a full fiberhmm-pipeline re-call from the run's aligned reads with
     those settings and regions. With neither: the FiberHMM command the BAM's
     header records, re-run with the same tool (``input_path``: the input when
-    the header's is not found here; ``keep_old``: 3.0 default changes to undo).
+    the header's is not found here; ``keep_old``: 3.0 default changes to undo; ``cpg_mask_policy``: DddA's
+    CpG mask for the re-call, in place of the original's).
     Refused, with the reason, when an advisory needs steps the re-call does not
     run or the original settings cannot be recovered."""
     from services import pipeline_inputs as pi
@@ -1271,7 +1300,7 @@ def plan_recall(entry: dict, *, outdir: Optional[str] = None, cores: Optional[in
                           f"is {enzyme or 'of unknown chemistry'}.")
     if _settings_source(entry) is None:
         return _plan_header_recall(entry, enzyme, outdir=outdir, cores=cores, input_path=input_path,
-                                   keep_old=keep_old)
+                                   keep_old=keep_old, cpg_mask_policy=cpg_mask_policy)
     if input_path:
         raise RecallError("This re-call keeps the original run's recorded settings and reads; it takes no other "
                           "input.")
@@ -1283,7 +1312,10 @@ def plan_recall(entry: dict, *, outdir: Optional[str] = None, cores: Optional[in
     if not reference:
         raise RecallError("The reference these reads were aligned to was not found: open the entry, "
                           "load its genome or plasmid map, and start a New DAF-seq run instead.")
-    settings = recall_settings(entry, enzyme, pi.pipeline_help(command["argv"], command.get("env")), keep_old)
+    if cpg_mask_policy and enzyme != "ddda":
+        raise RecallError(f"The CpG mask is a DddA setting; this BAM is {enzyme}.")
+    settings = recall_settings(entry, enzyme, pi.pipeline_help(command["argv"], command.get("env")), keep_old,
+                               cpg_mask_policy=cpg_mask_policy)
     pipeline = entry.get("pipeline") or {}
     aligned = pipeline.get("aligned_bam")
     # A run from raw POD5: its basecalled BAM holds every read dorado made (never basecalled again here).
@@ -1316,7 +1348,7 @@ def plan_recall(entry: dict, *, outdir: Optional[str] = None, cores: Optional[in
             "settings": {"source": settings["source"], "labels": settings["labels"],
                          "regions_recorded": settings["regions"] is not None,
                          "changed_defaults": settings["changed_defaults"], "keep_old": settings["keep_old"],
-                         "rewrites": settings["rewrites"],
+                         "rewrites": settings["rewrites"], "cpg_mask": settings.get("cpg_mask"),
                          "basecaller": settings.get("basecaller") or entry.get("basecaller")},
             "advisories_fixed": remedy["ids"], "version": version}
     args = pi.pipeline_args(reads=reads, reference=reference, enzyme=enzyme, outdir=outdir, sample=sample,

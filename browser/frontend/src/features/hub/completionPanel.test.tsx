@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeatureHubPanel } from './FeatureHubPanel';
 import { useBrowserStore } from '../../stores/browserStore';
 import { EMPTY_HUB } from './hubState';
+import { registerCoreHubTabs } from './coreTabs';
 import type { FeatureSet } from './types';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -22,7 +23,9 @@ let host: HTMLDivElement, root: Root;
 const requests: any[] = [];
 beforeEach(() => {
   requests.length = 0;
-  useBrowserStore.setState({ featureHub: EMPTY_HUB, chrom: 'chrT', start: 0, end: 1000, datasets: [], panels: [] });
+  // 3.2 (hub workspace on): the docked hub's paged hit list is its Sets tab.
+  registerCoreHubTabs();
+  useBrowserStore.setState({ featureHub: { ...EMPTY_HUB, ui: { ...EMPTY_HUB.ui, tab: 'sets' } }, chrom: 'chrT', start: 0, end: 1000, datasets: [], panels: [] });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     let response: unknown = { scans: [] };
     if (String(url).endsWith('/api/hub/hits/query')) {

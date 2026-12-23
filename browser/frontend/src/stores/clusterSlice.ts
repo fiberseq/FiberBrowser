@@ -477,6 +477,8 @@ function resolveClusterNodePeakSelection(
 }
 
 export type ReadFilterSourceTarget =
+  /** A graph insertion's carriers / non-carriers (features/graphPanel/carriers). */
+  | 'graph-carriers'
   | 'annotation-filter'
   | 'analysis-filter'
   | 'cluster-detail'
@@ -1806,14 +1808,28 @@ export function createClusterSlice(set: (partial: Partial<BrowserState> | ((stat
   clearReadSortOrder: () => set({ readSortOrder: {} }),
   setFilteredReadIds: (datasetId, ids, source) => set(state => {
     const nextSources = { ...state.readFilterSources };
+    const hadFilter = Boolean(state.filteredReadIds[datasetId]);
     if (!ids) {
       nextSources[datasetId] = null;
     } else if (source !== undefined) {
       nextSources[datasetId] = source;
     }
+    // Clearing a root read filter at a saved displayed_only_v1 fit viewport unlocks
+    // the frozen filtered cohort so the read track reloads unfiltered reads (Round 44 M6).
+    const prep = state.clusterPreparationSamples?.[datasetId];
+    const dropDisplayedPrep = !ids
+      && hadFilter
+      && prep?.method === 'displayed_only_v1'
+      && prep.filtered_at_fit !== false;
+    const prepReset = dropDisplayedPrep ? (() => {
+      const clusterPreparationSamples = { ...state.clusterPreparationSamples };
+      delete clusterPreparationSamples[datasetId];
+      return { clusterPreparationSamples };
+    })() : {};
     return {
       filteredReadIds: { ...state.filteredReadIds, [datasetId]: ids },
       readFilterSources: nextSources,
+      ...prepReset,
     };
   }),
   // An explicit filter choice (or clear) cancels a pending saved-entry refilter.

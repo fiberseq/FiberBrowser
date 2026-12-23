@@ -152,8 +152,7 @@ def test_an_unmerge_rollback_never_removes_a_child_replaced_meanwhile(tmp_path, 
     splitter = threading.Thread(target=lambda: out.update(unmerge_dataset_for_request(state, UnmergeDatasetsRequest(dataset_id="pair"))))
     splitter.start()
     assert paused.wait(10)
-    assert "one" in state.datasets                                         # the first child is published
-    state.remove_dataset("one")
+    assert "one" not in state.datasets                                     # private off-state staging: nothing leaked yet
     added = add_dataset_for_request(state, AddDatasetRequest(path=_bam(tmp_path / "new" / "one.bam")))
     assert added["success"] and added["dataset"]["id"] == "one"
     replacement = state.datasets["one"]
@@ -265,3 +264,27 @@ def test_two_concurrent_catalog_loads_then_an_unload_leave_nothing_open(tmp_path
         assert state.datasets == {} and state.dataset_order == []
     finally:
         catalog.set_catalog(None)
+
+
+def test_panel_scoped_v3_checkpoint_export_obeys_lock_hierarchy(tmp_path, monkeypatch):
+    from models.requests import SessionExportRequest
+    from routers.sessions import export_session
+    from services import lock_order, panel_genomes
+    from services.checkpoints import create_checkpoint
+    assert lock_order.CHECK
+    monkeypatch.setenv("FIBERBROWSER_CHECKPOINT_DIR", str(tmp_path / "projects"))
+    state = BrowserState(None)
+    ctx = panel_genomes._empty_context()
+    state.genome_contexts = {"other": ctx}
+    create_checkpoint(state, name="Saved")
+    view = panel_genomes.genome_view(state, "other")
+    resp = asyncio.run(export_session(
+        SessionExportRequest(chrom="chr1", start=0, end=1000, include_checkpoints=True),
+        state=view,
+        dafc_state=None,
+    ))
+    assert resp.status_code == 200
+    body = json.loads(resp.body)
+    assert body["version"] == "3.0"
+    assert len(body["checkpoints"]["entries"]) == 1
+    assert lock_order.held_locks() == []

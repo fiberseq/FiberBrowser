@@ -562,3 +562,77 @@ def test_panel_reference_and_split_reads_are_used_and_cached_separately(client, 
     empty = client.post('/api/variants/snps', json={**body, 'read_ids': []}).json()
     assert empty['n_reads'] == 0
     assert client.post('/api/variants/snps', json=body).json()['n_reads'] == 35
+
+
+def test_daf_strand_filter_in_variants_endpoints(client, tmp_path):
+    """Round 44 H8: Variants endpoints filter reads by DAF strand ('CT' / 'GA') and cache separately."""
+    fasta = tmp_path / "ref.fa"
+    sf.write_snp_fasta(fasta)
+    ref = sf.reference_sequence()
+    bam_path = tmp_path / "daf_strand.bam"
+    header = {"HD": {"VN": "1.6"}, "SQ": [{"SN": sf.CHROM, "LN": len(ref)}]}
+    with pysam.AlignmentFile(bam_path, "wb", header=header) as out:
+        for i in range(12):
+            rec = pysam.AlignedSegment(out.header)
+            rec.query_name = f"ct_{i}"
+            rec.reference_id = 0
+            rec.reference_start = sf.VIEW[0]
+            seq = list(ref[sf.VIEW[0]:sf.VIEW[1]])
+            if i < 6:
+                seq[sf.SNP1 - sf.VIEW[0]] = "C" if ref[sf.SNP1] != "C" else "G"
+            rec.query_sequence = "".join(seq)
+            rec.flag = 0
+            rec.mapping_quality = 60
+            rec.cigar = [(0, len(seq))]
+            rec.query_qualities = pysam.qualitystring_to_array("I" * len(seq))
+            rec.set_tag("st", "CT")
+            span = len(seq)
+            rec.set_tag("ns", [10, span // 4, span // 2, (3 * span) // 4, max(20, span - 30)])
+            rec.set_tag("nl", [20, 20, 20, 20, 20])
+            out.write(rec)
+        for i in range(8):
+            rec = pysam.AlignedSegment(out.header)
+            rec.query_name = f"ga_{i}"
+            rec.reference_id = 0
+            rec.reference_start = sf.VIEW[0]
+            seq = list(ref[sf.VIEW[0]:sf.VIEW[1]])
+            # Put a 60 bp deletion on GA reads so /api/variants/svs also distinguishes strands.
+            del_off = 200
+            del_len = 60
+            del_seq = "".join(seq[:del_off] + seq[del_off + del_len:])
+            rec.query_sequence = del_seq
+            rec.flag = 0
+            rec.mapping_quality = 60
+            rec.cigar = [(0, del_off), (2, del_len), (0, len(seq) - del_off - del_len)]
+            rec.query_qualities = pysam.qualitystring_to_array("I" * len(del_seq))
+            rec.set_tag("st", "GA")
+            span = len(del_seq)
+            rec.set_tag("ns", [10, span // 4, span // 2, (3 * span) // 4, max(20, span - 30)])
+            rec.set_tag("nl", [20, 20, 20, 20, 20])
+            out.write(rec)
+    pysam.index(str(bam_path))
+    r = client.post("/api/datasets/add", json={"path": str(bam_path), "label": "daf_strand_h8"})
+    assert r.status_code == 200
+    ds_id = r.json()["dataset"]["id"]
+    body = {"dataset_id": ds_id, "chrom": sf.CHROM, "start": sf.VIEW[0], "end": sf.VIEW[1], "min_depth": 4}
+    both = client.post("/api/variants/snps", json=body)
+    assert both.status_code == 200 and both.json()["n_reads"] == 20
+    ct = client.post("/api/variants/snps", json={**body, "strand": "CT"})
+    assert ct.status_code == 200 and ct.json()["n_reads"] == 12
+    assert ct.json()["scan_key"] != both.json()["scan_key"]
+    ga = client.post("/api/variants/snps", json={**body, "strand": "GA"})
+    assert ga.status_code == 200 and ga.json()["n_reads"] == 8
+    assert ga.json()["scan_key"] != ct.json()["scan_key"]
+    bad = client.post("/api/variants/snps", json={**body, "strand": "ZZ"})
+    assert bad.status_code == 400
+
+    sv_ct = client.post("/api/variants/svs", json={"dataset_id": ds_id, "chrom": sf.CHROM, "start": sf.VIEW[0], "end": sf.VIEW[1], "min_len": 50, "strand": "CT"})
+    assert sv_ct.status_code == 200
+    assert sv_ct.json()["n_reads"] == 12
+    assert sv_ct.json()["clusters"] == []
+    sv_ga = client.post("/api/variants/svs", json={"dataset_id": ds_id, "chrom": sf.CHROM, "start": sf.VIEW[0], "end": sf.VIEW[1], "min_len": 50, "strand": "GA"})
+    assert sv_ga.status_code == 200
+    assert sv_ga.json()["n_reads"] == 8
+    assert len(sv_ga.json()["clusters"]) == 1
+    assert sv_ga.json()["clusters"][0]["t"] == "D"
+    assert sv_ga.json()["clusters"][0]["support"] == 8

@@ -10,10 +10,12 @@ The screenshots show the two demos that ship with FiberBrowser: DddA-seq
 PacBio Fiber-seq reads from H1 cells around a 7,471-bp insertion on
 chromosome 1. The steps work the same way on your own data.
 
-Upgrading from 3.0? [What's new in 3.1](whats-new.md) introduces the
-[Plots](workflows/plots.md) workspace, the [meta-locus](workflows/meta-locus.md),
-live lift, Differences, graph mode, the Feature hub and Nucleosomes, and lists
-what changed. Each has a separate workflow page with its controls and limits.
+Upgrading from 3.0 or 3.1? [What's new in 3.2](whats-new.md) introduces the
+[Feature hub workspace](workflows/hub-workspace.md), **State rules**, **Cluster
+pop-outs & the Pop-out tree**, durable **Checkpoints**, toolbar **Performance
+mode & Custom preset**, plus the 3.1 highlights ([Plots](workflows/plots.md),
+[meta-locus](workflows/meta-locus.md), live lift, Differences, graph mode, and
+Nucleosomes). Each has a dedicated workflow page with its controls and limits.
 
 Preview features (the meta-locus, live lift, graph mode, footprint classes
 and insert-expanded panels) carry a **Preview** badge in the app; hover it for
@@ -40,7 +42,7 @@ time.
 - [Panels and layout](#panels-and-layout): [40](#40-linking-and-merging-datasets) linking · [41](#41-genomes-and-navigation) genomes · [42](#42-panel-actions) panel actions · [43](#43-layout) layout
 - [Variants](#variants): [44](#44-a-structural-variant-demo) the SV demo · [45](#45-the-variants-panel) Variants panel · [46](#46-snps-in-view) SNPs · [47](#47-reads-split-by-haplotype) split by haplotype · [48](#48-structural-variants) SVs · [49](#49-insertions-on-the-reads) the Differences row · [50](#50-the-insert-expanded) insert expanded · [51](#51-inside-the-insert-a-ctcf-site) a CTCF site
 - [Around the browser](#around-the-browser): [52](#52-undo) undo · [53](#53-save) save · [54](#54-export-a-figure) figure · [55](#55-export-data) data · [56](#56-the-tutorial-panel) Tutorial panel · [57](#57-copilot) Copilot · [58](#58-thats-the-tour) the end
-- [Beyond the tour](#beyond-the-tour): [Plots and the meta-locus](#plots-and-the-meta-locus) · [the read menu](#the-read-menu) · [the command palette](#the-command-palette) · [regions and highlights](#regions-and-highlights-in-depth) · [genomes and panels](#genomes-and-panels) · [recent and pinned genomes](#recent-and-pinned-genomes) · [side panels](#side-panels-and-the-drawer) · [opening files](#opening-files-and-the-library) · [POD5 runs](#run-everything-from-the-app-pod5) · [read filters](#read-filters) · [footprint classes](#footprint-classes-in-depth) · [DAF-seq strands](#daf-seq-strands-side-by-side) · [haplotypes](#haplotype-comparison) · [figures](#figure-export) · [data](#data-export) · [undo history](#undo-history) · [sessions](#sessions-and-workspaces) · [Jupyter](#jupyter-and-python) · [your own data](#your-own-data) · [your own annotations (MA tags)](#your-own-annotations-ma-tags)
+- [Beyond the tour](#beyond-the-tour): [Plots and the meta-locus](#plots-and-the-meta-locus) · [the read menu](#the-read-menu) · [the command palette](#the-command-palette) · [regions and highlights](#regions-and-highlights-in-depth) · [genomes and panels](#genomes-and-panels) · [recent and pinned genomes](#recent-and-pinned-genomes) · [side panels](#side-panels-and-the-drawer) · [opening files](#opening-files-and-the-library) · [POD5 runs](#run-everything-from-the-app-pod5) · [read filters](#read-filters) · [footprint classes](#footprint-classes-in-depth) · [DAF-seq strands](#daf-seq-strands-side-by-side) · [haplotypes](#haplotype-comparison) · [figures](#figure-export) · [data](#data-export) · [undo history](#undo-history) · [sessions](#sessions-and-workspaces) · [cluster pop-outs & tree](#cluster-pop-outs-and-the-pop-out-tree) · [checkpoints](#checkpoints-and-projects) · [performance mode](#performance-modes-and-custom-preset) · [Jupyter](#jupyter-and-python) · [your own data](#your-own-data) · [your own annotations (MA tags)](#your-own-annotations-ma-tags)
 
 ## Starting the tour
 
@@ -53,7 +55,7 @@ With nothing loaded, the browser shows a welcome card with three tiles:
 in either of these ways:
 
 - **Take the tour** on the welcome card.
-- **Tutorial** (its tile in the rail at the right edge), tab **Guided tour**. Use **Start from the
+- **Tutorial** (the **⋮** menu, **Help › Tutorial** in the app, or ⌘K), tab **Guided tour**. Use **Start from the
   beginning**, or click any step to start there. The tour first sets up what
   that step needs: the demo, peaks, clusters, a saved footprint, the
   footprint classes, or the structural-variant demo and its SNP scan.
@@ -496,7 +498,7 @@ preview features** is on. The card says which region the run analyses ("Analyses
 view") and outlines it on the panels; choose **Selected peaks**, **This view**
 (the default) or a **Saved region** at this locus.
 
-- **Engine**: **Lattice recaller (default)**.
+- **Engine**: **Class finder (default)**. The panel's other options (CpG mask for DddA, CPU cores) sit under the stringency slider; everything else is under **Advanced**, in plain words.
 - **Stringency** goes from **Finer** (more, smaller classes) to **Coarser**
   (fewer classes). The default is 0.90. Missing a class you can see? Try
   **Finer (0.80)**: the hint under the slider sets it in one click. It finds
@@ -826,8 +828,11 @@ resize it.
   chromosome or haplotype, and you can still cluster the two together.
 - **Stack below …** or **Side by side** sets where the panel sits. New
   datasets and copies open side by side.
-- **Minimize** sends the panel to a round tile at the bottom of the rail (or a
-  button in the classic strip), still loaded. Click it to bring the panel back.
+- **Minimize** sends the panel to a label in the minimized-panels bar, directly
+  below the dataset panels (Settings › Reads & Display › Minimized panels can put
+  the bar above them instead). The panel stays loaded. Click its label to bring it
+  back, drag the label onto the panels to restore it there, or right-click it for
+  Restore, Close and Restore all.
 - **Close dataset** (or **Close panel** for a copy) closes it. Undo reopens a
   closed dataset from its file.
 
@@ -1038,7 +1043,7 @@ export in one place, grouped by topic. See [Data export](#data-export).
 
 ![Step 56: the Tutorial panel](images/guide/56_the_tutorial_panel.png)
 
-**Tutorial** (its tile in the rail) lists every step of this tour by section.
+**Tutorial** (the **⋮** menu, **Help › Tutorial** or ⌘K) lists every step of this tour by section.
 Search the list, or click a step to go straight there; the tour first sets up
 what that step needs.
 
@@ -1046,12 +1051,20 @@ what that step needs.
 
 ![Step 57: Copilot](images/guide/57_copilot.png)
 
-The Tutorial panel's **Copilot** tab is optional and runs on your computer.
-It answers plain questions such as "how do I cluster the reads at the TSS?"
-by pointing at the controls to click, step by step, like this tour. **Set up
-Copilot** downloads its model the first time. Copilot appears in your own
-tab, not in the tour's sandbox; see [Local Copilot](copilot.md).
-FiberBrowser.app leaves the Copilot out, and the tour skips this step there.
+The Tutorial panel's **Copilot** tab opens to **Connect AI (MCP)**—the
+recommended way to pair AI with FiberBrowser. Copy the pre-filled 1-line
+command for **Google Antigravity (`agy`)**, **OpenAI Codex**, **Claude**, or
+**Cursor** to connect your existing AI subscription straight to your running
+browser with no extra API keys: your assistant can see a live render of your
+reads, quantify nucleosome and TF-footprint hotspots, interpret chromatin
+biology, and drive the browser directly (see [AI Assistant via MCP](mcp.md)).
+
+If you also want a 100%-offline on-device assistant inside the browser, switch
+to **Guide me** (interactive on-screen spotlights) or **Run actions**
+(reviewable actions with Undo), or press **`⌘J` / `Ctrl+J`** anywhere for the
+floating **Ask Copilot** bubble (see [Local Copilot](copilot.md)). Copilot
+appears in your own tab, not in the tour's sandbox; FiberBrowser.app leaves the
+local Copilot out, and the tour skips this step there.
 
 ### 58. That's the tour
 
@@ -1088,14 +1101,17 @@ plot like any other; see [Meta-locus](workflows/meta-locus.md).
 
 **Quantify a window** answers questions such as "how often is this footprint
 family or NFR there in each cluster or dataset, and how sure is that?" straight
-from the reads. It works on the Clusters panel's **Profiles** tab and on the
-main metaprofile track.
+from the reads. It works on the Clusters panel's **Profiles** tab and, for the
+main metaprofile, in the **Quantify window** panel: open it from its rail tile
+or from **Quantify window…** in a metaprofile's right-click menu. The
+metaprofile row itself carries no controls.
 
 1. **Set the window.** Drag across a cluster profile, or click
-   **▭ Select window** and drag on the metaprofile track (Shift + drag also
-   works there). You can also type the start and end. The window is shaded on
-   every profile; drag it to move it, drag its edges to resize it, and × clears
-   it. Without a window, the whole view is used, and the card says so.
+   **▭ Select window** in the panel and drag on the metaprofile (Shift + drag
+   also works while the panel is open). You can also type the start and end,
+   and **+ Window** adds another window. The window is shaded on every
+   profile; drag it to move it, drag its edges to resize it, and × clears it.
+   Without a window, the whole view is used, and the card says so.
 2. **Click Quantify.** The card shows one bar per measure and group with 95%
    whiskers, or lines, or a table.
 3. **Choose what to measure.** By default the card measures the active layers.
@@ -1304,24 +1320,41 @@ after a stop (**Resume basecalling**). The finished run, and every BAM in the
 v1`, or *unknown*). See
 [Run everything from the app (POD5)](workflows/daf-seq-quick-run.md#run-everything-from-the-app-pod5).
 
+### Min footprints
+
+**Min footprints** is on by default: reads with fewer than **5** footprint calls,
+and reads FiberHMM did not call at all, are hidden from the reads shown and from
+every analysis. It sits in the toolbar's
+**Filter** group, always on show, with how many reads it hides in view:
+*Min footprints 5 (default) · 29 hidden* (*29 of 3,202 hidden* in a wide window). Click it to:
+
+- set the threshold (0 shows every called read);
+- go back to the default (**Reset to default**);
+- choose **All reads, including uncalled**, which also shows the reads without
+  footprint calls;
+- turn **Auto-relax** on or off. Short reads and amplicons rarely carry 5
+  footprint calls; where the untouched default would hide every read of a
+  dataset in view, auto-relax lowers it to 0 and the control says
+  *auto-relaxed from 5*.
+
+Reads with few calls are real data, not errors. The panel header says how many
+reads each filter hid, by reason, and Read Stats lists uncalled reads as *not
+called*. From Python, `get_read_filters()` and `get_hidden_reads()` report the
+same threshold, default and counts.
+
+![Min footprints in the toolbar's Filter group, opened](images/guide/x20_min_footprints.png)
+
 ### Read filters
 
-**Reads & Display → Read Filters** in the settings sidebar holds these
-filters:
+**Reads & Display → Read Filters** in the settings sidebar holds the other
+read filters (it points to Min footprints in the toolbar):
 
 - **Hide footprints cut off at read ends (< 90 bp)**, on by default. It drops
   a first or last footprint under 90 bp that a read end cuts off, in the
   reads and in the analyses (Find footprint classes is not affected).
 - terminal gaps and gap filling;
-- **Min footprints**: reads with fewer footprints are hidden (5 by default;
-  0 shows every called read). Reads FiberHMM did not call at all (no footprint
-  calls) are hidden at every setting; **All reads, including uncalled** shows
-  them too. The panel header and the line under the control say how many reads
-  each filter hid, and Read Stats lists uncalled reads as *not called*;
 - **Show duplicate reads**;
 - CIGAR display.
-
-![Min footprints and All reads, including uncalled, in Read Filters](images/guide/x20_min_footprints.png)
 
 ### Footprint classes in depth
 
@@ -1472,6 +1505,48 @@ The launchers open the tokened address for you, so nothing changes in normal
 use. The address and token are also listed in
 `~/.fiberhmm/browser_runtime.json` for the Python client. On a single-user
 computer, `--no-token` turns this off.
+
+### Cluster pop-outs and the Pop-out tree
+
+From the **Clusters** panel (or the Cluster toolbar group), click **Pop out**
+to turn a cluster or group of clusters into its own standalone restricted
+dataset. On a displayed-reads fit, FiberBrowser automatically refills every
+matching molecule from the full working set before creating the pop-out
+(matching **Hide others**). Choose **Freeze** to keep a fixed read-ID snapshot
+or **Follow** to track refreshed membership; popping out across paired panels
+creates linked twins.
+
+Every open and closed pop-out is tracked in **Data & Sessions › Pop-out tree**
+(sidebar folder icon). Closing a pop-out panel keeps its node greyed in the
+tree with its authoritative saved read-ID list so you can reopen it lazily at
+any time, organize branches into folders, add notes or custom window names,
+trim with undo/redo, and save or import a portable tree JSON (**Save tree… /
+Open tree…**) without writing duplicate BAMs.
+
+### Checkpoints and projects
+
+Click **Checkpoints** beside Undo/Redo in the top bar to open the Checkpoints
+drawer:
+
+- **Save checkpoint** records a named, versioned snapshot of the workspace
+  (including datasets, panels, filters, clustering, and completed cluster
+  refills) so restoring skips re-running refill assignment.
+- **Compare** diffs any two checkpoints side by side; **Branch** forks a new
+  line of exploration from an earlier checkpoint without overwriting current
+  work.
+- **Automatic safety checkpoints** run before destructive workspace
+  replacements, and **Save session** can bundle checkpoints into a v3 session
+  file.
+
+### Performance modes and Custom preset
+
+Click the **Performance mode** pill in the top bar (or open **Settings › Reads
+& Display › Read Display**) to switch between **Auto**, **High**, **Standard**,
+**Low**, and **Custom**, or click **Release caches** to drop working-set and
+profile caches immediately. **Custom** lets you tune sample target, working
+read cap, decode workers, BAM threads, cache budgets, All-mode display cap, and
+the in-RAM molecule buffer individually. See
+[Navigation and speed](workflows/navigation-speed.md).
 
 ### Jupyter and Python
 

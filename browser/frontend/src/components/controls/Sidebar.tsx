@@ -28,11 +28,17 @@ const SECTION_HEADING_ICONS: Record<SidebarSectionId, ReactNode> = {
   analysis: <FootprintClasses size={12} />,
 };
 
-/** After the sidebar closes, the focus goes to the rail icon of the page it showed. */
+const SECTION_SHORT_LABELS: Record<SidebarSectionId, string> = {
+  file: 'Data',
+  genome: 'Genome',
+  view: 'Display',
+  analysis: 'Analysis',
+};
+
+/** After the sidebar closes, focus returns to the Settings button in the rail. */
 function focusRailIcon(): void {
   window.requestAnimationFrame(() => {
-    const id = useBrowserStore.getState().activeSection;
-    document.querySelector<HTMLElement>(`[data-testid="settings-rail-${id}"]`)?.focus();
+    document.querySelector<HTMLElement>('[data-testid="settings-rail-toggle"]')?.focus();
   });
 }
 
@@ -220,6 +226,33 @@ export function Sidebar({
               >
                 <X size={13} />
               </button>
+            </div>
+            <div className="flex items-center gap-0.5 px-2 pb-1.5" role="tablist" aria-label="Settings sections" data-testid="settings-section-tabs">
+              {SECTION_ORDER.map(id => {
+                const active = !filter.active && page === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`settings-tab-${id}`}
+                    title={SIDEBAR_SECTIONS[id].label}
+                    onClick={() => {
+                      if (useSettingsSearchStore.getState().query) setSettingsSearchQuery('');
+                      useBrowserStore.getState().openSidebarSection(id);
+                    }}
+                    className={`flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'bg-brand-600/10 text-brand-700 dark:bg-brand-400/15 dark:text-brand-200'
+                        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {SECTION_HEADING_ICONS[id]}
+                    <span className="truncate">{SECTION_SHORT_LABELS[id]}</span>
+                  </button>
+                );
+              })}
             </div>
             <SettingsFilterContext.Provider value={filter}>
               <SettingsSearchField />

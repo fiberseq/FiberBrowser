@@ -127,8 +127,10 @@ def test_every_declared_fiberhmm_requirement_is_the_runtimes():
     listed = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout.split()
     pattern = re.compile(r"fiberhmm\[consensus\]\s*>=\s*[0-9][0-9.]*\s*,\s*<\s*[0-9]+(?:\.[0-9]+)*")
     # The install pin, or the tested range the updater and its pip command name (FIBERHMM_TESTED_BELOW).
+    # 3.2: the app builds' bundled default (3.3.2 or a later 3.3; tests/test_bundled_fiberhmm_pin.py) is a third.
+    from test_bundled_fiberhmm_pin import BUNDLED
     wanted = {runtime.FIBERHMM_REQUIREMENT,
-              f"fiberhmm[consensus]>={runtime.MIN_FIBERHMM_VERSION},<{runtime.FIBERHMM_TESTED_BELOW}"}
+              f"fiberhmm[consensus]>={runtime.MIN_FIBERHMM_VERSION},<{runtime.FIBERHMM_TESTED_BELOW}", BUNDLED}
     stale = []
     for name in listed:
         if name == "CHANGELOG.md" or name.startswith(("browser/frontend/dist/", "tests/")) or ".test." in name or not name.endswith(

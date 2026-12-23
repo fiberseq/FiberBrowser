@@ -7,6 +7,7 @@ from routers.activity import router as activity_router
 from routers.annotations import router as annotations_router
 from routers.app_info import router as app_info_router
 from routers.catalog import router as catalog_router, set_catalog
+from routers.checkpoints import router as checkpoints_router
 from routers.clustering import router as clustering_router
 from routers.clustering_visualization import router as clustering_visualization_router
 from routers.coaccessibility import router as coaccessibility_router
@@ -55,6 +56,8 @@ from routers.graph_panel import router as graph_panel_router
 from routers.scan import router as scan_router
 from routers.nuc import router as nuc_router
 from routers.hub import router as hub_router
+from routers.popout_tree import router as popout_tree_router
+from routers.state_rules import router as state_rules_router
 
 API_ROUTERS = (
     jupyter_router,
@@ -64,6 +67,7 @@ API_ROUTERS = (
     primers_router,
     external_tracks_router,
     sessions_router,
+    checkpoints_router,
     genome_router,
     datasets_router,
     reads_router,
@@ -109,6 +113,8 @@ API_ROUTERS = (
     scan_router,
     nuc_router,
     hub_router,
+    popout_tree_router,
+    state_rules_router,
 )
 
 

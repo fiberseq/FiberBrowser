@@ -126,18 +126,24 @@ const NOT_DRAWN_IN_FIGURES: Record<string, string> = {
   sortMode: 'applied as readSortOrder', sortSelection: 'applied as readSortOrder', filterMode: 'applied as the read filter',
   viewMode: 'legacy view mode', relativeGene: 'the gene behind relativeTSS (read)',
   minFootprintsAuto: 'whether Min footprints is untouched (minFootprints is read)', minFootprintsBeforeAllReads: 'what leaving All reads returns to',
+  minFootprintsRelaxed: 'what auto-relax lowered, for the toolbar wording (minFootprints is read)', minFootprintsAutoRelax: 'whether the default may relax in the live view (minFootprints is read)',
   minFootprintsAutoRelaxMin: 'when the browser relaxes Min footprints itself (minFootprints is read)',
   minFootprintsAutoRelaxed: 'who set Min footprints to 0 (minFootprints is read)',
   // Selections and UI state: not part of a figure.
-  selectedClusters: 'selection', selectedFootprints: 'selection', selectedFeatures: 'selection',
+  graphQuant: 'the graph Quantify card (3.2): drawn by the browser; its numbers are quantify_window(bounds={graph})',
+  // selectedFeatures and featureHub are read headlessly: Quantify over selected hits takes the restored selection
+  // (restoreHubOnly precedence: featureHub.selectedFeatures, the top-level list, featureHub.selected) as the default
+  // hit list (meta_locus_numbers, window_quant.saved_selection).
+  selectedClusters: 'selection', selectedFootprints: 'selection',
   footprintCrossHighlight: 'hover highlight', clickTargetLayer: 'what a click selects', showReadTooltip: 'tooltip',
   readScrollOffsets: 'scroll position (figures show every row)', editMode: 'layout editing',
   commandHistory: 'Copilot history', sessionName: 'name', publicMode: 'server mode', showGenomeOverview: 'navigator strip',
   navigatorRegions: 'Regions panel', fillReadHeight: 'fit rows to the tab (figures size rows by row_height / read count)',
   darkMode: 'figures are drawn light', uiScale: 'figures at 100% (the browser engine has match_ui_size)',
   // Analysis panels and workspaces: figures do not draw them (both engines; see docs/jupyter-api.md, Figures).
-  analysisStripCollapsed: 'analysis strip', hiddenStripPanels: 'analysis strip', showHiddenTrackStrip: 'track strip menu', coaccSettings: 'Co-accessibility panel', featureHub: 'feature hub',
-  plotsWorkspace: 'Plots',
+  analysisStripCollapsed: 'analysis strip', hiddenStripPanels: 'analysis strip', showHiddenTrackStrip: 'track strip menu', coaccSettings: 'Co-accessibility panel',
+  plotsWorkspace: 'Plots', hubCompare: 'feature hub (Compare › Differential settings)', classSelectParams: 'class selection settings (Cluster into combinations, Filter)',
+  stateRules: 'State rules tab (its st_<id> layers are drawn as read layers when switched on)',
   differencesSession: 'Differences panel', savedNucGeometries: 'Nucleosomes panel', liveLiftExpansions: 'graph panel',
   fiberhmmLayerSettings: 'FiberHMM layers panel', captureRegions: 'Capture panel', capturePadding: 'Capture panel',
   primerSavedPrimers: 'primer cart', primerConfigBlastDb: 'primer designer', customMotifs: 'motif library',

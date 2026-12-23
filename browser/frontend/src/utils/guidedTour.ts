@@ -26,6 +26,10 @@ import { fetchJson } from '../api/sharedFetch';
 import { seedHistoryBaseline } from '../stores/historySlice';
 import { useRegionCatalogStore } from '../stores/regionCatalogStore';
 import { panelLauncherIsRail } from '../stores/panelLauncherStore';
+import { useRailFoldStore } from '../stores/railFoldStore';
+import { railGroupOfPanel } from '../plugins/registry';
+import { findPanelShown } from '../features/hub/findTabs';
+import { hubWorkspaceEnabled } from '../features/plots/hubWorkspaceFlag';
 
 export interface TourStep {
   /** Stable id (for starting the tour at a step: the Tutorial panel, ?tour=1&step=<id>). */
@@ -134,6 +138,8 @@ interface TourSession {
   altPanelId: string | null;
   /** cleanUp ran (it runs once). */
   cleaned: boolean;
+  /** The tour opened the full-window Feature hub (back to the browser when it ends). */
+  openedHub?: boolean;
   /** Collapsed layout rows the tour expanded to show its panels. */
   expandedRows: Set<number>;
   /** The primer panel's state before the tour (a snapshot keeps only saved primers). */
@@ -178,6 +184,7 @@ function restoreFullView(session: TourSession): void {
 function cleanUp(session: TourSession): void {
   if (session.cleaned) return;
   session.cleaned = true;
+  if (session.openedHub) setTourHub(session, false);
   // UI the tour only showed off comes back however the tour ends.
   restoreToolbarGroups(session);
   if (session.keep) {
@@ -684,7 +691,7 @@ async function showDemo(region: DemoRegion, session: TourSession, demoId?: DemoI
   }
   if (panel) {
     session.panelId = panel.id;
-    if (panel.collapsed) store.setPanelCollapsed(panel.id, false);
+    if (panel.collapsed) store.setPanelCollapsed(panel.id, false, { quiet: true });
     showPanelRow(panel, session);
     // Any other dataset panel, copies of the demo included.
     const others = store.panels.some(p => p.contentType === 'dataset' && p.datasetId && p.id !== panel.id);
@@ -698,7 +705,7 @@ async function showDemo(region: DemoRegion, session: TourSession, demoId?: DemoI
     if (demoId) {
       // Another demo, at another locus: the panels that follow the main view (the first demo's) fold away meanwhile.
       for (const p of useBrowserStore.getState().panels) {
-        if (p.contentType === 'dataset' && p.id !== panel.id && !p.viewportOverride && !p.collapsed) useBrowserStore.getState().setPanelCollapsed(p.id, true);
+        if (p.contentType === 'dataset' && p.id !== panel.id && !p.viewportOverride && !p.collapsed) useBrowserStore.getState().setPanelCollapsed(p.id, true, { quiet: true });
       }
     }
   }
@@ -752,6 +759,9 @@ async function arrangePanels(step: TourStep, session: TourSession): Promise<void
     showPanelRow(useBrowserStore.getState().panels.find(p => p.contentType === step.panel) ?? null, session);
     await waitFor(() => Boolean(document.querySelector(`[data-panel-content-type="${step.panel}"]`)), 3000);
   }
+  // A step pointing at a rail tile in a folded group: unfold the group first.
+  const tileOf = /panel-rail-([a-z0-9-]+)"/.exec(stepSelector(step, session) ?? '');
+  if (tileOf) expandRailGroupFor(tileOf[1]);
   if (step.click) {
     const selector = scoped(step.click, session);
     const shown = () => Array.from(document.querySelectorAll(selector)).find(e => e.getClientRects().length > 0) as HTMLElement | undefined;
@@ -813,7 +823,8 @@ async function cmdClickAFootprint(session: TourSession): Promise<boolean> {
     ? peaks.flatMap(p => [0.3, 0.5, 0.7].map(t => fxOf(p.start + t * (p.end - p.start))))
     : [0.4, 0.55, 0.7];
   st.clearFootprintSelection();
-  const footprintPanelOpen = () => useBrowserStore.getState().panels.some(p => p.contentType === 'footprint-analysis');
+  // The Footprints panel, or (hub workspace flag on) the hub at its Footprint classes tab.
+  const footprintPanelOpen = () => findPanelShown('footprint-analysis');
   let firstHit: [number, number] | null = null;
   let clicks = 0;
   for (const fx of spots) {
@@ -909,8 +920,55 @@ async function variantsScan(session: TourSession) {
   return scan && (!session.svDemoId || scan.dataset_id === session.svDemoId) ? scan : null;
 }
 
+/** The full-window Feature hub, opened or left by the tour (Esc / H for the user). */
+function setTourHub(session: TourSession, open: boolean): Promise<void> {
+  session.openedHub = open;
+  return import('../features/plots/workspace').then(m => m.setWorkspace(open ? 'hub' : 'browser'));
+}
+
+/** The Feature hub steps (Other analyses). The first rings the Hub button and opens the full window; the second points
+ *  at the Find tabs (Footprint classes first, P4's tab id `footprints`), mentions Sets and the selection tray, and goes
+ *  back to the reads after Next. It opens the hub itself, so the tour can start there. They are left out only while
+ *  the 3.2.x escape hatch has turned the hub workspace off (there is no Hub button then). */
+const HUB_STEPS: TourStep[] = [
+  {
+    id: 'feature-hub',
+    section: 'Other analyses',
+    title: 'Feature hub',
+    selector: '[data-testid="workspace-hub"]',
+    text: 'The Feature hub finds, selects and compares features on the pooled datasets, in a full window like Plots.',
+    how: 'Press H, or click Hub here; Esc comes back to the reads.',
+    run: session => setTourHub(session, true),
+  },
+  {
+    id: 'hub-find',
+    section: 'Other analyses',
+    title: 'Finding features in the hub',
+    selector: '[data-testid="hub-nav-footprints"]',
+    before: session => setTourHub(session, true),
+    text: 'Find runs Footprint classes, NFRs, Nucleosomes and State rules on the pooled reads; Sets lists all they found. Right-click a class anywhere to select it, then compare it per dataset.',
+    run: session => setTourHub(session, false),
+  },
+];
+
+/**
+ * Unfold the rail group that holds a panel's tile (rail layout A folds groups to colour strips), so a step can point
+ * at the tile. Returns whether the group was folded. The strip launcher has no folds.
+ */
+export function expandRailGroupFor(contentType: string): boolean {
+  if (!panelLauncherIsRail()) return false;
+  const group = railGroupOfPanel(contentType);
+  if (!group) return false;
+  const folds = useRailFoldStore.getState();
+  const shown = document.querySelector(`[data-testid="panel-rail-${contentType}"]`);
+  if (shown) return false;
+  folds.setFolded(group, false);
+  return true;
+}
+
 /** The Variants panel on the toured dataset (the structural-variant demo), on its SNPs tab. */
 async function showVariantsForTour(session: TourSession): Promise<void> {
+  expandRailGroupFor('variants');
   const vs = await import('../features/variants/variantsState');
   await waitFor(() => session.ended || Boolean(shownElement(VARIANTS)), 3000);
   vs.updateVariantsState({ tab: 'snps', ...(session.svDemoId ? { datasetId: session.svDemoId } : {}) });
@@ -988,7 +1046,7 @@ async function closeSplitsForTour(session: TourSession): Promise<void> {
   }
   if (session.panelId) {
     const panel = useBrowserStore.getState().panels.find(p => p.id === session.panelId);
-    if (panel?.collapsed) useBrowserStore.getState().setPanelCollapsed(panel.id, false);
+    if (panel?.collapsed) useBrowserStore.getState().setPanelCollapsed(panel.id, false, { quiet: true });
   }
   await new Promise(resolve => setTimeout(resolve, 400));
 }
@@ -1245,7 +1303,7 @@ export function tourSteps(demo: DemoRegion | null, withOwnData = false, sv: Demo
       title: 'The Clusters panel',
       panel: 'cluster-detail',
       click: '[data-panel-content-type="cluster-detail"] [data-analysis-tab="overview"]',
-      text: 'The coloured bar beside the reads shows each read\'s cluster, and the Clusters panel lists them: click one to focus, hide or subcluster it. Snapshot keeps a clustering in Saved, to restore later.',
+      text: 'The coloured bar beside the reads shows each read\'s cluster, and the Clusters panel lists them: click one to focus, hide, subcluster, or pop it out into its own dataset. Snapshot keeps a clustering in Saved, to restore later.',
       how: 'Click a colour in the bar beside the reads, or press 1–9 (0 clears the focus).',
     },
     {
@@ -1465,6 +1523,9 @@ export function tourSteps(demo: DemoRegion | null, withOwnData = false, sv: Demo
       text: 'Plots opens a full-window workspace for metaprofiles, footprint size plots, heatmaps and co-accessibility, made from the reads in view; Keep saves one to the Gallery.',
       how: 'Press P, or click Plots here; Esc comes back to the reads.',
     },
+    // The full-window Feature hub: only while Settings › Read Display › Experimental: Feature hub workspace is on.
+    // Left out only with the 3.2.x escape hatch on (?hub_workspace=0): there is no Hub button then.
+    ...(hubWorkspaceEnabled() ? HUB_STEPS : []),
     {
       id: 'primers',
       section: 'Other analyses',
@@ -1612,7 +1673,7 @@ export function tourSteps(demo: DemoRegion | null, withOwnData = false, sv: Demo
       section: 'Around the browser',
       title: 'Save',
       selector: '[data-testid="save-session-button"]',
-      text: 'Save downloads the session as a file to reopen with Open. Your work is also kept as you go, and the next launch offers to reopen it.',
+      text: 'Save downloads the session as a file to reopen with Open, and Checkpoints beside Undo/Redo keeps named, versioned snapshots you can compare, restore, or branch. Your work is also kept as you go, and the next launch offers to reopen it.',
     },
     {
       id: 'export',
@@ -1636,7 +1697,7 @@ export function tourSteps(demo: DemoRegion | null, withOwnData = false, sv: Demo
       click: '[data-panel-content-type="history"] [data-analysis-tab="tour"]',
       selector: '[data-tour="tutorial-tour-list"]',
       text: 'Tutorial lists every step of this tour: click one to start there, and the tour first sets up what it needs.',
-      how: rail ? 'Click the Tutorial tile in the sidebar rail, then a step.' : 'Click Tutorial in the analysis strip, then a step.',
+      how: `Open Tutorial from the ⋮ menu (or ${mod}+K, "Tutorial"), then click a step.`,
     },
     {
       id: 'copilot',
@@ -1808,7 +1869,7 @@ export async function runGuidedTour(opts: { stepId?: string } = {}): Promise<voi
       const panel = shown.find(p => st.selectedDatasets.has(p.id))
         ?? shown.find(p => !p.viewportOverride) ?? shown[0]
         ?? st.panels.find(p => p.contentType === 'dataset' && p.datasetId);
-      if (panel?.collapsed) st.setPanelCollapsed(panel.id, false);
+      if (panel?.collapsed) st.setPanelCollapsed(panel.id, false, { quiet: true });
       showPanelRow(panel ?? null, session);
       // A panel at its own locus: bring the main view there, so clustering and
       // merging (which act on the main view's panels) include it.

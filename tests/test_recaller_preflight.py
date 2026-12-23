@@ -25,7 +25,7 @@ def test_recaller_refuses_bigbed_input_before_running():
 
 def test_recaller_refuses_disabled_native_replay():
     request = dict(REQUEST, parameters={'input': {'correct_native': False}})
-    with pytest.raises(ValueError, match='Replay corrected native TF decoder'):
+    with pytest.raises(ValueError, match='Re-call footprints first'):
         cw.submit(_state('bam'), request)
 
 

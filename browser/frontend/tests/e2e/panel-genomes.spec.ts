@@ -187,7 +187,8 @@ test('a dm6 dataset beside the hg38 demo: its own genome, panel, navigation and 
   const fresh = await page.context().newPage();
   fresh.on('pageerror', e => errors.push(e.message));
   await open(fresh, server.baseUrl);
-  await fresh.getByTestId('settings-rail-file').click();
+  await fresh.getByTestId('settings-rail-toggle').click();
+  await fresh.getByTestId('settings-tab-file').click();
   const fileInput = fresh.getByTestId('restore-session-file-input');
   const imported = fresh.waitForResponse(r => r.url().includes('/api/session/import') && r.request().method() === 'POST');
   await fileInput.setInputFiles(sessionPath);

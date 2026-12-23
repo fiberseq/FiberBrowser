@@ -87,7 +87,12 @@ def dataset_header(dataset) -> dict:
 
     ``{"contigs": [Contig], "labels": [str], "error": str | None}``.
     """
-    paths = tuple(str(p) for p in (getattr(dataset, "paths", None) or [getattr(dataset, "path", "")]) if p)
+    raw_paths = (
+        dataset.logical_paths()
+        if hasattr(dataset, "logical_paths")
+        else (getattr(dataset, "paths", None) or [getattr(dataset, "path", "")])
+    )
+    paths = tuple(str(p) for p in raw_paths if p)
     cached = getattr(dataset, "_assembly_header", None)
     if cached and cached[0] == paths:
         return cached[1]
@@ -428,7 +433,11 @@ def _cache_key(state, can_load: bool) -> tuple:
     datasets = getattr(state, "datasets", {}) or {}
     files = tuple(
         (dataset_id, getattr(datasets[dataset_id], "label", None),
-         tuple(str(p) for p in (getattr(datasets[dataset_id], "paths", None) or [getattr(datasets[dataset_id], "path", "")])))
+         tuple(str(p) for p in (
+             datasets[dataset_id].logical_paths()
+             if hasattr(datasets[dataset_id], "logical_paths")
+             else (getattr(datasets[dataset_id], "paths", None) or [getattr(datasets[dataset_id], "path", "")])
+         )))
         for dataset_id in (getattr(state, "dataset_order", None) or []) if dataset_id in datasets)
     plasmids = getattr(state, "plasmid_sequences", None) or {}
     links = tuple(sorted(

@@ -79,7 +79,9 @@ def loader_options(state=None) -> dict:
     # The read track's duplicate / QC-fail toggles (request; default hidden) and Min footprints' threshold (request;
     # default 5; whole-record calls, as the linear loader counts them), in the cache key with the rest.
     hide = request_hide_uncalled()
-    options = {**LOADER_OPTIONS, "hide_uncalled": hide, "min_footprints": request_min_footprints() if hide else 0,
+    # Min footprints as the native analyses resolve it (analysis_query: request_min_footprints, which is 0 for "All reads,
+    # including uncalled"), so an explicit threshold beside hide_uncalled=false reads the same population (audit 63 C-14).
+    options = {**LOADER_OPTIONS, "hide_uncalled": hide, "min_footprints": request_min_footprints(),
                "min_fp_quality": request_min_fp_quality(),
                "include_duplicates": request_include_duplicates(), "include_qcfail": request_include_qcfail()}
     # Hide terminal gaps / Max gap (request; default on, 500 bp): each composed record's membership, in the key.
@@ -145,7 +147,14 @@ def dataset_revision(dataset) -> str:
     from services.lift.reads import lift_identity
     # (Nucleosome outputs computed for its records are not part of it: a saved graph binds to the files and map. They
     # enter the composed-row cache key instead, and the client's read key follows the dataset's source identity.)
-    raw = repr((file_identity(getattr(dataset, "paths", None) or ()), lift_identity(dataset)))
+    pool = getattr(dataset, "read_pool", None)
+    if isinstance(pool, dict) and hasattr(dataset, "logical_paths"):
+        paths = tuple(pool.get("source_paths") or dataset.logical_paths() or ())
+        pool_sig = (pool.get("membership_digest"), pool.get("generation"))
+    else:
+        paths = getattr(dataset, "paths", None) or ()
+        pool_sig = ()
+    raw = repr((file_identity(paths), lift_identity(dataset), pool_sig))
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 

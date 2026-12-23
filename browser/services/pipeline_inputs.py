@@ -1110,8 +1110,8 @@ DEFAULT_OPTIONS = {
     "snp_mask": "",             # BED of SNP sites to mask (optional)
     "chimera_filter": True,     # skip strand-swap chimeras
     "alignments": "primary-supplementary",  # primary | primary-supplementary (3.0 default) | all
-    "prob_threshold": None,     # ML threshold override (0-255)
-    "use_m5c": "auto",          # DddA CpG-aware recall: auto | on | off
+    "prob_threshold": None,     # modification probability cutoff override (0-255)
+    "use_m5c": "auto",          # DddA CpG mask switch (--use-m5c): auto | on | off
     "cpg_mask_policy": "unmethylated-only",
     # Nucleosome recall (Hia5 PacBio/ONT and DddB): conservative (FiberHMM's default) | topology. DddA's recall
     # ignores it (and FiberHMM 3.3 refuses it there), so it is never passed for DddA.
@@ -1120,7 +1120,14 @@ DEFAULT_OPTIONS = {
     # FiberHMM default cannot change a run silently. None: not passed (a Library re-call passes its recorded value).
     "min_mapq": 0,
 }
-CPG_POLICIES = ("unmethylated-only", "methylated-only")
+# DddA CpG mask: a policy (fiberhmm-call/-pipeline --cpg-mask-policy; unmethylated-only is FiberHMM's default and is
+# never passed), or "off" (no CpG mask, for organisms without CpG methylation), which FiberHMM spells --no-use-m5c
+# (recorded in @PG and, from FiberHMM 3.3, inherited by recall, pair/merge, posteriors and consensus). The values a
+# pipeline takes are read from its --help (cpg_mask_policies); a recorded "off" is always read.
+CPG_POLICIES = ("unmethylated-only", "methylated-only", "off")
+CPG_DEFAULT_POLICY = "unmethylated-only"
+CPG_OFF_FLAG = "--no-use-m5c"
+CPG_OFF_NOTE = "Off needs a FiberHMM with --no-use-m5c."
 NUC_RECALL_POLICIES = ("conservative", "topology")
 NUC_RECALL_ENZYMES = ("hia5", "dddb")   # chemistries whose nucleosome recall takes --nuc-recall-policy
 # fiberhmm-call's --nuc-recall-policy, given to fiberhmm-pipeline through --call-args (FiberHMM 3.2 accepts it while
@@ -1158,6 +1165,38 @@ def _has_choice_flag(help_text: str, flag: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(flag)}[ =]\{{", help_text) is not None
 
 
+def _choice_list(help_text: Optional[str], flag: str) -> Optional[list[str]]:
+    """The choices an option lists in --help (``--flag {a,b,c}``), or None when the help does not show them."""
+    if not help_text:
+        return None
+    match = re.search(rf"(?<![\w-]){re.escape(flag)}[ =]\{{([^}}]*)\}}", help_text)
+    if match is None:
+        return None
+    return [c.strip() for c in match.group(1).split(",") if c.strip()]
+
+
+def cpg_mask_policies(help_text: Optional[str]) -> Optional[list[str]]:
+    """The DddA CpG mask values this pipeline takes: its ``--cpg-mask-policy`` choices, and "off" when it has
+    --no-use-m5c. None when they cannot be read (no pipeline, no --help, or no such option)."""
+    choices = _choice_list(help_text, "--cpg-mask-policy")
+    if choices is None:
+        return None
+    off = _has_flag(help_text, CPG_OFF_FLAG) and "off" not in choices
+    return choices + (["off"] if off else [])
+
+
+def cpg_mask_refusal(policy: str, choices: Optional[list[str]]) -> Optional[str]:
+    """Why this FiberHMM cannot take a CpG mask value (None: it can)."""
+    if policy == CPG_DEFAULT_POLICY or (choices is not None and policy in choices):
+        return None
+    if policy == "off":
+        return (f"CpG mask off needs a FiberHMM whose pipeline has {CPG_OFF_FLAG}; this one cannot be checked or has "
+                "none. Update FiberHMM, or choose another CpG mask.")
+    if choices is None:
+        return None  # an older spelling check (option_args) reports a missing option
+    return f"This FiberHMM's CpG mask choices are {', '.join(choices)}; it has no '{policy}'."
+
+
 def normalize_options(raw: Optional[dict]) -> dict:
     options = dict(DEFAULT_OPTIONS)
     for key, value in (raw or {}).items():
@@ -1173,8 +1212,15 @@ def normalize_options(raw: Optional[dict]) -> dict:
             raise InputError(f"{key}: choose auto, on or off.", "options")
     if options["dedup_mode"] not in ("flag", "collapse"):
         raise InputError("Duplicate handling: choose mark (keep all reads) or collapse.", "options")
+    if options["cpg_mask_policy"] in (None, "", "default"):
+        options["cpg_mask_policy"] = CPG_DEFAULT_POLICY
     if options["cpg_mask_policy"] not in CPG_POLICIES:
-        raise InputError("CpG masking policy: unmethylated-only or methylated-only.", "options")
+        raise InputError("CpG mask: unmethylated-only, methylated-only or off.", "options")
+    if options["cpg_mask_policy"] == "off":
+        # Off is FiberHMM's --no-use-m5c (CpG-aware calling off): every CpG counts.
+        if options["use_m5c"] == "on":
+            raise InputError("CpG mask off and CpG mask switch on contradict each other: choose one.", "options")
+        options["use_m5c"] = "off"
     if options["nuc_recall_policy"] in (None, "", "auto"):
         options["nuc_recall_policy"] = "conservative"
     if options["nuc_recall_policy"] not in NUC_RECALL_POLICIES:
@@ -1200,9 +1246,9 @@ def normalize_options(raw: Optional[dict]) -> dict:
         try:
             threshold = int(threshold)
         except (TypeError, ValueError) as exc:
-            raise InputError("ML threshold: a whole number from 0 to 255.", "options") from exc
+            raise InputError("Probability cutoff: a whole number from 0 to 255.", "options") from exc
         if not 0 <= threshold <= 255:
-            raise InputError("ML threshold: a whole number from 0 to 255.", "options")
+            raise InputError("Probability cutoff: a whole number from 0 to 255.", "options")
         options["prob_threshold"] = threshold
     mask = str(options["snp_mask"] or "").strip()
     if mask:
@@ -1236,10 +1282,10 @@ def changed_options(options: dict, enzyme: str) -> list[str]:
     elif options["alignments"] == "all":
         labels.append("all alignments")
     if options["prob_threshold"] is not None:
-        labels.append(f"ML threshold {options['prob_threshold']}")
-    if enzyme == "ddda" and options["use_m5c"] != "auto":
-        labels.append(f"CpG-aware recall {options['use_m5c']}")
-    if enzyme == "ddda" and options["cpg_mask_policy"] != "unmethylated-only":
+        labels.append(f"Probability cutoff {options['prob_threshold']}")
+    if enzyme == "ddda" and options["use_m5c"] != "auto" and options["cpg_mask_policy"] != "off":
+        labels.append(f"CpG mask switch {options['use_m5c']}")
+    if enzyme == "ddda" and options["cpg_mask_policy"] != CPG_DEFAULT_POLICY:
         labels.append(f"CpG mask {options['cpg_mask_policy']}")
     if enzyme in NUC_RECALL_ENZYMES and options.get("nuc_recall_policy") == "topology":
         labels.append("topology nucleosome recall")
@@ -1277,12 +1323,21 @@ def option_args(options: dict, enzyme: str, help_text: Optional[str]) -> list[st
         want("call all alignments", ["--alignments", "all"], ["--no-primary"])
     if options["prob_threshold"] is not None:
         value = str(options["prob_threshold"])
-        want("ML threshold", ["--prob-threshold", value], ["--ml-threshold", value])
-    if enzyme == "ddda" and options["use_m5c"] == "on":
-        want("CpG-aware recall on", ["--use-m5c"])
+        want("Probability cutoff", ["--prob-threshold", value], ["--ml-threshold", value])
+    if enzyme == "ddda" and options["cpg_mask_policy"] == "off":
+        # CpG mask off: --no-use-m5c, sent only to a pipeline whose --help has it (never blind).
+        refusal = cpg_mask_refusal("off", cpg_mask_policies(help_text))
+        if refusal:
+            raise InputError(refusal, "options")
+        want("CpG mask off", [CPG_OFF_FLAG])
+    elif enzyme == "ddda" and options["use_m5c"] == "on":
+        want("CpG mask switch on", ["--use-m5c"])
     elif enzyme == "ddda" and options["use_m5c"] == "off":
-        want("CpG-aware recall off", ["--no-use-m5c"])
-    if enzyme == "ddda" and options["cpg_mask_policy"] != "unmethylated-only":
+        want("CpG mask switch off", ["--no-use-m5c"])
+    if enzyme == "ddda" and options["cpg_mask_policy"] not in (CPG_DEFAULT_POLICY, "off"):
+        refusal = cpg_mask_refusal(options["cpg_mask_policy"], cpg_mask_policies(help_text))
+        if refusal:
+            raise InputError(refusal, "options")
         want("CpG masking policy", ["--cpg-mask-policy", options["cpg_mask_policy"]])
 
     args: list[str] = []

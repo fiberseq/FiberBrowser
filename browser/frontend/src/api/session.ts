@@ -1,9 +1,16 @@
+import { stampReference } from '../utils/regionReference';
+import {
+  WORKSPACE_GENERATION_HEADER,
+  getObservedWorkspaceGeneration,
+  workspaceGenerationHeaders,
+} from '../features/checkpoints/workspaceGeneration';
+import type { CaptureRegion } from '../types/capture';
 import { alignImportedMetaChrom, metaLocusSessionPayload, restoreMetaLocusSession } from '../features/metaLocus/metaLocusStore';
 import { isMetaChrom } from '../features/metaLocus/metaChrom';
 import { migratePeakSnapshot } from '../features/hub/peakMigration';
 import { adoptLegacyRuns, resetLegacyRuns } from '../features/hub/legacyRuns';
 import { resetGraphHub } from '../features/graphPanel/hubProvider';
-import { dualWriteFrontend, migrateHubSession, restoreHubOnly } from '../features/hub/migration';
+import { dualWriteFrontend, migrateHubSession, restoreHubOnly, withLegacyHubSelection } from '../features/hub/migration';
 import { normalizeSvConflictOptions } from '../utils/svConflicts';
 import { duringSessionRestore } from '../utils/sessionRestore';
 import { bumpDatasetGeneration } from '../utils/startupDatasets';
@@ -17,7 +24,7 @@ import { storeExtensions } from '../stores/storeExtensions';
 import { missingPacksNote, missingSessionPacks, usesPackParts, withoutMissingPackState } from './sessionPacks';
 import { applyExcludedReads, applyPinnedReads, useReadActionsStore } from '../stores/readActionsStore';
 import { useBrowserStore } from '../stores/browserStore';
-import { DEFAULT_MIN_FOOTPRINTS } from '../stores/uiSlice';
+import { DEFAULT_MIN_FOOTPRINTS, normalizeMinFootprintsRelaxed } from '../stores/uiSlice';
 import { restoredMergeSettings, serializeState } from '../stores/historySlice';
 import { normalizeClusterViewSettings } from '../utils/clusterViewSettings';
 import { galleryForSave, restoreGallery } from '../features/plots/gallery';
@@ -26,6 +33,7 @@ import type { SerializedDataset, Snapshot } from '../stores/historySlice';
 import { deserializeSets } from '../stores/hydration';
 import { migrateSitePanels, withSiteLockSuppressed } from '../stores/siteLock';
 import { migratePanelTracks } from '../stores/utils';
+import { legacyFindPanelsIfOn, migrateFindIfOn } from '../features/hub/hubMigration';
 import { canonicalPanelType, migratePanelAliases } from '../plugins/registry';
 import type { PanelConfig } from '../types';
 import { coerceSidebarSection, migrateColormap, normalizeAnalysisFilterRules, normalizeAnalysisSortRules, normalizeClusterFeatureRules, normalizeFootprintGroups, normalizeTranscriptionStateFilters } from '../stores/utils';
@@ -37,6 +45,7 @@ import { projectionForSave, restoreSavedProjection } from '../utils/projectionEx
 import { buildSessionManifest } from '../utils/sessionManifest';
 import { normalizeAnnotationLayer, normalizeLayerToggleMap } from '../utils/layerAliases';
 import { fetchApiResponse, fetchJson } from './sharedFetch';
+import { referenceHeaders, underReference } from '../utils/referenceContract';
 import { getTracks, type TrackListEntry } from './tracks';
 import { emitTutorialEvent } from '../utils/tutorialEvents';
 import { useRegionCatalogStore } from '../stores/regionCatalogStore';
@@ -48,6 +57,15 @@ import { CLASS_REGION_RESET_EVENT } from '../utils/analysisCommands';
 import { normalizeSignalFilters } from '../utils/signalFilters';
 import { restoreDifferencesSession, restoreHistoricalMembership, legacySplitDefinitions } from '../features/differences/session';
 import { markReferenceChosen } from '../stores/referenceNoticeStore';
+import { usePopoutTreeStore } from '../features/popoutTree/popoutTreeStore';
+import type { PopoutTreePayload } from '../features/popoutTree/types';
+import { restoreSavedClusterRefills, serializeClusterRefills } from '../features/checkpoints/refillPersistence';
+import { setWorkspaceGeneration } from '../features/checkpoints/workspaceGeneration';
+import { runCoordinatedWork } from '../features/checkpoints/hydrationCoordinator';
+import { labSessionHeaders } from '../utils/labServer';
+import { useWorkspaceStore } from '../features/plots/workspace';
+import { adoptRestoredReadSettings, type ServerReadSettings } from '../hooks/readSettingsJoin';
+import type { HiddenReads } from '../utils/panelDisplayScope';
 
 export { deserializeSets } from '../stores/hydration';
 
@@ -58,7 +76,7 @@ export const SESSION_PRE_VIEWPORT_KEYS = [
   'clusterK', 'clusterResolution', 'clusterMethod', 'clusterOrderScope', 'clusterPeakMode', 'clusterFeatureRules', 'analysisSortRules', 'analysisFilterRules', 'subnucleosomalThreshold', 'accessibilityThreshold',
   'mergeMinFraction', 'mergeMaxSimilarity', 'mergeStrategy', 'mergeThresholds', 'clusterViewSettings',
   'enabledModTypes', 'cachedLayerTypes', 'legacyLayerInference', 'legacyNucMinSize', 'clickTargetLayer', 'footprintAnalysisLayer',
-  'fillSmallGaps', 'fillGapSize', 'hideTerminalGaps', 'terminalGapThreshold', 'hideShortEndFootprints', 'minFpQuality', 'minFootprints', 'minFootprintsAuto', 'minFootprintsBeforeAllReads', 'showDuplicateReads', 'showQcFailReads', 'signalFilters',
+  'fillSmallGaps', 'fillGapSize', 'hideTerminalGaps', 'terminalGapThreshold', 'hideShortEndFootprints', 'minFpQuality', 'minFootprints', 'minFootprintsAuto', 'minFootprintsBeforeAllReads', 'minFootprintsRelaxed', 'minFootprintsAutoRelax', 'minFootprintsAutoRelaxMin', 'minFootprintsAutoRelaxed', 'showDuplicateReads', 'showQcFailReads', 'signalFilters',
   'enabledCigarTypes', 'svDisplayEnabled', 'svMinLen', 'svMinSupport', 'svMinVaf', 'svConflictOptions', 'isReversed', 'darkMode', 'peakSettings', 'activeColormap', 'fillReadHeight', 'showHiddenTrackStrip',
   'readSeparatorMode', 'readSeparatorMinHeight', 'readSeparatorWidth',
   'showReadTooltip', 'showCoverageHistogram', 'maxRegionForReads', 'motifThreshold', 'readRowHeight',
@@ -94,13 +112,44 @@ export const SESSION_POST_VIEWPORT_KEYS = [
   'selectedFeatures',
 ] as const;
 
-/** Analysis state that belongs to a session: reset on import before the session's own is applied. */
+/** Intentional global UI preferences preserved across replacements when omitted by a snapshot (R10-M05). */
+export const GLOBAL_UI_PREFERENCE_KEYS = new Set<string>([
+  'darkMode',
+  'uiScale',
+  'showReadTooltip',
+  'showCoverageHistogram',
+  'maxRegionForReads',
+  'readRowHeight',
+  'fillReadHeight',
+  'showHiddenTrackStrip',
+  'readSeparatorMode',
+  'readSeparatorMinHeight',
+  'readSeparatorWidth',
+  'showGenomeOverview',
+  'publicMode',
+]);
+
+/** Pre-viewport experiment state owned by a session/checkpoint: reset in Step 4 BEFORE applying
+ * SESSION_PRE_VIEWPORT_KEYS so empty replacements never inherit prior experiment state while non-empty
+ * imports preserve their own saved values (R10-M05). In checkpointMode, EVERY non-preference key in
+ * SESSION_PRE_VIEWPORT_KEYS is reset to store initial defaults before applying snapshot values. */
+const SESSION_PRE_VIEWPORT_EXPERIMENT_RESET_KEYS = [
+  'savedTracks', 'captureRegions', 'savedClusters', 'catalog', 'compositeTracks',
+  'peakRules', 'navigatorRegions', 'highlights', 'cooccClusterSelections',
+  'footprintCrossHighlight', 'hiddenStripPanels', 'commandHistory', 'sessionName',
+  'fullViewPanelId', 'readScrollOffsets',
+] as const;
+
+/** Post-viewport analysis state owned by a session: reset in Step 7 BEFORE applying SESSION_POST_VIEWPORT_KEYS (R8-M04, R9-M05, R10-M05). */
 const SESSION_OWNED_ANALYSIS_KEYS = [
-  'clusterAssignments', 'clusterDynamicAdded', 'clusterPreparationSamples', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
+  'clusterAssignments', 'clusterRefillInfo', 'clusterDynamicAdded', 'clusterPreparationSamples', 'clusterOrder', 'clusterLabelSpace', 'clusterPatterns', 'clusterCentroids',
   'clusterPeakWidths', 'clusterModelLabelSpace', 'clusterModelSignature', 'clusterModelFitKeys', 'clusterMetricCohort', 'clusterPeakRegions', 'clusterWindowPeaks', 'clusterMatchedRun',
   'clusterTreeNodes', 'clusterTreeRootIds', 'activeClusterTreeNodeId',
-  'dynamicClustering', 'readSortOrder', 'readStateDetails',
-  'clusterFocus', 'selectedClusters', 'filteredReadIds', 'readFilterSources', 'selectedReadIds',
+  'dynamicClustering', 'dynamicOverlapMode', 'clusterRefill', 'clusterRefillMaxDistance', 'readSortOrder', 'readStateDetails',
+  'peaksByRule', 'selectedPeaks', 'peakModes', 'peaksLocked',
+  'clusterFocus', 'selectedClusters', 'filteredReadIds', 'readFilterSources', 'selectedReadIds', 'selectedDatasets',
+  'selectedGenes', 'transcriptionStateFilters', 'selectedFootprints', 'footprintGroups',
+  'showRelativeCoords', 'relativeTSS', 'relativeGene',
   'readProjection', 'clusterMergeLog', 'svSplits', 'clusterGroupLabels', 'svCarrierEvidence', 'differencesSession', 'selectedFeatures',
   'correspondenceScans',
 ] as const;
@@ -145,6 +194,24 @@ export function collectFrontendState(): Record<string, unknown> {
   // Split panels carry their membership rule (panels[].readSubset); their read names too, used only when a rule's run
   // is gone when the session reopens (utils/splitPanels.ts).
   frontendState.splitPanelReads = splitSessionReads();
+  // Completed cluster refill results (kept separately from fit-only `clusterAssignments` so reopened sessions and
+  // checkpoints restore refill membership without refitting while keeping fit-only exports & refill-off exact).
+  const savedRefills = serializeClusterRefills(s, useReadActionsStore.getState().excludedReadIds as HiddenReads);
+  if (savedRefills) frontendState.savedClusterRefills = savedRefills;
+  const pinnedReadIds = useReadActionsStore.getState().pinnedReadIds;
+  if (pinnedReadIds.length > 0) frontendState.pinnedReadIds = [...pinnedReadIds];
+  if (s.jupyterReadFilter && Object.keys(s.jupyterReadFilter).length > 0) {
+    frontendState.jupyterReadFilter = Object.fromEntries(
+      Object.entries(s.jupyterReadFilter).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]),
+    );
+  }
+  if (s.jupyterReadOrder && Object.keys(s.jupyterReadOrder).length > 0) {
+    frontendState.jupyterReadOrder = Object.fromEntries(
+      Object.entries(s.jupyterReadOrder).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]),
+    );
+  }
+  const wsView = useWorkspaceStore.getState();
+  frontendState.workspaceView = { view: wsView.view, plotsTab: wsView.plotsTab };
   frontendState.sessionManifest = buildSessionManifest(s);
   // Which plugin packs wrote parts of this session (serializeState's `packs`: a build without one leaves them out,
   // and says so).
@@ -153,7 +220,9 @@ export function collectFrontendState(): Record<string, unknown> {
   // (Only while it is still the map of these inputs: the import signs it again.)
   const projection = projectionForSave(s);
   if (projection) frontendState.readProjection = projection;
-  return dualWriteFrontend(frontendState);
+  // The hub's view of the selection, for 3.1.x readers (HUB_32 P2 dual-write), and a legacy panel for the hub's
+  // active Find tab, so 3.1.x opens it (sessionLegacyPanels; hubMigration.ts).
+  return withLegacyHubSelection(legacyFindPanelsIfOn(dualWriteFrontend(frontendState)));
 }
 
 /**
@@ -161,7 +230,12 @@ export function collectFrontendState(): Record<string, unknown> {
  * which merges with server-side state and returns full session JSON.
  * Returns a Blob for file download.
  */
-export async function exportSession(): Promise<Blob> {
+export interface ExportSessionOptions {
+  /** When true, exports a v3.0 session file containing all retained checkpoints of this project. */
+  includeCheckpoints?: boolean;
+}
+
+export async function exportSession(options: ExportSessionOptions = {}): Promise<Blob> {
   const s = useBrowserStore.getState();
 
   // Include labeled history timeline for reproducibility
@@ -176,7 +250,7 @@ export async function exportSession(): Promise<Blob> {
   const frontendState = collectFrontendState();
   // Embed full history in frontend_state so it persists through backend passthrough
   if (historyStack.length > 0) {
-    frontendState.historySnapshots = historyStack.map(snapshot => ({ ...snapshot, state: dualWriteFrontend(snapshot.state as unknown as Record<string, unknown>) }));
+    frontendState.historySnapshots = historyStack.map(snapshot => ({ ...snapshot, state: withLegacyHubSelection(dualWriteFrontend(snapshot.state as unknown as Record<string, unknown>)) }));
     frontendState.historyPointer = s._historyPointer;
   }
 
@@ -186,26 +260,52 @@ export async function exportSession(): Promise<Blob> {
     end: s.end,
     frontend_state: frontendState,
     history: historyLabels.length > 0 ? historyLabels : undefined,
+    ...(options.includeCheckpoints ? { include_checkpoints: true } : {}),
   };
 
-  const response = await fetchApiResponse(`${API_BASE}/session/export`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+  // The session names the reference the page shows: the server refuses another than its own (audit 63 e8).
+  return underReference(async () => {
+    const response = await fetchApiResponse(`${API_BASE}/session/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...referenceHeaders(), ...labSessionHeaders() },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      let detail: unknown = '';
+      try { detail = (await response.clone().json())?.detail ?? ''; } catch { /* not JSON */ }
+      throw Object.assign(new Error(`Export failed: ${response.status}`), { status: response.status, detail });
+    }
+    const blob = await response.blob();
+    // Guard against malformed error JSON returned with a 200 status.
+    const rawText = typeof blob?.text === 'function'
+      ? await blob.text()
+      : (typeof response.clone === 'function' && typeof response.clone().text === 'function'
+          ? await response.clone().text()
+          : null);
+    if (typeof rawText === 'string') {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed && typeof parsed === 'object' && parsed.success === false) {
+          const msg = String(parsed.detail ?? parsed.message ?? parsed.error ?? 'Session export failed');
+          throw new Error(msg);
+        }
+      } catch (err) {
+        if (err instanceof SyntaxError) throw new Error('Session export returned invalid JSON');
+        throw err;
+      }
+    }
+    return blob;
   });
-
-  if (!response.ok) {
-    throw new Error(`Export failed: ${response.status}`);
-  }
-
-  return response.blob();
 }
 
 /** Export and immediately download the current session using a stable,
  * human-readable filename. Shared by the top-bar shortcut and the detailed
  * session controls so both entry points produce identical files. */
-export async function downloadSession(sessionName?: string | null): Promise<string> {
-  const blob = await exportSession();
+export async function downloadSession(
+  sessionName?: string | null,
+  options?: ExportSessionOptions,
+): Promise<string> {
+  const blob = await exportSession(options);
   // YYYYMMDD_HHMMSS (UTC); the old slice kept the '.' before milliseconds.
   const iso = new Date().toISOString();
   const timestamp = `${iso.slice(0, 10).replace(/-/g, '')}_${iso.slice(11, 19).replace(/:/g, '')}`;
@@ -244,6 +344,8 @@ export interface SessionFileCheck {
   mapping: Record<string, string>;
   missing: number;
   changed: number;
+  /** For v3.0 session files carrying checkpoints: how many checkpoints are bundled. */
+  checkpoint_count?: number;
 }
 
 /**
@@ -281,36 +383,164 @@ export async function readSessionFile(path: string): Promise<{ success: boolean;
   return response.json();
 }
 
+/** Allowlisted portable display keys in frontend.annotationSettings (R11-H08). */
+const PORTABLE_ANNOTATION_SETTING_KEYS = [
+  'enabledAnnotationTypes',
+  'annotationThresholds',
+  'annotationColors',
+  'annotationOpacityMin',
+  'annotationOpacityMax',
+] as const;
+
+export interface ImportSessionOptions {
+  /** For v3.0 session files carrying project checkpoints: import them into a fresh local project (default true). */
+  importCheckpoints?: boolean;
+  /** Pin the originating workspace generation captured before safety backup started. */
+  expectedGeneration?: number | null;
+  /** Pin the originating checkpoint project identity captured before safety backup started (R5-4). */
+  expectedProjectId?: string | null;
+  /** Operation-scoped protection token minted by the safety backup so long imports cannot lose their backup (R11-H10). */
+  protectionToken?: string | null;
+}
+
 export async function importSession(
   sessionJson: Record<string, unknown>,
   pathMapping?: Record<string, string>,
+  options?: ImportSessionOptions,
 ): Promise<Record<string, unknown>> {
   // A session the user opens carries its own reference: the user's choice.
   markReferenceChosen();
-  return duringSessionRestore(() => importSessionNow(sessionJson, pathMapping));
+  return duringSessionRestore(() => importSessionNow(sessionJson, pathMapping, options));
 }
 
 async function importSessionNow(
   sessionJson: Record<string, unknown>,
   pathMapping?: Record<string, string>,
+  options?: ImportSessionOptions,
 ): Promise<Record<string, unknown>> {
+  const payload: Record<string, unknown> = { session: sessionJson };
+  if (pathMapping && Object.keys(pathMapping).length > 0) {
+    payload.path_mapping = pathMapping;
+  }
+  if (options?.importCheckpoints !== undefined) {
+    payload.import_checkpoints = options.importCheckpoints;
+  }
+  if (options?.protectionToken) {
+    payload.protection_token = options.protectionToken;
+  }
+  const genHeaders = typeof options?.expectedGeneration === 'number'
+    && Number.isFinite(options.expectedGeneration)
+    && options.expectedGeneration >= 1
+    ? { [WORKSPACE_GENERATION_HEADER]: String(Math.floor(options.expectedGeneration)) }
+    : workspaceGenerationHeaders();
+  const projectHeaders: Record<string, string> = options?.expectedProjectId
+    ? { 'X-FiberBrowser-Project-Id': options.expectedProjectId }
+    : {};
   const response = await fetchApiResponse(`${API_BASE}/session/import`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(pathMapping && Object.keys(pathMapping).length > 0
-      ? { session: sessionJson, path_mapping: pathMapping }
-      : { session: sessionJson }),
+    headers: { 'Content-Type': 'application/json', ...genHeaders, ...projectHeaders, ...labSessionHeaders() },
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {
-    throw new Error(`Import failed: ${response.status}`);
+    let message = `Import failed: ${response.status}`;
+    try {
+      const errBody = await response.clone().json();
+      if (errBody?.message || errBody?.detail || errBody?.error) {
+        message = String(errBody.message ?? errBody.detail ?? errBody.error);
+      }
+    } catch { /* non-JSON */ }
+    throw new Error(message);
   }
 
   const result = await response.json();
   if (!result.success) {
-    throw new Error(result.error || 'Import failed');
+    throw new Error(result.error || result.message || 'Import failed');
   }
+  if (result.activated === false) {
+    const failedCons = Array.isArray(result.results?.consensus_runs_failed)
+      ? result.results.consensus_runs_failed.map(String)
+      : [];
+    const detail = failedCons.length > 0
+      ? `Session not activated because frozen consensus runs could not be reconstructed: ${failedCons.join('; ')}`
+      : (result.message || 'Session import was not activated because declared dependencies failed reconstruction.');
+    return {
+      ...result,
+      success: false,
+      activated: false,
+      error: detail,
+      _verification: {
+        verified: false,
+        ...(result.incomplete_consensus_runs || failedCons.length > 0
+          ? { incompleteConsensusRuns: true, consensusRunsFailed: failedCons }
+          : {}),
+      },
+    };
+  }
+  const targetGen = typeof result.workspace_generation === 'number' ? result.workspace_generation : null;
+  const buildImportVerification = (hydrated: Record<string, unknown>) => {
+    const rejRefills = (hydrated as { _rejectedRefills?: Record<string, string> })._rejectedRefills;
+    const malformedFields = (hydrated as { _malformedFields?: string[] })._malformedFields;
+    const resultsObj = (hydrated.results ?? {}) as { contact_map_error?: string; consensus_runs_failed?: unknown[] };
+    const cmErr = resultsObj.contact_map_error;
+    const failedConsensus = Array.isArray(resultsObj.consensus_runs_failed) ? resultsObj.consensus_runs_failed.map(String) : [];
+    const incompleteConsensus = Boolean(hydrated.incomplete_consensus_runs || failedConsensus.length > 0);
+    const hasProblems = Boolean(
+      (rejRefills && Object.keys(rejRefills).length > 0)
+      || (malformedFields && malformedFields.length > 0)
+      || cmErr
+      || incompleteConsensus,
+    );
+    return {
+      verified: !hasProblems,
+      ...(rejRefills && Object.keys(rejRefills).length > 0 ? { rejectedRefills: rejRefills } : {}),
+      ...(malformedFields && malformedFields.length > 0 ? { malformedFields } : {}),
+      ...(cmErr ? { contactMapError: cmErr } : {}),
+      ...(incompleteConsensus ? { incompleteConsensusRuns: true, consensusRunsFailed: failedConsensus } : {}),
+    };
+  };
+  if (targetGen !== null) {
+    const outcome = await runCoordinatedWork<Record<string, unknown>, Record<string, unknown>>(
+      targetGen,
+      async () => result,
+      async p => {
+        const hydrated = await hydrateServerImportResult(p);
+        const verification = buildImportVerification(hydrated);
+        (hydrated as Record<string, unknown>)._verification = verification;
+        return { result: hydrated, verification };
+      },
+      { verified: false },
+      { mode: 'session_import' },
+    );
+    const obsAfter = getObservedWorkspaceGeneration();
+    if (outcome.skippedStale || (typeof obsAfter === 'number' && targetGen < obsAfter)) {
+      return { ...result, success: false, stale: true };
+    }
+    return outcome.result;
+  }
+  const hydrated = await hydrateServerImportResult(result);
+  const verification = buildImportVerification(hydrated);
+  if (!verification.verified) {
+    (hydrated as Record<string, unknown>)._verification = verification;
+  }
+  return hydrated;
+}
 
+export interface HydrateImportOptions {
+  /** True during checkpoint restore: preserves user UI preferences (theme, UI scale), avoids overwriting personal
+   *  region catalogs, and resets Undo to one fresh post-restore baseline. */
+  checkpointMode?: boolean;
+  /** Label for the fresh Undo baseline when `checkpointMode` is true or session has no history. */
+  historyBaselineLabel?: string;
+}
+
+/**
+ * Shared frontend hydration path for both `importSession()` and checkpoint restore.
+ */
+export async function hydrateServerImportResult(
+  result: Record<string, unknown>,
+  options: HydrateImportOptions = {},
+): Promise<Record<string, unknown>> {
   // Linked-session IDs and their server registry are process-local resources.
   // Never carry a stale ID across a state import; the user can reconnect to a
   // currently live linked session after the portable browser state is loaded.
@@ -322,25 +552,89 @@ async function importSessionNow(
     linkedVersion: 0,
   });
 
-  const contactMap = result.contact_map as { cool_file?: string; bigbed_file?: string | null } | undefined;
+  const contactMap = result.contact_map as { cool_file?: string; bigbed_file?: string | null; current_resolution?: number | null } | undefined;
+  const committedCm = result.contact_map_hydrated as {
+    loaded?: boolean;
+    cool_file?: string | null;
+    bigbed_file?: string | null;
+    has_bigbed?: boolean;
+    resolutions?: number[];
+    current_resolution?: number | null;
+  } | undefined;
+  const targetGenForDafc = typeof result.workspace_generation === 'number' && Number.isFinite(result.workspace_generation)
+    ? Math.floor(result.workspace_generation)
+    : undefined;
   if (contactMap?.cool_file) {
     try {
-      const loaded = await loadDafc(contactMap.cool_file, contactMap.bigbed_file ?? undefined);
-      if (!loaded.success) throw new Error(loaded.error || 'Failed to reload contact map');
-      useDafcStore.setState(s => ({
-        dafcLoaded: true,
-        dafcLoadGeneration: s.dafcLoadGeneration + 1,
-        dafcResolutions: loaded.resolutions,
-        dafcResolution: loaded.current_resolution,
-      }));
+      const requestedRes = typeof contactMap.current_resolution === 'number' && Number.isFinite(contactMap.current_resolution)
+        ? contactMap.current_resolution
+        : undefined;
+      const expectedBigbed = typeof contactMap.bigbed_file === 'string' && contactMap.bigbed_file.trim()
+        ? contactMap.bigbed_file.trim()
+        : null;
+      // When the transactional backend commit already staged & swapped the contact map handle
+      // (contact_map_hydrated present), hydrate directly from that authoritative server metadata
+      // instead of issuing a redundant unpinned mutable POST /api/dafc/load (R11-H13)!
+      if (committedCm && typeof committedCm === 'object') {
+        if (!committedCm.loaded) {
+          throw new Error(`Committed contact map ${contactMap.cool_file} is not loaded on server`);
+        }
+        if (committedCm.cool_file && committedCm.cool_file !== contactMap.cool_file) {
+          throw new Error(`Committed contact map file ${committedCm.cool_file} differs from expected ${contactMap.cool_file}`);
+        }
+        if (requestedRes !== undefined && committedCm.current_resolution !== requestedRes) {
+          throw new Error(`Contact map resolution ${committedCm.current_resolution} differs from expected ${requestedRes}`);
+        }
+        if (expectedBigbed && (!committedCm.has_bigbed || (committedCm.bigbed_file && committedCm.bigbed_file !== expectedBigbed))) {
+          throw new Error(`Contact map BigBed companion ${expectedBigbed} was not reconstructed`);
+        }
+        useDafcStore.setState(s => ({
+          dafcLoaded: true,
+          dafcCoolFile: committedCm.cool_file ?? contactMap.cool_file ?? null,
+          dafcBigbedFile: committedCm.bigbed_file ?? expectedBigbed,
+          dafcHasBigbed: Boolean(committedCm.has_bigbed),
+          dafcLoadGeneration: s.dafcLoadGeneration + 1,
+          dafcResolutions: Array.isArray(committedCm.resolutions) ? committedCm.resolutions : [],
+          dafcResolution: typeof committedCm.current_resolution === 'number' ? committedCm.current_resolution : (requestedRes ?? s.dafcResolution),
+        }));
+      } else {
+        const loaded = await loadDafc(
+          contactMap.cool_file,
+          expectedBigbed ?? undefined,
+          requestedRes,
+          targetGenForDafc !== undefined ? { expectedGeneration: targetGenForDafc } : undefined,
+        );
+        if (!loaded.success) throw new Error(loaded.error || 'Failed to reload contact map');
+        if (requestedRes !== undefined && loaded.current_resolution !== requestedRes) {
+          throw new Error(`Contact map reloaded at resolution ${loaded.current_resolution} instead of expected ${requestedRes}`);
+        }
+        if (loaded.cool_file && loaded.cool_file !== contactMap.cool_file) {
+          throw new Error(`Contact map reloaded file ${loaded.cool_file} instead of expected ${contactMap.cool_file}`);
+        }
+        if (expectedBigbed && !loaded.has_bigbed) {
+          throw new Error(`Contact map BigBed companion ${expectedBigbed} failed to load`);
+        }
+        if (expectedBigbed && loaded.bigbed_file && loaded.bigbed_file !== expectedBigbed) {
+          throw new Error(`Contact map BigBed companion ${loaded.bigbed_file} differs from expected ${expectedBigbed}`);
+        }
+        useDafcStore.setState(s => ({
+          dafcLoaded: true,
+          dafcCoolFile: loaded.cool_file ?? contactMap.cool_file ?? null,
+          dafcBigbedFile: loaded.bigbed_file ?? expectedBigbed,
+          dafcHasBigbed: Boolean(loaded.has_bigbed),
+          dafcLoadGeneration: s.dafcLoadGeneration + 1,
+          dafcResolutions: loaded.resolutions,
+          dafcResolution: loaded.current_resolution,
+        }));
+      }
     } catch (error) {
       const results = (result.results ?? {}) as Record<string, unknown>;
       results.contact_map_error = error instanceof Error ? error.message : String(error);
       result.results = results;
-      useDafcStore.setState({ dafcLoaded: false, dafcResolutions: [] });
+      useDafcStore.setState({ dafcLoaded: false, dafcCoolFile: null, dafcBigbedFile: null, dafcHasBigbed: false, dafcResolutions: [] });
     }
   } else {
-    useDafcStore.setState({ dafcLoaded: false, dafcResolutions: [] });
+    useDafcStore.setState({ dafcLoaded: false, dafcCoolFile: null, dafcBigbedFile: null, dafcHasBigbed: false, dafcResolutions: [] });
   }
 
   // Plugin packs' transient state (a run shown, slow requests and their notices) belongs to the previous session.
@@ -350,19 +644,25 @@ async function importSessionNow(
   setSplitSessionFallback((result.frontend as Record<string, unknown> | undefined)?.splitPanelReads);
   // A meta-locus whose pool comes back under another id: its contig first, so the restore keeps the analysis on it.
   const aligned = await alignImportedMetaChrom(result);
-  applyImportedState(aligned);
+  const applied = applyImportedState(aligned, options);
+  if (applied.rejectedRefills && Object.keys(applied.rejectedRefills).length > 0) {
+    (result as Record<string, unknown>)._rejectedRefills = applied.rejectedRefills;
+  }
+  if (applied.malformedFields && applied.malformedFields.length > 0) {
+    (result as Record<string, unknown>)._malformedFields = applied.malformedFields;
+  }
   // Parts written by plugin packs this build doesn't have: left out, and said in one line (with the server's view).
   const frontend = result.frontend as Record<string, unknown> | undefined;
   const missing = missingSessionPacks(frontend).filter(p => usesPackParts(frontend, p)).map(p => p.label);
   const serverMissing = ((result.results ?? {}) as { missing_packs?: unknown }).missing_packs;
   const note = missingPacksNote([...missing, ...(Array.isArray(serverMissing) ? serverMissing.map(String) : [])]);
   if (note) result.pack_note = note;
-  // Keep the imported timeline and its redo branch. Only a session without
-  // history needs an initial baseline; importing is never an extra undo step.
-  // Seed it before awaiting tracks so the navigation effect cannot record
-  // the previous session's view as "Before navigation".
-  if (useBrowserStore.getState()._historyStack.length === 0) {
-    useBrowserStore.getState().pushSnapshot('Import session');
+  // Keep the imported timeline and its redo branch for ordinary sessions; checkpoints start a fresh single baseline.
+  if (options.checkpointMode) {
+    useBrowserStore.setState({ _historyStack: [], _historyPointer: -1 } as any);
+    useBrowserStore.getState().pushSnapshot(options.historyBaselineLabel || 'Restore checkpoint', { kind: 'session' });
+  } else if (useBrowserStore.getState()._historyStack.length === 0) {
+    useBrowserStore.getState().pushSnapshot(options.historyBaselineLabel || 'Import session');
   }
   // The imported tracks carry their own name filters on the server; mirror
   // them (the batch fetch sends these and they override the server's).
@@ -370,6 +670,11 @@ async function importSessionNow(
     const { tracks } = await getTracks();
     useBrowserStore.setState({ trackFilters: trackFiltersFromList(tracks) });
   } catch { /* none mirrored: the server applies each track's saved filter */ }
+
+  // Advance applied workspace generation ONLY after all async hydration completes cleanly.
+  if (typeof result.workspace_generation === 'number') {
+    setWorkspaceGeneration(result.workspace_generation);
+  }
 
   return result;
 }
@@ -387,11 +692,24 @@ export function trackFiltersFromList(tracks: TrackListEntry[]): Record<number, s
   return out;
 }
 
-export function applyImportedState(result: Record<string, unknown>): void {
+export interface ApplyImportedStateResult {
+  rejectedRefills?: Record<string, string>;
+  malformedFields?: string[];
+}
+
+export function applyImportedState(result: Record<string, unknown>, options: HydrateImportOptions = {}): ApplyImportedStateResult {
+  const callerResult = result;
+  const malformedFields: string[] = [];
+  const checkpointMode = Boolean(options.checkpointMode);
+  const preservedDarkMode = useBrowserStore.getState().darkMode;
+  const preservedUiScale = useBrowserStore.getState().uiScale;
+  const preservedBlastDb = useBrowserStore.getState().primer?.configBlastDb ?? null;
   // Effects and synchronous subscribers must see every migration as a restore,
   // including before the imported history replaces the old session's history.
   useBrowserStore.setState({ _lastRestoreTime: Date.now() } as any);
   if (result.frontend && typeof result.frontend === 'object') result = { ...result, frontend: restoreHubOnly(result.frontend as Record<string, unknown>) };
+  // 3.2 (hub workspace flag on): the Find panels become the docked hub's tabs (features/hub/hubMigration.ts).
+  if (result.frontend && typeof result.frontend === 'object') result = { ...result, frontend: migrateFindIfOn(result.frontend as Record<string, unknown>) };
   const store = useBrowserStore;
   // Highlights, pins and exclusions belong to the session being left.
   useReadActionsStore.getState().reset();
@@ -427,6 +745,26 @@ export function applyImportedState(result: Record<string, unknown>): void {
     // Even an empty session replaces the datasets: a startup list fetched before it must not put them back.
     bumpDatasetGeneration();
   }
+  // Hydrate or reset the Pop-out Tree from session import response, including missing-ID warnings (M8).
+  usePopoutTreeStore.getState().resetTree();
+  if (result.popout_tree && typeof result.popout_tree === 'object') {
+    usePopoutTreeStore.getState().applyServerTree(result.popout_tree as PopoutTreePayload);
+  }
+  const importRes = result.results as Record<string, unknown> | undefined;
+  const treeWarns = Array.isArray(importRes?.popout_tree_warnings)
+    ? (importRes!.popout_tree_warnings as unknown[]).map(String).filter(Boolean)
+    : [];
+  const treeMissing = typeof importRes?.popout_tree_missing_reads === 'number' ? importRes.popout_tree_missing_reads : 0;
+  const treeMissingByNode = (importRes?.popout_tree_missing_by_node && typeof importRes.popout_tree_missing_by_node === 'object')
+    ? (importRes.popout_tree_missing_by_node as Record<string, import('../features/popoutTree/types').MissingNodeSummary>)
+    : {};
+  if (treeWarns.length > 0 || treeMissing > 0) {
+    usePopoutTreeStore.getState().setImportWarnings({
+      warnings: treeWarns,
+      totalMissing: treeMissing,
+      missingByNode: treeMissingByNode,
+    });
+  }
 
   // 2. Set modification overlays
   if (Array.isArray(result.overlays)) {
@@ -438,9 +776,46 @@ export function applyImportedState(result: Record<string, unknown>): void {
   batch.fastaPath = (result.fasta_path as string) || null;
   batch.currentGenome = (result.current_genome as string) || null;
 
+  // 3b. ALWAYS initialize annotationFiles from authoritative server response & clear annotationOverlays
+  // during EVERY replacement, independent of whether frontend supplies annotationSettings (R11-M05)!
+  const normalizeAnnotationFile = (raw: any) => ({
+    id: String(raw?.id ?? ''),
+    path: String(raw?.path ?? ''),
+    label: String(raw?.label ?? raw?.id ?? ''),
+    active: Boolean(raw?.active),
+    datasetIds: Array.isArray(raw?.datasetIds)
+      ? raw.datasetIds
+      : Array.isArray(raw?.dataset_ids)
+        ? raw.dataset_ids
+        : [],
+    annotationTypes: Array.isArray(raw?.annotationTypes)
+      ? raw.annotationTypes
+      : Array.isArray(raw?.annotation_types)
+        ? raw.annotation_types
+        : [],
+  });
+  if (Array.isArray(result.annotations)) {
+    batch.annotationFiles = result.annotations.map(normalizeAnnotationFile);
+  } else {
+    batch.annotationFiles = [];
+  }
+  batch.annotationOverlays = {};
+
   // 4. Apply frontend settings (if present in session)
   const frontend = result.frontend as Record<string, unknown> | undefined;
 
+  // Reset pre-viewport session-owned experiment fields to clean baseline BEFORE applying
+  // the incoming session's own pre-viewport values (R10-M05).
+  // In checkpointMode, reset EVERY non-preference key in SESSION_PRE_VIEWPORT_KEYS exhaustively!
+  {
+    const initial = useBrowserStore.getInitialState() as unknown as Record<string, unknown>;
+    const resetList: readonly string[] = checkpointMode
+      ? SESSION_PRE_VIEWPORT_KEYS.filter(k => !GLOBAL_UI_PREFERENCE_KEYS.has(k))
+      : SESSION_PRE_VIEWPORT_EXPERIMENT_RESET_KEYS;
+    for (const key of resetList) {
+      batch[key] = initial[key];
+    }
+  }
   // Keys that are safe to set before viewport navigation (UI settings, panels, etc.)
   // Cluster/analysis state must be applied AFTER setViewport to avoid being cleared.
   batch.signalFilters = normalizeSignalFilters(frontend?.signalFilters);
@@ -448,6 +823,8 @@ export function applyImportedState(result: Record<string, unknown>): void {
   if (frontend && typeof frontend === 'object') {
     for (const key of SESSION_PRE_VIEWPORT_KEYS) {
       if (key in frontend) {
+        // Never allow an explicit null on panels to overwrite the panels array (R10-H10).
+        if (key === 'panels' && !Array.isArray(frontend[key])) continue;
         batch[key] = frontend[key];
       }
     }
@@ -456,6 +833,15 @@ export function applyImportedState(result: Record<string, unknown>): void {
     // order in mind, so it opens with the default, not the setting left from the session before.
     batch.clusterOrderScope = frontend.clusterOrderScope === 'per-panel' ? 'per-panel' : 'shared';
     if ('highlights' in batch) batch.highlights = normalizeHighlights(batch.highlights);
+    // Capture regions keep the reference the session made them on (audit 63 e9): its saved one, else the one the
+    // import loaded for it.
+    if (Array.isArray(batch.captureRegions)) {
+      const savedGenome = typeof frontend.currentGenome === 'string' ? frontend.currentGenome : null;
+      const savedFasta = typeof frontend.fastaPath === 'string' ? frontend.fastaPath : null;
+      batch.captureRegions = stampReference(batch.captureRegions as CaptureRegion[], savedGenome || savedFasta
+        ? { assembly: savedGenome, fasta: savedFasta }
+        : { assembly: batch.currentGenome as string | null, fasta: batch.fastaPath as string | null });
+    }
     // Motif scoring: the session's; a session from before the p / % toggle restores in relative mode (its threshold).
     if ('motifScoreMode' in frontend) batch.motifScoreMode = normalizeScoreMode(frontend.motifScoreMode);
     else if ('motifThreshold' in frontend) batch.motifScoreMode = 'relative';
@@ -473,6 +859,15 @@ export function applyImportedState(result: Record<string, unknown>): void {
     // A saved Min footprints is the user's unless the session says it was the untouched default.
     // (A saved 0 is "every called read": uncalled reads stay hidden; only -1 shows them.)
     if ('minFootprints' in batch && !('minFootprintsAuto' in batch)) batch.minFootprintsAuto = false;
+    // Auto-relax (3.2): older sessions have it on and nothing relaxed, never the open session's.
+    batch.minFootprintsRelaxed = normalizeMinFootprintsRelaxed(frontend.minFootprintsRelaxed);
+    batch.minFootprintsAutoRelax = frontend.minFootprintsAutoRelax !== false;
+    // 3.1.4's cutoff and origin flag, as history restores them (historySlice): the session's cutoff, else the default;
+    // an automatic 0 only when the session says so, never the open session's (merge audit 63 Codex r1 #13).
+    batch.minFootprintsAutoRelaxMin = typeof frontend.minFootprintsAutoRelaxMin === 'number' && frontend.minFootprintsAutoRelaxMin >= 0
+      ? frontend.minFootprintsAutoRelaxMin : 10;
+    batch.minFootprintsAutoRelaxed = typeof frontend.minFootprintsAutoRelaxed === 'boolean'
+      ? Number(batch.minFootprints ?? useBrowserStore.getState().minFootprints) === 0 && frontend.minFootprintsAutoRelaxed : false;
     // The threshold "All reads, including uncalled" returns to: the session's, never another session's.
     if (!('minFootprintsBeforeAllReads' in frontend)) {
       const saved = Number(batch.minFootprints ?? useBrowserStore.getState().minFootprints);
@@ -526,37 +921,23 @@ export function applyImportedState(result: Record<string, unknown>): void {
     }
     const annotationSettings = frontend.annotationSettings as Record<string, unknown> | undefined;
     if (annotationSettings && typeof annotationSettings === 'object') {
-      // Settings are portable, but the backend response is authoritative for
-      // which source files actually reopened on this machine.
-      const { annotationFiles: savedAnnotationFiles, ...portableAnnotationSettings } = annotationSettings;
-      Object.assign(batch, portableAnnotationSettings);
-      const restoredAnnotationFiles = Array.isArray(result.annotations)
-        ? result.annotations
-        : Array.isArray(savedAnnotationFiles)
-          ? savedAnnotationFiles
-          : [];
-      batch.annotationFiles = restoredAnnotationFiles.map((raw: any) => ({
-        id: String(raw.id ?? ''),
-        path: String(raw.path ?? ''),
-        label: String(raw.label ?? raw.id ?? ''),
-        active: Boolean(raw.active),
-        datasetIds: Array.isArray(raw.datasetIds)
-          ? raw.datasetIds
-          : Array.isArray(raw.dataset_ids)
-            ? raw.dataset_ids
-            : [],
-        annotationTypes: Array.isArray(raw.annotationTypes)
-          ? raw.annotationTypes
-          : Array.isArray(raw.annotation_types)
-            ? raw.annotation_types
-            : [],
-      }));
-      batch.annotationOverlays = {};
+      // Allowlist strictly portable annotation display keys so untrusted annotationSettings can
+      // NEVER overwrite authoritative datasets, reference state, panels, or store actions (R11-H08).
+      for (const key of PORTABLE_ANNOTATION_SETTING_KEYS) {
+        if (key in annotationSettings) {
+          batch[key] = annotationSettings[key];
+        }
+      }
+      const savedAnnotationFiles = annotationSettings.annotationFiles;
+      if (!Array.isArray(result.annotations) && Array.isArray(savedAnnotationFiles)) {
+        batch.annotationFiles = savedAnnotationFiles.map(normalizeAnnotationFile);
+      }
     }
 
     // Saved regions join the user's (stores/regionCatalogStore.ts); old sessions' bookmarks
     // and saved views become regions once the panels are restored (utils/regionMigration.ts).
-    if (frontend.regionCatalogs) useRegionCatalogStore.getState().restoreSession(frontend.regionCatalogs);
+    // Checkpoint restore preserves the user's personal region library independently.
+    if (frontend.regionCatalogs && !checkpointMode) useRegionCatalogStore.getState().restoreSession(frontend.regionCatalogs);
 
     const primerState = frontend.primerState as Record<string, unknown> | undefined;
     if (primerState && typeof primerState === 'object') {
@@ -580,21 +961,30 @@ export function applyImportedState(result: Record<string, unknown>): void {
 
     // Primer config (BLAST DB, saved primers): on top of the full primer state
     // restored above (sessions have both); on its own for older sessions. A
-    // saved null BLAST DB means none, not "keep the current one".
+    // saved null BLAST DB means none, not "keep the current one" (except in
+    // checkpoint mode, where machine-wide BLAST DB preference is preserved).
     if ('primerConfigBlastDb' in frontend || frontend.primerSavedPrimers) {
       const base = batch.primer ?? store.getState().primer;
       batch.primer = {
         ...base,
-        ...('primerConfigBlastDb' in frontend ? { configBlastDb: (frontend.primerConfigBlastDb as string | null) ?? null } : {}),
+        ...(checkpointMode
+          ? { configBlastDb: preservedBlastDb }
+          : ('primerConfigBlastDb' in frontend ? { configBlastDb: (frontend.primerConfigBlastDb as string | null) ?? null } : {})),
         ...(Array.isArray(frontend.primerSavedPrimers) ? { savedPrimers: frontend.primerSavedPrimers as any[] } : {}),
       };
-      if (frontend.primerConfigBlastDb) {
+      if (!checkpointMode && frontend.primerConfigBlastDb) {
         try { localStorage.setItem('fiberhmm_blast_db', frontend.primerConfigBlastDb as string); } catch { /* storage unavailable */ }
       }
+    } else if (checkpointMode && batch.primer && typeof batch.primer === 'object') {
+      batch.primer = { ...(batch.primer as Record<string, unknown>), configBlastDb: preservedBlastDb };
     }
 
-    // 5. Sync darkMode to localStorage
-    if ('darkMode' in frontend) {
+    // 5. Sync darkMode to localStorage (checkpoint restore preserves machine-wide theme and UI scale).
+    if (checkpointMode) {
+      batch.darkMode = preservedDarkMode;
+      batch.uiScale = preservedUiScale;
+      delete batch.publicMode;
+    } else if ('darkMode' in frontend) {
       localStorage.setItem('fiberhmm_darkmode', String(frontend.darkMode));
     }
   }
@@ -649,6 +1039,16 @@ export function applyImportedState(result: Record<string, unknown>): void {
     // The restored panels already sit at their saved sites: moving the main
     // view there must not move locked ones along with it.
     withSiteLockSuppressed(() => store.getState().setViewport(viewport.chrom!, viewport.start!, viewport.end!));
+  } else {
+    // An incoming replacement without viewport coordinates must reset previous coordinates to the
+    // clean baseline so browser and backend never retain stale coordinates from the replaced session (R8-M04).
+    const initial = useBrowserStore.getInitialState();
+    store.setState({
+      chrom: initial.chrom,
+      start: initial.start,
+      end: initial.end,
+      restoredClusterViewport: null,
+    } as any);
   }
 
   // 7. Apply cluster/analysis state AFTER setViewport so it doesn't get wiped.
@@ -707,30 +1107,76 @@ export function applyImportedState(result: Record<string, unknown>): void {
     }
     // Reads hidden with "Exclude selected" and pinned reads (kept in the read actions store).
     applyExcludedReads(frontend.excludedReadIds);
+    // Pinned reads and notebook read filter/order belong to the experiment's displayed cohort.
     applyPinnedReads(frontend.pinnedReadIds);
+    // Validate notebook read filter/order strictly against Record<string, string[]> wire schema
+    // instead of installing scalars or silently coercing malformed top-level values (R13-H17)!
+    const parseNotebookReadMap = (raw: unknown, fieldName: string): Record<string, string[]> => {
+      if (raw === undefined || raw === null) return {};
+      if (typeof raw !== 'object' || Array.isArray(raw)) {
+        malformedFields.push(fieldName);
+        return {};
+      }
+      const out: Record<string, string[]> = {};
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (!Array.isArray(v) || v.some(item => typeof item !== 'string')) {
+          malformedFields.push(`${fieldName}.${k}`);
+          continue;
+        }
+        out[k] = [...v];
+      }
+      return out;
+    };
+    const savedNbFilter = parseNotebookReadMap(frontend.jupyterReadFilter, 'jupyterReadFilter');
+    const savedNbOrder = parseNotebookReadMap(frontend.jupyterReadOrder, 'jupyterReadOrder');
+    store.getState().setJupyterReadFilter(savedNbFilter);
+    store.getState().setJupyterReadOrder(savedNbOrder);
+  } else {
+    store.getState().setJupyterReadFilter({});
+    store.getState().setJupyterReadOrder({});
   }
 
-  // 8. Backward compat: panels without contentType default to 'dataset'
+  // Adopt server-confirmed read settings before validating/hydrating saved refills so sync hooks
+  // do not write stale values back or bump the quality-filter revision unexpectedly.
+  if (result.read_settings && typeof result.read_settings === 'object') {
+    adoptRestoredReadSettings(result.read_settings as ServerReadSettings);
+  }
+
+  // 8. Backward compat: panels with OMITTED contentType default to 'dataset'; explicit null/false/"" are malformed (R20-M05)
   if (frontend && 'panels' in frontend && Array.isArray(frontend.panels)) {
+    const rawPanelsInput = frontend.panels as unknown[];
+    rawPanelsInput.forEach((rawP, idx) => {
+      if (rawP && typeof rawP === 'object' && Object.prototype.hasOwnProperty.call(rawP, 'contentType')) {
+        const ct = (rawP as Record<string, unknown>).contentType;
+        if (ct !== undefined && (typeof ct !== 'string' || !ct.trim())) {
+          malformedFields.push(`panels[${idx}].contentType`);
+        }
+      }
+    });
     // The panels as restored above (with earlier migrations), not the raw file.
     const panels = store.getState().panels as any[];
-    const needsMigration = panels.some((p: any) => !p.contentType);
+    const needsMigration = panels.some((p: any) => p && (!Object.prototype.hasOwnProperty.call(p, 'contentType') || p.contentType === undefined));
     if (needsMigration) {
       store.setState({
-        panels: panels.map((p: any) => ({
-          ...p,
-          contentType: p.contentType || 'dataset',
-          datasetId: p.datasetId ?? null,
-        })),
+        panels: panels.map((p: any) => {
+          if (!p) return p;
+          const omitted = !Object.prototype.hasOwnProperty.call(p, 'contentType') || p.contentType === undefined;
+          return {
+            ...p,
+            contentType: omitted ? 'dataset' : p.contentType,
+            datasetId: p.datasetId ?? null,
+          };
+        }),
       } as any);
     }
   }
 
   // 8b. Migration: collapsed analysis panels → remove (strip redesign: no minimize for analysis panels)
   {
-    const currentPanels = store.getState().panels;
-    const migratedPanels = currentPanels.filter((p: any) => p.contentType === 'dataset' || !p.collapsed);
-    if (migratedPanels.length !== currentPanels.length) {
+    const rawPanels = store.getState().panels;
+    const currentPanels = Array.isArray(rawPanels) ? rawPanels : [];
+    const migratedPanels = currentPanels.filter((p: any) => p && (p.contentType === 'dataset' || !p.collapsed));
+    if (!Array.isArray(rawPanels) || migratedPanels.length !== currentPanels.length) {
       store.setState({ panels: migratedPanels } as any);
     }
   }
@@ -761,6 +1207,30 @@ export function applyImportedState(result: Record<string, unknown>): void {
       collapsedRows: new Set<number>(),
     } as any);
     store.getState().initPanelsFromDatasets();
+  }
+
+  // 9b. Restore completed cluster refill results (persisted separately from fit-only assignments)
+  // after panels, viewport, focus, exclusions and read settings are in place, so reopening does
+  // not trigger a duplicate refill pass while turning refill off still returns the original fit.
+  let rejectedRefillsOut: Record<string, string> | undefined;
+  if (frontend && typeof frontend === 'object' && frontend.savedClusterRefills) {
+    const restoredRefill = restoreSavedClusterRefills(
+      frontend.savedClusterRefills,
+      store.getState(),
+      useReadActionsStore.getState().excludedReadIds as HiddenReads,
+    );
+    if (restoredRefill.restoredKeys.length > 0) {
+      store.setState({
+        clusterAssignments: restoredRefill.clusterAssignments,
+        clusterRefillInfo: restoredRefill.clusterRefillInfo,
+        clusterLabelSpace: restoredRefill.clusterLabelSpace,
+      } as any);
+    }
+    if (Object.keys(restoredRefill.rejectedKeys).length > 0) {
+      rejectedRefillsOut = restoredRefill.rejectedKeys;
+      (result as Record<string, unknown>)._rejectedRefills = restoredRefill.rejectedKeys;
+      (callerResult as Record<string, unknown>)._rejectedRefills = restoredRefill.rejectedKeys;
+    }
   }
 
   // 10. The imported session's own history replaces the previous session's
@@ -836,6 +1306,14 @@ export function applyImportedState(result: Record<string, unknown>): void {
       store.setState({ readProjection: restoreSavedProjection(restored.readProjection, {}, restored) } as any);
     }
   }
+  if (malformedFields.length > 0) {
+    (result as Record<string, unknown>)._malformedFields = malformedFields;
+    (callerResult as Record<string, unknown>)._malformedFields = malformedFields;
+  }
+  return {
+    rejectedRefills: rejectedRefillsOut,
+    ...(malformedFields.length > 0 ? { malformedFields } : {}),
+  };
 }
 
 function normalizeImportedHistorySnapshots(value: unknown): Snapshot[] {

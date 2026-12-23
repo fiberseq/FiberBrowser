@@ -105,7 +105,7 @@ function TrackMenu({ menu }: { menu: OpenTrackMenu }) {
   const close = useTrackMenuStore(s => s.closeMenu);
   if (!panel) return null;
   const ctx = menuContext(panel, menu.type);
-  const entries = buildTrackMenu(menu.type, ctx, menu.own);
+  const entries = menu.bare ? (menu.own ?? []) : buildTrackMenu(menu.type, ctx, menu.own);
   return (
     <ReadContextMenu<string>
       x={menu.x}

@@ -207,7 +207,7 @@ describe('spec, session and PlotSpec', () => {
 
   it('normalises every field and falls back per field', () => {
     expect(normalizeQuantSpec({ measures: ['a', 'a', 3], bounds: 'nope', resamples: 5, flankFraction: 2, ci: 'wilson' })).toEqual({ ...DEFAULT_QUANT_SPEC, measures: ['a'], resamples: 50, flankFraction: 0.45, ci: 'wilson' });
-    expect(normalizeWindowQuant(undefined)).toEqual({ version: 1, window: null, spec: { ...DEFAULT_QUANT_SPEC, measures: [] }, openIn: null, axis: { mode: 'genome', anchor: 'tss', gene: null, position: null } });
+    expect(normalizeWindowQuant(undefined)).toEqual({ version: 2, window: null, windows: [], activeWindowId: null, spec: { ...DEFAULT_QUANT_SPEC, measures: [] }, openIn: null, axis: { mode: 'genome', anchor: 'tss', gene: null, position: null } });
   });
 
   it('the window and the spec go through the session; an older session loads with no window and the defaults', async () => {

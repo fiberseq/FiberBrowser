@@ -19,6 +19,9 @@ interface LinkedRead {
 interface DAFCStore {
   // DAF-C State
   dafcLoaded: boolean;
+  dafcCoolFile: string | null;
+  dafcBigbedFile: string | null;
+  dafcHasBigbed: boolean;
   /** Bumped whenever a contact map file is (re)loaded: a new map at the same coordinates. */
   dafcLoadGeneration: number;
   dafcChrom: string;
@@ -210,6 +213,9 @@ interface DAFCStore {
 export const useDafcStore = create<DAFCStore>((set) => ({
   // Initial state
   dafcLoaded: false,
+  dafcCoolFile: null,
+  dafcBigbedFile: null,
+  dafcHasBigbed: false,
   dafcLoadGeneration: 0,
   dafcChrom: 'chr1',
   dafcStart: 0,

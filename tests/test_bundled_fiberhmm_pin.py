@@ -1,4 +1,5 @@
-"""The app builds bundle a tested FiberHMM: FiberHMM 3.3.3 by default (3.1.8; 3.3.2 in 3.1.4–3.1.7), and never a release at or above the tested
+"""The app builds bundle a tested FiberHMM: FiberHMM 3.3.2 or a later 3.3 release by default (3.2; 3.1.4 pins
+==3.3.2, 3.1.3 pinned ==3.3.1), and never a release at or above the tested
 bound (FIBERHMM_TESTED_BELOW), whatever the build's FiberHMM requirement resolves to."""
 import importlib.util
 import json
@@ -10,7 +11,7 @@ import pytest
 from services import fiberhmm_runtime
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLED = "fiberhmm[consensus]==3.3.3"
+BUNDLED = "fiberhmm[consensus]>=3.3.3,<3.4"
 
 
 def load_tool():
@@ -25,7 +26,7 @@ def load_tool():
     ("packaging/windows/build_wsl_distro.sh", r'FH="\$\{FB_FIBERHMM:-([^}]*)\}"'),
     (".github/workflows/release-macos.yml", r"FB_FIBERHMM: \$\{\{ .*\|\| '([^']*)' \}\}"),
 ])
-def test_each_build_bundles_fiberhmm_333_by_default(rel, pattern):
+def test_each_build_bundles_fiberhmm_332_or_a_later_33_by_default(rel, pattern):
     text = (ROOT / rel).read_text()
     found = re.findall(pattern, text)
     assert found == [BUNDLED], f"{rel}: default FiberHMM {found}"

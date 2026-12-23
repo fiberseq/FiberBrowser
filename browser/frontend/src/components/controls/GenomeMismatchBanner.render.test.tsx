@@ -25,6 +25,19 @@ vi.mock('../../utils/plasmidLoader', async () => {
   return { ...actual, loadPlasmidFiles: vi.fn(async (paths: string[]) => ({ success: true, count: paths.length, loaded: [], failed: 0 })) };
 });
 vi.mock('../../hooks/useAutoSave', () => ({ autoSaveNow: vi.fn(async () => undefined) }));
+vi.mock('../../features/checkpoints/autoCheckpoint', async () => {
+  const actual = await vi.importActual<typeof import('../../features/checkpoints/autoCheckpoint')>('../../features/checkpoints/autoCheckpoint');
+  return {
+    ...actual,
+    guardDestructiveActionWithContext: vi.fn(async () => ({
+      proceed: true,
+      projectId: null,
+      workspaceGeneration: null,
+      backupCreated: false,
+      protectionToken: null,
+    })),
+  };
+});
 // fb-r2-genomes: a dataset given a reference of its own (services/panel_genomes.py).
 const ownGenome = { key: 'hg38', label: 'hg38', kind: 'registry', genome_id: 'hg38', assembly: 'hg38', fasta_path: '/g/hg38.fa',
   gtf_path: null, has_fasta: true, has_gtf: true, gene_count: 10, n_chroms: 1, chroms: [{ name: 'chr19', size: 58617616 }] };

@@ -12,9 +12,10 @@
  * FIBERBROWSER_E2E_SHOTS=<dir> saves screenshots. FIBERBROWSER_E2E_NFR_CLASSES=1 also runs Find classes first
  * (slow) so variant x footprint-class arcs are drawn.
  */
-import { test, expect, panelButton } from '../fixtures/server';
+import { test, expect } from '../fixtures/server';
 import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { hubFlagOn, openHubTab } from '../fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -59,9 +60,15 @@ async function shot(page: Page, name: string, target?: { screenshot: (o: { path:
 }
 
 async function openPanel(page: Page) {
-  // The rail tile (the default launcher) or the strip chip (FIBERBROWSER_TEST_PANEL_LAUNCHER=strip).
-  await panelButton(page, 'accessibility').click();
+  // The rail tile (the default launcher) or the strip chip (FIBERBROWSER_TEST_PANEL_LAUNCHER=strip); with the hub
+  // workspace flag on (3.2), the docked Feature hub's NFR families tab.
+  await openHubTab(page, 'accessibility');
   return page.getByTestId('accessibility-panel');
+}
+
+/** The header of the panel that holds the NFRs body: its own (3.1.1) or the docked hub's (flag on). */
+async function nfrHost(page: Page) {
+  return (await hubFlagOn(page)) ? 'feature-hub' : 'accessibility';
 }
 
 /**
@@ -103,7 +110,7 @@ test('Accessibility (preview): the panel body fills its frame and grows with the
     await expect(page.getByTestId('nfr-find')).toBeVisible();
   }
   // Full view: the body fills the window too.
-  await page.locator('[data-testid="analysis-panel-header-accessibility"] [aria-label="Expand to full view"]:visible').first().click();
+  await page.locator(`[data-testid="analysis-panel-header-${await nfrHost(page)}"] [aria-label="Expand to full view"]:visible`).first().click();
   await page.waitForTimeout(400);
   const full = await scrollRegion(page);
   expect(full.caps).toEqual([]);
@@ -117,7 +124,7 @@ test('Accessibility (preview): Find variants lists NAPA variants, groups reads a
   await openView(page, server.baseUrl);
 
   if (WITH_CLASSES) {
-    await panelButton(page, 'footprint-analysis').click();
+    await openHubTab(page, 'footprint-analysis');
     const card = page.getByTestId('consensus-tools');
     await card.getByTestId('run-lattice-consensus').click();
     await expect(card.getByText(/classes/i).first()).toBeVisible({ timeout: 600_000 });
@@ -126,7 +133,8 @@ test('Accessibility (preview): Find variants lists NAPA variants, groups reads a
   }
 
   const panel = await openPanel(page);
-  await expect(page.getByTestId('analysis-panel-header-accessibility')).toContainText('NFRs');
+  if (await hubFlagOn(page)) await expect(page.locator('[data-analysis-tab="nfrs"]').first()).toContainText('NFR families');
+  else await expect(page.getByTestId('analysis-panel-header-accessibility')).toContainText('NFRs');
   await expect(page.getByTestId('nfr-preview-note')).toHaveCount(0);
   await expect(panel.getByTestId('nfr-preview-badge')).toHaveCount(0);
   await expect(panel.getByTestId('nfr-region-line')).toHaveText('Analyses: chr19:47,514,500–47,518,985 · 4,485 bp · this view');

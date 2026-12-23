@@ -13,20 +13,35 @@ than returning to the same region. Remote files also depend on the connection
 and the server's file cache. These changes reduce repeated work; they do not
 set a fixed navigation time.
 
-## Choosing a memory budget
+## Choosing a memory budget and Performance mode
 
-In **Settings › Reads & Display › Read Display**, choose **Performance mode**:
+Click the **Performance mode** pill in the top bar (or open **Settings › Reads
+& Display › Read Display**) to switch profiles on the fly:
 
 | Choice | What to expect |
 |---|---|
 | **Auto (default)** | Chooses a profile from browser capability, server memory and CPU cores. |
-| **Low memory** | Smaller caches, sampled reads and analyses, and no background read loading. Analysis working sets use at most 2,000 reads. |
-| **Standard** | Sampled display, full analysis working sets and background read loading. |
-| **High performance** | Larger caches and background spans, more workers and full analysis working sets. |
+| **Low memory** | Smaller caches, sampled reads and analyses, 1 decode worker / 1 BAM thread, no background read loading, and a 2,000-read analysis working-set cap (sampled reproducibly even on deep narrow loci). |
+| **Standard** | Sampled display (2,000-read All-mode cap), 1 decode worker / 4 BAM threads, full analysis working sets, 64 MiB molecule buffer, and background read loading. |
+| **High performance** | Larger caches (≥ 3 GiB client cohort cache, 5,000-read All-mode cap), 8 decode workers / 8 BAM threads, 192 MiB molecule buffer, and full analysis working sets. |
+| **Custom** | Override individual limits—sample target, working-read cap, decode workers, BAM threads, cache budgets, All-mode display cap, and molecule RAM buffer—saved on this computer. |
 
-**Advanced: memory and workers** shows the active budgets and counts. The
-profile is kept on this computer. A separate **Analysis cap** can still limit
-analyses. Check result sampling notices before comparing runs.
+Use **Release caches** inside the Performance mode popover (or Settings) to
+immediately drop server working-set and profile caches when moving to a new
+locus or freeing RAM. A separate **Analysis cap** can still limit analyses.
+Check result sampling notices before comparing runs.
+
+## Displayed-reads clustering, refill, and SV floor
+
+On deep loci, clicking **Cluster** fits the displayed read cohort first so
+interactive clustering and panning stay fast, and panning keeps your active
+cluster focus intact. When you focus a cluster (**Hide others**) or **Pop out**
+a cluster into its own dataset, FiberBrowser refills all matching reads from
+the full working set on demand.
+
+The **Differences** row above the reads applies an adaptive support floor so
+rare 1-read structural-variant noise on deep loci does not drown out real
+events.
 
 In graph mode the read bands share a budget. When not every molecule is drawn,
 the band gives the count and shows a density strip. A low row count is not

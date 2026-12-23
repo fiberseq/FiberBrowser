@@ -87,6 +87,9 @@ class HandleCache:
         self._speculative = speculative
         self._prefetch = None
         self._entries = OrderedDict()
+        # Pure in-memory alias map (raw/abspath -> canonical realpath) populated off-lock during get()
+        # so discard(..., defer_close=True) under state_lock NEVER calls os.path.realpath() (R14-M06).
+        self._path_aliases: dict[str, str] = {}
         self._condition = threading.Condition(threading.RLock())
 
     def _trim(self):
@@ -124,7 +127,13 @@ class HandleCache:
                 if self._prefetch is None:
                     self._prefetch = HandleCache(min(4, self.max_entries), speculative=True)
             return self._prefetch.get(kind, path, opener, version, max_idle=max_idle, max_age=max_age)
-        proxy = SharedHandle(self, _key(kind, path), opener, version, max_idle, max_age)
+        raw_path = os.fspath(path)
+        key = _key(kind, raw_path)
+        with self._condition:
+            self._path_aliases[raw_path] = key[1]
+            if "://" not in raw_path:
+                self._path_aliases[os.path.abspath(raw_path)] = key[1]
+        proxy = SharedHandle(self, key, opener, version, max_idle, max_age)
         with proxy.lease():
             with self._condition:
                 return self._entries[proxy.key].proxy
@@ -215,21 +224,48 @@ class HandleCache:
                 self._trim()
                 self._condition.notify_all()
 
-    def discard(self, path=None, *, kind=None):
-        """Retire matching readers; an active iterator closes on its final release."""
+    def discard(self, path=None, *, kind=None, defer_close: bool = False):
+        """Retire matching readers; an active iterator closes on its final release.
+
+        When ``defer_close=True``, resolves keys strictly in-memory via precomputed aliases (ZERO
+        ``os.path.realpath`` syscalls under ``state_lock``!) and returns detached idle handles
+        WITHOUT closing them so callers close native readers strictly outside the lock (R13-M07, R14-M06).
+        """
+        detached: list = []
         if self._prefetch is not None:
-            self._prefetch.discard(path, kind=kind)
+            sub = self._prefetch.discard(path, kind=kind, defer_close=defer_close)
+            if isinstance(sub, list):
+                detached.extend(sub)
+        target_canon: set[str] | None = None
+        if path is not None:
+            raw_path = os.fspath(path)
+            if defer_close:
+                abs_path = os.path.abspath(raw_path) if "://" not in raw_path else raw_path
+                with self._condition:
+                    candidates = {raw_path, abs_path}
+                    for cand in (raw_path, abs_path):
+                        aliased = self._path_aliases.get(cand)
+                        if aliased is not None:
+                            candidates.add(aliased)
+                target_canon = candidates
+            else:
+                target_canon = {_key("_", raw_path)[1]}
         with self._condition:
             for key, entry in list(self._entries.items()):
                 if kind is not None and key[0] != kind:
                     continue
-                if path is not None and key != _key(key[0], path):
+                if target_canon is not None and key[1] not in target_canon:
                     continue
                 entry.retired = True
                 if not entry.pins:
-                    _close(entry.handle)
+                    if entry.handle is not None:
+                        detached.append(entry.handle)
                     del self._entries[key]
             self._condition.notify_all()
+        if defer_close:
+            return detached
+        close_detached_handles(detached)
+        return []
 
 
 class SharedHandle:
@@ -281,6 +317,14 @@ class SharedHandle:
 
 
 handles = HandleCache()
+
+
+def close_detached_handles(detached) -> None:
+    """Close native handles detached under a lock strictly outside ``state_lock`` (R13-M07)."""
+    if not detached:
+        return
+    for handle in detached:
+        _close(handle)
 
 
 def release_dataset_handles(dataset) -> None:

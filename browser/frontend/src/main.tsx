@@ -19,6 +19,8 @@ import './utils/appCommands'; // window.fiberbrowserCommand (the desktop app's m
 import { initAnalysisPreferences } from './utils/analysisPreferences';
 import { registerBrowserHost } from './plugins/browserHosts';
 import { AppUpdateHost } from './components/appUpdate/AppUpdateHost';
+import { GenomeDownloadHost } from './components/genomeDownload/GenomeDownloadHost';
+import { WhatsNewHost } from './components/onboarding/WhatsNewPopup';
 import { initializePerformanceMode } from './stores/performanceStore';
 
 // The insertion and variant features (a core module using the extension points), then the build's packs.
@@ -26,6 +28,8 @@ registerInsertionFeatures();
 loadPacks();
 // The update check (the quiet check at startup, its banner, the update dialog).
 registerBrowserHost('app-update', AppUpdateHost, { interactiveOnly: true });
+registerBrowserHost('genome-download', GenomeDownloadHost, { interactiveOnly: true });
+registerBrowserHost('whats-new-32', WhatsNewHost, { interactiveOnly: true });
 
 // The ChIP-Atlas choice, pinned and custom motifs kept on this computer (not per port): read once, then followed.
 if (!window.__FIBERBROWSER_RENDER_MODE) void initAnalysisPreferences();

@@ -122,6 +122,23 @@ def test_sandbox_requests_run_under_public_mode_rules(client, sandboxes, tmp_pat
     assert client.get("/api/status").json()["public_mode"] is False
 
 
+def test_the_hub_pages_its_sets_in_a_tour_tab(client, sandboxes, tmp_path):
+    """3.2 P8: the full-window hub in a tour tab showed "API error 403: This action is disabled on a public
+    FiberBrowser server": its Overview pages the sets through /api/hub/hits/query, which public-mode rules denied."""
+    sandbox_id = _new(client)
+    view = {"scope": {"kind": "view", "chrom": "chr19", "start": 47_514_000, "end": 47_518_000}, "providers": [], "limit": 10}
+    response = client.post("/api/hub/hits/query", json=view, headers=_in(sandbox_id))
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 0
+    # The hub also lists the session's open scans (its All feature sets line said "API error 403" without this).
+    response = client.get("/api/scan/list", headers=_in(sandbox_id))
+    assert response.status_code == 200, response.text
+    assert response.json()["scans"] == []
+    # Still no host file by way of a BED scope.
+    response = client.post("/api/hub/hits/query", json={"scope": {"kind": "bed", "bed": str(tmp_path / "x.bed")}}, headers=_in(sandbox_id))
+    assert response.status_code == 403
+
+
 def test_the_demo_is_the_sandboxes_extra(client, sandboxes):
     sandbox_id = _new(client)
     info = client.get("/api/demo", headers=_in(sandbox_id)).json()

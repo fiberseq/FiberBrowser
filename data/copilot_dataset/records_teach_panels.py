@@ -281,87 +281,72 @@ add("tp_history_after_tour", "does the tour change my work?",
 # Gene track and transcription state
 # ═════════════════════════════════════════════════════════════════════
 
+# 3.2: the Transcription panel was removed; Find › State rules in the Feature hub labels per-read states at anchors.
+# Its built-in rule set is illustrative (promoter-bound, nucleosome-free promoter, body footprint); states such as
+# paused or elongating come from a rule set the user loads. Never name states the public example doesn't ship.
 TX_OPEN = [
-    ex("gene-track", "Genes are drawn under the reads; click one to select it, Shift+click to add more."),
-    tr("gene-track", "Cmd/Ctrl+click the gene to select it and open the Transcription panel.", "gene_selected",
-       skip_if="has_selected_gene"),
+    ex("workspace-hub", "Press H, or click Hub, to open the Feature hub in a full window."),
+    ex("hub-nav-state-rules", "State rules is under Find: it labels each read at anchors (TSSs, TESs or sites) by rules you control."),
 ]
 
-add("tp_tx_walk", "how do I look at Pol II states on a gene?",
-    ["analyze transcription state", "is my gene paused", "count the elongating reads on my gene",
-     "walk me through the transcription panel", "look at Pol II pausing at eve"],
+add("tp_tx_walk", "how do I look at transcription states on a gene?",
+    ["analyze transcription state", "is my gene paused", "per-read states at my gene",
+     "where did the transcription panel go", "look at promoter states at eve"],
     [nav("eve")] + TX_OPEN + [
-        ex("transcription-states", "Pause, PIC and Elongating count the reads with each Pol II state at the selected genes.",
-           requires="has_selected_gene"),
-        ex("transcription-distribution", "Distribution shows how many Pol II each read carries and each state's share by cluster."),
-        ex("transcription-cooccur", "Co-occur shows how often two states sit on the same molecule."),
-        ex("transcription-pol2com", "Pol II COM shows where along the gene each read's Pol II sits.")],
-    "Pol II states at a gene",
-    "Transcription needs a selected gene: navigate, Cmd+click the gene (try_it gene_selected), then walk the tabs.")
+        ex("state-rules-anchors", "Anchors: the TSS (and TES) of the genes in view, or genes you pick."),
+        ex("state-rules-rule-set", "Each state is a rule: source layers, a size range, a window relative to the anchor and a test. The built-in example is illustrative; load your own rule set (JSON) for the states you study."),
+        ex("state-rules-run", "Run labels every read at every anchor."),
+        ex("state-rules-results", "The table gives the share of reads in each state per dataset, with a Wilson interval.")],
+    "Per-read states at a gene (State rules)",
+    "The Transcription panel was removed in 3.2: navigate, open Find › State rules, check the anchors and the rule set, run.")
 
 add("tp_tx_what_states", "what do pause PIC and elongating mean?",
     ["define the Pol II states", "how is pausing called", "what is a PIC footprint",
      "how does the browser classify Pol II"],
-    [ex("transcription-states", "PIC: a pre-initiation footprint just upstream of the TSS; Pause: a Pol II-sized footprint 10-50 bp into the gene; Elongating: Pol II-sized footprints further into the body.",
-        requires="has_selected_gene"),
-     ex("transcription-min-pol2", "A read counts as elongating when it has at least this many of them.")],
-    "The three Pol II states", "What-does question; answer from the state definitions, pointing at the list.",
-    category="teach_what", state_overrides=GENE_EVE)
+    [ex("hub-nav-state-rules", "In 3.2 a state is whatever your rule set defines; the browser has no built-in Pol II caller any more."),
+     ex("state-rules-rule-set", "Each state is a rule: source layers, a size range, a window relative to the anchor and a test. The built-in example is illustrative; load your own rule set (JSON) for the states you study.")],
+    "What a state is (State rules)", "What-does question: states come from the rule set the user loads.",
+    category="teach_what")
 
 add("tp_tx_filter_paused", "show only the paused reads",
-    ["filter to reads with paused Pol II", "keep just elongating molecules", "hide reads without Pol II",
-     "only reads with a PIC"],
-    [op("transcription-state", "filters"),
-     ex("transcription-states", "Tick the states to keep, e.g. Pause.", requires="has_selected_gene"),
-     tr("transcription-apply", "Click Apply to filter the reads.", "filter_applied"),
-     ex("transcription-clear", "Clear brings every read back.")],
-    "Filter reads by Pol II state", "Transcription filter: tick, Apply (the user's click), Clear.",
-    state_overrides=GENE_EVE)
+    ["filter to reads in one state", "keep just elongating molecules", "only reads in a state",
+     "filter by transcription state"],
+    TX_OPEN + [ex("state-rules-rule-set", "Each state is a rule: source layers, a size range, a window relative to the anchor and a test. The built-in example is illustrative; load your own rule set (JSON) for the states you study."),
+     ex("state-rules-run", "Run labels the reads."),
+     ex("state-rules-select", "Select on the state's row adds it to the selection."),
+     tr("hub-tray", "In the selection tray, Filter keeps the reads in that state.", "filter_applied")],
+    "Filter reads by a state (State rules)", "Select the state in State rules, then the tray's Filter (the user's click).")
 
 add("tp_tx_threshold", "how many Pol II count as elongating?",
     ["change the elongating threshold", "require two polymerases", "elongating minimum count",
-     "set a maximum Pol II count"],
-    [op("transcription-state", "filters"),
-     ex("transcription-thresholds", "Open State thresholds.", requires="has_selected_gene"),
-     ex("transcription-min-pol2", "Minimum Pol II count sets how many elongating footprints a read needs; tick Maximum to cap it too.")],
-    "Elongating Pol II thresholds", "Options question about the threshold settings.",
-    category="teach_options", state_overrides=GENE_EVE)
+     "set a maximum count for a state"],
+    TX_OPEN + [ex("state-rules-rule-set", "Edit a state: Calls sets how many calls in its window a read needs, and fewer than turns it into an absence test; Density sets calls per kb.")],
+    "A state's thresholds (State rules)", "Options question about a rule's thresholds.",
+    category="teach_options")
 
 add("tp_tx_several_genes", "can I look at several genes at once?",
-    ["pool transcription over many genes", "select multiple genes", "Pol II state across a gene set"],
-    [ex("gene-track", "Shift+click more genes in the gene track to add them to the selection."),
-     tr("gene-track", "Select the genes you want.", "gene_selected", skip_if="has_selected_gene"),
-     op("transcription-state"),
-     ex("transcription-states", "The counts now pool every selected gene.", requires="has_selected_gene")],
-    "Several genes in Transcription", "Shift+click multi-select, then the pooled counts.")
+    ["states over many genes", "select multiple genes", "transcription state across a gene set"],
+    TX_OPEN + [ex("state-rules-anchors", "Genes in view uses every gene in view; Picked genes takes the ones you tick, or a BED file of sites."),
+     ex("state-rules-results", "Results come per anchor, so each gene keeps its own row; Joint states compares two anchors on the same reads.")],
+    "Several genes (State rules)", "Anchors cover several genes; results stay per anchor.")
 
-add("tp_tx_by_cluster", "does pausing differ between my clusters?",
-    ["Pol II state per cluster", "compare pausing across clusters", "which cluster is elongating"],
-    [op("transcription-state", "distribution"),
-     ex("transcription-distribution", "With reads clustered, Distribution shows each state's share and the mean Pol II per read for every cluster.",
-        requires="has_selected_gene"),
-     ex("transcription-pol2com", "Pol II COM shows where the polymerase sits in each cluster.")],
-    "Pol II states by cluster", "Reading results by cluster; the data is clustered.",
-    category="teach_read", clustered=(0,), state_overrides=GENE_EVE)
 
 add("tp_tx_export", "how do I export the transcription results?",
-    ["save the Pol II state table", "download per-read states", "get the transcription counts out"],
-    [op("transcription-state"),
-     ex("transcription-export", "JSON saves the settings and counts; TSV next to it saves one row per read with its states.",
-        requires="has_selected_gene")],
-    "Export transcription results", "Point at the JSON/TSV export.", category="teach_options",
-    state_overrides=GENE_EVE)
+    ["save the state table", "download per-read states", "get the state counts out"],
+    TX_OPEN + [ex("state-rules-export", "Export TSV saves one row per anchor, state and dataset: reads in the state, reads evaluated, the share and its interval.")],
+    "Export the state table (State rules)", "Point at Export TSV.", category="teach_options")
 
 add("tp_tx_empty", "the transcription panel says select a gene",
-    ["transcription panel is empty", "why is transcription blank", "how do I fill the transcription panel"],
-    TX_OPEN + [ex("transcription-states", "The states for that gene then fill in.", requires="has_selected_gene")],
-    "Select a gene for Transcription", "Empty Transcription means no selected gene: teach the gene click.",
+    ["transcription panel is empty", "why is transcription blank", "where is the transcription panel"],
+    TX_OPEN + [ex("state-rules-anchors", "It needs anchors: genes in view (a gene annotation loaded), picked genes or BED sites.")],
+    "State rules replaces Transcription", "The Transcription panel was removed in 3.2; State rules needs anchors.",
     category="teach_followup")
 
 add("tp_tx_where", "where do I find the transcription panel?",
     ["open the Pol II state panel", "where is Pol II analysis", "open transcription state"],
-    [ex("gene-track", "Cmd/Ctrl+click a gene in the gene track: it selects the gene and opens Transcription.")],
-    "Where Transcription is", "Where-is: Cmd+click a gene.", category="teach_where")
+    TX_OPEN,
+    "Where per-read states are now", "Where-is: the Transcription panel was removed; Find › State rules replaces it.",
+    category="teach_where")
 
 add("tp_gene_select_where", "how do I select a gene?",
     ["click a gene", "choose a gene for analysis", "select eve", "pick more than one gene"],
@@ -371,20 +356,7 @@ add("tp_gene_select_where", "how do I select a gene?",
     "Selecting genes", "Gene selection is a click on the gene track; navigate there first.",
     category="teach_where")
 
-add("tp_tx_what_com", "what is the Pol II COM tab?",
-    ["what is the Pol II centre of mass", "what does pol II center of mass mean", "explain the COM plot"],
-    [op("transcription-state", "pol2com"),
-     ex("transcription-pol2com", "COM is the centre of mass of each read's Pol II footprints along the gene: near 0 means promoter-proximal, higher means further into the body.",
-        requires="has_selected_gene")],
-    "The Pol II COM tab", "What-does question.", category="teach_what", state_overrides=GENE_EVE)
 
-add("tp_tx_cooccur_read", "how do I read the co-occur tab in transcription?",
-    ["do pausing and PIC occur on the same reads", "what does the transcription co-occurrence show", "are pause and PIC on the same molecules"],
-    [op("transcription-state", "cooccurrence"),
-     ex("transcription-cooccur", "Each cell counts reads carrying both states; a high Pause+PIC count means both sit on the same molecules.",
-        requires="has_selected_gene")],
-    "Reading Transcription > Co-occur", "Reading a result tab.", category="teach_read",
-    state_overrides=GENE_EVE)
 
 # ═════════════════════════════════════════════════════════════════════
 # Co-accessibility
@@ -1027,8 +999,8 @@ add("tp_tracks_where_add", "where do I add a bigwig?",
 
 T_PEAKRULES = turn("how do the peak rules work?", "How peak rules turn a signal into peaks",
                    ["open_panel", "explain", "explain", "explain", "explain", "try_it"])
-T_TX = turn("how do I look at Pol II states on a gene?", "Pol II states at a gene",
-            ["navigate_gene", "explain", "try_it", "explain", "explain"])
+T_TX = turn("how do I look at transcription states on a gene?", "Per-read states at a gene (State rules)",
+            ["navigate_gene", "explain", "explain", "explain", "explain", "explain"])
 T_COACC = turn("how do I check which positions open together?", "Co-accessibility between positions",
                ["navigate_region", "open_panel", "explain", "explain", "explain"])
 T_CAPTURE = turn("how do I design capture targets?", "Design capture targets",
@@ -1045,11 +1017,10 @@ add("tp_fu_peaks_now_what", "ok I scanned, now what?",
 
 add("tp_fu_tx_filter_next", "now how do I keep only those reads?",
     ["keep only reads in that state", "filter to them", "show only those reads"],
-    [op("transcription-state", "filters"),
-     ex("transcription-states", "Tick the states you want to keep.", requires="has_selected_gene"),
-     tr("transcription-apply", "Click Apply.", "filter_applied")],
-    "Filter to the Pol II state", "Follow-up to the Transcription walk.", category="teach_followup",
-    previous_turns=[T_TX], state_overrides=GENE_EVE)
+    [ex("state-rules-select", "Select on the state's row adds it to the selection."),
+     tr("hub-tray", "In the selection tray, Filter keeps those reads.", "filter_applied")],
+    "Filter to the state", "Follow-up to the State rules walk.", category="teach_followup",
+    previous_turns=[T_TX])
 
 add("tp_fu_coacc_what_red", "what are the red blocks?",
     ["what do the hot spots mean", "what does red mean", "and the dark squares?"],
@@ -1071,12 +1042,12 @@ add("tp_fu_capture_export", "done, how do I get the file?",
 # ═════════════════════════════════════════════════════════════════════
 
 add("tp_tx_myc", "is MYC paused in my data?",
-    ["Pol II pausing at MYC", "transcription state at MYC", "elongating Pol II on MYC"],
+    ["promoter state at MYC", "transcription state at MYC", "per-read states on MYC"],
     [nav("MYC")] + TX_OPEN + [
-        ex("transcription-states", "Pause counts reads with Pol II 10-50 bp into MYC; compare it with Elongating.",
-           requires="has_selected_gene"),
-        ex("transcription-distribution", "Distribution shows how it splits across clusters.")],
-    "Pol II pausing at MYC", "Same walk on hg38: navigate, select, read the states.", ctx=V_HG38_MYC)
+        ex("state-rules-rule-set", "Each state is a rule: source layers, a size range, a window relative to the anchor and a test. The built-in example is illustrative; load your own rule set (JSON) for the states you study."),
+        ex("state-rules-run", "Run labels the reads at MYC's TSS."),
+        ex("state-rules-results", "The share of reads in each state, per dataset.")],
+    "States at MYC (State rules)", "Same walk on hg38: navigate, State rules, rule set, run.", ctx=V_HG38_MYC)
 
 add("tp_coacc_tp53", "co-accessibility at the TP53 promoter",
     ["which TP53 regions open together", "are TP53 enhancers open together", "coordinated opening at TP53"],
@@ -1180,26 +1151,8 @@ add("tp_history_what_covers", "what does undo cover?",
     "What undo covers", "What-does question.", category="teach_what")
 
 # ── Transcription ───────────────────────────────────────────────────
-add("tp_tx_refresh", "the transcription counts look out of date",
-    ["refresh the transcription counts", "transcription numbers didn't update", "recount Pol II states"],
-    [op("transcription-state"),
-     ex("transcription-apply", "Refresh, just left of Apply, reloads the counts for the selected genes.", requires="has_selected_gene"),
-     ex("quality-filters", "Counts also follow the quality filters and the read sampling, so changing those changes them.")],
-    "Refreshing transcription counts", "Follow-up.", category="teach_followup", state_overrides=GENE_EVE)
 
-add("tp_tx_python", "can I get the transcription analysis in python?",
-    ["transcription state in a notebook", "copy the python command for Pol II states", "reproduce the Pol II counts"],
-    [op("transcription-state"),
-     ex("transcription-export", "Python, next to JSON and TSV, copies the matching BrowserClient command.", requires="has_selected_gene")],
-    "Transcription in Python", "Options.", category="teach_options", state_overrides=GENE_EVE)
 
-add("tp_tx_with_focus", "transcription state for just one cluster",
-    ["Pol II states of the focused reads", "Pol II states in cluster 1 only", "pausing in the focused cluster"],
-    [ex("cluster-focus-bar", "Focus the cluster by clicking its colour left of the reads.", requires="has_clusters"),
-     op("transcription-state"),
-     ex("transcription-states", "The counts now cover only the focused cluster's reads.", requires="has_selected_gene")],
-    "Transcription for one cluster", "Cluster focus scopes Transcription.", category="teach_options",
-    clustered=(0,), state_overrides=GENE_EVE)
 
 # ── Co-accessibility ────────────────────────────────────────────────
 add("tp_coacc_bins", "the co-accessibility matrix is too coarse",

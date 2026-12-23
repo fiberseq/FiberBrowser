@@ -1,4 +1,5 @@
 import { reportAuthStatus } from '../stores/sessionExpiredStore';
+import { labSessionHeaders } from '../utils/labServer';
 import { signalFilterUrl } from '../utils/signalFilters';
 import { decodeReadStream, READ_STREAM_TYPE, type ReadProgress } from './readStream';
 export type ReadRequestOptions = RequestInit & { onReadProgress?: ReadProgress; activity?: ActivityHint };
@@ -14,7 +15,8 @@ let activeReadRequests = 0;
 let readActivity = 0;
 const readIdleListeners = new Set<() => void>();
 const backgroundSyncPaths = new Set([
-  '/api/activity',
+  '/api/activity', '/api/app/performance', '/api/popout_tree', '/api/checkpoints',
+  '/api/copilot/status',
   '/api/render/live_state', '/api/tabs/heartbeat', '/api/jupyter/settings/sync',
   '/api/jupyter/browser_order', '/api/jupyter/sync_peaks', '/api/regions/catalog',
   '/api/preferences/analysis',
@@ -55,8 +57,9 @@ async function withApiActivity<T>(work: () => Promise<T>, options?: RequestInit,
   // A background warm-up (the sort and refill warm-ups) is not foreground work.
   if ((options as ReadRequestOptions | undefined)?.activity?.background) return work();
   const path = new URL(url || '/', 'http://localhost').pathname;
+  if (backgroundSyncPaths.has(path)) return work();
   const isRead = /\/api\/(reads\/compact(?:_all)?|linked\/reads\/compact)(?:\?|$)/.test(url)
-    || (!!options?.method && !['GET', 'HEAD'].includes(options.method.toUpperCase()) && !backgroundSyncPaths.has(path));
+    || (!!options?.method && !['GET', 'HEAD'].includes(options.method.toUpperCase()));
   activeApiRequests++;
   apiActivity++;
   if (isRead) { activeReadRequests++; readActivity++; }
@@ -140,6 +143,7 @@ const _ACTIVITY_LOG_SKIP = [
   /^\/api\/dafc\/status(\?|$)/,
   /^\/api\/microc\/expected_status(\?|$)/,
   /^\/api\/primer_progress(\?|$)/,
+  /^\/api\/genome\/download_progress(\?|$)/,
   /^\/api\/status(\?|$)/,
   /^\/api\/nl\/share_status(\?|$)/,
   /^\/api\/nl\/log_session(\?|$)/,
@@ -193,6 +197,10 @@ function _logFetch(input: RequestInfo | URL, options?: RequestInit): void {
  * Analyse (/api/nuc/jobs) changes the source identity and is not listed. */
 export const READ_SAFE_NUC_POSTS = ['/api/nuc/regularity', '/api/nuc/geometries', '/api/nuc/patch_labels',
   '/api/nuc/status', '/api/nuc/summary', '/api/nuc/patches', '/api/nuc/records'];
+/** Read-only analysis POSTs posted through fetchApiResponse/fetchApiText (3.1.5 merge-up): they compute from the reads
+ * and change nothing a read response holds, so the loaded reads stay (before the merge-up they used a raw fetch). */
+export const READ_SAFE_ANALYSIS_POSTS = ['/api/graph/carriers', '/api/graph/quantify', '/api/graph/features',
+  '/api/variants/quantify'];
 
 export function fetchApiResponse(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   // API routes are session-scoped on the backend. Force credentials here so a
@@ -208,10 +216,22 @@ export function fetchApiResponse(input: RequestInfo | URL, options?: RequestInit
       '/api/regions/catalog', '/api/preferences/analysis', '/api/quality_filters', '/api/read_settings/join',
       // Read-only counts of the view (the toolbar's Quality group): never a reason to drop loaded reads.
       '/api/quality/impact',
-      ...READ_SAFE_NUC_POSTS].includes(path)) clearLoadedReadRegions();
+      ...READ_SAFE_NUC_POSTS, ...READ_SAFE_ANALYSIS_POSTS].includes(path)) clearLoadedReadRegions();
   return withApiActivity(async () => {
+    // On lab servers, bind every API request to the page-load member so stale tabs
+    // whose cookie switched to another member are rejected with HTTP 409 instead of
+    // silently reading or mutating another user's workspace.
+    const labHeaders = labSessionHeaders();
+    let finalOptions: RequestInit = { ...(options ?? {}), credentials: 'include' };
+    if (Object.keys(labHeaders).length > 0) {
+      const merged = new Headers(options?.headers);
+      for (const [k, v] of Object.entries(labHeaders)) {
+        if (!merged.has(k)) merged.set(k, v);
+      }
+      finalOptions = { ...finalOptions, headers: merged };
+    }
     // Loading feedback (api/trackedFetch.ts): fetchJson lists the request itself (until its body is read).
-    const response = await trackedFetch(input, { ...(options ?? {}), credentials: 'include' });
+    const response = await trackedFetch(input, finalOptions);
     // 401: the server no longer accepts this tab (its token changed): say so, never fail silently.
     if (response.status === 401) reportAuthStatus(401);
     if (path === '/api/quality_filters' && options?.method?.toUpperCase() === 'POST' && response.ok) {
@@ -234,18 +254,30 @@ export function fetchApiResponse(input: RequestInfo | URL, options?: RequestInit
   }, options, url);
 }
 
+/** A request and its whole body as text, counted as foreground work until the body is read (fetchApiResponse's own
+ * count ends with the headers): for callers that handle the status and body themselves (3.1.5 merge-up). */
+export async function fetchApiText(input: string, options?: ReadRequestOptions): Promise<{ response: Response; text: string }> {
+  return withApiActivity(async () => {
+    const response = await fetchApiResponse(input, options);
+    return { response, text: await response.text() };
+  }, options, input);
+}
+
 export async function fetchJson<T>(url: string, options?: ReadRequestOptions): Promise<T> {
   url = signalFilterUrl(url);
   // Only deduplicate GET requests (no body, no signal that would differ).
   const canDedup = !options?.method || options.method === 'GET';
   if (canDedup && !options?.signal) {
-    const existing = _pendingRequests.get(url);
+    // Requests that differ in their headers (a reference claim, utils/referenceContract) never share an answer.
+    const headers = options?.headers ? JSON.stringify([...new Headers(options.headers).entries()]) : '';
+    const key = headers ? `${url}\u0000${headers}` : url;
+    const existing = _pendingRequests.get(key);
     if (existing) return existing as Promise<T>;
 
     const promise = fetchJsonImpl<T>(url, options).finally(() => {
-      _pendingRequests.delete(url);
+      _pendingRequests.delete(key);
     });
-    _pendingRequests.set(url, promise);
+    _pendingRequests.set(key, promise);
     return promise;
   }
   return fetchJsonImpl<T>(url, options);

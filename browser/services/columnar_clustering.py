@@ -40,18 +40,23 @@ def use_columnar_clustering(state, req, query):
     unknown_size = False
     for dataset_id in query.dataset_ids:
         dataset = state.get_dataset(dataset_id)
+        ds_paths = dataset.logical_paths() if hasattr(dataset, 'logical_paths') else getattr(dataset, 'paths', [])
         if (not dataset or getattr(dataset, 'data_type', None) != 'bam'
-                or len(getattr(dataset, 'paths', [])) != 1
+                or len(ds_paths) != 1
                 or getattr(dataset, 'derived_layers', None)
                 or getattr(dataset, 'companion_layers', None)
                 or getattr(dataset, 'molecule_groups', None)):
             return False
-        if _bam_wrap_length_for(dataset.paths[0], query.chrom, False, get_bam_handle,
+        if _bam_wrap_length_for(ds_paths[0], query.chrom, False, get_bam_handle,
                                 getattr(state, 'chrom_map', None),
-                                contig_links(state, path=dataset.paths[0])):
+                                contig_links(state, path=ds_paths[0])):
             return False
-        count = estimate_reads(dataset.paths[0], query.chrom, query.start, query.end,
-                               chrom_map=getattr(state, 'chrom_map', None))
+        if getattr(dataset, 'is_unmaterialized_pool', None) and dataset.is_unmaterialized_pool():
+            from services.read_sampling import estimate_dataset_reads
+            count = estimate_dataset_reads(state, dataset, query.chrom, query.start, query.end)
+        else:
+            count = estimate_reads(ds_paths[0], query.chrom, query.start, query.end,
+                                   chrom_map=getattr(state, 'chrom_map', None))
         unknown_size = unknown_size or count is None
         estimated += count or 0
     # CSI and remote indexes may not support the BAI size estimate. Keep the

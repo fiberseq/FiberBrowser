@@ -260,7 +260,9 @@ def test_quantify_and_profile_a_pool_headlessly(app):
     out = q.json()
     assert out["bounds"] == {"from": 1300, "to": 1550, "kind": "window", "windowMissing": False}
     assert out["comparison"] == "datasets"  # nothing clustered: per dataset, as the card does
-    assert out["read_source"] == "fetch"    # one dataset, unclustered: the browser draws the server's metaprofile
+    # The card is open, so the read track draws its curve from the panel's reads (quant_active, fab0896bf) and the card
+    # reads that pool in curve units, unclustered too.
+    assert out["read_source"] == "panel"
     head = [line for line in out["tsv"].splitlines() if not line.startswith("#")][0].split("\t")
     assert head[:8] == ["measure", "source", "unit", "group", "n_reads", "members", "value", "lo95"]
     cells = out["result"]["cells"]

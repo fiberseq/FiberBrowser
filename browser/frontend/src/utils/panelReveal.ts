@@ -10,6 +10,7 @@ import { useBrowserStore } from '../stores/browserStore';
 import type { Dataset, PanelConfig } from '../types';
 export { restoreOrphanSplitSources } from '../stores/splitSources';
 import { withoutGraphFold } from '../stores/graphMembership';
+import { announcePanelCollapse } from '../stores/minimizedBarStore';
 
 /** The dataset panel that stands for a dataset: its main-view one, else any of its plain panels, else any. */
 export function mainDatasetPanel(panels: PanelConfig[], datasetId: string): PanelConfig | undefined {
@@ -43,6 +44,8 @@ export function revealDatasetPanel(dataset: Dataset): string | null {
     if (!panel) return null;
   }
   const id = panel.id;
+  // A minimized panel brought back: the minimized-panels bar plays its restore and drops it from its notice.
+  if (panel.collapsed) announcePanelCollapse({ panelId: id, collapsed: false });
   useBrowserStore.setState(s => {
     const panels = s.panels.map(p => {
       if (p.id !== id) return p;

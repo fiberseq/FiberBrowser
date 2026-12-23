@@ -34,7 +34,12 @@ export interface QuantGroupDef {
 
 export type Assignments = Record<string, Record<string, number> | undefined>;
 
-export function isMember(g: QuantGroupDef, dataset: string, read: string, assignments: Assignments): boolean {
+/** A read-hit unit (bounds 'hits', hits.ts) carries its hit after HIT_SEP; the read is the part before it. */
+export const HIT_SEP = '\u0002';
+export const hitUnitRead = (read: string): string => { const i = read.indexOf(HIT_SEP); return i < 0 ? read : read.slice(0, i); };
+
+export function isMember(g: QuantGroupDef, dataset: string, read0: string, assignments: Assignments): boolean {
+  const read = hitUnitRead(read0);
   for (const m of g.match) {
     if (m.dataset !== dataset) continue;
     if (m.cluster == null) return true;
@@ -53,8 +58,12 @@ export function isMember(g: QuantGroupDef, dataset: string, read: string, assign
 export function cellReads(data: MeasureData | undefined, kind: MeasureDef['kind'], g: QuantGroupDef, assignments: Assignments): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   if (!data) return out;
+  const seen = new Set<string>();
   const take = (key: string) => {
-    const { dataset, read } = unitParts(key);
+    const { dataset, read: r0 } = unitParts(key);
+    // A read-hit unit links back to its read (once, however many hits it covers).
+    const read = hitUnitRead(r0);
+    if (read !== r0) { const k = `${dataset}\u0001${read}`; if (seen.has(k)) return; seen.add(k); }
     if (isMember(g, dataset, read, assignments)) (out[dataset] ??= []).push(read);
   };
   if (data.units) for (const [key, v] of data.units) if (kind === 'share' ? v[0] > 0 : v[1] > 0) take(key);
@@ -67,7 +76,10 @@ export interface GroupPanel { key: string; datasetId: string; label: string; dat
 /** The groups of a comparison, in panel order (clusters in the cluster list's order). */
 export function buildGroups(comparison: QuantSpec['comparison'], o: {
   panels: GroupPanel[]; clusterPanels: GroupPanel[]; visible: Array<{ cluster: number; color: string }>; clusterLabel: (c: number) => string;
+  /** Quantify by selection: the groups selection.ts built from the class combinations (patternGroups). */
+  selection?: QuantGroupDef[];
 }): QuantGroupDef[] {
+  if (comparison === 'selection') return o.selection ?? [];
   const datasetsOf = (ps: GroupPanel[]) => {
     const seen = new Set<string>();
     return ps.filter(p => (seen.has(p.datasetId) ? false : (seen.add(p.datasetId), true)));
@@ -141,7 +153,17 @@ export interface QuantMeasureInfo { id: string; label: string; kind: MeasureDef[
   /** Curve units (the drawn curve's bins and mean) or exact bp. */
   units?: 'curve' | 'exact';
   /** Resamples used when fewer than asked (the curve-unit bootstrap over a wide window is capped; said in the header). */
-  resamplesUsed?: number }
+  resamplesUsed?: number;
+  /** The window's statistic when not the mean ('area' = sum over the window; 'max' = the curve's peak). */
+  stat?: QuantSpec['stat'];
+  /** Why there is no value (a statistic this measure has no meaning for). */
+  unavailable?: string;
+  /** Multi-window results: the window this entry is for, and the measure's own id. */
+  window?: WindowInfo;
+  baseId?: string }
+
+/** A window as a result carries it: name, colour, statistic and span (genome bp; relative words when it was set so). */
+export interface WindowInfo { id: string; name: string; color: string; stat: 'mean' | 'sum' | 'max'; from: number; to: number; span: string; auto?: boolean }
 
 export interface QuantTest { stat: number; df: number; p: number; q: number | null; method: 'chi2' | 'g' }
 
@@ -154,7 +176,12 @@ export interface QuantResult {
   boundsBp: number;
   seed: number;
   resamples: number;
+  /** Bounds 'hits' only: the hits quantified (a parallel list; boundsBp is then their mean length, for the area). */
+  hits?: HitInfo[];
 }
+
+/** A hit as a result carries it (bounds 'hits'). */
+export interface HitInfo { id: string; label: string; chrom: string; from: number; to: number }
 
 export interface QuantInput {
   spec: QuantSpec;
@@ -165,6 +192,8 @@ export interface QuantInput {
   seed: number;
   yScaleBaseline?: EnrichmentBaseline;
   weights?: BootstrapWeights;
+  /** Bounds 'hits': the hits (carried into the result). */
+  hits?: HitInfo[];
 }
 
 /** The scale factor of the displayed value: per kb for marks, × bounds bp for an area. */
@@ -196,9 +225,11 @@ export function computeQuant(input: QuantInput): QuantResult {
   for (const { def, data } of input.measures) {
     const method = ciMethodFor(def, spec.ci);
     const enrichOn = spec.value === 'enrichment' && def.enrichment && def.kind !== 'group';
-    const base = enrichOn ? baselineFor(def, spec, input.yScaleBaseline) : null;
+    const base0 = enrichOn ? baselineFor(def, spec, input.yScaleBaseline) : null;
+    // Over selected hits there is no one view around the bounds: the flank and dataset baselines read the region.
+    const base = spec.bounds === 'hits' && (base0 === 'flank' || base0 === 'dataset') ? 'region' : base0;
     infos.push({ id: def.id, label: def.label, kind: def.kind, unit: def.unit, source: def.source, color: def.color, enrichment: def.enrichment,
-      windowed: def.windowed, note: def.note, baseline: base, method });
+      windowed: def.windowed, note: def.note, baseline: base, method, ...(spec.stat !== 'mean' ? { stat: spec.stat } : {}) });
     const scale = valueScale(def, spec, boundsBp);
 
     if (data.binned) {
@@ -212,6 +243,15 @@ export function computeQuant(input: QuantInput): QuantResult {
       continue;
     }
     if (def.kind === 'fraction' || def.kind === 'rate') infos[infos.length - 1].units = 'exact';
+    if (spec.stat === 'max') {
+      // A peak needs a curve: per-bin values (layers in curve units). Shares, per-read values and exact bp have none.
+      const info = infos[infos.length - 1];
+      info.method = 'none';
+      info.unavailable = 'max needs the curve\'s bins (a layer in curve units from the panel\'s reads)';
+      for (const g of groups) cells.push({ measure: def.id, group: g.id, value: null, lo: null, hi: null, n: null, k: null, low: false, method: 'none', enrich: null, enrichLo: null, enrichHi: null, cmp: null, cmpLo: null, cmpHi: null });
+      tests[def.id] = null;
+      continue;
+    }
 
     if (def.kind === 'group') {
       const vals = groups.map(g => {
@@ -342,7 +382,7 @@ export function computeQuant(input: QuantInput): QuantResult {
     tested.forEach(([id, t], i) => { tests[id] = { ...t, q: q[i] }; });
   }
 
-  return { cells, groups: groups.map(g => ({ id: g.id, title: g.title, color: g.color, dataset: g.dataset })), measures: infos, tests, reference: refId, boundsBp, seed, resamples: B };
+  return { cells, groups: groups.map(g => ({ id: g.id, title: g.title, color: g.color, dataset: g.dataset })), measures: infos, tests, reference: refId, boundsBp, seed, resamples: B, ...(input.hits ? { hits: input.hits } : {}) };
 }
 
 export const cellOf = (r: QuantResult, measure: string, group: string): QuantCell | undefined => r.cells.find(c => c.measure === measure && c.group === group);
@@ -381,10 +421,12 @@ const fmt = (v: number | null | undefined) => (v == null || !Number.isFinite(v) 
 export function quantTsv(r: QuantResult, header: string[]): string {
   const g = new Map(r.groups.map(x => [x.id, x])), m = new Map(r.measures.map(x => [x.id, x]));
   const lines = header.map(h => `# ${h}`);
-  lines.push(['measure', 'source', 'unit', 'group', 'n_reads', 'members', 'value', 'lo95', 'hi95', 'interval', 'enrichment', 'enrich_lo95', 'enrich_hi95', 'vs_reference', 'vs_ref_lo95', 'vs_ref_hi95', 'few_reads', 'test_p', 'test_q'].join('\t'));
+  const multi = r.measures.some(x => x.window);
+  lines.push([...(multi ? ['window', 'window_span', 'stat'] : []), 'measure', 'source', 'unit', 'group', 'n_reads', 'members', 'value', 'lo95', 'hi95', 'interval', 'enrichment', 'enrich_lo95', 'enrich_hi95', 'vs_reference', 'vs_ref_lo95', 'vs_ref_hi95', 'few_reads', 'test_p', 'test_q'].join('\t'));
   for (const c of r.cells) {
     const mi = m.get(c.measure)!, t = r.tests[c.measure];
-    lines.push([mi.label, mi.source, mi.unit, g.get(c.group)?.title ?? c.group, c.n ?? 'NA', c.k ?? 'NA', fmt(c.value), fmt(c.lo), fmt(c.hi), c.method,
+    const w = mi.window;
+    lines.push([...(multi ? [w?.name ?? '', w ? `${w.from}-${w.to}${w.span ? ` (${w.span})` : ''}` : '', w?.stat ?? 'mean'] : []), mi.label, mi.source, mi.unit, g.get(c.group)?.title ?? c.group, c.n ?? 'NA', c.k ?? 'NA', fmt(c.value), fmt(c.lo), fmt(c.hi), c.method,
       fmt(c.enrich), fmt(c.enrichLo), fmt(c.enrichHi), fmt(c.cmp), fmt(c.cmpLo), fmt(c.cmpHi), c.low ? 'yes' : 'no', fmt(t?.p), fmt(t?.q)].join('\t'));
   }
   return lines.join('\n');
@@ -446,10 +488,18 @@ function binnedMeasure(def: MeasureDef, bd: NonNullable<MeasureData['binned']>, 
     for (const [, u] of list) for (let j = 0; j < u.idx.length; j++) { S[u.idx[j]] += u.sig[j]; C[u.idx[j]] += u.cov[j]; }
     return { S, C };
   };
+  // The window's statistic of the curve: its mean over the window's bins (each weighed by its share inside), or its
+  // peak (max over those bins; an uncovered bin counts 0, as the curve draws it). Sum is the mean × the window's bp
+  // (o.scale), which is the curve summed over its bins × bin width.
+  const peak = spec.stat === 'max';
   const meanOf = (S: ArrayLike<number>, C: ArrayLike<number>, off = 0) => {
-    let m = 0, any = false;
-    for (let b = 0; b < nb; b++) { const c = C[off + b]; if (c > 0) { any = true; m += W[b] * (S[off + b] / c); } }
-    return any ? m / wsum : null;
+    let m = peak ? -Infinity : 0, any = false;
+    for (let b = 0; b < nb; b++) {
+      const c = C[off + b];
+      if (peak) { if (W[b] > 0) { const v = c > 0 ? S[off + b] / c : 0; if (c > 0) any = true; if (v > m) m = v; } continue; }
+      if (c > 0) { any = true; m += W[b] * (S[off + b] / c); }
+    }
+    return any ? (peak ? m : m / wsum) : null;
   };
   const T = members.map(sums);
   const Td = new Map([...byDs].map(([d, l]) => [d, sums(l)]));
@@ -523,4 +573,31 @@ function binnedMeasure(def: MeasureDef, bd: NonNullable<MeasureData['binned']>, 
       enrich, enrichLo: eci ? eci[0] : null, enrichHi: eci ? eci[1] : null, cmp, cmpLo: cci ? cci[0] : null, cmpHi: cci ? cci[1] : null });
   });
   return B;
+}
+
+
+/**
+ * Several windows' results as one: each window's measures become entries `<window>::<measure>` carrying the window
+ * (name, colour, statistic, span) and the measure's own id; groups are shared. The equal-shares tests are adjusted
+ * again across every window and measure (BH), one family of tests.
+ */
+export function mergeWindowResults(parts: Array<{ window: WindowInfo; result: QuantResult }>, adjust: QuantSpec['adjust'] = 'bh'): QuantResult {
+  if (!parts.length) return { cells: [], groups: [], measures: [], tests: {}, reference: null, boundsBp: 0, seed: 0, resamples: 0 };
+  const key = (w: WindowInfo, id: string) => `${w.id}::${id}`;
+  const measures: QuantMeasureInfo[] = [], cells: QuantCell[] = [];
+  const tests: Record<string, QuantTest | null> = {};
+  for (const { window: w, result: r } of parts) {
+    for (const m of r.measures) measures.push({ ...m, id: key(w, m.id), baseId: m.id, window: w });
+    for (const c of r.cells) cells.push({ ...c, measure: key(w, c.measure) });
+    for (const [id, t] of Object.entries(r.tests)) tests[key(w, id)] = t;
+  }
+  const tested = Object.entries(tests).filter((e): e is [string, QuantTest] => e[1] != null);
+  if (tested.length) {
+    const q = adjust === 'bh' ? benjaminiHochberg(tested.map(([, t]) => t.p)) : tested.map(([, t]) => t.p);
+    tested.forEach(([id, t], i) => { tests[id] = { ...t, q: q[i] }; });
+  }
+  const r0 = parts[0].result;
+  const groups = [...r0.groups];
+  for (const { result } of parts.slice(1)) for (const g of result.groups) if (!groups.some(x => x.id === g.id)) groups.push(g);
+  return { cells, groups, measures, tests, reference: r0.reference, boundsBp: r0.boundsBp, seed: r0.seed, resamples: r0.resamples };
 }

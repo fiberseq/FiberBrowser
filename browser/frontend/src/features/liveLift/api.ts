@@ -4,6 +4,19 @@ import { isSandboxPage } from '../../utils/sandbox';
 import type { Dataset } from '../../types';
 import { fetchJson } from '../../api/sharedFetch';
 import { readPolicyParams } from '../../utils/readPolicyParams';
+import { datasetHiddenJson } from '../insertion/datasetHidden';
+import { useBrowserStore } from '../../stores/browserStore';
+import { datasetPanelView, targetPanelView } from '../../utils/panelScope';
+
+/** With Spanning reads only, the dataset's panel view on ``chrom`` the inspected reads must span (merge audit 63 Codex
+ *  32 r3 #12); null otherwise. */
+export function differenceSpanView(datasetId: string, chrom: string, s = useBrowserStore.getState(),
+  panelId?: string | null): [number, number] | null {
+  if (!s.spanningOnly) return null;
+  // (the initiating panel's own view when known: another panel of the dataset may show another; Codex 321 r3 #14)
+  const v = panelId && s.panels.some(p => p.id === panelId) ? targetPanelView(s, panelId) : datasetPanelView(s, datasetId);
+  return v.chrom === chrom && v.end > v.start ? [Math.floor(v.start), Math.ceil(v.end)] : null;
+}
 import { getCoverage, type CoverageResponse } from '../../api/coverage';
 import type { DifferencesResponse, DifferenceReadsResponse } from './differenceTypes';
 import { trackedFetch } from '../../api/trackedFetch';
@@ -20,11 +33,17 @@ export function getDifferences(q: DifferencesQuery, signal?: AbortSignal): Promi
   if (q.detailBp) p.set('detail_bp', String(q.detailBp));
   return fetchJson(`/api/lift/differences?${p}`, { signal });
 }
-export function getDifferenceReads(q: Omit<DifferencesQuery, 'start'> & { pos: number; itemId?: string; includeSequence?: boolean }, signal?: AbortSignal): Promise<DifferenceReadsResponse> {
+export function getDifferenceReads(q: Omit<DifferencesQuery, 'start'> & { pos: number; itemId?: string; includeSequence?: boolean; hiddenReads?: string; panelId?: string | null }, signal?: AbortSignal): Promise<DifferenceReadsResponse> {
   const p = new URLSearchParams({ dataset_id: q.datasetId, lift_key: q.liftKey, chrom: q.chrom, pos: String(q.pos), end: String(q.end) });
   if (q.liftHap) p.set('lift_hap', q.liftHap);
   if (q.itemId) p.set('item_id', q.itemId);
   if (q.includeSequence) p.set('include_sequence', 'true');
+  // Hide read (any panel of the dataset): a JSON list (datasetHiddenJson); every request (inspection, Identify's
+  // sequence, carrier highlight) leaves them out, whether or not its caller names them (merge audit 63 Codex 32 r3 #8).
+  const hidden = q.hiddenReads !== undefined ? q.hiddenReads : datasetHiddenJson(q.datasetId);
+  if (hidden) p.set('hidden_reads', hidden);
+  const span = differenceSpanView(q.datasetId, q.chrom, useBrowserStore.getState(), q.panelId);
+  if (span) { p.set('view_start', String(span[0])); p.set('view_end', String(span[1])); }
   // The records follow the read track's duplicate / QC-fail toggles.
   return fetchJson(`/api/lift/difference_reads?${readPolicyParams(p)}`, { signal });
 }

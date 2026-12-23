@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerInsertionFeatures } from '../features/register';
 import { useBrowserStore } from '../stores/browserStore';
 import { ensureBuiltinPanelsRegistered } from '../stores/__tests__/helpers';
@@ -146,6 +146,24 @@ describe('Quantify a window, Plots and the workspace', () => {
     expect(useWorkspaceStore.getState().view).toBe('browser');
   });
 
+  it("set_workspace('hub') opens the full-window hub by default (3.2), with no error; the escape hatch says why not", async () => {
+    const { setHubWorkspaceEnabled } = await import('../features/plots/hubWorkspaceFlag');
+    const setError = vi.fn();
+    useBrowserStore.setState({ setError } as never);
+    try {
+      expect(paritySnapshot().workspace).toBe('browser');
+      apply({ workspace: 'hub' });
+      expect(useWorkspaceStore.getState().view).toBe('hub');
+      expect(paritySnapshot().workspace).toBe('hub');
+      expect(setError).not.toHaveBeenCalled();
+      apply({ workspace: 'browser' });
+      setHubWorkspaceEnabled(false, false);
+      apply({ workspace: 'hub' });
+      expect(useWorkspaceStore.getState().view).toBe('browser');
+      expect(setError).toHaveBeenCalledWith(expect.stringMatching(/turned off.*hub_workspace=0/));
+    } finally { setHubWorkspaceEnabled(true, false); useWorkspaceStore.setState({ view: 'browser' }); }
+  });
+
   it('a multi-source PlotSpec from Python keeps its sources (one line per source)', () => {
     apply({ plot: { type: 'metaprofile', sources: ['nuc', 'tf'] } });
     const current = (useBrowserStore.getState() as unknown as { plotsWorkspace: { current: { sources: string[] } } }).plotsWorkspace.current;
@@ -175,6 +193,74 @@ describe('Quantify a window, Plots and the workspace', () => {
     expect(paritySnapshot().reversed).toBe(true);
     apply({ reversed: false });
     expect(useBrowserStore.getState().isReversed).toBe(false);
+  });
+
+  it('hub_tab sets the Feature hub tab (hits is sets; flag off keeps the default unset) and the hub reports itself', async () => {
+    const { registerCoreHubTabs } = await import('../features/hub/coreTabs');
+    const { setHubWorkspaceEnabled } = await import('../features/plots/hubWorkspaceFlag');
+    const { EMPTY_HUB } = await import('../features/hub/hubState');
+    registerCoreHubTabs();
+    useBrowserStore.setState({ featureHub: EMPTY_HUB, selectedFeatures: [] } as never);
+    setHubWorkspaceEnabled(true, false);
+    try {
+      apply({ hub_tab: 'assoc' });
+      expect(useBrowserStore.getState().featureHub.ui.tab).toBe('assoc');
+      apply({ hub_tab: 'hits' });
+      expect(useBrowserStore.getState().featureHub.ui.tab).toBe('sets');
+      const hub = paritySnapshot().hub as { tab: string; active: string; workspace_flag: boolean; tabs: Array<{ id: string; meta_locus: string }> };
+      expect(hub.tab).toBe('sets');
+      expect(hub.active).toBe('sets');
+      expect(hub.workspace_flag).toBe(true);
+      // P4: the Find tabs first (Footprint classes, Nucleosomes; NFR families comes with the lab pack).
+      expect(hub.tabs.map(t => t.id)).toEqual(['footprints', 'nucleosomes', 'state-rules', 'sets', 'combos', 'assoc', 'differential', 'quantify', 'overlay']);
+      // The Nucleosomes analyses (BrowserClient.list_nuc_analyses), each with its geometry set id.
+      useBrowserStore.getState().setFeatureHub({ find: { nucleosomes: { active: 'n1', analyses: [{ id: 'n1', label: 'Old', config: {}, legacyPanelId: 'n1' }] } } } as never);
+      const nuc = (paritySnapshot().hub as { nuc_analyses: { active: string; analyses: Array<Record<string, unknown>> } }).nuc_analyses;
+      expect(nuc.active).toBe('n1');
+      expect(nuc.analyses).toEqual([{ id: 'n1', label: 'Old', set_id: 'browser:nuc-geometry:n1', settings: {}, legacy_panel_id: 'n1' }]);
+      expect(hub.tabs.find(t => t.id === 'combos')!.meta_locus).toBe('ok');
+      expect(hub.tabs.find(t => t.id === 'sets')!.meta_locus).toMatch(/real genome coordinates/);
+      apply({ hub_tab: 'not a tab!' });
+      expect(useBrowserStore.getState().featureHub.ui.tab).toBe('sets');
+      setHubWorkspaceEnabled(false, false);
+      apply({ hub_tab: 'sets' });
+      expect(useBrowserStore.getState().featureHub.ui.tab).toBeUndefined();
+    } finally { setHubWorkspaceEnabled(true, false); }
+  });
+});
+
+describe('the one selection from Python (select_classes, get_feature_selection, clear_feature_selection)', () => {
+  it('feature_selection replaces, adds and removes refs and hub hits; the hub snapshot reports it', async () => {
+    const { EMPTY_HUB, registerHubProvider } = await import('../features/hub/hubState');
+    const fp = (ds: string) => ({ kind: 'fp-class', source: 'job1', id: 'fam3', dataset_id: ds, chrom: 'chrT', start: 2000, end: 2040 });
+    registerHubProvider({ id: 'test-peaks', sets: () => [{
+      setId: 'browser:peaks:r1', typeId: 'peaks.peak', type: { typeId: 'peaks.peak', module: 'peaks', label: 'Peak', plural: 'Peaks', provides: ['hit', 'state'], anchor: 'centre', zeroWidth: false, scores: [] },
+      frame: { kind: 'linear', chrom: 'chrT' }, datasets: ['ds1'], groups: [], coverage: { territory: 'view' }, status: 'complete',
+      provenance: { producer: 'browser', module: 'peaks', inputs: [], units: 'view' },
+      source: { kind: 'inline', hits: [{ setId: 'browser:peaks:r1', hitId: 'p1', typeId: 'peaks.peak', frame: { kind: 'linear', chrom: 'chrT' }, chrom: 'chrT', start: 100, end: 200, anchor: 150, scores: {}, stateSpec: { kind: 'open' } }] },
+    }] as never });
+    useBrowserStore.setState({ featureHub: EMPTY_HUB, selectedFeatures: [], selectedPeaks: new Set([4]), chrom: 'chrT', start: 0, end: 5000 } as never);
+    try {
+      apply({ feature_selection: { mode: 'replace', refs: [fp('ds1'), fp('ds2')] } });
+      expect(useBrowserStore.getState().selectedFeatures.map(r => r.datasetId)).toEqual(['ds1', 'ds2']);
+      apply({ feature_selection: { mode: 'add', refs: [{ set_id: 'browser:peaks:r1', hit_id: 'p1' }, { set_id: 'nowhere', hit_id: 'x' }] } });
+      const hub = paritySnapshot().hub as { selected_hits: number; selection: Record<string, any> };
+      expect(hub.selected_hits).toBe(2);
+      expect(hub.selection.classes.map((c: { short: string }) => c.short)).toEqual(['FPfam3', 'p1']);
+      expect(hub.selection.classes[0].refs.map((r: { dataset_id: string }) => r.dataset_id)).toEqual(['ds1', 'ds2']);
+      expect(hub.selection.hits.map((h: { hit_id: string }) => h.hit_id)).toEqual(['fp-class:job1:fam3', 'p1']);
+      expect(hub.selection.refs[2].hub_hit.setId).toBe('browser:peaks:r1');
+      expect([hub.selection.peaks, hub.selection.unresolved]).toEqual([1, 1]);
+      // A ref read back goes in again as it is; remove takes it out.
+      apply({ feature_selection: { mode: 'remove', refs: [hub.selection.refs[2]] } });
+      expect(useBrowserStore.getState().selectedFeatures.map(r => r.kind)).toEqual(['fp-class', 'fp-class']);
+      // The server's merged summary: ordered ops.
+      apply({ feature_selection: { ops: [{ mode: 'replace', refs: [fp('ds1')] }, { mode: 'add', refs: [fp('ds2')] }, { mode: 'remove', refs: [fp('ds1')] }] } });
+      expect(useBrowserStore.getState().selectedFeatures.map(r => r.datasetId)).toEqual(['ds2']);
+      apply({ feature_selection: { mode: 'replace', refs: [] } });
+      expect(useBrowserStore.getState().selectedFeatures).toEqual([]);
+      expect(useBrowserStore.getState().selectedPeaks.size).toBe(1);   // peaks are a selection of their own
+    } finally { registerHubProvider({ id: 'test-peaks', sets: () => [] }); }
   });
 });
 

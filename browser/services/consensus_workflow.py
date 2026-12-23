@@ -23,19 +23,20 @@ from services.oriented_regions import source_ids, request_windows
 
 from services.scan.jobs import _EXECUTOR  # shared scan worker; legacy routes keep their job identities
 _INIT_LOCK=threading.Lock()
+# One name per layer, the same as the frontend's layerColors KNOWN_LABELS (LABELS_PLAIN.md, Layers).
 LAYER_LABELS={
-    'nuc_native_replay':('Native replay · nucleosomes','#64748b'),
-    'msp_native_replay':('Native replay · MSPs','#a7c7bd'),
-    'tf_native_replay':('Native · analysis baseline','#94a3b8'),
-    'tf_sr_lattice':('Cross-strand footprint states','#8b5cf6'),
-    'tf_cr':('Population footprint states','#0891b2'),
+    'nuc_native_replay':('Nucleosomes (re-called)','#64748b'),
+    'msp_native_replay':('Accessible DNA (re-called)','#a7c7bd'),
+    'tf_native_replay':('TF footprints (re-called)','#94a3b8'),
+    'tf_sr_lattice':('TF footprints (strand edges matched)','#8b5cf6'),
+    'tf_cr':('Footprint classes','#0891b2'),
     'tf_rc':('Footprint classes','#7c3aed'),
-    'tf_cr_manual':('Manual footprint groups','#d97706'),
-    'tf_recall':('Recall · new footprint hypotheses','#db2777'),
-    'tf_cr_recalled':('CR · including new-call hypotheses','#0d9488'),
-    'tf_xcr':('Cross-dataset state relationships','#06b6d4'),
-    'nuc_cr_split':('Alternative protected pieces','#14b8a6'),
-    'cr_split_gap':('Internal accessible separators','#f59e0b'),
+    'tf_cr_manual':('Footprint classes (edited)','#d97706'),
+    'tf_recall':('Added footprints','#db2777'),
+    'tf_cr_recalled':('Footprint classes with added footprints','#0d9488'),
+    'tf_xcr':('Cross-dataset class links','#06b6d4'),
+    'nuc_cr_split':('Split nucleosome pieces','#14b8a6'),
+    'cr_split_gap':('Gaps inside split nucleosomes','#f59e0b'),
 }
 NATIVE_CR_MODE='native_family_distribution'
 HARMONIZATION_MODE='call_harmonization'
@@ -270,7 +271,10 @@ def schema():
     # engine stays selectable in the panel, other engines in advanced controls.
     for control in groups.get('cr',[]):
         if control.get('name')=='engine':control['default']=RECALLER_MODE
-    return dict(schema='fiberhmm.consensus.v1',cr_mode=RECALLER_MODE,groups=groups,layers=LAYER_LABELS,
+    # Plain labels and the Basic/Advanced split (FiberHMM 3.3.1 ships them; older releases get FiberBrowser's copy).
+    from services.parameter_labels import with_plain_labels
+    groups,group_labels=with_plain_labels('consensus',groups,getattr(parameters,'GROUP_LABELS',None))
+    return dict(schema='fiberhmm.consensus.v1',cr_mode=RECALLER_MODE,groups=groups,group_labels=group_labels,layers=LAYER_LABELS,
         runtime=dict(workflow_path=str(Path(workflow.__file__).resolve()),
             source_root=str(Path(workflow.__file__).resolve().parents[3])),
         display_defaults=dict(minimum_model_q=0.,minimum_rescue_model_q=0.,minimum_comparability_q=0.,require_population_comparable=False,
@@ -530,13 +534,15 @@ def recaller_preflight(state,dataset_ids,options):
     if bigbed:
         raise ValueError(f"{', '.join(bigbed)}: "+RECALLER_NEEDS_BAM+
             'Open the BAM for this dataset, or choose Engine: Staged Monte Carlo (deprecated) with '
-            '"Replay corrected native TF decoder" turned off to use the BigBed calls.')
+            '"Re-call footprints first" (Advanced › Reads and footprint calls) turned off to use the BigBed calls.')
     if not getattr(options.get('input'),'correct_native',True):
         raise ValueError(RECALLER_NEEDS_BAM.replace('existing BigBed TF calls cannot be used','it cannot run on existing calls')+
-            'Turn "Replay corrected native TF decoder" back on, or choose Engine: Staged Monte Carlo (deprecated) to use the existing calls.')
+            'Turn "Re-call footprints first" (Advanced › Reads and footprint calls) back on, or choose Engine: Staged Monte Carlo (deprecated) to use the existing calls.')
 
 
-# FiberHMM's refusal of a dataset whose BAMs (or merged caller histories) disagree on the DddA CpG mask.
+CPG_MASK_PARAMETER='ddda_cpg_mask_policy'
+# FiberHMM's refusal of a dataset whose BAMs (or merged caller histories) disagree on the DddA CpG mask; the Find
+# classes panel recognises it and offers to set the mask explicitly (dddaCpgMask.ts CPG_MIXED_PATTERN).
 CPG_MIXED_MARKERS=('called with and without the DddA CpG mask','record a different DddA CpG mask')
 
 
@@ -565,6 +571,27 @@ def resolve_dataset_cpg_mask(options,ds,chemistry,run_cpg,progress=None):
                          f'this run ({run_cpg[0]}); one run uses one mask. Set the CpG mask (input.use_m5c) explicitly.')
     run_cpg[0]=policy
     return policy
+CPG_OFF_PARAMETER='use_m5c'
+
+
+def check_ddda_cpg_mask(params,groups):
+    """Refuse, in plain words, a DddA CpG mask this FiberHMM's consensus cannot take: input.ddda_cpg_mask_policy
+    and input.use_m5c (FiberHMM 3.3) are missing from older ones; input.ddda_m5c_correction=false turns the
+    mask off in every version."""
+    inp=params.get('input') if isinstance(params.get('input'),dict) else {}
+    names={c.get('name'):c for c in (groups or {}).get('input',[])}
+    for name,what in ((CPG_MASK_PARAMETER,'The DddA CpG mask policy for Find classes'),
+                      (CPG_OFF_PARAMETER,'The DddA CpG mask auto/on/off setting')):
+        value=inp.get(name)
+        if value is None:continue
+        spec=names.get(name)
+        if spec is None:
+            raise ValueError(f'{what} needs a newer FiberHMM; this one always uses its own CpG handling. To turn the '
+                             'mask off, untick "'+(names.get('ddda_m5c_correction',{}).get('label') or 'ddda_m5c_correction')+
+                             '" (input.ddda_m5c_correction=false); otherwise update FiberHMM.')
+        choices=spec.get('choices') or []
+        if choices and value not in choices and not (name==CPG_OFF_PARAMETER and isinstance(value,bool)):
+            raise ValueError(f'This FiberHMM\'s choices for {name} are {", ".join(map(str,choices))}.')
 
 
 def submit(state,request,*,payload_loader=None,analysis_runner=None):
@@ -596,6 +623,7 @@ def submit(state,request,*,payload_loader=None,analysis_runner=None):
     controls = {c['name'] for c in param_schema().get('recaller', [])} if callable(param_schema) else set()
     if 'recaller' in params:
         params['recaller'] = depth_parameters(params['recaller'], set(NAMES) <= controls)
+    check_ddda_cpg_mask(params, param_schema() if callable(param_schema) else {})
     request={**request,'parameters':automatic_parameters(params,strata)}
     try:
         options=parameters.parse_options(request['parameters'])
@@ -604,7 +632,7 @@ def submit(state,request,*,payload_loader=None,analysis_runner=None):
         # replay off under the recaller) in CLI terms; say it in the panel's.
         if 'correct_native=false is not supported by the lattice recaller' in str(error):
             raise ValueError(RECALLER_NEEDS_BAM.replace('existing BigBed TF calls cannot be used','it cannot run on existing calls')+
-                'Turn "Replay corrected native TF decoder" back on, or choose Engine: Staged Monte Carlo (deprecated) to use the existing calls.') from error
+                'Turn "Re-call footprints first" (Advanced › Reads and footprint calls) back on, or choose Engine: Staged Monte Carlo (deprecated) to use the existing calls.') from error
         raise
     ids=request.get('dataset_ids',[])
     if not ids or len(set(ids))!=len(ids):raise ValueError('Select one or more distinct datasets')
@@ -966,6 +994,8 @@ def activate(state,job_id):
             raise ValueError('The loaded input files changed; rerun instead of attaching stale assignments')
         _register(state,job)
         state.consensus_workflow_active=job_id
+        from services.workspace_generation import bump_workspace_mutation_rev
+        bump_workspace_mutation_rev(state)
         return _summary(job)
 
 
@@ -992,7 +1022,7 @@ def _expanded_import_bytes(raw, *, maximum_expanded_import_bytes=512*1024**2):
 
 
 def _install_result(state,result,snapshot,*,job_id=None,message='Imported frozen consensus layers installed',
-                    curation=None,filters=None,scored_units=None,activate=True,region_meta=None):
+                    curation=None,filters=None,scored_units=None,activate=True,region_meta=None,replace_existing=False):
     """Install a completed frozen result as a job of this session: validated before anything changes, written to its
     own artifact directory, optionally made the active run. ``job_id`` keeps a run's identity (a restored session's
     saved classes refer to it); ``curation``, ``filters`` and ``scored_units`` restore what the run had."""
@@ -1003,11 +1033,14 @@ def _install_result(state,result,snapshot,*,job_id=None,message='Imported frozen
     region=manifest['region'];jobs,lock=_session(state)
     windows=request_windows(result,state)
     from fiberhmm.inference.consensus.artifacts import write_json
+    old_artifact_dir=None
     with lock:
         if any(j['status'] in ('queued','running','cancelling') for j in jobs.values()):
             raise ValueError('Wait for or cancel the current run before importing')
         job_id=job_id or uuid.uuid4().hex
-        if job_id in jobs:raise ValueError('A run with this identity is already open')
+        existing_job=jobs.get(job_id)
+        if existing_job is not None and not replace_existing:
+            raise ValueError('A run with this identity is already open')
         out=Path(tempfile.mkdtemp(prefix='fiberbrowser-consensus-import-'))
         try:
             write_json(out/'result.json.gz',result);write_json(out/'manifest.json',manifest)
@@ -1026,17 +1059,141 @@ def _install_result(state,result,snapshot,*,job_id=None,message='Imported frozen
             if curation is not None:
                 from services.consensus_curation import restore_history
                 restore_history(job,curation)
+            if existing_job is not None:
+                old_artifact_dir=existing_job.get('artifact_dir')
             jobs[job_id]=job
             if activate:_register(state,job)
         except BaseException:
             # A rejected import (bad curation, catalog mismatch, ...) leaves no
-            # unregistered artifact directory that session cleanup can't reach.
-            jobs.pop(job_id,None)
+            # unregistered artifact directory that session cleanup can't reach, and
+            # preserves any previously installed run under the same job_id.
+            if existing_job is not None:
+                jobs[job_id]=existing_job
+            else:
+                jobs.pop(job_id,None)
             import shutil
             shutil.rmtree(out,ignore_errors=True)
             raise
         if activate:state.consensus_workflow_active=job_id
-        return _summary(job)
+        summary=_summary(job)
+    protected_dirs=set(getattr(state,'_consensus_protected_artifact_dirs',()) or ())
+    if old_artifact_dir and old_artifact_dir!=str(out) and old_artifact_dir not in protected_dirs:
+        import shutil
+        shutil.rmtree(old_artifact_dir,ignore_errors=True)
+    return summary
+
+
+def validate_frozen_run_installable(
+    result,
+    *,
+    filters=None,
+    scored_units=None,
+    curation=None,
+    region_meta=None,
+):
+    """Dry-run the COMPLETE ``_install_result`` + ``_summary`` construction path with zero disk writes.
+
+    Guarantees capture eligibility, historical v3 import validation, and restore preflight reject any
+    frozen consensus run that would raise during actual installation or summary generation (R8-H11).
+    """
+    if not isinstance(result, dict):
+        raise ValueError('frozen run result must be an object')
+    manifest = result.get('manifest')
+    if not isinstance(manifest, dict):
+        raise ValueError('frozen run manifest must be an object')
+    raw_params = manifest.get('parameters')
+    if not isinstance(raw_params, dict):
+        raise ValueError('frozen run manifest.parameters must be an object')
+    _, _parameters_mod = _runtime()
+    _parameters_mod.parse_options(raw_params)
+
+    raw_region = manifest.get('region')
+    if not isinstance(raw_region, dict):
+        raise ValueError('frozen run manifest.region must be an object')
+    reserved_region_keys = {
+        'dataset_ids', 'chemistry_overrides', 'parameters',
+        'region_windows', 'region_source', 'region_label',
+    }
+    bad_rkeys = reserved_region_keys.intersection(raw_region.keys())
+    if bad_rkeys:
+        raise ValueError(f'frozen run manifest.region contains reserved keys: {sorted(bad_rkeys)}')
+
+    region_datasets = manifest.get('region_datasets', {})
+    if region_datasets is None:
+        region_datasets = {}
+    if not isinstance(region_datasets, dict):
+        raise ValueError('frozen run manifest.region_datasets must be an object')
+
+    raw_m_datasets = manifest.get('datasets')
+    if not isinstance(raw_m_datasets, list) or not raw_m_datasets:
+        raise ValueError('frozen run manifest.datasets must be a non-empty list')
+    chemistry_overrides = {}
+    for entry in raw_m_datasets:
+        if not isinstance(entry, dict) or not isinstance(entry.get('dataset_id'), str) or 'chemistry' not in entry:
+            raise ValueError('frozen run manifest.datasets entries must declare dataset_id and chemistry')
+        ds_key = region_datasets.get(entry['dataset_id'], entry['dataset_id'])
+        if not isinstance(ds_key, str):
+            raise ValueError('frozen run manifest.region_datasets values must be strings')
+        chemistry_overrides[ds_key] = entry['chemistry']
+
+    ids = source_ids(result)
+    if not ids:
+        raise ValueError('frozen run has no source dataset ids')
+    index, layers = _index(result)
+    defaults = schema()['display_defaults']
+    if filters is not None and not isinstance(filters, dict):
+        raise ValueError('frozen run filters must be an object')
+    windows = request_windows(result, None)
+    job = dict(
+        job_id='dry-run-validation',
+        status='complete',
+        stage='complete',
+        message='Validation dry-run',
+        created_at=0.0,
+        finished_at=0.0,
+        artifact_dir='',
+        result=result,
+        index=index,
+        layers=layers,
+        _snapshot={},
+        filters=dict(defaults, **{k: v for k, v in (filters or {}).items() if k in defaults}),
+        request=dict(
+            dataset_ids=ids,
+            chemistry_overrides=chemistry_overrides,
+            **raw_region,
+            parameters=raw_params,
+            **{
+                **_region_meta(region_meta),
+                **({'region_windows': windows, 'region_source': 'matched'} if windows else {}),
+            },
+        ),
+    )
+    if _cr_mode(result) == STAGED_MODE and not (filters or {}).get('classification_reference_percent'):
+        job['filters']['classification_reference_percent'] = (
+            raw_params.get('families', {}).get('assignment_reference_percent', 99.9)
+            if isinstance(raw_params.get('families'), dict) else 99.9
+        )
+    if scored_units is not None:
+        if not isinstance(scored_units, dict):
+            raise ValueError('frozen run scored_units must be an object')
+        parsed_scored = {}
+        for ds, classes in scored_units.items():
+            if not isinstance(ds, str) or not isinstance(classes, dict):
+                raise ValueError('frozen run scored_units entries must map dataset_id -> {class_id: [unit_ids]}')
+            parsed_classes = {}
+            for cid, units in classes.items():
+                if not isinstance(cid, str) or not isinstance(units, list):
+                    raise ValueError('frozen run scored_units class values must be lists')
+                if any(isinstance(u, bool) or not isinstance(u, (str, int)) for u in units):
+                    raise ValueError('frozen run scored_units items must be strings or integers')
+                parsed_classes[cid] = set(units)
+            parsed_scored[ds] = parsed_classes
+        job['_scored_units'] = parsed_scored
+    if curation is not None:
+        from services.consensus_curation import restore_history
+        restore_history(job, curation)
+    # Exercise full summary construction (including cross.count_groups, fits, records, staged/harmonization/native modes).
+    return _summary(job)
 
 
 def _region_meta(value):
@@ -1147,42 +1304,137 @@ def import_result(state,raw, *, maximum_expanded_import_bytes=512*1024**2):
 SESSION_RUNS_SCHEMA='fiberbrowser.session_consensus_runs.v1'
 
 
-def export_session_runs(state,frontend):
-    """The completed runs a saved session needs, frozen into it: every run a Cart entry (a saved class) refers to,
-    plus the active run. Each keeps its identity (job id), its displayed assignments and manual curation, its display
-    filters and, for lattice recaller runs, each class's scoring population. None when there is nothing to keep."""
-    import base64
-    import gzip
+def _run_payload_digest(payload):
+    """Canonical SHA-256 of a frozen consensus run payload (result + manual curation + display filters + scored units)."""
+    import hashlib
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def _live_job_payload_digest(job):
+    """Digest of a live completed job matching ``export_session_runs`` so curation/filter changes are detected."""
+    from services.consensus_curation import export_history
+    from services.consensus_occupancy import recaller_scored_units
+    curation=job.get('_curation') or {}
+    scored=None
+    if _cr_mode(job['result'])==RECALLER_MODE:
+        scored={ds:{c:sorted(u) for c,u in (recaller_scored_units(job,ds) or {}).items()} for ds in job['result']['datasets']}
+    payload=dict(result=assignment_export_result(job),
+        manual_curation=export_history(job) if curation.get('history') else None,
+        filters=job.get('filters'),scored_units=scored,message=job.get('message'),
+        region=_region_meta(job.get('request')) or None)
+    return _run_payload_digest(payload)
+
+
+def snapshot_session_runs_locked(state,frontend):
+    """Capture a pure in-memory snapshot of completed consensus runs under ``consensus_workflow_lock``.
+
+    Performs ZERO filesystem I/O (never reads ``molecules.tsv.gz`` under lock) and ZERO gzip compression
+    while holding workspace/workflow locks (R16-M02). Finalize strictly off-lock with
+    ``finalize_session_runs_off_lock``.
+    """
+    import copy
     if 'consensus_workflow_jobs' not in state.__dict__:return None
-    groups=(frontend or {}).get('footprintGroups') or []
+    raw_groups=(frontend or {}).get('footprintGroups') if isinstance(frontend,dict) else None
+    groups=raw_groups if isinstance(raw_groups,list) else []
     wanted=[str(g['consensusJobId']) for g in groups if isinstance(g,dict) and g.get('consensusJobId')]
     jobs,lock=_session(state)
     from services.consensus_curation import export_history
-    from services.consensus_occupancy import recaller_scored_units
     with lock:
         active=state.consensus_workflow_active
-        runs=[]
+        entries=[]
         for job_id in dict.fromkeys([*wanted,*([active] if active else [])]):
             job=jobs.get(job_id)
             if not job or job.get('status')!='complete':continue
             curation=job.get('_curation') or {}
             try:
-                scored=None
-                if _cr_mode(job['result'])==RECALLER_MODE:
-                    scored={ds:{c:sorted(u) for c,u in (recaller_scored_units(job,ds) or {}).items()} for ds in job['result']['datasets']}
-                payload=dict(result=assignment_export_result(job),
+                is_recaller=_cr_mode(job['result'])==RECALLER_MODE
+                has_cached_scored='_scored_units' in job
+                entries.append(dict(
+                    job_id=job_id,
+                    result=copy.deepcopy(assignment_export_result(job)),
                     manual_curation=export_history(job) if curation.get('history') else None,
-                    filters=job.get('filters'),scored_units=scored,message=job.get('message'),
-                    region=_region_meta(job.get('request')) or None)
-                blob=gzip.compress(json.dumps(payload,separators=(',',':')).encode(),compresslevel=6)
+                    filters=copy.deepcopy(job.get('filters')),
+                    message=job.get('message'),
+                    region=copy.deepcopy(_region_meta(job.get('request')) or None),
+                    sources=copy.deepcopy(job.get('_snapshot')),
+                    is_recaller=is_recaller,
+                    has_cached_scored=has_cached_scored,
+                    cached_scored=copy.deepcopy(job.get('_scored_units')) if has_cached_scored else None,
+                    artifact_dir=job.get('artifact_dir'),
+                    raw_result_for_scored=copy.deepcopy(job['result']) if (is_recaller and not has_cached_scored) else None,
+                    datasets=list((job['result'].get('datasets') or [])) if is_recaller else [],
+                ))
             except Exception:
-                # Saving the rest of the session must not fail on one run; its saved classes then show it unavailable.
                 import traceback
                 traceback.print_exc()
                 continue
-            runs.append(dict(job_id=job_id,sources=job.get('_snapshot'),payload_gz_b64=base64.b64encode(blob).decode('ascii')))
+    if not entries:return None
+    return dict(active=active,entries=entries)
+
+
+def finalize_session_runs_off_lock(snap, *, strict: bool = False):
+    """Complete off-lock scoring-population table reads and gzip compression for snapshotted runs (R16-M02, R17-H10)."""
+    import base64
+    import gzip
+    from pathlib import Path
+    if not isinstance(snap,dict):return None
+    entries=snap.get('entries') or []
+    if not entries:return None
+    from services.consensus_occupancy import _scored_from_molecules_table,_scored_from_rows
+    active=snap.get('active')
+    runs=[]
+    for entry in entries:
+        try:
+            scored=None
+            if entry.get('is_recaller'):
+                if entry.get('has_cached_scored'):
+                    scored_map=entry.get('cached_scored') or {}
+                else:
+                    art_dir=entry.get('artifact_dir')
+                    table=Path(art_dir)/'molecules.tsv.gz' if art_dir else None
+                    if table is not None and table.is_file():
+                        scored_map=_scored_from_molecules_table(table)
+                    else:
+                        scored_map=_scored_from_rows(entry.get('raw_result_for_scored') or {})
+                scored={ds:{c:sorted(u) for c,u in (scored_map.get(ds) or {}).items()} for ds in entry.get('datasets') or []}
+            payload=dict(result=entry['result'],
+                manual_curation=entry.get('manual_curation'),
+                filters=entry.get('filters'),scored_units=scored,message=entry.get('message'),
+                region=entry.get('region'))
+            digest=_run_payload_digest(payload)
+            blob=gzip.compress(json.dumps(payload,separators=(',',':')).encode(),compresslevel=6)
+        except Exception as exc:
+            if strict:
+                from services.checkpoint_schema import CheckpointRefusalError
+                raise CheckpointRefusalError(
+                    "incomplete_consensus_export",
+                    f"Failed to serialize completed Consensus run {entry.get('job_id')!r}: {exc}",
+                    remediation="Ensure Consensus run artifacts remain readable on disk and retry.",
+                    status_code=409,
+                    category="unsupported",
+                    details={"job_id": entry.get("job_id")},
+                ) from exc
+            import traceback
+            traceback.print_exc()
+            continue
+        runs.append(dict(job_id=entry['job_id'],digest=digest,sources=entry.get('sources'),payload_gz_b64=base64.b64encode(blob).decode('ascii')))
+    if strict and len(runs) != len(entries):
+        from services.checkpoint_schema import CheckpointRefusalError
+        raise CheckpointRefusalError(
+            "incomplete_consensus_export",
+            f"Consensus export lost {len(entries) - len(runs)} completed run(s) during serialization.",
+            status_code=409,
+            category="unsupported",
+        )
     if not runs:return None
     return dict(schema=SESSION_RUNS_SCHEMA,active_job=active if any(r['job_id']==active for r in runs) else None,runs=runs)
+
+
+def export_session_runs(state,frontend):
+    """The completed runs a saved session needs, frozen into it: every run a Cart entry (a saved class) refers to,
+    plus the active run. Each keeps its identity (job id), its displayed assignments and manual curation, its display
+    filters and, for lattice recaller runs, each class's scoring population. None when there is nothing to keep."""
+    return finalize_session_runs_off_lock(snapshot_session_runs_locked(state,frontend))
 
 
 def session_run_ids(session):
@@ -1199,12 +1451,36 @@ def _same_session_sources(saved,current):
     return bool(saved) and strip(saved)==strip(current)
 
 
+MAX_SESSION_RUN_COMPRESSED = 64 * 1024 * 1024
+MAX_SESSION_RUN_EXPANDED = 256 * 1024 * 1024
+
+
+def _decode_session_run(run):
+    """Decode and gunzip a frozen consensus run with strict compressed/expanded byte budgets."""
+    import base64
+    import gzip
+    import io
+    text = run.get('payload_gz_b64')
+    if not isinstance(text, str) or len(text) > MAX_SESSION_RUN_COMPRESSED * 4 // 3 + 16:
+        raise ValueError('frozen run payload is missing or exceeds compressed size limit')
+    raw = base64.b64decode(text, validate=True)
+    if len(raw) > MAX_SESSION_RUN_COMPRESSED:
+        raise ValueError('frozen run payload exceeds compressed size limit')
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as fh:
+        data = fh.read(MAX_SESSION_RUN_EXPANDED + 1)
+    if len(data) > MAX_SESSION_RUN_EXPANDED:
+        raise ValueError('frozen run payload expands beyond safety budget')
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError('frozen run payload is not a JSON object')
+    return value
+
+
 def restore_session_runs(state,session):
     """After a session's datasets are open again: bring back the runs it carries under their own ids (so its saved
     classes resolve), and make its active run active. A run still open in this server (the same session saved and
-    reopened) is kept as it is. Returns (restored ids, [problems])."""
-    import base64
-    import gzip
+    reopened) is kept only when its frozen content digest still matches (so reverting to an earlier checkpoint
+    or session never retains later manual curation edits). Returns (restored ids, [problems])."""
     block=(session or {}).get('consensus_runs')
     if not isinstance(block,dict) or block.get('schema')!=SESSION_RUNS_SCHEMA:return [],[]
     jobs,lock=_session(state)
@@ -1212,12 +1488,25 @@ def restore_session_runs(state,session):
     for run in block.get('runs') or []:
         job_id=str((run or {}).get('job_id') or '')
         if not job_id:continue
+        saved_digest=run.get('digest')
+        replace_existing=False
         with lock:
-            present=jobs.get(job_id,{}).get('status')=='complete'
+            existing=jobs.get(job_id)
+            present=bool(existing and existing.get('status')=='complete')
+            if present and saved_digest:
+                try:
+                    if _live_job_payload_digest(existing)!=saved_digest:
+                        present=False
+                        replace_existing=True
+                except Exception:
+                    present=False
+                    replace_existing=True
         if present:
             restored.append(job_id);continue
         try:
-            payload=json.loads(gzip.decompress(base64.b64decode(run['payload_gz_b64'])))
+            payload=_decode_session_run(run)
+            if saved_digest and _run_payload_digest(payload)!=saved_digest:
+                raise ValueError('frozen run payload digest mismatch')
             result=payload['result']
             ids=source_ids(result)
             current=_snapshot(state,ids)
@@ -1225,7 +1514,8 @@ def restore_session_runs(state,session):
                 raise ValueError('its source files changed or are not open')
             _install_result(state,result,current,job_id=job_id,activate=False,
                 message=payload.get('message') or 'Restored with the session',curation=payload.get('manual_curation'),
-                filters=payload.get('filters'),scored_units=payload.get('scored_units'),region_meta=payload.get('region'))
+                filters=payload.get('filters'),scored_units=payload.get('scored_units'),region_meta=payload.get('region'),
+                **({'replace_existing':True} if replace_existing else {}))
             restored.append(job_id)
         except Exception as error:
             problems.append(f'Footprint class run {job_id[:8]}: {error}')
@@ -1282,6 +1572,8 @@ def set_filters(state,job_id,filters):
             index,layers=_index(job['result'],classification_reference_percent=filters['classification_reference_percent'])
             job['index']=index;job['layers']=layers
         job['filters'].update(filters)
+        from services.workspace_generation import bump_workspace_mutation_rev
+        bump_workspace_mutation_rev(state)
         return _summary(job)
 
 

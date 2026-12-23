@@ -9,8 +9,9 @@
  *
  * Needs a FiberHMM with fiberhmm.inference.accessibility on PYTHONPATH. FIBERBROWSER_E2E_SHOTS=<dir> saves screenshots.
  */
-import { test, expect, panelButton } from '../fixtures/server';
+import { test, expect } from '../fixtures/server';
 import type { Locator, Page } from '@playwright/test';
+import { openFindTool } from '../fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -47,19 +48,21 @@ async function shot(page: Page, name: string) {
   await page.evaluate(() => { const s = (window as any).__FIBERBROWSER_STORE__.getState(); if (s.darkMode) s.toggleDarkMode(); });
 }
 
-/** A toolbar group's controls (opening the group when it is folded). */
+/** A toolbar group's controls (opening the group when it is folded). In More (3.2: the Min footprints chip can send
+ *  Sort and Highlight there at 1280 px) the menu shows each group whole, as toolbar-group-<id>: that is returned. */
 async function groupControls(page: Page, id: string): Promise<Locator> {
   const controls = page.getByTestId(`toolbar-group-controls-${id}`);
-  if (!(await controls.isVisible().catch(() => false))) {
-    const toggle = page.getByTestId(`toolbar-group-toggle-${id}`).first();
-    if (await toggle.isVisible().catch(() => false)) await toggle.click();
-    else {
-      await page.getByTestId('toolbar-groups-more').click();
-      await page.getByTestId('toolbar-groups-more-menu').getByTestId(`toolbar-group-toggle-${id}`).click();
-    }
+  if (await controls.first().isVisible().catch(() => false)) return controls.first();
+  const toggle = page.getByTestId(`toolbar-group-toggle-${id}`).first();
+  if (await toggle.isVisible().catch(() => false)) {
+    await toggle.click();
+    await expect(controls.first()).toBeVisible();
+    return controls.first();
   }
-  await expect(controls.first()).toBeVisible();
-  return controls.first();
+  await page.getByTestId('toolbar-groups-more').click();
+  const inMenu = page.getByTestId('toolbar-groups-more-menu').getByTestId(`toolbar-group-${id}`);
+  await expect(inMenu).toBeVisible();   // portaled in after the menu opens
+  return inMenu;
 }
 
 /** What the read panels hold: assignments, order, patterns and group names (cluster ids give the colours). */
@@ -72,7 +75,7 @@ test('Features: the NFR channel, Cluster / Sort / Filter on selected variants, S
   await openView(page, server.baseUrl);
 
   if (WITH_CLASSES) {
-    await panelButton(page, 'footprint-analysis').click();
+    await openFindTool(page, 'footprints');
     await page.getByTestId('consensus-tools').getByTestId('run-lattice-consensus').click();
     await expect.poll(async () => (await page.request.get(`${server.baseUrl}/api/footprint/consensus/jobs`)).json()
       .then((j: any) => j.jobs.some((x: any) => x.status === 'complete')), { timeout: 900_000, intervals: [3000] }).toBe(true);
@@ -84,7 +87,7 @@ test('Features: the NFR channel, Cluster / Sort / Filter on selected variants, S
   }
 
   // Find variants; the channel appears above the reads with every variant of the run.
-  await panelButton(page, 'accessibility').click();
+  await openFindTool(page, 'nfrs');
   const panel = page.getByTestId('accessibility-panel');
   await panel.getByTestId('nfr-find').click();
   await expect(panel.getByTestId('nfr-card').first()).toBeVisible({ timeout: 360_000 });
@@ -117,8 +120,8 @@ test('Features: the NFR channel, Cluster / Sort / Filter on selected variants, S
 
   // Cluster (combinatorial): the NFR card's "Group in this panel" groups, names and colours.
   await page.evaluate(() => (window as any).__FIBERBROWSER_STORE__.getState().setClusterMethod('combinatorial'));
-  const clusterGroup = await groupControls(page, 'cluster');
-  await expect(clusterGroup.getByTestId('feature-selection-chip')).toContainText(nfrId);
+  await groupControls(page, 'cluster');
+  await expect(page.getByTestId('feature-selection-chip')).toContainText(nfrId);
   await page.getByTestId('cluster-run-button').click();
   await expect.poll(() => store(page, s => Object.keys(Object.values(s.clusterGroupLabels)[0] ?? {}).length), { timeout: 60_000 }).toBeGreaterThan(1);
   const fromToolbar = await grouping(page);
@@ -149,7 +152,7 @@ test('Features: the NFR channel, Cluster / Sort / Filter on selected variants, S
   await page.getByTestId('filter-clear-button').click();
 
   // Split into panels: one panel per variant of the NFR (the selection's rule), the right read counts.
-  await (await groupControls(page, 'cluster')).getByTestId('feature-split-panels').click();
+  await page.getByTestId('feature-selection-chip').getByTestId('feature-split-panels').click();
   const dialog = page.getByTestId('split-panels-dialog');
   await expect(dialog.getByTestId('split-panels-row').first()).toBeVisible({ timeout: 60_000 });
   const rows = await dialog.getByTestId('split-panels-row').evaluateAll(els => els.map(e => ({

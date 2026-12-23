@@ -1,6 +1,7 @@
 """BrowserClient surfaces for the 3.1 features (API parity, 3.1.1): request mapping, no server."""
 from __future__ import annotations
 
+import inspect
 import warnings
 
 import pytest
@@ -327,6 +328,26 @@ def test_runs_pass_min_mapq_explicitly_and_recall_keeps_the_plan():
     assert c.last()[2] == {"dry_run": False, "plan_id": "plan9", "keep_old": ["min_mapq"]}
 
 
+def test_ddda_cpg_mask_reaches_runs_recalls_and_find_classes():
+    """The wizard's and Library re-call's "CpG mask (DddA)" (--cpg-mask-policy, or --no-use-m5c for off) and Find
+    classes' (refusals and the server's mapping: tests/test_ddda_cpg_mask.py)."""
+    c = Recorder()
+    samples = [{"name": "s1", "files": [{"path": "/data/s1.bam"}]}]
+    c.validate_fiberhmm_run(samples, {"genome_id": "dm6"}, enzyme="ddda", ddda_cpg_mask="off")
+    assert c.last()[1] == "/api/pipeline/validate" and c.last()[2]["options"]["cpg_mask_policy"] == "off"
+    c.run_fiberhmm(samples, {"genome_id": "dm6"}, enzyme="ddda", ddda_cpg_mask="methylated-only")
+    assert c.last()[1] == "/api/pipeline/jobs" and c.last()[2]["options"]["cpg_mask_policy"] == "methylated-only"
+    c.run_fiberhmm(samples, {"genome_id": "dm6"}, enzyme="ddda")
+    assert "cpg_mask_policy" not in c.last()[2]["options"]  # FiberHMM's default: never sent
+    c.recall_library_entry("e1", dry_run=False, plan_id="plan9", ddda_cpg_mask="off")
+    assert c.last()[2] == {"dry_run": False, "plan_id": "plan9", "cpg_mask_policy": "off"}
+    c.get_pipeline_status()
+    assert c.last()[:2] == ("GET", "/api/pipeline/status")
+    with pytest.raises(ValueError):
+        c.run_fiberhmm(samples, {"genome_id": "dm6"}, enzyme="dddb", ddda_cpg_mask="off")
+    assert "ddda_cpg_mask" in inspect.signature(BrowserClient.find_classes).parameters
+
+
 # ---------- named nucleosome classes, panel types ----------
 
 def test_named_nucleosome_conditions_are_dropped_with_a_warning():
@@ -345,13 +366,30 @@ def test_named_nucleosome_conditions_are_dropped_with_a_warning():
 
 
 def test_panel_types_include_the_31_panels_and_aliases():
-    for panel in ("nucleosomes", "sequence-search", "variants", "insertion-lens", "graph-view", "feature-hub", "dataset-layout"):
+    for panel in ("nucleosomes", "sequence-search", "variants", "insertion-lens", "graph-view", "feature-hub", "dataset-layout",
+                  "footprint-analysis", "accessibility"):
         assert panel in ANALYSIS_PANEL_TYPES
     assert BrowserClient.normalize_panel_type("find-sequence") == "sequence-search"
     assert BrowserClient.normalize_panel_type("nuc") == "nucleosomes"
     # 3.1.2: Quantify window is an analysis panel.
     assert "quantify-window" in ANALYSIS_PANEL_TYPES
     assert BrowserClient.normalize_panel_type("quantify") == "quantify-window"
+    # 3.2: the hub's Find tabs keep their panel types as aliases (the browser opens the tab while the flag is on).
+    assert BrowserClient.normalize_panel_type("footprints") == "footprint-analysis"
+    assert BrowserClient.normalize_panel_type("footprint_classes") == "footprint-analysis"
+    assert BrowserClient.normalize_panel_type("NFRs") == "accessibility"
+    assert BrowserClient.normalize_panel_type("nfr families") == "accessibility"
+    assert BrowserClient.normalize_panel_type("nucleosome") == "nucleosomes"
+    # 3.2 P8: the Transcription panel was removed; its type stays an accepted name (the browser opens State rules).
+    assert BrowserClient.normalize_panel_type("transcription") == "transcription-state"
+    assert "State rules" in BrowserClient.open_panel.__doc__
+
+
+def test_open_panel_of_a_find_tab_posts_its_panel_type():
+    c = Recorder()
+    for alias, panel in (("footprints", "footprint-analysis"), ("nfrs", "accessibility"), ("nucleosomes", "nucleosomes")):
+        c.open_panel(alias)
+        assert c.last()[1] == "/api/jupyter/settings" and c.last()[2] == {"open_panel": panel}
 
 
 def test_new_settings_go_through_set_browser_settings():
@@ -409,3 +447,76 @@ def test_pipeline_log_is_plain_text():
         text = "line 1\nline 2\n"
     c._get_response = lambda endpoint, params=None, timeout=60: R()
     assert c.get_pipeline_job_log("job1") == "line 1\nline 2\n"
+
+
+# ---------- Rail groups (3.2): a documented exclusion, open_panel unchanged ----------
+
+def test_rail_folds_are_a_documented_per_viewer_exclusion_and_open_panel_is_unchanged():
+    from pathlib import Path
+    import re
+    # Folds are the viewer's own (browser local storage, never the session): no client method sets them.
+    names = [n for n in vars(BrowserClient) if not n.startswith("_")]
+    assert not [n for n in names if re.search(r"rail|launcher|folds?$|_fold_", n)], names
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "jupyter-api.md").read_text(encoding="utf-8")
+    assert "Not in the client (per-viewer preferences)" in doc
+    assert "group folds" in doc and "local storage, not in the session" in doc
+    # open_panel still sends the canonical id, for a panel in a folded group (Labeling: View) and for Tutorial alike.
+    c = Recorder()
+    c.open_panel("labeling")
+    assert c.last()[1:3] == ("/api/jupyter/settings", {"open_panel": "colormap"})
+    c.open_panel("history")
+    assert c.last()[2] == {"open_panel": "history"}
+    assert "history" in ANALYSIS_PANEL_TYPES
+
+
+# ---------- 3.2 feature hub: Find, Compare and Quantify (each method: endpoint, twin or refusal) ----------
+
+HUB32_FIND_COMPARE_PARITY = {
+    # Find › Footprints
+    "find_classes": "POST /api/footprint/consensus/jobs", "get_classes": "twin services/class_table.py",
+    "export_classes_tsv": "twin services/class_table.py", "get_class_reads": "GET /api/footprint/consensus/jobs/{id}/state-reads",
+    "list_class_runs": "GET /api/footprint/consensus/jobs", "cancel_class_run": "DELETE /api/footprint/consensus/jobs/{id}",
+    # Find › NFRs (refused with NfrPackUnavailable without the pack)
+    "find_nfrs": "POST /api/accessibility/jobs", "get_nfrs": "GET /api/accessibility/jobs/{id}",
+    "get_nfr_pairs": "GET /api/accessibility/jobs/{id}", "list_nfr_runs": "GET /api/accessibility/jobs",
+    # Find › Nucleosomes
+    "analyse_nucleosomes": "POST /api/nuc/jobs", "list_nuc_analyses": "GET /api/nuc/jobs",
+    "get_regularity": "POST /api/nuc/regularity", "get_geometries": "POST /api/nuc/geometries",
+    "get_patches": "POST /api/nuc/geometries | /api/nuc/patches",
+    "get_spacing": "POST /api/nuc/summary",
+    # Compare
+    "get_combinations": "twin services/class_combinations.py", "get_feature_states": "POST /api/features/states",
+    "run_association": "POST /api/hub/assoc/jobs", "get_association_runs": "GET /api/hub/assoc/jobs",
+    "get_association_run": "GET /api/hub/assoc/jobs/{id}", "cancel_association": "DELETE /api/hub/assoc/jobs/{id}",
+    "get_association_modes": "GET /api/hub/assoc/modes", "run_differential": "POST /api/plots/differential",
+    # Selection (HUB_32 P2: the one selection, selectedFeatures)
+    "select_classes": "POST /api/jupyter/settings feature_selection", "get_feature_selection": "get_hub_state()['selection']",
+    "clear_feature_selection": "POST /api/jupyter/settings feature_selection",
+    # Quantify (comparison='selection' refused, naming set_quant_spec / open_quantify; bounds='hits' / hits= computed by the twin)
+    "quantify": "twin services/window_quant.py via quantify_window", "set_quant_spec": "POST /api/jupyter/settings",
+    # Find › State rules (HUB_32 P5b; twin services/state_rules.py)
+    "label_states": "POST /api/state_rules/label", "get_read_states": "POST /api/state_rules/label rows",
+    "quantify_states": "POST /api/state_rules/label layers=false", "get_state_rules": "get_hub_state()['state_rules']",
+    "set_state_rules": "POST /api/jupyter/settings state_rules", "write_state_bam": "POST /api/state_rules/write_bam",
+    "figure_states": "label_states + set_display_settings + figure", "clear_state_layers": "POST /api/state_rules/clear_layers",
+    # Live scans (the Scan dialog; audit 63 C-26)
+    "scan_available": "GET /api/scan/available", "plan_scan": "POST /api/scan/plan", "run_scan": "POST /api/scan/jobs",
+    "start_scan": "POST /api/scan/jobs (run_scan wait=False; 3.1.4)",
+    "get_scan_jobs": "GET /api/scan/jobs", "get_scan_job": "GET /api/scan/jobs/{id}", "cancel_scan": "DELETE /api/scan/jobs/{id}",
+    "list_scans": "GET /api/scan/list", "open_scan": "POST /api/scan/open", "close_scan": "DELETE /api/scan/{id}",
+}
+
+
+def test_the_hub_find_and_compare_methods_are_on_the_client_and_documented():
+    from pathlib import Path
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "jupyter-api.md").read_text(encoding="utf-8")
+    for name in HUB32_FIND_COMPARE_PARITY:
+        assert callable(getattr(BrowserClient, name, None)), name
+        assert f"`{name}(" in doc, name
+    # Every public hub method this section adds is in the table (a new one without a row fails here).
+    import inspect
+    src = inspect.getsource(BrowserClient)
+    section = src.split("# Feature hub (3.2): Find, Compare and Quantify from Python", 1)[1].split("# ---------- end of the feature hub (3.2) section ----------", 1)[0]
+    import re
+    added = {m for m in re.findall(r"\n    def ([a-z][a-z0-9_]*)\(", section)}
+    assert added <= set(HUB32_FIND_COMPARE_PARITY), sorted(added - set(HUB32_FIND_COMPARE_PARITY))

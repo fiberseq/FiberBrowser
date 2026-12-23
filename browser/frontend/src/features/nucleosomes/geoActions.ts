@@ -8,6 +8,7 @@ import { useBrowserStore } from '../../stores/browserStore';
 import { useReadActionsStore } from '../../stores/readActionsStore';
 import { geoFocusKey, useNucGeoFocusStore } from '../../stores/nucGeoFocusStore';
 import { geoFeatureRef, geoKindOf } from './geoHub';
+import { toggleClasses } from '../classSelect/actions';
 import type { NucGeoRun } from './geoRuns';
 import type { NucGeometryResult, NucGeometryRow } from './types';
 
@@ -76,7 +77,7 @@ export function refocusAfter(prev: NucGeometryResult | null, next: NucGeometryRe
 /** Add a geometry to (or take it out of) the toolbar's selection. */
 export function toggleGeometrySelection(run: NucGeoRun, index: number): void {
   const s = useBrowserStore.getState();
-  s.selectFeature(geoFeatureRef(s, run, run.result.geometries[index], index), true);
+  toggleClasses([geoFeatureRef(s, run, run.result.geometries[index], index)]);
 }
 
 /** A click: shift / ctrl / cmd selects (the toolbar's selection), else focus. */

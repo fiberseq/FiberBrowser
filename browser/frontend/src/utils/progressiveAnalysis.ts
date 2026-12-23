@@ -2,14 +2,25 @@ import { create } from 'zustand';
 import { useBrowserStore, type BrowserState } from '../stores/browserStore';
 import { matchesExactId, shownBy } from './panelDisplayScope';
 import { captureRunViews, runViewsStillCurrent } from './panelRunScope';
-import { sortStateStillCurrent } from './sortScope';
 import { readPolicyKeyOf } from './readPolicyKey';
 import { dynamicFitCohortKey } from './dynamicClusterCohort';
 import { useReadActionsStore } from '../stores/readActionsStore';
 import { useSplitPanelStore } from '../stores/splitPanelStore';
+import { setClusterRefiningActive } from './clusterRunner';
 
 type Kind = 'cluster' | 'sort';
-type Progress = { kind: Kind; text: string; refining: boolean };
+export type StopReason =
+  | 'locus'
+  | 'filters'
+  | 'clusters'
+  | 'peaks'
+  | 'settings'
+  | 'datasets'
+  | 'order'
+  | 'restore'
+  | 'changed';
+
+type Progress = { kind: Kind; text: string; refining: boolean; keys?: string[] };
 export const useAnalysisProgress = create<{
   progress: Progress | null;
   activeKind: Kind | null;
@@ -24,24 +35,76 @@ export function isClusteringBusy(): boolean {
   const s = useAnalysisProgress.getState();
   return s.clusteringBusy || s.activeKind === 'cluster';
 }
-let active: { cancel: () => void } | null = null;
+
+interface ActiveRunRecord {
+  kind: Kind;
+  keys: string[];
+  isRefining: () => boolean;
+  cancel: (reason?: StopReason) => void;
+  settled: Promise<'completed' | 'cancelled'>;
+}
+
+let active: ActiveRunRecord | null = null;
 export function cancelProgressiveAnalysis() { active?.cancel(); }
 /** The preview/refinement run now in progress (identity; null: none). */
 export function activeProgressiveRun(): object | null { return active; }
 
-/** What the progress line says when a run is stopped (`locus`: a panel it ran for moved meanwhile). */
-export function stoppedText(kind: Kind, refining: boolean, reason?: 'locus' | 'changed'): string {
-  if (reason === 'changed') {
-    const again = kind === 'cluster' ? 'Cluster again.' : 'Sort again.';
-    return refining
-      ? `Refinement stopped: the clusters, filters, read order or settings changed, so the result shown is the preview. ${again}`
-      : `Stopped: the clusters, filters, read order or settings changed before it finished, so nothing was applied. ${again}`;
+/** Details for a currently running cluster analysis/refinement, or null when idle. */
+export function activeClusterRefinement(): {
+  refining: boolean;
+  keys: string[];
+  wait: () => Promise<'completed' | 'cancelled'>;
+} | null {
+  if (!active || active.kind !== 'cluster') return null;
+  const current = active;
+  return {
+    refining: current.isRefining(),
+    keys: [...current.keys],
+    wait: () => current.settled,
+  };
+}
+
+/** Wait for any active cluster analysis/refinement to complete or cancel. */
+export async function waitForActiveClusterRefinement(): Promise<'idle' | 'completed' | 'cancelled'> {
+  if (!active || active.kind !== 'cluster') return 'idle';
+  return active.settled;
+}
+
+function reasonPhrase(kind: Kind, reason?: StopReason): string {
+  switch (reason) {
+    case 'locus':
+      return 'the locus changed';
+    case 'filters':
+      return 'the read filters changed';
+    case 'clusters':
+      return 'the clusters changed';
+    case 'peaks':
+      return 'the selected peaks or features changed';
+    case 'settings':
+      return kind === 'cluster' ? 'the clustering settings changed' : 'the settings changed';
+    case 'datasets':
+      return 'the datasets changed';
+    case 'order':
+      return 'the read order changed';
+    case 'restore':
+      return 'the workspace state was restored';
+    case 'changed':
+      return 'the clusters, filters, read order or settings changed';
+    default:
+      return '';
   }
-  if (reason === 'locus') {
-    const again = kind === 'cluster' ? 'Cluster again here.' : 'Sort again here.';
+}
+
+/** What the progress line says when a run is stopped (`reason` names the specific input that changed). */
+export function stoppedText(kind: Kind, refining: boolean, reason?: StopReason): string {
+  const phrase = reasonPhrase(kind, reason);
+  if (phrase) {
+    const again = reason === 'locus'
+      ? (kind === 'cluster' ? 'Cluster again here.' : 'Sort again here.')
+      : (kind === 'cluster' ? 'Cluster again.' : 'Sort again.');
     return refining
-      ? `Refinement stopped: the locus changed, so the result shown is the preview. ${again}`
-      : `Stopped: the locus changed before it finished, so nothing was applied. ${again}`;
+      ? `Refinement stopped: ${phrase}, so the result shown is the preview. ${again}`
+      : `Stopped: ${phrase} before it finished, so nothing was applied. ${again}`;
   }
   return refining ? 'Full refinement stopped; the previous result was a preview.' : 'Run stopped before completion.';
 }
@@ -99,6 +162,76 @@ export function needsDisplayPreview(
 export const REFRESHED_DATASET_FIELDS = new Set(['source_identity', 'regularity_identity', 'patch_labels_identity',
   'available_layers', 'derived_layers']);
 
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return a === b;
+  if (typeof a !== typeof b) return false;
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false;
+    for (const v of a) if (!b.has(v)) return false;
+    return true;
+  }
+  if (typeof a === 'object') {
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function sameOptionalSet<T>(a: Set<T> | null | undefined, b: Set<T> | null | undefined): boolean {
+  const aSize = a?.size ?? 0;
+  const bSize = b?.size ?? 0;
+  if (aSize !== bSize) return false;
+  if (aSize === 0) return true;
+  for (const v of a!) if (!b!.has(v)) return false;
+  return true;
+}
+
+/** Strict filter-set comparison: an absent filter (undefined/null) is distinct from an explicit empty Set (0 reads). */
+function sameFilterSet<T>(a: Set<T> | null | undefined, b: Set<T> | null | undefined): boolean {
+  const aHas = a != null;
+  const bHas = b != null;
+  if (aHas !== bHas) return false;
+  if (!aHas) return true;
+  if (a!.size !== b!.size) return false;
+  for (const v of a!) if (!b!.has(v)) return false;
+  return true;
+}
+
+/** Compare cluster tree structure & assignments while optionally ignoring pure UI focus edits on nodes. */
+function sameClusterTreeNodes(
+  a: BrowserState['clusterTreeNodes'],
+  b: BrowserState['clusterTreeNodes'],
+  checkFocus: boolean,
+): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  // Only tolerate object replacement when comparing non-empty nodes differing purely in UI focus.
+  if (aKeys.length === 0 || aKeys.length !== bKeys.length) return false;
+  for (const id of aKeys) {
+    const na = a[id];
+    const nb = b[id];
+    if (na === nb) continue;
+    if (!na || !nb) return false;
+    if (
+      na.parentId !== nb.parentId
+      || na.assignments !== nb.assignments
+      || !sameValue(na.readScope, nb.readScope)
+      || !sameValue(na.labelSpaces, nb.labelSpaces)
+    ) {
+      return false;
+    }
+    if (checkFocus && !sameValue(na.focus, nb.focus)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** The same datasets with the same settings, whatever outputs the server added meanwhile. */
 export function sameDatasetIntent(a: BrowserState['datasets'], b: BrowserState['datasets']): boolean {
   if (a === b) return true;
@@ -109,15 +242,16 @@ export function sameDatasetIntent(a: BrowserState['datasets'], b: BrowserState['
     const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
     for (const k of keys) {
       if (REFRESHED_DATASET_FIELDS.has(k)) continue;
-      if ((x as unknown as Record<string, unknown>)[k] !== (y as unknown as Record<string, unknown>)[k]) return false;
+      if (!sameValue((x as unknown as Record<string, unknown>)[k], (y as unknown as Record<string, unknown>)[k])) return false;
     }
     return true;
   });
 }
 
-/** One preview/refinement owns its original scope until user intent changes.
- * Display refetches are allowed. Navigation, filters, selection, edits, restore,
- * or a newer operation abort network work and prevent stale publication.
+/** One preview/refinement owns its original scope until real user inputs change.
+ * Display refetches and benign navigation (pan/zoom inside the loaded window) are allowed.
+ * Locus jumps, filters, cluster/setting/peak/dataset changes, restore, or a newer operation
+ * abort network work and report specifically what changed.
  */
 /** A sort warm-up's stand-in for a run (3.1.5, features/clusterRefill/sortWarm.ts): it takes no turn (a user's
  * analysis is never stopped by it), shows no progress and commits nothing; only its signal stops it. */
@@ -125,8 +259,9 @@ export function warmRun(signal: AbortSignal) {
   return {
     signal,
     current: () => !signal.aborted,
-    cancel: (_reason?: 'locus' | 'changed') => {},
+    cancel: (_reason?: StopReason) => {},
     commit: (_apply: () => void) => false,
+    commitReconciled: (_apply: () => void) => {},
     refine: () => {},
     complete: () => {},
     dispose: () => {},
@@ -175,31 +310,55 @@ function sameAnalysisInputValue(a: unknown, b: unknown): boolean {
 
 /** Whether every clustering/analysis input and read policy matches ``expected`` (compatible
  * navigation/view changes are validated separately via runViewsStillCurrent). */
-export function analysisInputsStillCurrent(expected: BrowserState, now: BrowserState): boolean {
+export function analysisInputsStillCurrent(
+  expected: BrowserState,
+  now: BrowserState,
+  opts?: { checkTreeFocus?: boolean },
+): boolean {
   if (readPolicyKeyOf(now as never) !== readPolicyKeyOf(expected as never)) return false;
+  const checkFocus = Boolean(opts?.checkTreeFocus);
   return ANALYSIS_INPUT_GLOBAL_KEYS.every(key =>
     key === 'datasets'
       ? sameDatasetIntent(now.datasets, expected.datasets)
-      : sameAnalysisInputValue(now[key], expected[key]),
+      : key === 'clusterTreeNodes'
+        ? (
+          (Object.keys(now.clusterTreeNodes ?? {}).length === 0 && Object.keys(expected.clusterTreeNodes ?? {}).length === 0)
+          || sameClusterTreeNodes(now.clusterTreeNodes, expected.clusterTreeNodes, checkFocus)
+        )
+        : sameAnalysisInputValue(now[key], expected[key]),
   );
 }
 
-export function beginProgressiveAnalysis(
-  kind: Kind,
-  keys: string[],
-  options?: { displayedOnly?: boolean; displayedScopeForKey?: (st: BrowserState, key: string) => string[] },
-) {
+export interface ProgressiveAnalysisOptions {
+  /** True when clustering a selected/focused cluster subset (so clusterFocus/selectedClusters are inputs). */
+  subcluster?: boolean;
+  displayedOnly?: boolean;
+  displayedScopeForKey?: (st: BrowserState, key: string) => string[];
+}
+
+export function beginProgressiveAnalysis(kind: Kind, keys: string[], opts?: ProgressiveAnalysisOptions) {
   cancelProgressiveAnalysis();
   const controller = new AbortController();
   let expected = useBrowserStore.getState();
   const views = captureRunViews(expected, keys);
-  const trackDisplayedCohort = Boolean(options?.displayedOnly);
-  const displayedScopeForKey = options?.displayedScopeForKey;
+  const subcluster = Boolean(opts?.subcluster);
+  const trackDisplayedCohort = Boolean(opts?.displayedOnly);
+  const displayedScopeForKey = opts?.displayedScopeForKey;
   let applying = false;
   let refining = false;
-  const globals = ANALYSIS_INPUT_GLOBAL_KEYS;
-  // One run over all its views: any of them moving stops it (3.0.0 audit MED-1).
-  const viewsCurrent = (now: BrowserState) => runViewsStillCurrent(views, now);
+  let resolveSettled!: (outcome: 'completed' | 'cancelled') => void;
+  let settledDone = false;
+  const settled = new Promise<'completed' | 'cancelled'>(resolve => { resolveSettled = resolve; });
+  const finishSettled = (outcome: 'completed' | 'cancelled') => {
+    if (settledDone) return;
+    settledDone = true;
+    resolveSettled(outcome);
+  };
+
+  // Benign navigation (pan/zoom inside the loaded/prefetched window) does NOT cancel a running refinement;
+  // displayed-only fits require exact views, while full refinement survives benign pans within the loaded window.
+  const viewsCurrent = (now: BrowserState) =>
+    trackDisplayedCohort ? runViewsStillCurrent(views, now) : runViewsStillCurrent(views, now, 'loadedWindow');
   // The run's population (Codex round 3 #19): the read policy (fix/fb-314's one key: Min footprints, Max gap, the
   // quality and signal filters) and each panel's display scope inputs kept outside the browser store (hidden reads,
   // split membership) or keyed by dataset (a notebook read filter). Displayed-only runs also track the full
@@ -215,11 +374,13 @@ export function beginProgressiveAnalysis(
       const ds = st.panels.find(p => (p.stateKey ?? p.datasetId) === key)?.datasetId ?? key;
       // (A notebook filter by content: a resent identical list is the same population; Codex round 4 #22.)
       const notebook = st.jupyterReadFilter?.[ds];
+      const hid = hidden[key];
+      const hidKey = hid && hid.size > 0 ? [...hid].sort().join('\u0000') : '';
       const displayedMembership = trackDisplayedCohort && displayedScopeForKey
         ? displayedScopeForKey(st, key).join('\u0000')
         : null;
       return [
-        hidden[key],
+        hidKey,
         split[key],
         notebook ? notebook.join('\u0000') : notebook,
         ...(trackDisplayedCohort ? [dynamicFitCohortKey(st, ds, pins), displayedMembership] : []),
@@ -232,52 +393,140 @@ export function beginProgressiveAnalysis(
     return now.policy === expectedPopulation.policy
       && now.inputs.every((inputs, i) => inputs.every((v, j) => v === expectedPopulation.inputs[i][j]));
   };
-  const matches = (now: BrowserState) => viewsCurrent(now)
-    && globals.every(key => (key === 'datasets' ? sameDatasetIntent(expected.datasets, now.datasets) : expected[key] === now[key]))
-    && expected.activeColormap.qualityFilters === now.activeColormap.qualityFilters
-    && keys.every(key => sortStateStillCurrent(expected, now, key))
-    && populationCurrent();
+
+  const clusterSettingsFields: Array<keyof BrowserState> = [
+    'clusterK', 'clusterMethod', 'clusterResolution', 'clusterFeatureRules',
+    'subnucleosomalThreshold', 'accessibilityThreshold', 'analysisSampleCount',
+    'analysisSampleSeed', 'clusterPreparationCount',
+  ];
+  const peakFields: Array<keyof BrowserState> = [
+    'selectedPeaks', 'peakModes', 'peaksByRule', 'selectedGenes', 'selectedFeatures', 'clusterPeakMode',
+  ];
+
+  /** Return the specific StopReason why the run is no longer valid, or null when still current. */
+  const invalidReason = (now: BrowserState): StopReason | null => {
+    if (!viewsCurrent(now)) return 'locus';
+    if (expected._lastRestoreTime !== now._lastRestoreTime) return 'restore';
+    if (!sameDatasetIntent(expected.datasets, now.datasets) || !sameOptionalSet(expected.selectedDatasets, now.selectedDatasets)) {
+      return 'datasets';
+    }
+    if (expected.spanningOnly !== now.spanningOnly
+      || expected.minFootprints !== now.minFootprints
+      || !sameValue(expected.signalFilters, now.signalFilters)
+      || !sameValue(expected.activeColormap.qualityFilters, now.activeColormap.qualityFilters)
+      || !populationCurrent()) {
+      return 'filters';
+    }
+    for (const key of keys) {
+      if (!sameFilterSet(expected.filteredReadIds[key], now.filteredReadIds[key])) return 'filters';
+      const panelChanged = expected.panels.filter(p => (p.stateKey ?? p.datasetId) === key).some(p => {
+        const cur = now.panels.find(n => n.id === p.id);
+        return !cur || cur.readSubset !== p.readSubset || cur.strand !== p.strand || cur.collapsed !== p.collapsed;
+      });
+      if (panelChanged) return 'filters';
+    }
+    const checkFocus = kind === 'sort' || subcluster;
+    if (expected.activeClusterTreeNodeId !== now.activeClusterTreeNodeId
+      || !sameClusterTreeNodes(expected.clusterTreeNodes, now.clusterTreeNodes, checkFocus)
+      || expected.clusterGroupLabels !== now.clusterGroupLabels) {
+      return 'clusters';
+    }
+    for (const key of keys) {
+      if (expected.clusterAssignments[key] !== now.clusterAssignments[key]) return 'clusters';
+      if (kind === 'sort' || subcluster) {
+        if (!sameOptionalSet(expected.selectedClusters[key], now.selectedClusters[key])) return 'clusters';
+        if (!sameOptionalSet(expected.clusterFocus[key], now.clusterFocus[key])) return 'clusters';
+      }
+    }
+    if (kind === 'sort') {
+      for (const key of keys) {
+        if (expected.clusterOrder[key] !== now.clusterOrder[key]) return 'order';
+        if (expected.readSortOrder[key] !== now.readSortOrder[key]) return 'order';
+        if (expected.jupyterReadOrder[key] !== now.jupyterReadOrder[key]) return 'order';
+      }
+    }
+    if (peakFields.some(f => !sameValue(expected[f], now[f]))) return 'peaks';
+    if (clusterSettingsFields.some(f => !sameValue(expected[f], now[f]))) return 'settings';
+    return null;
+  };
+
   let unsubscribe = () => {};
-  const run = {
-    signal: controller.signal,
-    current: () => !controller.signal.aborted && active === run && matches(useBrowserStore.getState()),
-    cancel: (reason?: 'locus' | 'changed') => {
+  const record: ActiveRunRecord = {
+    kind,
+    keys: [...keys],
+    isRefining: () => refining,
+    cancel: (reason?: StopReason) => {
       controller.abort();
       unsubscribe();
-      if (active === run) {
+      if (active === record) {
         active = null;
-        useAnalysisProgress.setState({ activeKind: null, progress: { kind, refining: false, text: stoppedText(kind, refining, reason) } });
+        if (kind === 'cluster') setClusterRefiningActive(false);
+        useAnalysisProgress.setState({ activeKind: null, progress: { kind, refining: false, text: stoppedText(kind, refining, reason), keys: [...keys] } });
       }
+      finishSettled('cancelled');
     },
+    settled,
+  };
+
+  const run = {
+    signal: controller.signal,
+    current: () => !controller.signal.aborted && active === record && invalidReason(useBrowserStore.getState()) === null,
+    cancel: (reason?: StopReason) => record.cancel(reason),
     commit: (apply: () => void) => {
       if (!run.current()) return false;
       applying = true;
       try { apply(); } finally { expected = useBrowserStore.getState(); expectedPopulation = population(); applying = false; }
       return true;
     },
+    commitReconciled: (apply: () => void) => {
+      applying = true;
+      try { apply(); } finally { expected = useBrowserStore.getState(); expectedPopulation = population(); applying = false; }
+      unsubscribe();
+      if (active === record) {
+        active = null;
+        if (kind === 'cluster') setClusterRefiningActive(false);
+        useAnalysisProgress.setState({ activeKind: null, progress: null });
+      }
+      finishSettled('completed');
+    },
     refine: () => {
       refining = true;
-      if (run.current()) useAnalysisProgress.setState({ activeKind: kind, progress: { kind,
-        text: 'Preview shown · refining the full active subset…', refining: true } });
+      if (run.current()) {
+        useAnalysisProgress.setState({
+          activeKind: kind,
+          progress: { kind, text: 'Preview shown · refining the full active subset…', refining: true, keys: [...keys] },
+        });
+      }
     },
-    complete: () => { if (run.current()) useAnalysisProgress.setState({ activeKind: null, progress: null }); },
+    complete: () => {
+      if (run.current()) {
+        if (kind === 'cluster') setClusterRefiningActive(false);
+        useAnalysisProgress.setState({ activeKind: null, progress: null });
+        finishSettled('completed');
+      }
+    },
     dispose: () => {
       unsubscribe();
-      if (active === run) {
-        if (useAnalysisProgress.getState().progress?.refining) run.cancel();
+      if (active === record) {
+        if (useAnalysisProgress.getState().progress?.refining) record.cancel();
         else {
           active = null;
+          if (kind === 'cluster') setClusterRefiningActive(false);
           useAnalysisProgress.setState({ activeKind: null });
+          finishSettled('completed');
         }
+      } else {
+        finishSettled(controller.signal.aborted ? 'cancelled' : 'completed');
       }
     },
   };
-  active = run;
+  active = record;
+  if (kind === 'cluster') setClusterRefiningActive(true);
   useAnalysisProgress.setState({ activeKind: kind, progress: null });
-  // A panel it ran for moved (or the main locus did): said so, the run's results belong to the old locus.
   const onChange = () => {
-    const now = useBrowserStore.getState();
-    if (!applying && !matches(now)) run.cancel(viewsCurrent(now) ? 'changed' : 'locus');
+    if (applying) return;
+    const reason = invalidReason(useBrowserStore.getState());
+    if (reason !== null) record.cancel(reason);
   };
   const unsubscribers = [useBrowserStore.subscribe(onChange), useReadActionsStore.subscribe(onChange),
     useSplitPanelStore.subscribe(onChange)];

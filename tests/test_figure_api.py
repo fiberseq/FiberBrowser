@@ -76,3 +76,11 @@ def test_signal_and_coverage_tracks_use_the_legacy_engine_or_are_refused_by_name
     assert not api.wants_legacy_engine(headless)
     status, body = _body(api.render_request(headless, SimpleNamespace()))
     assert status == 400 and "signal" in body["error"]
+
+
+def test_hub_views_are_refused_with_the_reason_and_where_their_numbers_are():
+    assert {"hub", "feature-hub"} <= api.BROWSER_ONLY_TRACKS
+    for tracks in (["axis", "hub"], ["Feature-Hub"]):
+        status, body = _body(api.render_request(RenderRequest(chrom="c", start=0, end=10, tracks=tracks, engine="headless"), SimpleNamespace()))
+        assert status == 400 and "drawn by the browser" in body["error"] and "Feature hub" in body["error"]
+        assert "query_hits" in body["error"]

@@ -31,6 +31,7 @@ vi.mock('../../api/appUpdate', () => ({
     if (holdFiberInstall) return new Promise<FiberhmmUpdateJob>(resolve => { releaseFiberInstall = resolve; });
     return fiberJob;
   }),
+  cancelFiberhmmInstall: vi.fn(async (install?: number) => { calls.push(`fiberhmm-cancel:${install}`); fiberJob = { state: 'cancelled', message: 'FiberHMM update cancelled. Nothing was changed.' }; return fiberJob; }),
   revertFiberhmmUpdate: vi.fn(async () => { calls.push('fiberhmm-revert'); return { state: 'ready', message: 'Bundled FiberHMM selected. Restart FiberBrowser to use it.' }; }),
   restartFiberhmmUpdate: vi.fn(async () => { calls.push('fiberhmm-restart'); return { state: 'restarting' }; }),
   getAppInfo: vi.fn(async () => info),
@@ -345,12 +346,46 @@ describe('independent FiberHMM updates', () => {
     expect(text()).toContain('FiberHMM 3.1.0 is available');
     await click(button('View'));
     await click(button('Update FiberHMM to 3.1.0'));
-    expect(text()).toContain('Installing FiberHMM');
+    expect(text()).toContain('Downloading FiberHMM');
     expect((button('Update FiberHMM to 3.1.0') as HTMLButtonElement).disabled).toBe(true);
     await act(async () => { releaseFiberInstall?.({ state: 'needs_app_update', message: 'FiberHMM 3.1.0 needs a newer FiberBrowser app; update the app' }); });
     await flush();
     expect(text()).toContain('needs a newer FiberBrowser app; update the app');
     expect(button('Restart FiberBrowser')).toBeUndefined();
+  });
+
+  it('shows the wheel download in bytes and cancels it', async () => {
+    offer();
+    holdFiberInstall = true;
+    await act(async () => { root.render(<AppUpdateHost />); });
+    await act(async () => { await useAppUpdateStore.getState().runCheck(); });
+    await click(button('View'));
+    await click(button('Update FiberHMM to 3.1.0'));
+    await act(async () => { releaseFiberInstall?.({ state: 'installing', version: '3.1.0', stage: 'downloading', received: 1_200_000, total: 3_900_000, install: 4 }); });
+    await flush();
+    expect(text()).toContain('Downloading FiberHMM 3.1.0');
+    expect(text()).toContain('1.2 / 3.9 MB completed');
+    expect(document.querySelector('[data-testid="fiberhmm-install"] [role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('31');
+    await click(button('Cancel'));
+    await flush();
+    expect(calls).toContain('fiberhmm-cancel:4');
+    expect(text()).toContain('FiberHMM update cancelled. Nothing was changed.');
+  });
+
+  it('a Cancel pressed before the server names the install waits for it, never sent unqualified (audit 63 g1)', async () => {
+    offer();
+    holdFiberInstall = true;
+    await act(async () => { root.render(<AppUpdateHost />); });
+    await act(async () => { await useAppUpdateStore.getState().runCheck(); });
+    await click(button('View'));
+    await click(button('Update FiberHMM to 3.1.0'));
+    await click(button('Cancel'));                     // the optimistic "installing": no install id yet
+    await flush();
+    expect(calls.filter(c => c.startsWith('fiberhmm-cancel'))).toEqual([]);
+    await act(async () => { releaseFiberInstall?.({ state: 'installing', version: '3.1.0', stage: 'downloading', received: 0, total: null, install: 7 }); });
+    await flush();
+    expect(calls.filter(c => c.startsWith('fiberhmm-cancel'))).toEqual(['fiberhmm-cancel:7']);
+    expect(text()).toContain('FiberHMM update cancelled. Nothing was changed.');
   });
 
   it('does not announce a FiberHMM release the person reverted from, and names one that needs a newer app', async () => {

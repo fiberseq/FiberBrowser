@@ -52,7 +52,7 @@ describe('settings search', () => {
     expect(f.shownIds.has('view.fill-gaps')).toBe(false);
     // A subsection's name shows all of it; a section's name, all of that.
     const sub = computeSettingsFilter('read filters');
-    expect(sub.shownIds.has('view.fill-gaps') && sub.shownIds.has('view.min-footprints')).toBe(true);
+    expect(sub.shownIds.has('view.fill-gaps') && sub.shownIds.has('view.show-duplicate-reads')).toBe(true);
     const section = computeSettingsFilter('analysis reproducibility');
     expect(section.sections.has('analysis')).toBe(true);
     expect(section.subsections.has('analysis.peaks')).toBe(true);

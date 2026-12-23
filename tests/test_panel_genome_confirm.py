@@ -55,6 +55,13 @@ def env(tmp_path, monkeypatch):
         with open(dest, "w") as fh:
             fh.write(GTF)
     monkeypatch.setattr(http_download, "fetch", fetch)
+    real_stage = BrowserState.stage_fasta_off_lock
+
+    def stage_fasta(self, path, **k):
+        if opts["fasta_big"] and asks(str(path)):
+            return None, "Download over the warning size"
+        return real_stage(self, good)
+    monkeypatch.setattr(BrowserState, "stage_fasta_off_lock", stage_fasta)
     real = BrowserState._load_fasta
 
     def load_fasta(self, path, **k):

@@ -1,12 +1,35 @@
 import { useEffect, useState } from 'react';
-import { getAppInfo, type FiberhmmSelection } from '../../api/appUpdate';
+import { getAppInfo, type FiberhmmSelection, type FiberhmmUpdateJob } from '../../api/appUpdate';
 import { useAppUpdateStore } from './appUpdateStore';
 import { useFiberhmmUpdateStore } from './fiberhmmUpdateStore';
+import { JobStatus } from '../controls/shared/JobStatus';
+import { formatTransfer } from '../../utils/genomeDownloadProgress';
+
+/** The install's wheel download (bytes of the total when the server says it), then its checks, with Cancel until it
+ *  is activated. */
+function FiberhmmInstallProgress({ job, onCancel }: { job: FiberhmmUpdateJob; onCancel: () => void }) {
+  const received = job.received ?? 0;
+  const total = job.total ?? null;
+  const downloading = job.stage !== 'checking';
+  const known = downloading && total != null && total > 0 && received <= total;
+  const stage = job.cancelling ? 'Cancelling…' : downloading ? `Downloading FiberHMM${job.version ? ` ${job.version}` : ''}` : 'Checking compatibility…';
+  return (
+    <JobStatus
+      title="FiberHMM update"
+      state={job.cancelling ? 'cancelling' : 'running'}
+      stage={stage}
+      progress={known ? { fraction: received / total!, completed: Math.round(received / 1e5) / 10, total: Math.round(total! / 1e5) / 10, unit: 'MB' } : null}
+      message={downloading && received > 0 && !known ? `${formatTransfer(received)} received` : null}
+      onCancel={job.activating ? undefined : onCancel}
+      testId="fiberhmm-install"
+    />
+  );
+}
 
 /** Shared by Settings and the software update dialog. Quiet check failures stay silent. */
 export function FiberhmmUpdates({ selection }: { selection?: FiberhmmSelection }) {
   const check = useAppUpdateStore(s => s.check?.fiberhmm);
-  const { job, error, restartBusy, load, install, revert, restart } = useFiberhmmUpdateStore();
+  const { job, error, restartBusy, load, install, cancelInstall, revert, restart } = useFiberhmmUpdateStore();
   const [latestSelection, setLatestSelection] = useState<FiberhmmSelection>();
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -37,7 +60,7 @@ export function FiberhmmUpdates({ selection }: { selection?: FiberhmmSelection }
       {check?.needs_app_update && <p data-testid="fiberhmm-needs-app">FiberHMM {check.needs_app_update.version} needs a newer FiberBrowser app.</p>}
       {!fh?.packaged && pipCommand && check?.status !== 'update_available' && <code className="block select-all">{pipCommand}</code>}
       {(active || pending) && !overridden && <button type="button" className="fb-btn-secondary px-2 py-1" disabled={busy} onClick={() => void revert()}>Use bundled FiberHMM</button>}
-      {job.state === 'installing' && <p role="status">Installing FiberHMM… Downloading and checking compatibility.</p>}
+      {job.state === 'installing' && <FiberhmmInstallProgress job={job} onCancel={() => void cancelInstall()} />}
       {job.message && <p role={job.state === 'needs_app_update' || job.state === 'error' ? 'alert' : 'status'}>{job.message}</p>}
       {(job.state === 'ready' || job.state === 'restarting' || fh?.app_choice?.restart_needed) && !overridden &&
         <button type="button" className="fb-btn-primary px-2 py-1" disabled={restartBusy} onClick={() => void restart()}>{restartBusy ? 'Saving session and restarting…' : 'Restart FiberBrowser'}</button>}

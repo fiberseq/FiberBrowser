@@ -1,5 +1,6 @@
 """Dynamic cluster assignment helpers."""
 from __future__ import annotations
+from services.read_columns import IntColumn
 from services.read_selection import read_body_spans, body_overlap
 from services.read_metrics import read_covers_regions
 
@@ -7,6 +8,7 @@ import numpy as np
 
 from services.clustering_features import (
     class_aware_pattern_slices, extract_features_from_compact, extract_features_grouped,
+    uses_nucleosome_inputs,
 )
 
 UNASSIGNED_CLUSTER_ID = -1
@@ -126,7 +128,13 @@ def assign_reads_to_centroids(
 
     centroid_keys = sorted(centroids, key=int)
     centroid_ids = [int(c) for c in centroid_keys]
-    centroid_matrix = np.array([centroids[c] for c in centroid_keys], dtype=np.float32)
+    centroid_matrix = np.array([centroids[c] for c in centroid_keys], dtype=np.float64)
+
+    if uses_nucleosome_inputs(peak_modes, cluster_feature_rules):
+        from services.nuc.scalars import WITHOUT_CALLS_KEY
+        reads = [r for r in reads if not r.get(WITHOUT_CALLS_KEY)]
+        if not reads:
+            return {"assignments": {}, "cluster_counts": {}, "filtered_read_ids": []}
 
     features, read_ids, feat_peak_widths, feat_modes = extract_features_from_compact(
         reads,
@@ -149,52 +157,165 @@ def assign_reads_to_centroids(
     slices = class_aware_pattern_slices(widths, feat_modes, cluster_feature_rules)
     n_peaks = len(peaks)
     aggressive = overlap_mode == "aggressive"
+    peak_bounds = [(int(ps), int(pe)) for ps, pe in peaks]
+    slice_meta = [
+        (peak_idx, offset, width, is_class, peak_bounds[peak_idx][0])
+        for peak_idx, offset, width, is_class in slices
+    ]
 
-    assignments: dict[str, int] = {}
-    cluster_counts: dict[int, int] = {}
+    n_reads, n_cols = features.shape
+    obs_mask = np.zeros((n_reads, n_cols), dtype=np.bool_)
+    eligible_indices: list[int] = []
+    col_counts: list[int] = []
+    assigned_by_idx = [UNASSIGNED_CLUSTER_ID] * n_reads
 
-    def _mark_unassigned(read_id: str) -> None:
-        assignments[read_id] = UNASSIGNED_CLUSTER_ID
-        cluster_counts[UNASSIGNED_CLUSTER_ID] = cluster_counts.get(UNASSIGNED_CLUSTER_ID, 0) + 1
+    min_peak_start = min(ps for ps, _ in peak_bounds)
+    max_peak_end = max(pe for _, pe in peak_bounds)
+    # Full-coverage fast path: a non-lifted read covering [min_peak_start, max_spatial_end)
+    # observes every spatial sample point and every class column across all peaks.
+    all_cols_count = features.shape[1]
+    all_peaks_nonempty = all(pe > ps for ps, pe in peak_bounds)
+    full_cols_expected: list[int] = []
+    max_spatial_end = max_peak_end
+    for peak_idx, offset, width, is_class in slices:
+        if width <= 0:
+            continue
+        full_cols_expected.extend(range(offset, offset + width))
+        if not is_class:
+            max_spatial_end = max(max_spatial_end, peak_bounds[peak_idx][0] + (width - 1) * 10 + 1)
+    can_batch_full = (
+        all_peaks_nonempty
+        and bool(full_cols_expected)
+        and full_cols_expected == list(range(all_cols_count))
+    )
+    full_batch_indices: list[int] = []
+
+    def _flush_full_batch() -> None:
+        if not full_batch_indices:
+            return
+        idx_arr = np.asarray(full_batch_indices, dtype=np.intp)
+        diff = features[idx_arr, None, :].astype(np.float64, copy=False) - centroid_matrix[None, :, :].astype(np.float64, copy=False)
+        dist2 = np.sum(diff * diff, axis=2)
+        nearest_arr = np.argmin(dist2, axis=1)
+        if max_distance is not None:
+            min_dist2 = dist2[np.arange(len(full_batch_indices)), nearest_arr]
+            too_far = min_dist2 / all_cols_count > max_distance
+            for orig_idx, n_i, reject in zip(full_batch_indices, nearest_arr.tolist(), too_far.tolist()):
+                if not reject:
+                    assigned_by_idx[orig_idx] = centroid_ids[n_i]
+        else:
+            for orig_idx, n_i in zip(full_batch_indices, nearest_arr.tolist()):
+                assigned_by_idx[orig_idx] = centroid_ids[n_i]
+        full_batch_indices.clear()
 
     for idx, read_id in enumerate(read_ids):
-        overlaps = read_peak_overlap_weights(reads[idx], peaks)
-        overlapping_peaks = [i for i, weight in enumerate(overlaps) if weight > 0]
-        if not overlapping_peaks:
-            _mark_unassigned(read_id)
+        read = reads[idx]
+        if can_batch_full and not read.get("live_lift"):
+            ivs = read.get("intervals")
+            if type(ivs) is IntColumn:
+                if ivs.width is not None and ivs.width >= 2 and len(ivs):
+                    arr = ivs.array
+                    if int(arr[0, 0]) <= min_peak_start and int(arr[-1, 1]) >= max_spatial_end:
+                        full_batch_indices.append(idx)
+                        if len(full_batch_indices) >= 2048:
+                            _flush_full_batch()
+                        continue
+            elif ivs and isinstance(ivs, (list, tuple)) and len(ivs[0]) >= 2 and len(ivs[-1]) >= 2:
+                if ivs[0][0] <= min_peak_start and ivs[-1][1] >= max_spatial_end:
+                    full_batch_indices.append(idx)
+                    if len(full_batch_indices) >= 2048:
+                        _flush_full_batch()
+                    continue
+
+        intervals = read.get("intervals")
+        if not intervals:
             continue
-        if not aggressive and len(overlapping_peaks) < n_peaks:
-            _mark_unassigned(read_id)
+        spans = read_body_spans(read)
+        if not spans:
             continue
 
-        spans = read_body_spans(reads[idx])
-        cols: list[int] = []
-        for peak_idx, offset, width, is_class in slices:
-            if not overlaps[peak_idx]:
-                continue
-            if is_class:
-                # Class bits summarize the observed part of the entire peak;
-                # they are not positions on the spatial sampling grid.
-                cols.extend(range(offset, offset + width))
-            else:
-                left = int(peaks[peak_idx][0])
-                cols.extend(offset + j for j in range(width)
-                            if any(a <= left + j * 10 < b for a, b in spans))
-        if not cols:
-            _mark_unassigned(read_id)
-            continue
-        vec = features[idx, cols]
-        cmat = centroid_matrix[:, cols]
+        if len(spans) == 1:
+            sa, sb = spans[0]
+            overlaps = [sa < pe and sb > ps for ps, pe in peak_bounds]
+        else:
+            overlaps = [
+                any(sa < pe and sb > ps for sa, sb in spans)
+                for ps, pe in peak_bounds
+            ]
 
-        distances = np.linalg.norm(cmat - vec[None, :], axis=1)
-        nearest = int(np.argmin(distances))
-        if max_distance is not None and float(distances[nearest]) ** 2 / len(cols) > max_distance:
-            _mark_unassigned(read_id)
+        n_overlaps = sum(overlaps)
+        if n_overlaps == 0 or (not aggressive and n_overlaps < n_peaks):
             continue
-        cluster = centroid_ids[nearest]
-        assignments[read_id] = cluster
-        cluster_counts[cluster] = cluster_counts.get(cluster, 0) + 1
 
+        row_mask = obs_mask[idx]
+        row_cols = 0
+        if len(spans) == 1:
+            sa, sb = spans[0]
+            for peak_idx, offset, width, is_class, left in slice_meta:
+                if not overlaps[peak_idx] or width <= 0:
+                    continue
+                if is_class:
+                    row_mask[offset:offset + width] = True
+                    row_cols += width
+                else:
+                    lo = (sa - left + 9) // 10
+                    if lo < 0:
+                        lo = 0
+                    hi = (sb - left + 9) // 10
+                    if hi > width:
+                        hi = width
+                    if hi > lo:
+                        row_mask[offset + lo:offset + hi] = True
+                        row_cols += hi - lo
+        else:
+            for peak_idx, offset, width, is_class, left in slice_meta:
+                if not overlaps[peak_idx] or width <= 0:
+                    continue
+                if is_class:
+                    row_mask[offset:offset + width] = True
+                else:
+                    for sa, sb in spans:
+                        lo = (sa - left + 9) // 10
+                        if lo < 0:
+                            lo = 0
+                        hi = (sb - left + 9) // 10
+                        if hi > width:
+                            hi = width
+                        if hi > lo:
+                            row_mask[offset + lo:offset + hi] = True
+            row_cols = int(row_mask.sum())
+
+        if row_cols == 0:
+            continue
+        eligible_indices.append(idx)
+        col_counts.append(row_cols)
+
+    if eligible_indices:
+        k_clusters = centroid_matrix.shape[0]
+        chunk_size = max(64, min(2048, 2_000_000 // max(1, k_clusters * max(1, n_cols))))
+        cmat64 = centroid_matrix.astype(np.float64, copy=False)
+        for start_i in range(0, len(eligible_indices), chunk_size):
+            batch_idx = eligible_indices[start_i:start_i + chunk_size]
+            batch_counts = col_counts[start_i:start_i + chunk_size]
+            idx_arr = np.asarray(batch_idx, dtype=np.intp)
+            x_batch = features[idx_arr].astype(np.float64, copy=False)
+            m_batch = obs_mask[idx_arr]
+            diff = x_batch[:, None, :] - cmat64[None, :, :]
+            diff *= m_batch[:, None, :]
+            dist2 = np.sum(diff * diff, axis=2)
+            nearest_arr = np.argmin(dist2, axis=1)
+            for pos, orig_idx in enumerate(batch_idx):
+                nearest = int(nearest_arr[pos])
+                if max_distance is not None and float(dist2[pos, nearest]) / batch_counts[pos] > max_distance:
+                    continue
+                assigned_by_idx[orig_idx] = centroid_ids[nearest]
+
+    _flush_full_batch()
+    assignments: dict[str, int] = {}
+    cluster_counts: dict[int, int] = {}
+    for rid, cl in zip(read_ids, assigned_by_idx):
+        assignments[rid] = cl
+        cluster_counts[cl] = cluster_counts.get(cl, 0) + 1
     return {
         "assignments": assignments,
         "cluster_counts": cluster_counts,
@@ -212,14 +333,24 @@ def build_pattern_to_cluster(cluster_patterns: dict) -> dict:
 
 def read_peak_overlap_weights(read: dict, peaks: list[list[int]]) -> tuple[int, ...]:
     """Return per-peak overlap widths between one read and cluster-defining peaks."""
-    intervals = [iv for iv in read.get("intervals", []) if len(iv) >= 2]
+    intervals = read.get("intervals")
     if not intervals:
         return tuple(0 for _ in peaks)
-
-    weights = []
-    for peak_start, peak_end in peaks:
-        weights.append(body_overlap(read, int(peak_start), int(peak_end)))
-    return tuple(weights)
+    if type(intervals) is IntColumn:
+        if intervals.width is None or intervals.width < 2:
+            return tuple(0 for _ in peaks)
+    elif not any(len(iv) >= 2 for iv in intervals):
+        return tuple(0 for _ in peaks)
+    spans = read_body_spans(read)
+    if not spans:
+        return tuple(0 for _ in peaks)
+    if len(spans) == 1:
+        a, b = spans[0]
+        return tuple(max(0, min(int(pe), b) - max(int(ps), a)) for ps, pe in peaks)
+    return tuple(
+        sum(max(0, min(int(pe), b) - max(int(ps), a)) for a, b in spans)
+        for ps, pe in peaks
+    )
 
 
 def read_accessibility_pattern(
@@ -415,7 +546,6 @@ def assign_reads_to_cluster_patterns(
             assignments[read_id] = UNASSIGNED_CLUSTER_ID
             cluster_counts[UNASSIGNED_CLUSTER_ID] = cluster_counts.get(UNASSIGNED_CLUSTER_ID, 0) + 1
             continue
-        spans = [iv for iv in read.get("intervals", []) if len(iv) >= 2]
         pattern_bits = []
         for peak_idx, offset, width, is_class in pattern_slices:
             if width <= 0:

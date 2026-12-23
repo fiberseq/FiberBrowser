@@ -307,11 +307,35 @@ def _reachable(state, dataset):
 
 
 def _scan(contigs, deadline: float, chrom: Optional[str] = None, start: Optional[int] = None,
-          end: Optional[int] = None, read_cap: int = 0, record_cap: int = 0) -> tuple[dict, int, bool]:
+          end: Optional[int] = None, read_cap: int = 0, record_cap: int = 0,
+          bam_threads: int = 1) -> tuple[dict, int, bool]:
     """{contig: sorted [(start, end)]} of primary reads; reads seen; whether cut short."""
+    from contextlib import nullcontext
+    from services import bam_handles as _bam_handles
+    from services.graph_lift import lift_hidden_predicate
+    from services.signal_evidence import (
+        record_keeps_signal,
+        request_hide_uncalled,
+        request_include_duplicates,
+        request_include_qcfail,
+        request_min_fp_quality,
+        signal_filter_key,
+        signal_header,
+    )
+
     out: dict = {}
     seen = 0
     records = 0
+    include_dups = request_include_duplicates()
+    include_qcfail = request_include_qcfail()
+    hide_uncalled = request_hide_uncalled()
+    min_fp_q = request_min_fp_quality()
+    has_signal_filter = any(signal_filter_key())
+    check_calls = bool(hide_uncalled) or int(min_fp_q or 0) > 0
+    reject_mask = 0x4 | 0x100 | 0x800 | (0 if include_qcfail else 0x200) | (0 if include_dups else 0x400)
+    use_transient_ok = bam_threads > 1 and get_bam_handle is _bam_handles.get_bam_handle
+    cap_records = record_cap or SCAN_RECORD_CAP
+    cap_reads = read_cap or SCAN_READ_CAP
 
     def stop() -> tuple[dict, int, bool]:
         for rows_ in out.values():
@@ -323,42 +347,51 @@ def _scan(contigs, deadline: float, chrom: Optional[str] = None, start: Optional
             continue
         if time.monotonic() > deadline:
             return stop()
-        bam = get_bam_handle(c.path)
-        if bam is None:
-            continue
         lo = max(0, int(start)) if start is not None else 0
         hi = min(int(end), c.size) if end is not None else c.size
         if hi <= lo:
             continue
+        ctx = (
+            _bam_handles.transient_bam_handle(c.path, threads=bam_threads)
+            if (use_transient_ok and os.path.isfile(c.path))
+            else nullcontext(get_bam_handle(c.path))
+        )
         rows = out.setdefault(c.contig, [])
-        from services.graph_lift import lift_hidden_predicate
-        from services.signal_evidence import record_keeps_signal, signal_header
-        hidden = lift_hidden_predicate(getattr(bam, "header", None))
-        provenance = signal_header(getattr(bam, "header", None))
         try:
-            for read in bam.fetch(c.contig, lo, hi):
-                records += 1
-                # Every record counts toward the limits, kept or not (a contig of
-                # secondary alignments must not be read to its end).
-                if records >= (record_cap or SCAN_RECORD_CAP) or ((records & 1023) == 0 and time.monotonic() > deadline):
-                    return stop()
-                if read.is_unmapped or read.is_secondary or read.is_supplementary:
+            with ctx as bam:
+                if bam is None:
                     continue
-                if hidden is not None and hidden(read):
-                    continue
-                # The read track's duplicate / QC-fail toggles, signal filters and Min footprints' uncalled-read
-                # rule (request). Not its threshold: finding where the data is is navigation (amplicon reads often
-                # carry fewer calls than the default), and opening a region applies the view's filters, auto-relax
-                # included (3.1.3).
-                if (not record_passes_read_policy(read) or not record_keeps_signal(read, provenance)
-                        or not record_passes_call_rule(read, min_footprints=0)):
-                    continue
-                rs = int(read.reference_start)
-                re_ = int(read.reference_end or rs + 1)
-                rows.append((rs, re_))
-                seen += 1
-                if seen >= (read_cap or SCAN_READ_CAP):
-                    return stop()
+                hidden = lift_hidden_predicate(getattr(bam, "header", None))
+                provenance = signal_header(getattr(bam, "header", None)) if has_signal_filter else None
+                for read in bam.fetch(c.contig, lo, hi):
+                    records += 1
+                    # Every record counts toward the limits, kept or not (a contig of
+                    # secondary alignments must not be read to its end).
+                    if records >= cap_records or ((records & 1023) == 0 and time.monotonic() > deadline):
+                        return stop()
+                    flag = getattr(read, "flag", None)
+                    if type(flag) is int:
+                        if flag & reject_mask:
+                            continue
+                    else:
+                        if read.is_unmapped or read.is_secondary or read.is_supplementary:
+                            continue
+                        if not record_passes_read_policy(read, include_duplicates=include_dups, include_qcfail=include_qcfail):
+                            continue
+                    if hidden is not None and hidden(read):
+                        continue
+                    if has_signal_filter and not record_keeps_signal(read, provenance):
+                        continue
+                    if check_calls and not record_passes_call_rule(
+                        read, hide_uncalled=hide_uncalled, min_footprints=0, min_fp_quality=min_fp_q,
+                    ):
+                        continue
+                    rs = int(read.reference_start)
+                    re_ = int(read.reference_end or rs + 1)
+                    rows.append((rs, re_))
+                    seen += 1
+                    if seen >= cap_reads:
+                        return stop()
         except Exception:
             continue
     for rows in out.values():
@@ -549,6 +582,23 @@ def _request_signal_filters() -> tuple:
     return signal_filter_key()
 
 
+def _gtf_cache_key(state):
+    """Stable annotation cache identity across session reloads of the same GTF file."""
+    gtf_data = getattr(state, "gtf_data", None)
+    if gtf_data is None:
+        return None
+    gtf_path = getattr(state, "gtf_path", None)
+    if isinstance(gtf_path, str) and gtf_path and os.path.isfile(gtf_path):
+        try:
+            st = os.stat(gtf_path)
+            tx = gtf_data.get("transcripts") if isinstance(gtf_data, dict) else None
+            n_tx = len(tx) if tx is not None else 0
+            return ("file", os.path.abspath(gtf_path), st.st_mtime_ns, st.st_size, n_tx)
+        except OSError:
+            pass
+    return ("mem", id(gtf_data))
+
+
 def detect_regions(state, dataset_id: str, *, chrom: Optional[str] = None, start: Optional[int] = None,
                    end: Optional[int] = None, min_reads: Optional[int] = None,
                    max_regions: int = MAX_REGIONS, force: bool = False) -> dict:
@@ -600,9 +650,10 @@ def detect_regions(state, dataset_id: str, *, chrom: Optional[str] = None, start
                               f"{format_distance(VIEW_MAX_BP)} or less instead."}
     note = None
     total = int(sum(mapped.values()))
+    bam_threads = int((getattr(state, "performance", None) or {}).get("bam_threads", 1) or 1)
     key = (tuple(sorted(dataset.paths)), base["fingerprint"], genome, tuple(sorted((c.contig, c.size) for c in contigs)),
            chrom, start if view else None, end if view else None, min_reads, max_regions, force,
-           id(getattr(state, "gtf_data", None)), _request_hide_uncalled(), _request_read_policy(),
+           _gtf_cache_key(state), _request_hide_uncalled(), _request_read_policy(),
            _request_signal_filters())
     cached = _CACHE.get(key)
     if cached is not None:
@@ -614,7 +665,8 @@ def detect_regions(state, dataset_id: str, *, chrom: Optional[str] = None, start
         amplicons = False
         if total <= AUTO_MAX_READS:
             densest = max(contigs, key=lambda c: c.weight)
-            sample, sampled, _cut = _scan([densest], deadline, densest.contig, None, None, read_cap=PRECHECK_READS)
+            sample, sampled, _cut = _scan([densest], deadline, densest.contig, None, None,
+                                          read_cap=PRECHECK_READS, bam_threads=bam_threads)
             amplicons = _amplicon_like(_clusters(sample), sampled, max(3, int(sampled * 0.002)))
         if not amplicons:
             sv, found = _index_regions(contigs, max_regions)
@@ -635,7 +687,8 @@ def detect_regions(state, dataset_id: str, *, chrom: Optional[str] = None, start
                     # The index counts every record. A region is published only once it holds at least ``floor``
                     # reads the read panel shows (read policy, signal filters, uncalled rule): read until that
                     # many are found, then stop.
-                    _rows, eligible, cut = _scan(contigs, deadline, contig, rs, re_, read_cap=floor)
+                    _rows, eligible, cut = _scan(contigs, deadline, contig, rs, re_,
+                                                 read_cap=floor, bam_threads=bam_threads)
                     if eligible < floor:
                         if cut:
                             unchecked += 1          # stopped (time or record cap) before it could tell: left out, said so
@@ -668,7 +721,8 @@ def detect_regions(state, dataset_id: str, *, chrom: Optional[str] = None, start
                 "reason": f"This dataset has {total:,} reads, too many to scan whole "
                           f"(at most {AUTO_MAX_READS:,}): find regions on one chromosome or in the view."}
     intervals, seen, partial = _scan(contigs, deadline, chrom, start if view else None, end if view else None,
-                                     read_cap=FORCE_READ_CAP if force else 0, record_cap=FORCE_RECORD_CAP if force else 0)
+                                     read_cap=FORCE_READ_CAP if force else 0, record_cap=FORCE_RECORD_CAP if force else 0,
+                                     bam_threads=bam_threads)
     if force:
         note = f"Scanned anyway: read {seen:,} reads" + (" (stopped at the read or time limit)." if partial else ".")
     elif partial:

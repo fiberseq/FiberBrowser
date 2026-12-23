@@ -1,5 +1,8 @@
 import { maxTerminalGapOf } from '../../utils/readPolicyKey';
 import { useConfirmedQualityFilters } from '../../hooks/useQualityFilterSync';
+import { carrierMenuEntries, handleCarrierMenu } from './carriers/menu';
+import { GraphQuantCard } from './carriers/GraphQuantCard';
+import { CarrierNotice } from './carriers/CarrierNotice';
 import { usePanelActive } from '../../hooks/usePanelDisplayStore';
 import { clearPanelReadState, graphRelaxKind, reportPanelReadState } from '../../utils/minFootprintsAutoRelax';
 import { useConfirmedReadSettings } from '../../hooks/useReadSettingsSync';
@@ -41,6 +44,7 @@ import { MAX_READ_PRIMITIVES, packMolecules, placeReads, placementIndex, type Pa
 import { addGraphRegion, drawRunOutlines, runOutlines } from './runOutlines';
 import { drawableHits, drawHubOutlines, hubGraphOutlines, hubOutlineAt, hubOutlineText, selectFromGraph } from '../hub/graphHits';
 import { useHubData } from '../hub/hubData';
+import { hubSelection } from '../hub/hubSelectionStore';
 import { bandHeight, describeReadHit, drawReadBandLabels, drawReads, effectiveReadLayers, emptyDrawStats, READ_ROW_GAP, READ_ROW_HEIGHT, type ReadDrawStats, type ReadHit, type ReadLayers } from './readCanvas';
 import { chromatinStyle } from './chromatinStyle';
 import { withLayerColours } from '../../utils/layerColourFollow';
@@ -190,6 +194,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
   // Graph mode of a dataset panel (DESIGN_GRAPH_PRIMARY §1): the panel's own viewport is the only authority, its
   // members' reads are drawn in sub-bands with their own state; the standalone graph-view panel is unchanged.
   const hostMode = isHost(panel);
+  const quantOpenHere = useBrowserStore(s => Boolean(panelId && s.graphQuant?.open?.panelId === panelId));
   const regs = status?.registrations ?? [];
   const reg: GraphRegistration | null = (state?.registrationId ? regs.find(r => r.id === state.registrationId) : null) ?? null;
   const problem = state ? restoreProblem(state, regs) : null;
@@ -767,7 +772,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
     state?.targetBinding ?? null, reversed) : []), [hostMode, graphRun, scene, state?.registrationId, state?.targetBinding, reversed]);
   // Feature hub hits on graph columns (G1): the hub's hits in view, the selected ones bold; a click selects one.
   const hubHits = useHubData(s => s.hits);
-  const hubSelected = useBrowserStore(s => s.featureHub?.selected);
+  const hubSelected = useBrowserStore(s => hubSelection(s));
   const hubOutlines = useMemo(() => hubGraphOutlines(scene ?? null, response?.result, state?.registrationId ?? null,
     state?.targetBinding ?? null, reversed, drawableHits(hubSelected), viewport?.contig ?? null), [scene, response, state?.registrationId, state?.targetBinding, reversed, hubHits, hubSelected, viewport?.contig]); // eslint-disable-line react-hooks/exhaustive-deps
   const laneCount = model?.rows.length ?? state?.selectedPathKeys.length ?? 0;
@@ -1238,6 +1243,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
         title: 'Also a plain click on it' });
     }
     if (sel.target) entries.push({ kind: 'item', action: 'sel:focus', icon: 'target', label: `Focus the target ${sel.target.end === sel.target.start ? 'boundary' : 'span'}` });
+    entries.push(...carrierMenuEntries(sel));   // 3.2: Quantify this insertion…, Carriers (features/graphPanel/carriers)
     if (menuPlacements.length) {
       const byPath = placementsByPath(menuPlacements);
       const sub: { kind: "item"; action: string; icon: string; label: string; title?: string }[] = [];
@@ -1442,6 +1448,7 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
         selectGraph(sel, false);
         return;
       }
+      if (action.startsWith('gc:')) { handleCarrierMenu(action, sel, panelId, setSiteSortError); return; }
       if (action.startsWith('src:')) {
         const [, how, idx, into] = action.split(':');
         const pl = menuPlacements[Number(idx)];
@@ -1642,6 +1649,8 @@ export function GraphPanel({ panelId, width: widthProp, height: heightProp }: An
       style={{ height: bodyHeight }}
       onContextMenu={e => { if (!(e.target instanceof HTMLCanvasElement)) { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); } }}>
       {partsOpen && graphRun?.graph?.hostPanelId === panelId && <GraphPartsDialog run={graphRun} onClose={() => setPartsOpen(false)} />}
+      {quantOpenHere && <GraphQuantCard />}
+      {hostMode && <CarrierNotice />}
       {body}
       {spanningOnlyNote && <div role="note" data-testid="graph-spanning-note" className="px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
         Spanning reads only isn't applied in graph mode</div>}

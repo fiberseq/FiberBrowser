@@ -24,11 +24,14 @@ export interface BarHit { measure: string; group: string; x0: number; x1: number
 export function quantPanels(r: QuantResult, spec: QuantSpec): Array<{ key: string; label: string; measures: QuantMeasureInfo[] }> {
   const order = quantOrder(r, spec).measures;
   const out: Array<{ key: string; label: string; measures: QuantMeasureInfo[] }> = [];
+  const multi = r.measures.some(m => m.window);
   for (const id of order) {
     const m = r.measures.find(x => x.id === id)!;
-    const label = axisLabelOf(m, spec);
-    const p = out.find(x => x.label === label);
-    if (p) p.measures.push(m); else out.push({ key: label, label, measures: [m] });
+    // Several windows: one panel per measure (and statistic), its bars one per window in the window's colour.
+    const label = multi ? `${r.measures.find(x => x.baseId === m.baseId)?.label ?? m.label} · ${axisLabelOf(m, spec)}` : axisLabelOf(m, spec);
+    const key = multi ? `${m.baseId}|${m.stat ?? 'mean'}` : label;
+    const p = out.find(x => x.key === key);
+    if (p) p.measures.push(m); else out.push({ key, label, measures: [m] });
   }
   return out;
 }
@@ -57,7 +60,8 @@ export function drawQuant(ctx: CanvasRenderingContext2D, w: number, h: number, r
     if (lo < ref) lo -= (hi - lo) * 0.03;
     const yOf = (v: number) => top + PAD.t + plotH - ((v - lo) / (hi - lo)) * plotH;
     const nG = Math.max(1, groups.length), nM = panel.measures.length;
-    const mColor = (m: QuantMeasureInfo, i: number) => measureColor(m) ?? MEASURE_PALETTE[i % MEASURE_PALETTE.length];
+    const mColor = (m: QuantMeasureInfo, i: number) => m.window?.color ?? measureColor(m) ?? MEASURE_PALETTE[i % MEASURE_PALETTE.length];
+    const legendText = (m: QuantMeasureInfo) => (m.window ? `${m.window.name}${m.window.stat !== 'mean' ? ` · ${m.window.stat}` : ''}` : m.label);
     const slot = plotW / nG;
     const xOf = (gi: number) => PAD.l + (gi + 0.5) * slot;
     ctx.font = '9px sans-serif';
@@ -71,18 +75,18 @@ export function drawQuant(ctx: CanvasRenderingContext2D, w: number, h: number, r
     ctx.save(); ctx.strokeStyle = o.dark ? 'rgba(240,239,236,0.55)' : 'rgba(31,31,30,0.5)'; ctx.setLineDash([4, 3]);
     ctx.beginPath(); ctx.moveTo(PAD.l, yOf(ref)); ctx.lineTo(PAD.l + plotW, yOf(ref)); ctx.stroke(); ctx.restore();
     // Legend: measures (when more than one share the panel).
-    if (nM > 1) {
+    if (nM > 1 || panel.measures.some(m => m.window)) {
       let lx = PAD.l;
       ctx.textAlign = 'left';
       for (const [mi, m] of panel.measures.entries()) {
         ctx.fillStyle = mColor(m, mi); ctx.fillRect(lx, top + 4, 8, 8);
-        ctx.fillStyle = ink; const t = m.label.length > 22 ? `${m.label.slice(0, 21)}…` : m.label;
+        ctx.fillStyle = ink; const lt = legendText(m); const t = lt.length > 22 ? `${lt.slice(0, 21)}…` : lt;
         ctx.fillText(t, lx + 11, top + 11); lx += 16 + ctx.measureText(t).width;
         if (lx > w - 60) break;
       }
     }
     const bw = Math.min(28, (slot * 0.8) / nM);
-    const colorOf = (m: QuantMeasureInfo, g: { color?: string }) => (nM > 1 ? mColor(m, panel.measures.indexOf(m)) : g.color ?? measureColor(m)) ?? '#52514e';
+    const colorOf = (m: QuantMeasureInfo, g: { color?: string }) => (m.window ? m.window.color : nM > 1 ? mColor(m, panel.measures.indexOf(m)) : g.color ?? measureColor(m)) ?? '#52514e';
     if (spec.chart === 'line') {
       for (const [mi, m] of panel.measures.entries()) {
         ctx.strokeStyle = mColor(m, mi); ctx.lineWidth = 1.5; ctx.beginPath();
@@ -159,7 +163,9 @@ export function QuantChart({ result, spec, width, dark = false, filename, tsv, s
       data-values={JSON.stringify(shown.map(s => (s.v == null ? null : +s.v.toPrecision(6))))}
       data-intervals={JSON.stringify(shown.map(s => (s.lo == null || s.hi == null ? null : [+s.lo.toPrecision(6), +s.hi.toPrecision(6)])))}
       data-low={JSON.stringify(result.cells.map(c => c.low))} data-cells={JSON.stringify(result.cells.map(c => `${c.measure}|${c.group}`))}
-      data-n={JSON.stringify(result.cells.map(c => c.n))}>
+      data-n={JSON.stringify(result.cells.map(c => c.n))}
+      data-window-colors={JSON.stringify([...new Set(result.measures.map(m => m.window?.color).filter(Boolean))])}
+      data-windows={JSON.stringify(result.cells.map(c => result.measures.find(m => m.id === c.measure)?.window?.id ?? null))}>
       <canvas ref={ref} style={{ width: W, height: H, cursor: onPick ? 'pointer' : undefined }} data-testid="quant-chart-canvas"
         onClick={e => {
           if (!onPick) return;

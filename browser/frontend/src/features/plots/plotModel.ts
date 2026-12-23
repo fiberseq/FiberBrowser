@@ -16,12 +16,12 @@ import { COMPARE_MODES, type CompareMode } from './compare';
 import type { ProfileNormalization } from './profileEngine';
 import { DEFAULT_BED_SETTINGS, normalizeBedSettings, type BedSettings } from './bedRegions';
 import { DEFAULT_SUMMARY, normalizeSummary, type SummarySettings } from './summary';
-import { normalizeQuantSpec, normalizeQuantWindow } from '../windowQuant/spec';
+import { normalizeNamedWindows, normalizeQuantSpec, normalizeQuantWindow } from '../windowQuant/spec';
 import { normalizeAxisFrame } from '../windowQuant/axisFrame';
 
 export type PlotType = 'size-enrichment' | 'vplot' | 'metaprofile' | 'heatmap' | 'size-histogram' | 'differential' | 'nuc-spacing' | 'co-accessibility';
 export type PlotWhere = 'view' | 'features' | 'bed' | 'random';
-export type PlotGroupBy = 'none' | 'dataset' | 'cluster' | 'classes' | 'read-groups' | 'bed';
+export type PlotGroupBy = 'none' | 'dataset' | 'cluster' | 'classes' | 'read-groups';
 export type PlotCompare = 'off' | 'diff' | 'log2ratio';
 
 /** A locus a plot is pinned to (or was computed for). `genome` null: the main reference. */
@@ -172,10 +172,14 @@ export interface SuppliedSpec {
 export interface QuantRecord {
   spec: import('../windowQuant/spec').QuantSpec;
   window: import('../windowQuant/spec').QuantWindow | null;
-  bounds: { chrom: string; from: number; to: number; kind: 'window' | 'region' | 'sites' };
+  bounds: { chrom: string; from: number; to: number; kind: 'window' | 'region' | 'sites' | 'hits' };
   /** The axis frame (a relative window is relative to this anchor) and the anchor as resolved when computed. */
   axis?: import('../windowQuant/axisFrame').AxisFrame;
   anchor?: { pos: number; strand: '+' | '-'; name: string } | null;
+  /** Several named windows (each its own box and bars): their names, spans, statistics, colours and measures. */
+  windows?: import('../windowQuant/spec').NamedWindow[];
+  /** Bounds 'hits': the selected hits as they were when computed (so the kept card is reproducible). */
+  hits?: Array<{ id: string; label: string; chrom: string; from: number; to: number }>;
 }
 
 export function normalizeQuantRecord(raw: unknown): QuantRecord | null {
@@ -183,10 +187,16 @@ export function normalizeQuantRecord(raw: unknown): QuantRecord | null {
   const r = raw as Record<string, unknown>;
   const b = r.bounds && typeof r.bounds === 'object' ? r.bounds as Record<string, unknown> : null;
   if (!b || typeof b.chrom !== 'string' || !Number.isFinite(Number(b.from)) || !Number.isFinite(Number(b.to))) return null;
-  const kind = b.kind === 'window' || b.kind === 'sites' ? b.kind : 'region';
+  const kind = b.kind === 'window' || b.kind === 'sites' || b.kind === 'hits' ? b.kind : 'region';
   const a = r.anchor && typeof r.anchor === 'object' ? r.anchor as Record<string, unknown> : null;
   const anchor = a && Number.isFinite(Number(a.pos)) ? { pos: Number(a.pos), strand: a.strand === '-' ? '-' as const : '+' as const, name: typeof a.name === 'string' ? a.name.slice(0, 200) : '' } : null;
-  return { spec: normalizeQuantSpec(r.spec), window: normalizeQuantWindow(r.window), bounds: { chrom: b.chrom, from: Number(b.from), to: Number(b.to), kind },
+  const windows = normalizeNamedWindows(r.windows);
+  const hits = (Array.isArray(r.hits) ? r.hits : []).slice(0, 5000).flatMap((h: unknown) => {
+    const x = h && typeof h === 'object' ? h as Record<string, unknown> : null;
+    return x && typeof x.chrom === 'string' && Number.isFinite(Number(x.from)) && Number.isFinite(Number(x.to)) && Number(x.to) > Number(x.from)
+      ? [{ id: String(x.id ?? ''), label: String(x.label ?? x.id ?? ''), chrom: x.chrom, from: Number(x.from), to: Number(x.to) }] : [];
+  });
+  return { ...(windows.length ? { windows } : {}), ...(hits.length ? { hits } : {}), spec: normalizeQuantSpec(r.spec), window: normalizeQuantWindow(r.window), bounds: { chrom: b.chrom, from: Number(b.from), to: Number(b.to), kind },
     ...(r.axis ? { axis: normalizeAxisFrame(r.axis) } : {}), ...(anchor ? { anchor } : {}) };
 }
 
@@ -472,8 +482,15 @@ export const PLOT_TYPES: readonly PlotTypeInfo[] = [
   { type: 'size-histogram', label: 'Size histogram', available: true, help: 'Footprint sizes over the view, selected features or BED region sets, one line per group: counts or bp covered, by midpoint, overlap or clipped, raw, fraction or per read.' },
   { type: 'differential', label: 'Differential features', available: true,
     help: 'One test per feature (peaks, footprint classes, nucleosome geometries) between A and B: the share of reads open or occupied, Fisher / chi-squared or CMH, BH q; volcano, MA and a table.' },
-  { type: 'nuc-spacing', label: 'Nucleosome spacing', available: false, phase: 5, help: 'Nucleosome repeat, autocorrelation and patches: open them from the Nucleosomes panel (Open in Plots on each chart); its run computes them.' },
   { type: 'co-accessibility', label: 'Co-accessibility', available: true, help: 'Position × position co-opening over the view, per dataset (the Co-accessibility panel\'s numbers): correlation on RdBu centred on 0, the others on magma; Compare A − B.' },
+];
+
+/**
+ * Types only a panel sends (supplied plots, features/plots/supplied): no Type pill in the builder. Nucleosome spacing
+ * (repeat length, autocorrelation, patches) comes from the Nucleosomes panel's Open in Plots; its run computes them.
+ */
+export const SUPPLIED_PLOT_TYPES: readonly PlotTypeInfo[] = [
+  { type: 'nuc-spacing', label: 'Nucleosome spacing', available: true, help: 'Nucleosome repeat, autocorrelation and patches, sent by the Nucleosomes panel (Open in Plots on each chart); its run computes them.' },
 ];
 
 export const PLOT_WHERE: readonly { value: PlotWhere; label: string; available: boolean; phase?: number; help: string; types?: readonly PlotType[] }[] = [
@@ -490,7 +507,6 @@ export const PLOT_GROUP_BY: readonly { value: PlotGroupBy; label: string; availa
   { value: 'cluster', label: 'Cluster', available: true, help: 'One plot per cluster of the current clustering.' },
   { value: 'classes', label: 'Selected classes', available: true, help: 'One group per selected footprint class (or feature): the reads that are members (a read can be in several).' },
   { value: 'read-groups', label: 'Read groups', available: true, help: 'One group per split panel (Split into panels: alleles, SV carriers, patterns): its reads.' },
-  { value: 'bed', label: 'BED file', available: false, phase: 3, help: 'Each BED file a group.' },
 ];
 
 export const PLOT_COMPARE: readonly { value: PlotCompare; label: string; available: boolean; phase?: number; help: string; types?: readonly PlotType[] }[] = [
@@ -515,7 +531,7 @@ export function whereBlockedReason(w: (typeof PLOT_WHERE)[number], type: PlotTyp
 /** Whether a Group by choice works for a plot type (None: profiles only for now). */
 export const groupAvailable = (g: (typeof PLOT_GROUP_BY)[number], type: PlotType): boolean => g.available && (!g.types || g.types.includes(type))
   // Differential features compare two groups: datasets, clusters, or read groups / classes.
-  && !(type === 'differential' && (g.value === 'none' || g.value === 'bed'))
+  && !(type === 'differential' && g.value === 'none')
   // Co-accessibility: per dataset, or the datasets pooled (the panel's Combined).
   && !(type === 'co-accessibility' && g.value !== 'dataset' && g.value !== 'none');
 
@@ -530,7 +546,7 @@ export const MARK_SOURCES = new Set(['m6a', 'mod', 'm5c']);
 export const isSizeType = (t: PlotType): boolean => t === 'size-enrichment' || t === 'vplot';
 export const isProfileType = (t: PlotType): boolean => t === 'metaprofile' || t === 'heatmap';
 export const isLineType = (t: PlotType): boolean => t === 'metaprofile' || t === 'size-histogram';
-export const plotTypeInfo = (t: PlotType): PlotTypeInfo => PLOT_TYPES.find(p => p.type === t) ?? PLOT_TYPES[0];
+export const plotTypeInfo = (t: PlotType): PlotTypeInfo => PLOT_TYPES.find(p => p.type === t) ?? SUPPLIED_PLOT_TYPES.find(p => p.type === t) ?? PLOT_TYPES[0];
 const viewOfType = (t: PlotType): FootprintSizeView => (t === 'vplot' ? 'vplot' : 'enrichment');
 
 let counter = 0;
@@ -548,10 +564,11 @@ export function sizeSettingsForType(type: PlotType, base: FootprintSizeSettings 
 /** A new plot: Size enrichment of all footprints in the current view, by dataset, following the view. */
 export function newPlot(patch: Partial<PlotSpec> = {}): PlotSpec {
   const type = patch.type ?? 'size-enrichment';
-  return normalizePlot({
+  // (A new plot of a panel-only type, nuc-spacing, is a panel's supplied plot: not a retired builder choice.)
+  return { ...normalizePlot({
     id: newPlotId(), name: '', type, source: ALL_FOOTPRINTS, where: type === 'heatmap' ? 'features' : 'view', groupBy: 'dataset', compare: 'off',
     compareMode: 'auto', compareAB: null, pinned: null, size: sizeSettingsForType(type), profile: DEFAULT_PROFILE_SETTINGS, heatmap: DEFAULT_HEATMAP_SETTINGS, hist: DEFAULT_HISTOGRAM_SETTINGS, bed: DEFAULT_BED_SETTINGS, diff: DEFAULT_DIFF_SETTINGS, coacc: DEFAULT_COACC_SETTINGS, sampling: DEFAULT_SAMPLING, summary: DEFAULT_SUMMARY, ...patch,
-  });
+  }), type };
 }
 
 /** Set a plot's type (the size types switch between their view presets; others keep the settings). */
@@ -571,13 +588,30 @@ export function withType(plot: PlotSpec, type: PlotType): PlotSpec {
     return { ...plot, type, size, source, sources, where: 'view', compare: plot.compare === 'diff' ? 'diff' : 'off', groupBy };
   }
   if (type === 'differential') {
-    const groupBy = plot.groupBy === 'none' || plot.groupBy === 'bed' ? 'dataset' : plot.groupBy;
+    const groupBy = plot.groupBy === 'none' ? 'dataset' : plot.groupBy;
     return { ...plot, type, size, source, sources, where: 'view', compare: 'off', groupBy };
   }
   return { ...plot, type, size, source, sources, where };
 }
 
-const PLOT_TYPE_SET = new Set<PlotType>(PLOT_TYPES.map(p => p.type));
+const PLOT_TYPE_SET = new Set<PlotType>([...PLOT_TYPES, ...SUPPLIED_PLOT_TYPES].map(p => p.type));
+
+/**
+ * Builder options retired in 3.2 that a saved plot may still name: Nucleosome spacing as a builder type (not a
+ * panel's supplied plot) opens as a Metaprofile, and Group by BED file as None (Where › BED region sets makes each
+ * BED file a group). `normalizePlot` maps them; `retiredPlotNotes` says what changed, for a one-line notice.
+ */
+const retiredType = (r: Record<string, unknown>): boolean => r.type === 'nuc-spacing' && !r.supplied;
+const retiredGroupBy = (r: Record<string, unknown>): boolean => r.groupBy === 'bed';
+
+export function retiredPlotNotes(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const r = raw as Record<string, unknown>;
+  const notes: string[] = [];
+  if (retiredType(r)) notes.push('Nucleosome spacing now opens from the Nucleosomes panel (Open in Plots); this plot is shown as a Metaprofile.');
+  if (retiredGroupBy(r)) notes.push('Group by BED file is now Where › BED region sets (each BED set a group); this plot is grouped by None.');
+  return notes;
+}
 
 function normalizeLocus(v: unknown): PlotLocus | null {
   if (!v || typeof v !== 'object') return null;
@@ -593,7 +627,7 @@ const oneOf = <T extends string>(v: unknown, options: readonly { value: T }[], f
 /** A stored plot as a plot (anything malformed falls back to that field's default; a plot needs an id). */
 export function normalizePlot(raw: unknown): PlotSpec {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const type: PlotType = PLOT_TYPE_SET.has(r.type as PlotType) ? r.type as PlotType : 'size-enrichment';
+  const type: PlotType = retiredType(r) ? 'metaprofile' : PLOT_TYPE_SET.has(r.type as PlotType) ? r.type as PlotType : 'size-enrichment';
   const where = oneOf(r.where, PLOT_WHERE, 'view');
   const ab = Array.isArray(r.compareAB) && r.compareAB.length === 2 && r.compareAB.every(k => typeof k === 'string' && k)
     && r.compareAB[0] !== r.compareAB[1] ? [r.compareAB[0], r.compareAB[1]] as [string, string] : null;
@@ -604,7 +638,7 @@ export function normalizePlot(raw: unknown): PlotSpec {
     type,
     ...normalizeSources(r, type),
     where,
-    groupBy: oneOf(r.groupBy, PLOT_GROUP_BY, 'dataset'),
+    groupBy: retiredGroupBy(r) ? 'none' : oneOf(r.groupBy, PLOT_GROUP_BY, 'dataset'),
     compare: oneOf(r.compare, PLOT_COMPARE, 'off'),
     compareMode: oneOf(r.compareMode, COMPARE_MODES, 'auto'),
     compareAB: ab,

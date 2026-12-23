@@ -1,4 +1,5 @@
 import { signalFilterUrl } from '../utils/signalFilters';
+import type { PanelScope } from '../utils/panelDisplayScope';
 import { fetchJson } from './sharedFetch';
 import { withSandboxParam } from '../utils/sandbox';
 
@@ -18,7 +19,7 @@ export interface CoaccMetadata {
 export type CoaccReadScopeOptions = {
   readIds?: string[];
   readIdsByDataset?: Record<string, string[]>;
-  readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+  readScopesByDataset?: Record<string, PanelScope>;
 };
 
 function appendCoaccReadScope(params: URLSearchParams, options?: CoaccReadScopeOptions) {
@@ -52,7 +53,7 @@ export function getCoaccMatrixImageUrl(
     minCoverage?: number;
     readIds?: string[];
     readIdsByDataset?: Record<string, string[]>;
-    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+    readScopesByDataset?: Record<string, PanelScope>;
     signalType?: string;
     layer?: string | null;
     panelGenome?: string | null;
@@ -90,7 +91,7 @@ export async function getCoaccMetadata(
     minCoverage?: number;
     readIds?: string[];
     readIdsByDataset?: Record<string, string[]>;
-    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+    readScopesByDataset?: Record<string, PanelScope>;
     signalType?: string;
     layer?: string | null;
     panelGenome?: string | null;
@@ -139,7 +140,7 @@ export async function getCoaccMatrixData(
     minCoverage?: number;
     readIds?: string[];
     readIdsByDataset?: Record<string, string[]>;
-    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+    readScopesByDataset?: Record<string, PanelScope>;
     signalType?: string;
     layer?: string | null;
     panelGenome?: string | null;
@@ -188,7 +189,7 @@ export async function getCoaccSlice(
     minCoverage?: number;
     readIds?: string[];
     readIdsByDataset?: Record<string, string[]>;
-    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+    readScopesByDataset?: Record<string, PanelScope>;
     signalType?: string;
     layer?: string | null;
     panelGenome?: string | null;
@@ -239,7 +240,7 @@ export async function getCoaccArcs(
     minDistance?: number;
     readIds?: string[];
     readIdsByDataset?: Record<string, string[]>;
-    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+    readScopesByDataset?: Record<string, PanelScope>;
     signalType?: string;
     layer?: string | null;
     panelGenome?: string | null;
@@ -280,7 +281,7 @@ export function getCoaccStripUrl(
     minCoverage?: number;
     readIds?: string[];
     readIdsByDataset?: Record<string, string[]>;
-    readScopesByDataset?: Record<string, { read_ids?: string[]; exact_read_ids?: boolean; filter_groups?: string[][] }>;
+    readScopesByDataset?: Record<string, PanelScope>;
     signalType?: string;
     layer?: string | null;
     panelGenome?: string | null;

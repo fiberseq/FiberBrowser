@@ -110,3 +110,38 @@ export function sideBySide(panels: PanelConfig[], panelId: string): PanelConfig[
   without.splice(insertAt, 0, { ...panel, layoutColumn: undefined });
   return without;
 }
+
+/** A row's panels as its columns, left to right (array order; panels sharing a layoutColumn stack in one). */
+export interface ColumnGroup { column: number; panels: PanelConfig[] }
+export function groupByColumns(rowPanels: PanelConfig[]): ColumnGroup[] {
+  const groups: ColumnGroup[] = [];
+  const colToIdx = new Map<number, number>(); // layoutColumn → group index
+  let nextImplicit = -1;
+  for (const p of rowPanels) {
+    const col = p.layoutColumn;
+    if (col != null && colToIdx.has(col)) {
+      groups[colToIdx.get(col)!].panels.push(p);
+    } else {
+      const c = col ?? nextImplicit--;
+      colToIdx.set(c, groups.length);
+      groups.push({ column: c, panels: [p] });
+    }
+  }
+  return groups;
+}
+
+/**
+ * A panel dropped into a row as a column of its own, before the column whose first panel is `beforeId` (null: at
+ * the row's end). By id, not by a count of the row's panels: a stacked column holds several panels, so a column index
+ * used as a panel index landed a drop beside a stack inside it (Codex minbar r1).
+ */
+export function placeInRowBefore(panels: PanelConfig[], panelId: string, row: number, beforeId: string | null): PanelConfig[] {
+  const moved = panels.find(p => p.id === panelId);
+  if (!moved) return panels;
+  const rest = panels.filter(p => p.id !== panelId);
+  const updated = { ...moved, layoutRow: row, layoutColumn: undefined };
+  const at = beforeId ? rest.findIndex(p => p.id === beforeId) : -1;
+  if (at < 0) return [...rest, updated];
+  rest.splice(at, 0, updated);
+  return rest;
+}

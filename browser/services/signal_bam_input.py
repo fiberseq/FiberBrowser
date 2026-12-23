@@ -221,6 +221,27 @@ def window_gap_rejected(path, chrom, start, end, max_terminal_gap=None, min_fp_q
                                  min_fp_quality=quality)
 
 
+def records_gap_rejected(path, records, max_terminal_gap=None, min_fp_quality=None) -> frozenset:
+    """The ``gap_record_key``s of ``records`` (pysam records of ``path``, any chromosomes) that Hide terminal gaps (Max
+    gap) hides from the read track: the loader's own decision per record (``terminal_gap_rejected(records=)``), at the
+    request's rule and Min footprint quality unless given (off outside a request). For record loops that judge the
+    other read filters themselves (merge audit 63: 3.2's graph carriers, State BAM export, hub haplotypes)."""
+    from services.signal_evidence import given_max_terminal_gap, request_min_fp_quality
+    gap = given_max_terminal_gap() if max_terminal_gap is None else max_terminal_gap
+    gap = max(0, int(gap or 0))
+    if gap <= 0 or not records:
+        return frozenset()
+    quality = request_min_fp_quality() if min_fp_quality is None else int(min_fp_quality)
+    by_chrom: dict = {}
+    for r in records:
+        if not r.is_unmapped and r.reference_end is not None:
+            by_chrom.setdefault(r.reference_name, []).append(r)
+    out: set = set()
+    for chrom, recs in by_chrom.items():
+        out |= terminal_gap_rejected(path, chrom, 0, 0, gap, records=recs, min_fp_quality=quality)
+    return frozenset(out)
+
+
 def record_exclusion(read, provenance, region, policy, gate_keeps=None, legacy_frame=None, gap_rejected=None):
     """Why the view hides this record under ``policy`` (a ReadPolicy), or None when it shows it: 'policy'
     (duplicate / QC-fail), 'uncalled', 'fewer' (Min footprints, after footprint quality), 'signal', 'spanning',

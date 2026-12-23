@@ -7,7 +7,7 @@
  * made by tests/make_staged_demo_bam.py (16 reads, 2 protected spans on
  * chrTest), generated per test into a temp dir.
  */
-import { test, panelButton } from './fixtures/server';
+import { test } from './fixtures/server';
 import {expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync} from 'node:fs';
@@ -15,6 +15,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {gunzipSync} from 'node:zlib';
+import { openHubTab } from './fixtures/panelActions';
 
 const REPO_ROOT=process.env.FIBERBROWSER_TEST_DIR?path.resolve(process.env.FIBERBROWSER_TEST_DIR):path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../..');
 
@@ -35,7 +36,7 @@ test('staged MC caller, hypothesis tracks, display grouping and history export',
   // read filters (3.1.3), so this test reads all of them ("All reads, including uncalled").
   await page.waitForFunction(()=>Boolean((window as any).__FIBERBROWSER_STORE__));
   await page.evaluate(()=>(window as any).__FIBERBROWSER_STORE__.getState().setMinFootprints(-1));
-  await panelButton(page, 'footprint-analysis').click();
+  await openHubTab(page, 'footprint-analysis');
   const panel=page.getByTestId('consensus-tools');await expect(panel).toBeVisible();
   // Deprecated engine: still selectable, no longer the default (lattice_recaller is; see release-consensus.spec.ts).
   await expect(panel.getByTestId('run-lattice-consensus')).toBeEnabled(); // parameter schema loaded

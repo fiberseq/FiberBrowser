@@ -27,8 +27,11 @@ import { useNfrFeatureBridge } from './useNfrFeatureBridge';
 import { useNfrRuns } from './useNfrRuns';
 import { registerPanelHeaderExtension } from '../../components/tracks/panelHeaderExtensions';
 import { useNfrGroupsHeader } from './NfrGroupsChip';
+import { FIND_META_LOCUS, registerFindTab } from '../../features/hub/findTabs';
+import type { HubTabProps } from '../../features/hub/tabRegistry';
 
 const LazyAccessibility = lazy(() => import('./AccessibilityPanel').then(m => ({ default: m.AccessibilityPanel })));
+const LazyAccessibilityTab = lazy(() => import('./AccessibilityPanel').then(m => ({ default: (p: HubTabProps) => <m.AccessibilityPanel isFullView={p.isFullView} /> })));
 
 /** "N1 V2" -> "N1 V2": an NFR or variant's short name in group labels. */
 const nfrShortName = (f: FeatureRef): string => f.label || (f.kind === 'nfr-variant' ? f.id.replace(':', ' ') : f.id);
@@ -52,13 +55,18 @@ export function registerNfr(): void {
     // The co-accessibility icon on purpose while the old Co-accessibility panel still exists.
     icon: NucleosomeFree,
     description: 'NFR variants on each read, and which open together',
-    group: 'analysis',
-    stripOrder: 5.5,
+    group: 'find',
+    stripOrder: 4,
     settingsTargets: ['Analysis & Reproducibility'],
     // Saved NFR variants travel in the session's frontend state; the runs themselves in its accessibility_runs block.
     sessionKeys: ['savedNfrVariants', 'pinnedMotifs', 'motifScoreMode', 'motifPValue', 'nfrMotifSettings', 'customMotifs', 'chipAtlasSelections'],
     apiEndpoints: ['/api/accessibility/jobs', '/api/accessibility/jobs/*'],
   });
+
+  // 3.2: the hub's Find › NFR families tab hosts this panel's body (registered from the pack: no pack, no tab).
+  registerFindTab('nfrs', { label: 'NFR families', icon: <NucleosomeFree size={14} />, order: 20, component: LazyAccessibilityTab,
+    metaLocus: FIND_META_LOCUS.nfrs, minUsableWidth: 240, pack: 'lab',
+    description: 'NFR variants on each read, the families datasets share, and which open together (pairs).' });
 
   registerNfrState();
   registerAnalysisPreferenceMap({

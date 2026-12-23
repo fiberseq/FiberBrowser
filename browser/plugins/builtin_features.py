@@ -57,6 +57,23 @@ def _lift_restore(state, entry):
     return restore_from_session(state, entry)
 
 
+def _pool_entry(dataset):
+    from services.read_pools import pool_session_entry
+    return pool_session_entry(dataset)
+
+
+def _pool_restore(state, entry):
+    from services.cluster_popout import restore_read_pool_dataset
+    section = state.__dict__.get("_importing_read_pools")
+    pending_entries = state.__dict__.get("_importing_read_pool_entries")
+    return restore_read_pool_dataset(
+        state,
+        entry,
+        read_pools_section=section,
+        pending_entries=pending_entries,
+    )
+
+
 def register(api: PackAPI) -> None:
     # Alt-allele datasets (an insertion's carriers on its alternate allele). Entries an older lab build marked
     # ``"pack": "lab"`` are claimed here too (the restorer is asked before the marker).
@@ -69,5 +86,10 @@ def register(api: PackAPI) -> None:
     # lift path (refused with an "enable live lift" notice while the flag is off), never as plain BAMs.
     api.dataset_session_entry(_lift_entry)
     api.dataset_restorer(DatasetRestorer(owns=_lift_owns, restore=_lift_restore, label="live lift"))
+    # Cluster pop-out read pools (services/read_pools, services/cluster_popout): private materialized BAMs rebuilt
+    # from their saved membership payload and source BAMs (verifying source fingerprints, never silently widening).
+    api.dataset_session_entry(_pool_entry)
+    api.dataset_restorer(DatasetRestorer(owns=lambda entry: bool(entry.get("read_pool")), restore=_pool_restore,
+                                         label="cluster pop-out"))
     # Sessions saved before references were marked: an alt allele's contig is rebuilt with its dataset.
     api.session_reference_filter(lambda kind, key, source: kind == "panel_genome" and key.startswith("fasta:alt_"))

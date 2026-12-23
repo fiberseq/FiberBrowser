@@ -8,8 +8,9 @@
  *
  * Pinned to the tracked NAPA demo BAM (chr19:47514000-47518000).
  */
-import { test, expect, panelButton } from './fixtures/server';
+import { test, expect } from './fixtures/server';
 import type { Page } from '@playwright/test';
+import { openHubTab, openRailTile } from './fixtures/panelActions';
 
 test.use({ fixtureBam: 'demo' });
 
@@ -47,7 +48,7 @@ test('cluster reads by saved footprints on half bases, then open Projection', as
       referenceAbsStart: 47516200.5, referenceAbsEnd: 47516347.5 });
   });
 
-  await panelButton(page, 'footprint-analysis').click();
+  await openHubTab(page, 'footprint-analysis');
   await page.getByRole('button', { name: /^Co-occupancy/ }).click();
   const cluster = page.getByTestId('coocc-cluster-button');
   await expect(cluster).toHaveText(/Cluster reads by 2 footprints/, { timeout: 60_000 });
@@ -63,7 +64,7 @@ test('cluster reads by saved footprints on half bases, then open Projection', as
 
   // Clusters › Charts › Projection draws the map.
   const projection = page.waitForResponse(res => res.url().includes('/api/cluster_projection'), { timeout: 90_000 });
-  await panelButton(page, 'cluster-detail').click();
+  await openRailTile(page, 'cluster-detail');
   const panel = page.locator('[data-panel-content-type="cluster-detail"]');
   await panel.locator('[data-analysis-tab="projection"]').first().click({ force: true });
   const response = await projection;

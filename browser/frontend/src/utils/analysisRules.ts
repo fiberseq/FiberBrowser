@@ -25,6 +25,13 @@ export const DEFAULT_ANALYSIS_RULE_SCOPE: AnalysisRuleScope = {
   kind: 'selectedPeaks',
   peakLevelMin: null,
   peakLevelMax: null,
+  geneId: null,
+  geneName: null,
+  genePart: 'full',
+  transcriptId: null,
+  transcriptName: null,
+  region: null,
+  regionLabel: null,
 };
 
 const VALID_SCOPE_KINDS: AnalysisRuleScopeKind[] = [

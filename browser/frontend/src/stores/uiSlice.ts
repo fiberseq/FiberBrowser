@@ -1,4 +1,5 @@
 import { DEFAULT_SIGNAL_FILTERS, type SignalFilters, type SignalCounts } from '../utils/signalFilters';
+import { SHOW_DIAGNOSTIC_LAYERS_KEY } from '../utils/diagnosticLayers';
 import { isBamBacked } from '../utils/datasetKinds';
 import { isPublicServerPage } from '../utils/publicServerFlag';
 import type { BrowserState } from './browserStore';
@@ -40,7 +41,8 @@ export interface ReadTrackStatus {
 }
 export type ReadSeparatorMode = 'auto' | 'fixed' | 'off';
 
-/** Min footprints per read by default (sidebar → Reads & Display → Read Filters). */
+/** Min footprints per read by default (the toolbar's Filter group). Reads with fewer footprint calls, and reads
+ *  without any, are hidden until the user lowers it (or auto-relax does, on data whose reads all fall below it). */
 export const DEFAULT_MIN_FOOTPRINTS = 5;
 /** Read-end footprints shorter than this are dropped when hideShortEndFootprints
  *  is on (the server's SHORT_TERMINAL_FOOTPRINT_BP). */
@@ -48,7 +50,6 @@ export const SHORT_END_FOOTPRINT_BP = 90;
 /** ...and only when within this of the read end (SHORT_TERMINAL_FOOTPRINT_MAX_END_GAP_BP). */
 export const SHORT_END_FOOTPRINT_MAX_END_GAP_BP = 30;
 
-/** Why the default Min footprints was turned off (shown on that dataset's reads). */
 /** Min footprints' last choice, "All reads, including uncalled": no threshold, and the reads the
  *  footprint caller skipped (no call tags) are shown too. Never set by the automatic relax. */
 export const MIN_FOOTPRINTS_ALL_READS = -1;
@@ -68,6 +69,33 @@ export interface MinFootprintsNotice {
   hidden: number;
   /** The relax went to "All reads, including uncalled": no read in view had footprint calls (an uncalled file). */
   allReads?: boolean;
+}
+
+/** Auto-relax lowered the default to 0, or to "All reads, including uncalled" for a view without footprint calls
+ *  (lasting: saved with the session, shown by the toolbar's control while Min footprints is still that value). */
+export interface MinFootprintsRelaxed {
+  /** The threshold it lowered (the default). */
+  from: number;
+  /** The dataset whose reads in view all fell below it. */
+  label: string;
+  hidden: number;
+  /** The relax went on to "All reads, including uncalled" (3.1.3: no read in view had footprint calls). */
+  allReads?: boolean;
+}
+
+/** The auto-relax record still describes the live setting (an undo or a restore may have changed it since). */
+export function minFootprintsRelaxedApplies(relaxed: MinFootprintsRelaxed | null | undefined, minFootprints: number): relaxed is MinFootprintsRelaxed {
+  return Boolean(relaxed) && minFootprints === (relaxed!.allReads ? MIN_FOOTPRINTS_ALL_READS : 0);
+}
+
+/** A saved auto-relax record, or null (older saves, malformed). */
+export function normalizeMinFootprintsRelaxed(value: unknown): MinFootprintsRelaxed | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  const from = Number(v.from);
+  if (!Number.isFinite(from) || from <= 0) return null;
+  return { from: Math.round(from), label: typeof v.label === 'string' ? v.label : '', hidden: Math.max(0, Math.round(Number(v.hidden) || 0)),
+    ...(v.allReads === true ? { allReads: true } : {}) };
 }
 
 /** The notice is about this dataset, and Min footprints is still off (an undo or a restore may have put it back). */
@@ -139,6 +167,10 @@ export interface UiSlice {
   setMinFootprintsAutoRelaxMin: (count: number) => void;
   /** Shown on that dataset's reads after the default was turned off for it. */
   minFootprintsNotice: MinFootprintsNotice | null;
+  /** Auto-relax lowered the default (kept until Min footprints is set again; the toolbar control says so). */
+  minFootprintsRelaxed: MinFootprintsRelaxed | null;
+  /** Auto-relax on: an untouched default that hides every read of a dataset in view is lowered to 0. */
+  minFootprintsAutoRelax: boolean;
   signalFilters: SignalFilters;
   setSignalFilters: (filters: Partial<SignalFilters>) => void;
   signalCounts: Record<string, { datasetId: string; locus: string; counts: SignalCounts }>;
@@ -168,6 +200,8 @@ export interface UiSlice {
   uiScale: number;  // 0.5–4.0, default 1.0
   /** Show run details, seeds and provenance in panels (off: warnings only). */
   showAnalysisDetails: boolean;
+  /** Per-viewer: list diagnostic layers (utils/diagnosticLayers.ts) in the layer list. Off by default; display only. */
+  showDiagnosticLayers: boolean;
 
   // Footprint selection (for footprint analysis panel)
   readRowHeight: number | 'auto';  // 'auto' = current auto-fit behavior, number = fixed px per row
@@ -226,6 +260,9 @@ export interface UiSlice {
    *  automatic relax to 0, to "All reads, including uncalled", so the view and every analysis show those reads. */
   relaxToAllReadsMinFootprints: (notice: MinFootprintsNotice) => boolean;
   dismissMinFootprintsNotice: () => void;
+  /** Back to the default threshold (kept: auto-relax does not lower it again until a new session). */
+  resetMinFootprints: () => void;
+  setMinFootprintsAutoRelax: (on: boolean) => void;
   setShowDuplicateReads: (show: boolean) => void;
   setShowQcFailReads: (show: boolean) => void;
   /** Datasets whose panels load every read in view ("Load all"), not a deep view's sample. */
@@ -245,6 +282,7 @@ export interface UiSlice {
   setSessionName: (name: string) => void;
   setUiScale: (scale: number) => void;
   setShowAnalysisDetails: (show: boolean) => void;
+  setShowDiagnosticLayers: (show: boolean) => void;
 
   // Footprint selection actions
   setReadRowHeight: (height: number | 'auto') => void;
@@ -333,6 +371,8 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
   minFootprintsAutoRelaxMin: 10,
   minFootprintsAutoRelaxed: false,
   minFootprintsNotice: null,
+  minFootprintsRelaxed: null,
+  minFootprintsAutoRelax: true,
   signalFilters: { ...DEFAULT_SIGNAL_FILTERS },
   setSignalFilters: filters => set(state => ({ signalFilters: { ...state.signalFilters, ...filters },
     refreshGeneration: state.refreshGeneration + 1 })),
@@ -380,6 +420,9 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
   uiScale: 1.0,
   showAnalysisDetails: (() => {
     try { return localStorage.getItem('fiberbrowser_show_analysis_details') === 'true'; } catch { return false; }
+  })(),
+  showDiagnosticLayers: (() => {
+    try { return localStorage.getItem(SHOW_DIAGNOSTIC_LAYERS_KEY) === 'true'; } catch { return false; }
   })(),
 
   // Footprint selection
@@ -581,29 +624,36 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
   setMinFpQuality: (quality) => set({ minFpQuality: quality }),
   // Any explicit choice (sidebar, Copilot, the notice's buttons) is the user's: no more auto.
   setMinFootprints: (count) => set(state => ({
-    minFootprints: count, minFootprintsAuto: false, minFootprintsAutoRelaxed: false, minFootprintsNotice: null,
+    minFootprints: count, minFootprintsAuto: false, minFootprintsAutoRelaxed: false, minFootprintsNotice: null, minFootprintsRelaxed: null,
     ...(count === MIN_FOOTPRINTS_ALL_READS && state.minFootprints !== MIN_FOOTPRINTS_ALL_READS
       ? { minFootprintsBeforeAllReads: minFootprintsThreshold(state.minFootprints) } : {}),
   })),
   leaveAllReadsMinFootprints: () => set(state => (state.minFootprints === MIN_FOOTPRINTS_ALL_READS
-    ? { minFootprints: minFootprintsThreshold(state.minFootprintsBeforeAllReads), minFootprintsAuto: false, minFootprintsAutoRelaxed: false, minFootprintsNotice: null }
+    ? { minFootprints: minFootprintsThreshold(state.minFootprintsBeforeAllReads), minFootprintsAuto: false, minFootprintsAutoRelaxed: false, minFootprintsNotice: null, minFootprintsRelaxed: null }
     : {})),
   relaxDefaultMinFootprints: (notice) => {
     const s = get();
-    if (!s.minFootprintsAuto || s.minFootprints !== DEFAULT_MIN_FOOTPRINTS) return false;
-    set({ minFootprints: 0, minFootprintsAuto: false, minFootprintsAutoRelaxed: true, minFootprintsNotice: notice });
+    if (!s.minFootprintsAutoRelax || !s.minFootprintsAuto || s.minFootprints !== DEFAULT_MIN_FOOTPRINTS) return false;
+    set({ minFootprints: 0, minFootprintsAuto: false, minFootprintsAutoRelaxed: true, minFootprintsNotice: notice,
+      minFootprintsRelaxed: { from: DEFAULT_MIN_FOOTPRINTS, label: notice.label, hidden: notice.hidden } });
     return true;
   },
   relaxToAllReadsMinFootprints: (notice) => {
     const s = get();
+    // The auto-relax switch (3.2 toolbar) covers this relax too.
+    if (!s.minFootprintsAutoRelax) return false;
     const untouched = s.minFootprintsAuto && s.minFootprints === DEFAULT_MIN_FOOTPRINTS;
     const autoRelaxed = s.minFootprints === 0 && s.minFootprintsAutoRelaxed;
     if (!untouched && !autoRelaxed) return false;
     set({ minFootprints: MIN_FOOTPRINTS_ALL_READS, minFootprintsBeforeAllReads: DEFAULT_MIN_FOOTPRINTS, minFootprintsAuto: false, minFootprintsAutoRelaxed: false,
-      minFootprintsNotice: { ...notice, allReads: true } });
+      minFootprintsNotice: { ...notice, allReads: true },
+      minFootprintsRelaxed: { from: DEFAULT_MIN_FOOTPRINTS, label: notice.label, hidden: notice.hidden, allReads: true } });
     return true;
   },
   dismissMinFootprintsNotice: () => set({ minFootprintsNotice: null }),
+  resetMinFootprints: () => set({ minFootprints: DEFAULT_MIN_FOOTPRINTS, minFootprintsAuto: false, minFootprintsAutoRelaxed: false, minFootprintsNotice: null,
+    minFootprintsRelaxed: null, minFootprintsBeforeAllReads: DEFAULT_MIN_FOOTPRINTS }),
+  setMinFootprintsAutoRelax: (on) => set({ minFootprintsAutoRelax: Boolean(on) }),
   setMinFootprintsAutoRelaxMin: (count) => set({ minFootprintsAutoRelaxMin: Math.max(0, Math.floor(Number(count) || 0)) }),
   setFillReadHeight: (fill) => set({ fillReadHeight: fill }),
   setReadSeparatorMode: (mode) => set({
@@ -650,6 +700,10 @@ export function createUiSlice(set: (partial: Partial<BrowserState> | ((state: Br
   setMotifThreshold: (v) => { if (Number.isFinite(v)) set({ motifThreshold: Math.max(0.5, Math.min(1.0, v)) }); },
   setSessionName: (name) => set({ sessionName: name }),
   setUiScale: (scale) => set({ uiScale: Number.isFinite(scale) ? Math.max(0.5, Math.min(4, scale)) : 1 }),
+  setShowDiagnosticLayers: (show) => {
+    try { localStorage.setItem(SHOW_DIAGNOSTIC_LAYERS_KEY, String(show)); } catch { /* per-viewer preference */ }
+    set({ showDiagnosticLayers: show });
+  },
   setShowAnalysisDetails: (show) => {
     try { localStorage.setItem('fiberbrowser_show_analysis_details', String(show)); } catch { /* per-viewer preference */ }
     // Hiding details also drops the click target, whose control it hides.

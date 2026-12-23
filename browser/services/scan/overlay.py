@@ -44,9 +44,9 @@ PARTS_KEY = RECEIPT_KEY + '_parts'
 NUC_GROUPS = frozenset({'nucsz', 'nucseg', 'nucreg', 'nucpatch'})
 LAYER_META = {
     'fpcls': ('Footprint classes (scan)', '#7c3aed', 'tf'),
-    'nfrvar': ('NFR variants (scan)', '#0f766e', 'msp'),
-    'nucsz': ('Nucleosome sizes (scan)', '#16a34a', 'nuc'),
-    'nucseg': ('Array segments (scan)', '#15803d', 'nuc'),
+    'nfrvar': ('NFR open/closed (scan)', '#0f766e', 'msp'),
+    'nucsz': ('Footprint size classes (scan)', '#16a34a', 'nuc'),
+    'nucseg': ('Nucleosome array segments (scan)', '#15803d', 'nuc'),
     'nucreg': ('Regularity (scan)', '#2c8ca0', 'nuc'),
     'nucpatch': ('Regularity patches (scan)', '#2c8ca0', 'nuc'),
 }

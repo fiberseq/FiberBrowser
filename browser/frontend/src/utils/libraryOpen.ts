@@ -20,6 +20,8 @@ import { parseRegion } from './pipelineResults';
 import { loadPlasmidFiles, openPlasmidDatasetFiles } from './plasmidLoader';
 import { showLoadedReference } from './referenceNavigation';
 import { ensureClusterRefsConnected } from './connectCluster';
+import { guardDestructiveActionWithContext } from '../features/checkpoints/autoCheckpoint';
+import { releaseProtectionToken } from '../api/checkpoints';
 
 export interface OpenResult {
   success: boolean;
@@ -182,24 +184,94 @@ async function openEntries(selected: LibraryEntry[], all: LibraryEntry[], downlo
     store.setFastaPath(null);
     await showLoadedReference();
   } else if (plan.genome && store.currentGenome !== plan.genome) {
-    useOpeningStore.getState().stage(keys, `Loading the reference ${plan.genome}…`);
-    const res = await loadGenome(plan.genome);
-    if (!res.success) errors.push(res.fasta_error || res.gtf_error || `Could not load ${plan.genome}`);
-    else {
-      store.setHasFasta(genomeLoadHasFasta(res));
-      store.setFastaPath(null);
-      store.setCurrentGenome(plan.genome);
-      await showLoadedReference();
+    const replacingRef = Boolean(store.currentGenome || store.hasFasta || store.fastaPath);
+    let protToken: string | null = null;
+    let protProj: string | null = null;
+    let protGen: number | null = null;
+    if (replacingRef) {
+      const guard = await guardDestructiveActionWithContext({
+        reason: 'before_reference_change',
+        name: `Before switching reference to ${plan.genome}`,
+        actionLabel: `switch reference to ${plan.genome}`,
+      });
+      if (!guard.proceed) {
+        return { success: false, error: `Cancelled switching reference to ${plan.genome}` };
+      }
+      protToken = guard.protectionToken;
+      protProj = guard.projectId;
+      protGen = guard.workspaceGeneration;
+    }
+    const { getObservedWorkspaceGeneration, getWorkspaceGeneration } = await import('../features/checkpoints/workspaceGeneration');
+    const initGen = protGen ?? getWorkspaceGeneration();
+    const initObs = getObservedWorkspaceGeneration();
+    try {
+      useOpeningStore.getState().stage(keys, `Loading the reference ${plan.genome}…`);
+      const res = await loadGenome(plan.genome, {
+        ...(protToken ? { protectionToken: protToken } : {}),
+        ...(protProj ? { expectedProjectId: protProj } : {}),
+        ...(protGen !== null ? { expectedGeneration: protGen } : {}),
+      });
+      const curGen = getWorkspaceGeneration();
+      const curObs = getObservedWorkspaceGeneration();
+      const stale = (initGen !== null && curGen !== null && curGen !== initGen)
+        || (initObs !== null && curObs !== null && curObs !== initObs);
+      if (stale) {
+        return { success: false, error: 'Workspace changed while loading reference.' };
+      }
+      if (!res.success) errors.push(res.fasta_error || res.gtf_error || `Could not load ${plan.genome}`);
+      else {
+        store.setHasFasta(genomeLoadHasFasta(res));
+        store.setFastaPath(null);
+        store.setCurrentGenome(plan.genome);
+        await showLoadedReference();
+      }
+    } finally {
+      if (protToken) void releaseProtectionToken(protToken, protProj);
     }
   } else if (plan.fasta && store.fastaPath !== plan.fasta) {
-    useOpeningStore.getState().stage(keys, 'Loading its reference FASTA…');
-    const res = await loadFasta(plan.fasta);
-    if (!res.success) errors.push(res.error || 'Could not load the reference FASTA');
-    else {
-      store.setHasFasta(true);
-      store.setFastaPath(res.path || plan.fasta);
-      store.setCurrentGenome(res.inferred_genome ?? null);
-      await showLoadedReference();
+    const replacingRef = Boolean(store.currentGenome || store.hasFasta || store.fastaPath);
+    let protToken: string | null = null;
+    let protProj: string | null = null;
+    let protGen: number | null = null;
+    if (replacingRef) {
+      const guard = await guardDestructiveActionWithContext({
+        reason: 'before_reference_change',
+        name: `Before loading reference ${basename(plan.fasta)}`,
+        actionLabel: `load reference ${basename(plan.fasta)}`,
+      });
+      if (!guard.proceed) {
+        return { success: false, error: `Cancelled loading reference ${basename(plan.fasta)}` };
+      }
+      protToken = guard.protectionToken;
+      protProj = guard.projectId;
+      protGen = guard.workspaceGeneration;
+    }
+    const { getObservedWorkspaceGeneration, getWorkspaceGeneration } = await import('../features/checkpoints/workspaceGeneration');
+    const initGen = protGen ?? getWorkspaceGeneration();
+    const initObs = getObservedWorkspaceGeneration();
+    try {
+      useOpeningStore.getState().stage(keys, 'Loading its reference FASTA…');
+      const res = await loadFasta(plan.fasta, {
+        ...(protToken ? { protectionToken: protToken } : {}),
+        ...(protProj ? { expectedProjectId: protProj } : {}),
+        ...(protGen !== null ? { expectedGeneration: protGen } : {}),
+      });
+      const curGen = getWorkspaceGeneration();
+      const curObs = getObservedWorkspaceGeneration();
+      const stale = (initGen !== null && curGen !== null && curGen !== initGen)
+        || (initObs !== null && curObs !== null && curObs !== initObs);
+      if (stale) {
+        return { success: false, error: 'Workspace changed while loading reference FASTA.' };
+      }
+      if (!res.success) errors.push(res.error || 'Could not load the reference FASTA');
+      else {
+        store.setHasFasta(true);
+        store.setFastaPath(res.path || plan.fasta);
+        store.setCurrentGenome(res.inferred_genome ?? null);
+        await showLoadedReference();
+      }
+    } finally {
+      if (protToken) void releaseProtectionToken(protToken, protProj);
     }
   }
 

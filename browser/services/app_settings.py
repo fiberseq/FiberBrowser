@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULTS: dict[str, Any] = {
-    "performance": {"mode": "auto"},
+    "performance": {"mode": "auto", "custom": {}},
     "fiberhmm": {"source": "bundled", "custom_path": "", "overlay_version": "", "previous_overlay_version": ""},
     # check_at_startup None: the kind of run decides (default_check_at_startup).
     "updates": {"check_at_startup": None, "manifest_url": "", "repo": ""},
@@ -121,10 +121,11 @@ def check_at_startup_is_set() -> bool:
 
 def _clean(section: str, values: dict) -> dict:
     if section == "performance":
-        from services.performance import MODES
+        from services.performance import MODES, clean_custom_overrides
         if values.get("mode") not in MODES:
-            raise ValueError("Choose Auto, Low memory, Standard, or High performance.")
-        return {"mode": values["mode"]}
+            raise ValueError("Choose Auto, Low memory, Standard, High performance, or Custom.")
+        cleaned_custom = clean_custom_overrides(values.get("custom")) if values.get("mode") == "custom" else {}
+        return {"mode": values["mode"], "custom": cleaned_custom}
     if section == "fiberhmm":
         out = {}
         if "source" in values:

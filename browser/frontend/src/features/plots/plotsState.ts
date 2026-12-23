@@ -8,6 +8,7 @@
  * Session format (version 2): plotsWorkspace: { version: 2, current: PlotSpec, openedFrom, followDelayMs: number, regionSets: RegionSet[] }
  * A session without it gets a new plot.
  */
+import { noteRetiredPlotOptions } from './retiredPlotNotices';
 import { registerStoreExtension } from '../../stores/storeExtensions';
 import type { BrowserState } from '../../stores/browserStore';
 import { normalizeRegionSet, type RegionSet } from './bedRegions';
@@ -52,6 +53,14 @@ export function normalizePlotsWorkspace(raw: unknown): PlotsWorkspaceState {
   };
 }
 
+/** A saved workspace loading (a session, crash recovery): normalised, with a notice for retired options. */
+function loadPlotsWorkspace(raw: unknown): PlotsWorkspaceState {
+  const ws = normalizePlotsWorkspace(raw);
+  const current = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).current : undefined;
+  if (current) noteRetiredPlotOptions(current, ws.current.id);
+  return ws;
+}
+
 declare module '../../stores/browserStore' {
   interface BrowserState {
     plotsWorkspace: PlotsWorkspaceState;
@@ -81,7 +90,7 @@ export function registerPlotsState(): void {
     // Undo / redo leave the builder alone (see above).
     restoreSnapshot: () => ({}),
     // Crash recovery is not an undo step: the autosaved builder comes back (an older save without it: left alone).
-    recover: saved => (saved.plotsWorkspace ? { plotsWorkspace: normalizePlotsWorkspace(saved.plotsWorkspace) } : {}),
-    importSession: frontend => ({ plotsWorkspace: normalizePlotsWorkspace(frontend?.plotsWorkspace) }),
+    recover: saved => (saved.plotsWorkspace ? { plotsWorkspace: loadPlotsWorkspace(saved.plotsWorkspace) } : {}),
+    importSession: frontend => ({ plotsWorkspace: loadPlotsWorkspace(frontend?.plotsWorkspace) }),
   });
 }

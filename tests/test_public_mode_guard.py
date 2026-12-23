@@ -9,6 +9,9 @@ import pytest
 # (browser/services/public_mode_guard.py); test_every_route_is_classified
 # fails until it is.
 PUBLIC_DENIED = {
+    # Min footprints' hidden-read count for Python (3.2): reads the notebook's and the open tab's settings; the
+    # browser counts from its own read payloads, so a public visitor never needs it.
+    ("GET", "/api/reads/min_footprints_hidden"),
     # Meta-locus pools read a host BED path and the host's BAMs, run background builds and write a cache.
     ("POST", "/api/meta_locus/pools"), ("GET", "/api/meta_locus/pools"), ("POST", "/api/meta_locus/pools/probe"), ("GET", "/api/meta_locus/pools/{pool_id}"),
     ("POST", "/api/meta_locus/pools/{pool_id}/cancel"), ("DELETE", "/api/meta_locus/pools/{pool_id}"),
@@ -18,7 +21,7 @@ PUBLIC_DENIED = {
     # Headless numbers for a meta-locus or a session's view: they build pools from host BEDs as the routes above do.
     ("POST", "/api/meta_locus/quantify"), ("POST", "/api/meta_locus/profile"),
     # fiberhmm-scan: opening scan directories and running live scans read the host's files and run compute.
-    ("GET", "/api/scan/available"), ("POST", "/api/scan/open"), ("GET", "/api/scan/list"), ("DELETE", "/api/scan/{scan_id}"),
+    ("GET", "/api/scan/available"), ("POST", "/api/scan/open"), ("DELETE", "/api/scan/{scan_id}"),
     ("GET", "/api/scan/{scan_id}/hits"), ("GET", "/api/scan/{scan_id}/units"), ("POST", "/api/scan/plan"),
     ("POST", "/api/scan/jobs"), ("GET", "/api/scan/jobs"), ("GET", "/api/scan/jobs/{job_id}"),
     ("DELETE", "/api/scan/jobs/{job_id}"),
@@ -30,12 +33,15 @@ PUBLIC_DENIED = {
     # The feature hub's analyses: association runs and overlays read scans and BAMs and run compute.
     ("GET", "/api/hub/assoc/modes"), ("POST", "/api/hub/assoc/jobs"), ("GET", "/api/hub/assoc/jobs"),
     ("GET", "/api/hub/assoc/jobs/{job_id}"), ("DELETE", "/api/hub/assoc/jobs/{job_id}"), ("POST", "/api/hub/overlay"),
+    # State rules: rule files and anchor tables are host paths, layers and BAMs are written on the host, labelling
+    # reads the host's BAMs and changes the shared datasets' layers.
+    ("POST", "/api/state_rules/input"), ("POST", "/api/state_rules/label"), ("POST", "/api/state_rules/clear_layers"),
+    ("GET", "/api/state_rules/default"), ("POST", "/api/state_rules/load"), ("POST", "/api/state_rules/save"),
+    ("POST", "/api/state_rules/anchors"), ("POST", "/api/state_rules/write_bam"),
     # Legacy facades return local artifact paths and read/write scan files on the host.
     ("GET", "/api/hub/legacy"),
     # Graph columns for browser-provider hits use the host's registered graph packages.
     ("POST", "/api/hub/columns"),
-    # Paged queries accept a scope.bed host path and read its intervals.
-    ("POST", "/api/hub/hits/query"),
     # Live lift: opening a dataset from the host's files, reading a map from them, and its settings (the flag
     # itself is harmless but is a host feature too).
     ("GET", "/api/lift/enabled"), ("GET", "/api/lift/inspect"), ("POST", "/api/lift/datasets"), ("GET", "/api/lift/datasets"),
@@ -66,11 +72,14 @@ PUBLIC_DENIED = {
     # Site sorting returns ordering of loaded reads, but tile/helper failures
     # propagate host diagnostics (including paths), so it remains host-only.
     ("POST", "/api/graph/sort_site"),
+    # Carriers and Quantify on graph bounds (3.2): host package tiles and host BAMs, like clustering.
+    ("POST", "/api/graph/features"), ("POST", "/api/graph/carriers"), ("POST", "/api/graph/quantify"),
     # Cross-region correspondence analyses are local workspace operations.
     ("POST", "/api/cluster-regions"), ("POST", "/api/scan-correspondence"),
-    ("GET", "/api/app/performance"), ("POST", "/api/app/performance"),
+    ("GET", "/api/app/performance"), ("POST", "/api/app/performance"), ("POST", "/api/app/performance/release_caches"),
+    ("POST", "/api/checkpoints/release-protection"),
     # the app's own settings, its FiberHMM choice and its update check (the host's files, keychain, downloads)
-    ("GET", "/api/app/fiberhmm/update"), ("POST", "/api/app/fiberhmm/install"),
+    ("GET", "/api/app/fiberhmm/update"), ("POST", "/api/app/fiberhmm/install"), ("POST", "/api/app/fiberhmm/install/cancel"),
     ("POST", "/api/app/fiberhmm/revert"), ("POST", "/api/app/fiberhmm/restart"),
     ("GET", "/api/app/info"), ("POST", "/api/app/fiberhmm"), ("GET", "/api/app/update"),
     ("POST", "/api/app/update/settings"), ("POST", "/api/app/downloads"), ("POST", "/api/app/update/token"), ("DELETE", "/api/app/update/token"),
@@ -87,6 +96,25 @@ PUBLIC_DENIED = {
     ("DELETE", "/api/insertions/identify/jobs/{job_id}"), ("POST", "/api/insertions/identify/dfam"),
     # an insertion's carriers on its alternate allele (writes a BAM and FASTA on the host)
     ("POST", "/api/alt_allele/open"),
+    # cluster pop-outs (write private materialized BAMs on the host)
+    ("POST", "/api/datasets/pop_out_clusters"),
+    ("GET", "/api/datasets/{dataset_id}/read_pool"),
+    ("POST", "/api/datasets/{dataset_id}/read_pool/refresh"),
+    ("POST", "/api/datasets/{dataset_id}/read_pool/freeze"),
+    ("POST", "/api/datasets/read_pool/restore"),
+    # pop-out tree lineage management (private read pools & host source BAM checks)
+    ("GET", "/api/popout_tree"),
+    ("POST", "/api/popout_tree/open"),
+    ("PATCH", "/api/popout_tree/nodes/{node_id}"),
+    ("POST", "/api/popout_tree/folders"),
+    ("PATCH", "/api/popout_tree/folders/{folder_id}"),
+    ("DELETE", "/api/popout_tree/folders/{folder_id}"),
+    ("PATCH", "/api/popout_tree/window_name"),
+    ("POST", "/api/popout_tree/trim"),
+    ("POST", "/api/popout_tree/undo"),
+    ("POST", "/api/popout_tree/redo"),
+    ("POST", "/api/popout_tree/export"),
+    ("POST", "/api/popout_tree/import"),
     # how the last run on this port ended (a visitor's page never offers to reopen),
     # and a BAM of chosen reads (host files written to a temp file)
     ("GET", "/api/session/launch"), ("POST", "/api/reads/export_bam"),
@@ -96,6 +124,8 @@ PUBLIC_DENIED = {
     ("POST", "/api/panel_genomes/attach"), ("POST", "/api/panel_genomes/detach"),
     # the main reference's default annotation, in place of the loaded one (may download it)
     ("POST", "/api/genome/reset_annotation"),
+    # stopping a genome's download (the shared reference's load on a public server)
+    ("POST", "/api/genome/download_cancel"),
     # the assembly of a host FASTA (reads its index), for a page restoring a remembered reference
     ("GET", "/api/genome/fasta_assembly"),
     # recent and pinned genomes: the host's files and its settings file
@@ -146,6 +176,7 @@ PUBLIC_DENIED = {
     # Copilot (the host's LLM, logs and uploads)
     ("POST", "/api/nl/agent_step"), ("GET", "/api/nl/agent_tools"), ("GET", "/api/nl/capabilities"),
     ("POST", "/api/nl/download"), ("GET", "/api/nl/download_status"), ("GET", "/api/nl/doctor"), ("POST", "/api/nl/feedback"),
+    ("POST", "/api/nl/install_runtime"), ("GET", "/api/nl/install_runtime_status"),
     ("POST", "/api/nl/log_session"), ("POST", "/api/nl/plan"), ("GET", "/api/nl/probe_backends"),
     ("POST", "/api/nl/set_backend"), ("POST", "/api/nl/setup"), ("POST", "/api/nl/share_clear"),
     ("POST", "/api/nl/share_reveal"), ("POST", "/api/nl/share_send"), ("GET", "/api/nl/share_status"),
@@ -156,6 +187,26 @@ PUBLIC_DENIED = {
     # independent workspaces (local servers only; state/workspace.py)
     ("POST", "/api/workspaces"), ("GET", "/api/workspaces"), ("GET", "/api/workspaces/{workspace_id}"),
     ("DELETE", "/api/workspaces/{workspace_id}"),
+    # checkpoints (durable local/lab-member project snapshots; denied in --public and tour sandboxes)
+    ("GET", "/api/checkpoints"), ("POST", "/api/checkpoints"),
+    ("GET", "/api/checkpoints/compare"),
+    ("GET", "/api/checkpoints/settings"), ("PATCH", "/api/checkpoints/settings"),
+    ("GET", "/api/checkpoints/recovery"), ("POST", "/api/checkpoints/recovery"),
+    ("POST", "/api/checkpoints/recovery/restore"), ("DELETE", "/api/checkpoints/recovery"),
+    ("GET", "/api/checkpoints/projects"), ("POST", "/api/checkpoints/projects/{project_id}/open"),
+    ("GET", "/api/checkpoints/{checkpoint_id}"), ("PATCH", "/api/checkpoints/{checkpoint_id}"),
+    ("DELETE", "/api/checkpoints/{checkpoint_id}"),
+    ("GET", "/api/checkpoints/{checkpoint_id}/thumbnail"),
+    ("POST", "/api/checkpoints/{checkpoint_id}/check_files"),
+    ("GET", "/api/checkpoints/{checkpoint_id}/read_scope"),
+    ("POST", "/api/checkpoints/{checkpoint_id}/prepare"),
+    ("POST", "/api/checkpoints/{checkpoint_id}/restore"),
+    ("POST", "/api/checkpoints/{checkpoint_id}/branch"),
+    ("POST", "/api/checkpoints/release-protection"),
+    ("GET", "/api/checkpoints/ops/{op_id}"),
+    ("POST", "/api/checkpoints/browser/capture_ack"),
+    ("POST", "/api/checkpoints/browser/restore_ack"),
+    ("GET", "/api/workspace/revision"), ("GET", "/api/workspace/hydration"),
     # lab servers (profile "lab", routers/lab.py): sign-in, admin, the shared
     # session shelf. 404 off the lab profile; anonymous catalog visitors of a
     # lab server reach /auth/* outside the public-mode rules (services/lab/auth.py).
@@ -290,7 +341,6 @@ def test_allowlist_has_no_stale_entries(standalone_app):
     ("GET", "/docs"),
     ("GET", "/api/no_such_route"),
     ("GET", "/api/hub/legacy"),
-    ("POST", "/api/hub/hits/query"),
     ("GET", "/api/lift/difference_sequence?dataset_id=missing&chrom=chrT&item_id=test&pos=0"),
     ("POST", "/api/lift/provenance/missing"),
     ("POST", "/api/lift/analysis/summary"), ("POST", "/api/lift/analysis/split"),
@@ -309,6 +359,7 @@ def test_allowlist_has_no_stale_entries(standalone_app):
     # its clustering on graph columns, and dynamic assignment with a run's model (local workspace operations)
     ("POST", "/api/graph/cluster"), ("POST", "/api/graph/cluster/assign"), ("POST", "/api/graph/scan_peaks"),
     ("POST", "/api/graph/sort_site"),
+    ("POST", "/api/graph/features"), ("POST", "/api/graph/carriers"), ("POST", "/api/graph/quantify"),
     ("POST", "/api/plugins/anything/run"),
 ])
 def test_public_mode_denies(client, public, method, path):
@@ -372,6 +423,34 @@ def test_tour_tabs_keep_the_external_track_host_check():
                 "https://169.254.169.254/latest/meta-data", "https://encodeproject.org.evil.com/x.bw",
                 "https://127.0.0.1/x.bw", "https://evil.example/x.bw"):
         assert not public_track_url_allowed(bad), bad
+
+
+def test_hub_hits_query_pages_but_never_reads_a_host_bed(client, public, tmp_path):
+    """3.2: the full-window hub (on by default, and in a tour tab) pages its sets through /api/hub/hits/query; a
+    public visitor or tour tab got "API error 403: This action is disabled on a public FiberBrowser server" on
+    the Overview. The route is allowed, but a BED-file scope (a host path) is still refused."""
+    view = {"scope": {"kind": "view", "chrom": "chr1", "start": 0, "end": 1000}, "providers": [], "limit": 10}
+    resp = client.post("/api/hub/hits/query", json=view)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["rows"] == []
+    bed = tmp_path / "x.bed"
+    bed.write_text("chr1\t0\t100\n")
+    for request in ({"scope": {"kind": "bed", "bed": str(bed)}}, {"scope": {"kind": "bed"}},
+                    {"scope": {"kind": "view", "chrom": "chr1", "start": 0, "end": 1000}, "options": {"strataBed": str(bed)}}):
+        resp = client.post("/api/hub/hits/query", json=request)
+        assert resp.status_code == 403, request
+        assert "disabled on a public FiberBrowser server" in resp.json()["detail"]
+
+
+def test_hub_hits_query_is_allowed_in_a_tour_tab():
+    from services.public_mode_guard import PUBLIC_ALLOWED
+    assert ("POST", "/api/hub/hits/query") in PUBLIC_ALLOWED
+    # The hub lists the session's open scans when it opens (none for a visitor: opening one is denied).
+    assert ("GET", "/api/scan/list") in PUBLIC_ALLOWED
+    assert ("POST", "/api/scan/open") not in PUBLIC_ALLOWED
+    # Association runs, overlays, legacy facades and graph columns stay owner-only.
+    for denied in (("POST", "/api/hub/assoc/jobs"), ("POST", "/api/hub/overlay"), ("GET", "/api/hub/legacy"), ("POST", "/api/hub/columns")):
+        assert denied not in PUBLIC_ALLOWED
 
 
 def test_render_is_headless_only_without_session_files(client, public):

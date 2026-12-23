@@ -14,13 +14,18 @@ router = APIRouter(tags=["hub"])
 async def hub_hits_query(request: dict, state=Depends(get_state)):
     """Server-side scopes, filters, global sorting and bounded pages."""
     _not_on_lab_requests()
+    _no_paths_in_public_mode(request)
     _confine_paths(request)
     from services.hub.paging import query_hits
     try:
         result = await asyncio.to_thread(query_hits, state, request)
     except (ValueError, TypeError, KeyError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    # Only page-sized graph enrichment, grouped by contig. Existing native graph columns win.
+    # Only page-sized graph enrichment, grouped by contig. Existing native graph columns win. Not for a public
+    # server's visitors: the graph packages are the host's (/api/hub/columns is denied to them likewise).
+    from services.runtime import get_visitor_public_mode
+    if get_visitor_public_mode():
+        return result
     from services.scan.graph_hits import add_graph_aliases
     from collections import defaultdict
     by_chrom = defaultdict(list)
@@ -55,6 +60,23 @@ def _not_on_lab_requests() -> None:
     from services.lab.paths import enforcing
     if enforcing():
         raise HTTPException(status_code=403, detail="Hub analyses aren't available in a lab server's member sessions yet")
+
+
+def _request_paths(request: dict) -> list:
+    scope = request.get('scope') if isinstance(request.get('scope'), dict) else {}
+    options = request.get('options') if isinstance(request.get('options'), dict) else {}
+    return [str(v) for v in (scope.get('bed'), options.get('strataBed'), options.get('anchorBed')) if v]
+
+
+def _no_paths_in_public_mode(request: dict) -> None:
+    """A public server, a tour tab or a remote viewer of a personal server may page the hub's sets (PUBLIC_ALLOWED,
+    REMOTE_ALLOWED), but never names a file on the host: a BED scope (or strata/anchor BED) is refused there, as every
+    visitor route that would take a path is."""
+    from services.remote_access import current_request_is_remote
+    from services.runtime import get_public_mode
+    if (get_public_mode() or current_request_is_remote()) and (_request_paths(request) or (request.get('scope') or {}).get('kind') == 'bed'):
+        from services.public_mode_guard import DENIED_MESSAGE
+        raise HTTPException(status_code=403, detail=f'{DENIED_MESSAGE} (a BED file scope reads a file on the host)')
 
 
 def _confine_paths(request: dict) -> None:
